@@ -10,6 +10,7 @@ import { albTargetGroupResponseFromResponse, apigatewayProxyResponseFromResponse
 import { serveLambdaFunctionURLStreaming, } from "./internal/aws-lambda-streaming.js";
 import { dynamoDBTableNameFromStreamArn, eventBridgeRuleNameFromArn, kinesisStreamNameFromArn, snsTopicNameFromArn, sqsQueueNameFromArn, webSocketManagementEndpoint, } from "./internal/aws-names.js";
 import { canonicalizeHeaders, cloneQuery, firstHeaderValue, normalizeBodyStream, normalizeMethod, normalizePath, } from "./internal/http.js";
+import { REFUSAL_METRIC_NAME, boundedRefusalLabel, } from "./internal/refusal-metric.js";
 import { normalizeRequest } from "./internal/request.js";
 import { errorResponse, errorResponseWithFormat, errorResponseWithRequestId, errorResponseWithRequestIdTraceIdAndFormat, normalizeResponse, responseForError, responseForErrorWithFormat, responseForErrorWithRequestId, responseForErrorWithRequestIdTraceIdAndFormat, } from "./internal/response.js";
 import { Router } from "./internal/router.js";
@@ -559,6 +560,47 @@ export class App {
             return this;
         this._dynamoDBRoutes.push({ tableName: name, handler });
         return this;
+    }
+    /**
+     * Records one structured refusal outcome: the operation that refused and the
+     * low-cardinality reason code for the refusal.
+     *
+     * Together the pair answers "which operation refused, and why" for the failure
+     * mode where an operation is refused before it does any work — a producer
+     * refused for writing outside its type prefix or into an unknown namespace, a
+     * consumer refused for a stale sequence. Such refusals are correct behavior,
+     * so they are not errors and do not belong in the error envelope, but a spike
+     * in them is an incident. Recording them as one bounded metric is what lets a
+     * deployment alarm on the refusal rate without alarming on ordinary 4xx
+     * traffic; the CDK `AppTheoryRefusalAlarm` construct alarms on this metric.
+     *
+     * The signature deliberately accepts no tenant, request, record, or resource
+     * identifier: a refusal metric dimensions only on the operation and the
+     * reason, so an application cannot mint unbounded CloudWatch metric series
+     * (and billing) from per-tenant or per-id labels. Both labels are bounded
+     * here as well: an empty label becomes `unspecified`, and a label longer than
+     * 64 characters or carrying a character outside `[a-z0-9_.:-]` becomes
+     * `invalid` rather than being emitted verbatim. Bounding a label never hides
+     * a refusal from an alarm, because `invalid` is itself an alarmable dimension
+     * value.
+     *
+     * Recording is a no-op when no metric hook is configured, which is the same
+     * posture as the framework's other observability records: the P2 default
+     * wires the hook to the EMF sink, and a lower tier records nothing.
+     */
+    recordRefusal(operation, reason) {
+        const metric = this._observability?.metric;
+        if (typeof metric !== "function")
+            return;
+        metric({
+            name: REFUSAL_METRIC_NAME,
+            value: 1,
+            durationMs: 0,
+            tags: {
+                operation: boundedRefusalLabel(operation),
+                reason: boundedRefusalLabel(reason),
+            },
+        });
     }
     /** Serves a normalized AppTheory request and returns a normalized response. */
     async serve(request, ctx) {

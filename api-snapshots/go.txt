@@ -2020,6 +2020,8 @@ const PrincipalInternal PrincipalKind = "internal"
 
 const RateLimitDecisionKey = "rate_limit_decision"
 
+const RefusalMetricName = "apptheory.refusal"
+
 const RequestIDSourceDefault RequestIDSource = "default"
 
 const RequestIDSourceServer RequestIDSource = "server"
@@ -2841,6 +2843,8 @@ func (*App) PostStrict(string, Handler, ...RouteOption) (*App, error)
 func (*App) Put(string, Handler, ...RouteOption) *App
 
 func (*App) PutStrict(string, Handler, ...RouteOption) (*App, error)
+
+func (*App) RecordRefusal(string, string)
 
 func (*App) SNS(string, SNSHandler) *App
 

@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, TypeVar, cast
 
+from apptheory._refusal import REFUSAL_METRIC_NAME, bounded_refusal_label
 from apptheory.aws_events import AppSyncResolverEvent
 from apptheory.aws_http import (
     alb_target_group_response_from_response,
@@ -1265,6 +1266,48 @@ class App:
             )
 
         return finish(resp)
+
+    def record_refusal(self, operation: str, reason: str) -> None:
+        """Record one structured refusal outcome.
+
+        The operation that refused and the low-cardinality reason code together
+        answer "which operation refused, and why" for the failure mode where an
+        operation is refused before it does any work -- a producer refused for
+        writing outside its type prefix or into an unknown namespace, a consumer
+        refused for a stale sequence. Such refusals are correct behavior, so they
+        are not errors and do not belong in the error envelope, but a spike in
+        them is an incident. Recording them as one bounded metric is what lets a
+        deployment alarm on the refusal rate without alarming on ordinary 4xx
+        traffic; the CDK ``AppTheoryRefusalAlarm`` construct alarms on it.
+
+        The signature deliberately accepts no tenant, request, record, or
+        resource identifier: a refusal metric dimensions only on the operation
+        and the reason, so an application cannot mint unbounded CloudWatch metric
+        series (and billing) from per-tenant or per-id labels. Both labels are
+        bounded here as well: an empty label becomes ``unspecified``, and a label
+        longer than 64 characters or carrying a character outside
+        ``[a-z0-9_.:-]`` becomes ``invalid`` rather than being emitted verbatim.
+        Bounding a label never hides a refusal from an alarm, because ``invalid``
+        is itself an alarmable dimension value.
+
+        Recording is a no-op when no metric hook is configured, which is the same
+        posture as the framework's other observability records: the P2 default
+        wires the hook to the EMF sink, and a lower tier records nothing.
+        """
+        metric = self._observability.metric
+        if metric is None:
+            return
+        metric(
+            MetricRecord(
+                name=REFUSAL_METRIC_NAME,
+                value=1,
+                duration_ms=0,
+                tags={
+                    "operation": bounded_refusal_label(operation),
+                    "reason": bounded_refusal_label(reason),
+                },
+            )
+        )
 
     def _record_observability(
         self,
