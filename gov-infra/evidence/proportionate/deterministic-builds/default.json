@@ -5,16 +5,16 @@
         "bash",
         "scripts/verify-builds.sh"
       ],
-      "durationSeconds": 66.647,
+      "durationSeconds": 70.396,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-28T17:22:18Z",
+      "finishedAt": "2026-11-28T18:31:34Z",
       "id": "deterministic-builds",
-      "inputsDigest": "sha256:9704fa749efdbfffa4f5b532981b158a08fc85ee040469ad2b12b77b1a128152",
-      "logDigest": "sha256:dd5ca9e0c6073f645f52960c1503fb113df1f466695ecde88e99a9ec6841ed61",
-      "logRef": "gov-infra/evidence/proportionate/local/deterministic-builds-deterministic-builds-20261128T172111Z-76818.log",
+      "inputsDigest": "sha256:64606e2fd7491ac876d5f666f12f8555516b9244780035695ca7a56fb4a41d93",
+      "logDigest": "sha256:38eba304c48285b7919cb702001130c77ad4f0f82200b81312dcc935d7dd3ce0",
+      "logRef": "gov-infra/evidence/proportionate/local/deterministic-builds-deterministic-builds-20261128T183024Z-36687.log",
       "reused": false,
-      "startedAt": "2026-11-28T17:21:11Z"
+      "startedAt": "2026-11-28T18:30:24Z"
     }
   ],
   "consumed": [],
@@ -36,7 +36,7 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-11-28T17:22:18Z",
+  "recordedAt": "2026-11-28T18:31:34Z",
   "releaseOnly": {
     "digest": "sha256:804e749acfdab4d66c5929f3352659c57b788b56161b672dd12b9da6d5646ce4",
     "fileCount": 549,
@@ -46,7 +46,7 @@
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:88a0144b42392e827ebbeabb40378e47560bfe53721786f87e2e67e44d762282",
+    "digest": "sha256:271613a9fa609b8e12950f94a8c28d4ec4bf46bb05e417d8cf0ffb551c691e7f",
     "fileCount": 960,
     "paths": [
       "VERSION",
@@ -69,7 +69,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:8488270859df1fa02aef7df239855d883b96173a962bd38dfccc6560613f02ae",
+    "digest": "sha256:1497a7a87f11392a36dade6d36ee0017658527ec61c83ad713e379e8483f44ac",
     "fileCount": 2856
   },
   "verdict": "PASS"

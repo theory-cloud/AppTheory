@@ -6,14 +6,14 @@
         "scripts/verify-ts-dist-drift.sh"
       ],
       "durationSeconds": 0.5,
-      "executed": true,
+      "executed": false,
       "exitCode": 0,
       "finishedAt": "2026-11-28T17:22:19Z",
       "id": "ts-dist-drift",
       "inputsDigest": "sha256:a52e7a6c3a5affee51845831c9848fba575ddc721b6afe0d371d34292ea78ca7",
       "logDigest": "sha256:264f158eca594accfda757985aff641ae044aa9c1e26c42a8b7c5ad864a310e8",
       "logRef": "gov-infra/evidence/proportionate/local/ts-ts-dist-drift-20261128T172219Z-78656.log",
-      "reused": false,
+      "reused": true,
       "startedAt": "2026-11-28T17:22:19Z"
     },
     {
@@ -22,29 +22,18 @@
         "scripts/verify-ts-pack.sh"
       ],
       "durationSeconds": 0.501,
-      "executed": true,
+      "executed": false,
       "exitCode": 0,
       "finishedAt": "2026-11-28T17:22:20Z",
       "id": "ts-pack",
       "inputsDigest": "sha256:0c84d6febb52c67294a0dc08828e09799597cfc5313bb284051986204aa46f84",
       "logDigest": "sha256:264f158eca594accfda757985aff641ae044aa9c1e26c42a8b7c5ad864a310e8",
       "logRef": "gov-infra/evidence/proportionate/local/ts-ts-pack-20261128T172219Z-78656.log",
-      "reused": false,
+      "reused": true,
       "startedAt": "2026-11-28T17:22:19Z"
     }
   ],
-  "consumed": [
-    {
-      "digest": "sha256:88a0144b42392e827ebbeabb40378e47560bfe53721786f87e2e67e44d762282",
-      "gate": "deterministic-builds",
-      "recordedAt": "2026-11-28T17:22:18Z"
-    },
-    {
-      "digest": "sha256:88a0144b42392e827ebbeabb40378e47560bfe53721786f87e2e67e44d762282",
-      "gate": "deterministic-builds",
-      "recordedAt": "2026-11-28T17:22:18Z"
-    }
-  ],
+  "consumed": [],
   "description": "TypeScript checked-in dist drift and npm pack",
   "environment": {
     "go": "go1.27.4",
@@ -63,7 +52,7 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-11-28T17:22:20Z",
+  "recordedAt": "2026-11-28T18:37:32Z",
   "releaseOnly": {
     "digest": "sha256:804e749acfdab4d66c5929f3352659c57b788b56161b672dd12b9da6d5646ce4",
     "fileCount": 549,
@@ -88,7 +77,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:8488270859df1fa02aef7df239855d883b96173a962bd38dfccc6560613f02ae",
+    "digest": "sha256:1497a7a87f11392a36dade6d36ee0017658527ec61c83ad713e379e8483f44ac",
     "fileCount": 2856
   },
   "verdict": "PASS"
