@@ -5,21 +5,21 @@
         "bash",
         "scripts/verify-security-refresh.sh"
       ],
-      "durationSeconds": 32.663,
+      "durationSeconds": 30.853,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-28T12:21:19Z",
+      "finishedAt": "2026-11-28T19:42:44Z",
       "id": "security-refresh",
-      "inputsDigest": "sha256:c261ae4bb284298013a7ff74735a48726d037281344aa654b70e6c377de174bc",
-      "logDigest": "sha256:f90c511c9489a865798c59f4f33b52ab17281b927ee72e0abfcc37d9e49dcf83",
-      "logRef": "gov-infra/evidence/proportionate/local/security-refresh-security-refresh-20261128T122047Z-39285.log",
+      "inputsDigest": "sha256:4f9191fadd661c31c684817181c153df24e17832ccb3b215081ecba995b0bb90",
+      "logDigest": "sha256:c06a9032b8d91b1bf67f73f1cc5067957321d5db26ad7e117012235d5c93caee",
+      "logRef": "gov-infra/evidence/proportionate/local/security-refresh-security-refresh-20261128T194213Z-64374.log",
       "reused": false,
-      "startedAt": "2026-11-28T12:20:47Z"
+      "startedAt": "2026-11-28T19:42:13Z"
     }
   ],
   "consumed": [],
   "dependency": {
-    "digest": "sha256:f98e9d190e54546f255f35b5f374853674d1b580becf8099426d76e870536a7b",
+    "digest": "sha256:90844fde4465607cd4879b3fc6ca477d8bf5c5e476ac56011e3cd77a7f4a20f3",
     "fileCount": 37
   },
   "description": "Dependency vulnerability refresh bounded by the tracked max age, verified on the promotion pull request so a stale scan record fails there",
@@ -40,7 +40,7 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-11-28T12:21:19Z",
+  "recordedAt": "2026-11-28T19:42:44Z",
   "releaseOnly": {
     "digest": "sha256:804e749acfdab4d66c5929f3352659c57b788b56161b672dd12b9da6d5646ce4",
     "fileCount": 549,
@@ -50,11 +50,11 @@
   "reviews": [],
   "scan": {
     "maxAgeSeconds": 86400,
-    "scannedAt": "2026-11-28T12:21:19Z"
+    "scannedAt": "2026-11-28T19:42:44Z"
   },
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:6898e5decf6316504e6291a22b5a6b4e11184ae6b4132d3a7da753afbf527679",
+    "digest": "sha256:99e35f7200e474161d2651f609e14e18e8ccbf3eba49755f8db45243e57151ee",
     "fileCount": 39,
     "paths": [
       "go.mod",
@@ -77,8 +77,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:0298cbbd5fe273f9faef8390f41612e8962d4e4199a074384e8d469c1dc191fa",
-    "fileCount": 2853
+    "digest": "sha256:e9ca4e2900d7704a0f43c23c89affea1c29e61d4ec5930e19c8c97789f23789a",
+    "fileCount": 2856
   },
   "verdict": "PASS"
 }
