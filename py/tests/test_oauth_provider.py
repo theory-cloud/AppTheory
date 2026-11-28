@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import base64
+import functools
 import json
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -311,6 +313,77 @@ class AutheoryAdapterBehaviourTests(unittest.TestCase):
             with self.subTest(http_timeout_seconds=configured):
                 provider = self._provider(http_timeout_seconds=configured)
                 self.assertEqual(configured, provider.upstream_fetch_timeout_seconds())
+
+    def test_an_injected_transport_is_reported_as_an_unknown_bound(self) -> None:
+        """SAN-AT1354-02: the configured timeout bounds the framework default
+        transport, not a transport the caller injects. The adapter does not
+        re-time an injected transport, so it states no bound instead of naming
+        the default's 10 s -- a statement registration then judged a 12 s budget
+        against while the injected call was held to nothing."""
+        asked = []
+
+        def transport(method: str, url: str, headers: dict[str, str], body: bytes | None) -> Any:
+            asked.append(url)
+            raise AssertionError("the reporter must not call the transport")
+
+        for configured in (None, DEFAULT_TIMEOUT_SECONDS, 12.0):
+            with self.subTest(http_timeout_seconds=configured):
+                options = {} if configured is None else {"http_timeout_seconds": configured}
+                provider = self._provider(http_get=transport, **options)
+                self.assertIsNone(provider.upstream_fetch_timeout_seconds())
+        self.assertEqual(asked, [], "reporting the bound must not fetch")
+
+        # The one bound that is knowable by construction is still reported: the
+        # framework's own bounded transport, injected directly or through a
+        # partial that changes only the guard or the bound.
+        self.assertEqual(
+            DEFAULT_TIMEOUT_SECONDS,
+            self._provider(http_get=_default_http_transport).upstream_fetch_timeout_seconds(),
+        )
+        self.assertEqual(
+            DEFAULT_TIMEOUT_SECONDS,
+            self._provider(
+                http_get=functools.partial(_default_http_transport, allow_private_hosts=True)
+            ).upstream_fetch_timeout_seconds(),
+        )
+        self.assertEqual(
+            30.0,
+            self._provider(
+                http_get=functools.partial(_default_http_transport, timeout=30.0)
+            ).upstream_fetch_timeout_seconds(),
+        )
+
+    def test_the_configured_timeout_does_not_bound_an_injected_transport(self) -> None:
+        """The unknown answer is the truth, not a dodge: the configured timeout
+        bounds the framework default transport only, so an injected transport is
+        called with no adapter-imposed deadline and a refresh through it outlives
+        the configured bound. This is the mechanism the gate reproduced at 10.25 s
+        against a reported 10 s."""
+        upstream = FakeUpstreamProvider(issuer=DEFAULT_ISSUER, token_delay_seconds=0.3)
+        upstream.start()
+        self.addCleanup(upstream.stop)
+        provider = new_autheory_provider(
+            Options(
+                issuer=DEFAULT_ISSUER,
+                http_get=_LoopbackTransport(upstream, DEFAULT_TIMEOUT_SECONDS),
+                allow_private_hosts=True,
+                # 50 ms: a bound the injected transport is not held to.
+                http_timeout_seconds=0.05,
+            )
+        )
+        self.assertIsNone(provider.upstream_fetch_timeout_seconds())
+        started = time.monotonic()
+        token_set = provider.refresh(
+            RefreshRequest(refresh_material="upstream-refresh-material", upstream_client_id="facade-client")
+        )
+        elapsed = time.monotonic() - started
+        self.assertEqual(token_set.token_type, "Bearer")
+        self.assertGreaterEqual(
+            elapsed,
+            0.25,
+            "the configured 50 ms bound ended a caller-owned transport's call, so the reported "
+            "bound would have governed it after all",
+        )
 
     def test_authorization_url_refuses_a_non_s256_method(self) -> None:
         provider = self._provider()

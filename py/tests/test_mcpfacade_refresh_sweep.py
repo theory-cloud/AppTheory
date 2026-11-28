@@ -29,6 +29,7 @@ from apptheory import (
     register_mcp_facade,
 )
 from apptheory.mcpfacade import MAX_REFRESH_BUDGET_SECONDS as FACADE_MAX_BUDGET
+from apptheory.oauth.autheory import AutheoryProviderOptions, new_autheory_provider
 from apptheory.oauth.provider import (
     ERROR_INVALID_GRANT,
     ERROR_REAUTH_REQUIRED,
@@ -507,6 +508,50 @@ class RefreshBudgetTransportTests(unittest.TestCase):
             _sweeper_with(harness, provider=_ReportingProvider(harness.provider, 2.0), budget_seconds=5)
         self.assertIn("5s", str(narrow.exception))
         self.assertIn("2s", str(narrow.exception))
+
+    def test_an_unknown_bound_is_unchecked_and_the_caller_owns_it(self) -> None:
+        """SAN-AT1354-02: the Autheory adapter reports a bound it enforces.
+
+        The default transport is bounded by the configured timeout, so a 12 s
+        budget over it is refused. A caller-injected transport replaces that
+        transport and is not re-timed, so the adapter reports the bound as
+        unknown and registration accepts the budget instead of naming a bound the
+        injected call is not held to -- the gate reproduced the false refusal and
+        a 10.25 s refresh through the injected transport.
+        """
+        harness = _FrontChannelHarness(self)
+        adapter_with_default_transport = new_autheory_provider(
+            AutheoryProviderOptions(issuer="https://auth.example.test")
+        )
+        self.assertEqual(
+            float(DEFAULT_REFRESH_BUDGET_SECONDS),
+            adapter_with_default_transport.upstream_fetch_timeout_seconds(),
+        )
+        with self.assertRaises(ValueError) as refused:
+            _sweeper_with(
+                harness,
+                provider=adapter_with_default_transport,
+                budget_seconds=MAX_REFRESH_BUDGET_SECONDS,
+            )
+        self.assertIn(f"{MAX_REFRESH_BUDGET_SECONDS}s", str(refused.exception))
+        self.assertIn(f"{DEFAULT_REFRESH_BUDGET_SECONDS}s", str(refused.exception))
+
+        # The same adapter over a caller-injected transport states nothing, so the
+        # same budget is accepted and stays the binding deadline.
+        adapter_with_injected_transport = new_autheory_provider(
+            AutheoryProviderOptions(
+                issuer="https://auth.example.test",
+                http_get=lambda method, url, headers, body: (200, {}, b"{}"),
+                http_timeout_seconds=0.05,
+            )
+        )
+        self.assertIsNone(adapter_with_injected_transport.upstream_fetch_timeout_seconds())
+        sweeper = _sweeper_with(
+            harness,
+            provider=adapter_with_injected_transport,
+            budget_seconds=MAX_REFRESH_BUDGET_SECONDS,
+        )
+        self.assertIsInstance(sweeper, RefreshSweeper)
 
     def test_budget_the_transport_can_honor_stays_the_binding_deadline(self) -> None:
         harness = _FrontChannelHarness(self)

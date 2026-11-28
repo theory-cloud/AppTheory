@@ -117,3 +117,54 @@ func TestAutheoryProviderTransportBoundEndsTheCallBeforeALongerDeadline(t *testi
 		t.Fatalf("refresh took %s, want the 150ms transport bound to end it", elapsed)
 	}
 }
+
+// TestAutheoryProviderInjectedClientBoundIsTheOneItReports pins Go's answer for
+// the injected-transport shape, which is the parity half of issue #1283's round-1
+// gate finding: the adapter re-times the client it was given (`jwksHTTPClient`
+// clones it and sets Timeout to the resolved bound), so the bound it reports is
+// the bound the call is held to even when the caller supplies the client. Python's
+// adapter does not re-time an injected transport, so it reports that bound as
+// unknown instead and registration skips the check there; the two runtimes state
+// the same rule -- report only a bound you enforce -- over transports they treat
+// differently.
+func TestAutheoryProviderInjectedClientBoundIsTheOneItReports(t *testing.T) {
+	holds := make(chan struct{})
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case <-holds:
+		case <-time.After(5 * time.Second):
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer upstream.Close()
+	defer close(holds)
+
+	// The caller supplies the client and its own timeout; no FetchTimeout is set,
+	// so the caller's client timeout is the resolved bound and must also be the
+	// bound the adapter's own clone enforces.
+	callerClient := upstream.Client()
+	callerClient.Timeout = 150 * time.Millisecond
+	provider, err := oauthruntime.NewAutheoryProvider(oauthruntime.AutheoryProviderOptions{
+		Issuer:            "https://auth.example.test",
+		TokenEndpoint:     upstream.URL + "/token",
+		HTTPClient:        callerClient,
+		AllowPrivateHosts: true,
+	})
+	if err != nil {
+		t.Fatalf("new autheory provider: %v", err)
+	}
+	if got := provider.UpstreamFetchTimeout(); got != 150*time.Millisecond {
+		t.Fatalf("reported upstream fetch timeout = %s, want the caller client's 150ms", got)
+	}
+
+	started := time.Now()
+	if _, err := provider.Refresh(context.Background(), oauthruntime.RefreshRequest{
+		RefreshMaterial:  "upstream-refresh-material",
+		UpstreamClientID: "mcp_facade_client",
+	}); err == nil {
+		t.Fatalf("refresh against a hanging upstream = nil error, want a bounded failure")
+	}
+	if elapsed := time.Since(started); elapsed >= 2*time.Second {
+		t.Fatalf("refresh took %s, want the reported 150ms bound to end it", elapsed)
+	}
+}
