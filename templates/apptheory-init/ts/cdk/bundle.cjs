@@ -484,19 +484,37 @@ function manifestEdges(manifest) {
   return [...required, ...optional];
 }
 
-// What one `node_modules` directory holds, by the name Node resolves it through:
-// every directory that is not dot-prefixed, with or without a `package.json`,
-// plus a bare file (Node still loads `node_modules/<name>.js` for
-// `require("<name>")`). A manifest is not what makes a directory reachable —
-// Node falls back to its `index.js` — so a copy is listed whether or not it
-// carries one, and a scoped directory is only a container for the package one
-// level below it.
+// What one `node_modules` directory holds, by the name Node resolves it through.
 //
-// Each entry carries three things: the directory or file name it was found under
-// (`name`, a path segment), the path on disk (`path`), and the module name Node
-// answers to for it (`moduleName`) — the same as `name` for a directory, and the
-// file name without its loadable extension for a bare file, because
-// `node_modules/<name>.js` is the file `require("<name>")` loads.
+// A `node_modules` directory is a set of *name slots*, and Node's loader looks a
+// name up in exactly two shapes: a directory named `node_modules/` plus the name,
+// or a file named `node_modules/` plus the name plus a loadable extension. Which
+// shape a given name lands on is Node's decision, made later and by Node itself
+// (`resolveFileWithNode`); this walk only enumerates the slots, so there is no
+// hand list of "forms" here that can fall out of step with the loader.
+//
+// Two structural facts shape the walk, and both come from that same algorithm
+// rather than from the spellings seen so far:
+//
+//   - a `.`-prefixed entry is never a name slot: Node skips dotfiles, and `.bin`
+//     is npm's own directory of links;
+//   - a `@`-prefixed directory at the top of `node_modules/` is a *scope*, a
+//     container for the names one segment below it, never a package name itself.
+//     So `node_modules/@corp/secret.js` is the slot for `@corp/secret` exactly as
+//     `node_modules/secret.js` is the slot for `secret`, while `node_modules/@corp`
+//     on its own names nothing. A bare file under a scope is one level below the
+//     container, not one level off the walk, which is why restricting bare files
+//     to the top level left `require("@corp/secret")` unheld.
+//
+// Each entry carries the path segment it was found under (`name`, a path segment
+// with the scope in it, used for reporting) and the path on disk (`path`). It
+// deliberately carries no derived "module name" and no list of loadable
+// extensions: which name a slot answers to is Node's answer, taken later from
+// `require.resolve` at the importing file, not something this walk can predict
+// from a file name without restating the loader.
+//
+// Entries are sorted by that path segment so a tree holding more than one
+// unreachable copy is refused with the same name on every filesystem.
 function heldPackages(dir) {
   const held = [];
   const collect = (parent, prefix) => {
@@ -511,32 +529,24 @@ function heldPackages(dir) {
         continue;
       }
       const candidate = path.join(parent, entry.name);
+      const name = `${prefix}${entry.name}`;
       if (isDirectory(candidate)) {
         if (prefix === "" && entry.name.startsWith("@")) {
-          collect(candidate, `${entry.name}${path.sep}`);
+          collect(candidate, `${name}${path.sep}`);
           continue;
         }
-        held.push({ name: `${prefix}${entry.name}`, path: candidate, moduleName: `${prefix}${entry.name}` });
+        held.push({ name, path: candidate });
         continue;
       }
-      if (prefix === "" && (entry.isFile() || entry.isSymbolicLink())) {
-        held.push({ name: entry.name, path: candidate, moduleName: bareModuleName(entry.name) });
+      if (entry.isFile() || entry.isSymbolicLink()) {
+        held.push({ name, path: candidate });
       }
     }
     return held;
   };
-  return collect(dir, "");
-}
-
-// The module name a bare file in a `node_modules` directory answers to: the file
-// name without the extension Node's loader appends. A file with any other
-// extension answers to the name it is written as, because that is the request
-// that loads it.
-const BARE_MODULE_EXTENSIONS = [".js", ".cjs", ".mjs", ".json", ".node"];
-
-function bareModuleName(file) {
-  const extension = path.extname(file);
-  return BARE_MODULE_EXTENSIONS.includes(extension) ? file.slice(0, -extension.length) : file;
+  const collected = collect(dir, "");
+  collected.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+  return collected;
 }
 
 // The two package layouts the asset cannot reproduce faithfully, refused by name
@@ -899,8 +909,11 @@ function resolveRelativeImport(fromFile, specifier) {
 // the file it resolves to is already inside the package, so it is the package's
 // own code, not a dependency.
 //
-// Returns a map from the package name to the importing file and the specifier it
-// was written as.
+// Returns a map from the package name to every importing file and the specifier
+// it was written there. Every occurrence is kept, because two files can write one
+// package two ways: `require("dep")` and `require("dep/sub")` resolve to
+// different files through the dependencies' own `exports`, and a package that
+// exports only subpaths has no root to fall back on.
 function runtimeImports(dir, manifest) {
   const imports = new Map();
   const seen = new Set();
@@ -960,8 +973,13 @@ function runtimeImports(dir, manifest) {
         }
         continue;
       }
-      if (name.length > 0 && !imports.has(name)) {
-        imports.set(name, { file, specifier });
+      if (name.length > 0) {
+        const occurrences = imports.get(name);
+        if (occurrences === undefined) {
+          imports.set(name, [{ file, specifier }]);
+        } else if (!occurrences.some((entry) => entry.file === file && entry.specifier === specifier)) {
+          occurrences.push({ file, specifier });
+        }
       }
     }
   }
@@ -971,23 +989,33 @@ function runtimeImports(dir, manifest) {
 // A package's own root-level `node_modules` is npm's shape and stays supported,
 // but it can hide one thing: a run-time import that only that tree satisfies.
 // `copyPackage` never carries a package's `node_modules`, so such a name is not
-// in the asset at all, and the emitted handler fails to load — or, with a name
+// in the asset at all, and the emitted handler fails to load - or, with a name
 // the asset does reach, loads a copy the project never tested.
 //
-// The tree is asked Node's question, one entry at a time, and an entry is
-// whatever Node can load a name from there: a package directory, a directory
-// without a manifest, or a bare `<name>.js` beside it. The closure stages
-// directories with manifests, so a name Node answers with a bare file is not
-// carried at all — the project loads the file, because Node tries the file
-// before it walks on, and the asset loads whichever copy the walk reaches next.
+// The question is asked of Node in both directions, so neither side is restated
+// here:
 //
-// For every such entry the asset cannot reach, does the package's own run-time
-// code import it, and does the project resolve that import to exactly this copy?
-// Only when both hold is the layout refused — naming the package, the import and
-// the path that supplies it. A development tree, which is what a linked checkout's
-// own install mostly holds, imports nothing the entry points reach and stays
-// staged exactly as it always has been.
-function refuseUnreachableOwnImports(output, realOutput, stagedAt, closure) {
+// - *what the tree holds* is whatever `heldPackages` enumerates: Node's own
+//   lattice of name slots, which is a directory, a bare file, and a bare file
+//   under a scope;
+// - *what a slot provides* is whatever the package's own run-time code resolves
+//   into it, asked with `require.resolve` from the importing file. One call
+//   covers the whole of Node's package resolution - the `exports` map, a package
+//   that exports subpaths only, then `main`, then the file and directory
+//   fallbacks - where a re-statement of those rules would let a layout like a
+//   subpath-only dependency slip past, which is exactly what probing the package
+//   root did;
+// - *whether the asset carries a slot* is decided by the slot's source
+//   directory, because the closure stages directories: a directory the closure
+//   stages from that very directory is carried, and a bare file never is.
+//
+// Only when a slot is not carried *and* the package's own code resolves an import
+// into it is the layout refused - naming the package, the specifier as it was
+// written, and the path that supplies it. A development tree, which is what a
+// linked checkout's own install mostly holds, imports nothing the entry points
+// reach and stays staged exactly as it always has been.
+function refuseUnreachableOwnImports(closure) {
+  const carried = new Set(closure.values());
   for (const [destination, source] of closure) {
     const own = path.join(source, "node_modules");
     if (!isDirectory(own)) {
@@ -1000,58 +1028,53 @@ function refuseUnreachableOwnImports(output, realOutput, stagedAt, closure) {
     const name =
       typeof manifest.name === "string" && manifest.name.length > 0 ? manifest.name : path.basename(destination);
 
-    const unreachable = [];
+    // The slots the asset cannot carry. A bare file is never carried: `copyPackage`
+    // copies a directory, and the closure stages package directories only. A
+    // package directory is carried when the closure stages it from that same
+    // directory, whichever slot in the asset it ended at.
+    const uncarried = [];
     for (const held of heldPackages(own)) {
-      // What the copy this entry holds *is*, as a real path. A directory and a
-      // bare `<name>.js` beside it are the same question to Node, and the
-      // closure stages package directories only: `copyPackage` copies a
-      // directory and never a file that sits where a directory would, so a name
-      // Node answers with a bare file is a copy the asset cannot carry at all.
       const heldPath = realPath(held.path);
       if (heldPath === null) {
         continue;
       }
-      // The exact file Node loads for this module name from the package's own
-      // root, asked of Node rather than of the presence of a manifest. It is
-      // this entry only when the project's own resolution lands in it: a nearer
-      // copy of the same name shadows it, or the name is not a module Node
-      // loads, and then this is not the edge the rule is about.
-      const expected = resolveFileWithNode(path.join(source, "package.json"), held.moduleName);
-      const directory = isDirectory(held.path);
-      if (expected === null || (directory ? !isInside(heldPath, expected) : expected !== heldPath)) {
+      if (isDirectory(held.path) && carried.has(heldPath)) {
         continue;
       }
-      // Is this copy in the asset? Only a staged copy reads from the same
-      // directory, and only a directory is ever staged.
-      const found = resolveWithNode(path.join(output, destination, "package.json"), held.moduleName);
-      const staged = found === null ? undefined : stagedAt.get(found);
-      if (directory && staged !== undefined && staged.source === heldPath && isInside(realOutput, found)) {
-        continue;
-      }
-      unreachable.push({ held, expected });
+      uncarried.push({ held, heldPath, directory: isDirectory(held.path) });
     }
-    if (unreachable.length === 0) {
+    if (uncarried.length === 0) {
       continue;
     }
 
-    const imports = runtimeImports(source, manifest);
-    for (const { held, expected } of unreachable) {
-      const imported = imports.get(held.moduleName);
-      if (imported === undefined) {
-        continue;
+    // Every import the package's loadable code makes, resolved from the file that
+    // makes it - so a nearer copy of a name shadows a slot here exactly as it
+    // does at run time.
+    const landed = [];
+    for (const occurrences of runtimeImports(source, manifest).values()) {
+      for (const occurrence of occurrences) {
+        const resolved = resolveFileWithNode(occurrence.file, occurrence.specifier);
+        if (resolved !== null) {
+          landed.push({ occurrence, resolved });
+        }
       }
-      if (resolveFileWithNode(imported.file, held.moduleName) !== expected) {
-        // The importing file reaches a different copy than the one this tree
-        // holds: not the edge this rule is about, and the declared-edge checks
-        // still apply to it.
-        continue;
+    }
+    if (landed.length === 0) {
+      continue;
+    }
+
+    for (const { held, heldPath, directory } of uncarried) {
+      for (const { occurrence, resolved } of landed) {
+        if (directory ? !isInside(heldPath, resolved) : resolved !== heldPath) {
+          continue;
+        }
+        throw new Error(
+          `bundling: the staged package ${name} at ${destination} imports ${occurrence.specifier} from ` +
+            `${path.relative(source, occurrence.file)}, which only its own install provides (${held.path}) ` +
+            `and the asset does not carry; ` +
+            `a supported layout installs every run-time dependency through the project's own closure`,
+        );
       }
-      throw new Error(
-        `bundling: the staged package ${name} at ${destination} imports ${held.moduleName} from ` +
-          `${path.relative(source, imported.file)}, which only its own install provides (${held.path}) ` +
-          `and the asset does not carry; ` +
-          `a supported layout installs every run-time dependency through the project's own closure`,
-      );
     }
   }
 }
@@ -1103,7 +1126,7 @@ function verifyStaged(projectRoot, outputDir, closure) {
     .sort((a, b) => b.staged.length - a.staged.length);
 
   refuseUnfaithfulLayouts(output, stagedAt, closure);
-  refuseUnreachableOwnImports(output, realOutput, stagedAt, closure);
+  refuseUnreachableOwnImports(closure);
 
   const sources = path.join(root, SOURCE_DIR);
 
