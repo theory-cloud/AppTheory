@@ -5,16 +5,16 @@
         "bash",
         "scripts/verify-unit.sh"
       ],
-      "durationSeconds": 55.393,
+      "durationSeconds": 55.428,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-28T17:23:45Z",
+      "finishedAt": "2026-11-28T19:58:19Z",
       "id": "unit",
-      "inputsDigest": "sha256:343bc56fa518578e2ed3e17f519323466126bbfb37ffb28948b7e66e2fbfa01f",
-      "logDigest": "sha256:9189d9f26712152e917bcf654dea1770a3bf328f05cbbada8bf8b79ac9f34c72",
-      "logRef": "gov-infra/evidence/proportionate/local/unit-unit-20261128T172250Z-81450.log",
+      "inputsDigest": "sha256:397011c23566222ce99fa34444a9ee54fca4d2913b06165067b32bfdf7b1d186",
+      "logDigest": "sha256:fed5639eabc2a4b35bccaada336e27c644843ecfad7c71ea54918c968b101b8a",
+      "logRef": "gov-infra/evidence/proportionate/local/unit-unit-20261128T195724Z-64374.log",
       "reused": false,
-      "startedAt": "2026-11-28T17:22:50Z"
+      "startedAt": "2026-11-28T19:57:24Z"
     }
   ],
   "consumed": [
@@ -27,7 +27,7 @@
   "description": "Cross-language unit tests (Go unit selection, TypeScript tests, Python tests) composed with the Go gate",
   "environment": {
     "go": "go1.27.4",
-    "node": "v24.13.1",
+    "node": "v24.21.0",
     "platform": {
       "arch": "arm64",
       "os": "darwin"
@@ -42,7 +42,7 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-11-28T17:23:45Z",
+  "recordedAt": "2026-11-28T19:58:19Z",
   "releaseOnly": {
     "digest": "sha256:804e749acfdab4d66c5929f3352659c57b788b56161b672dd12b9da6d5646ce4",
     "fileCount": 549,
@@ -52,7 +52,7 @@
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:f23f3a15b91df1a5d89a1e6a07eee14a3fb46b806a93e79629b813e98afbba1b",
+    "digest": "sha256:1f9b23363c9c77bf8ad6fa5afcf84ff050487cab0180e52c004f62a53d18e04c",
     "fileCount": 1874,
     "paths": [
       "go.mod",
@@ -75,7 +75,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:8488270859df1fa02aef7df239855d883b96173a962bd38dfccc6560613f02ae",
+    "digest": "sha256:e9ca4e2900d7704a0f43c23c89affea1c29e61d4ec5930e19c8c97789f23789a",
     "fileCount": 2856
   },
   "verdict": "PASS"
