@@ -14,6 +14,12 @@ bash ./scripts/verify-invocation-scope.sh
 bash ./scripts/verify-cdk-readme-inventory.sh
 bash ./scripts/verify-cdk-go-drift.sh
 bash ./scripts/verify-api-docs.sh
+# A documentation snippet is a promise that the code works, and prose review
+# cannot hold it: the language blocks in the verified guides are spliced into
+# real harnesses and executed. Run the gate's self-test first so a snippet gate
+# that stops failing closed on a broken block fails here instead.
+bash ./scripts/verify-doc-snippets.sh --self-test
+bash ./scripts/verify-doc-snippets.sh
 bash ./gov-infra/verifiers/test-gov-rubric-timestamp.sh
 bash ./gov-infra/verifiers/test-gov-retry.sh
 # The CI-wiring and install-hygiene guards parse the workflow as YAML and the

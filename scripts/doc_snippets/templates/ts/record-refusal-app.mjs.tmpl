@@ -1,0 +1,34 @@
+// Renders the guide's TypeScript recording handler and runs it.
+//
+// The block is the handler registration a reader copies; the harness supplies the
+// app, the metric sink, and the two guards the block closes over, and then serves
+// one request so the block is executed rather than merely imported.
+import assert from "node:assert/strict";
+
+import { App, text } from "@@RUNTIME@@";
+
+const metrics = [];
+const app = new App({
+  observability: { metric: (record) => metrics.push(record) },
+});
+
+const cursorBehindSequence = () => true;
+const consumeEventState = async () => text(200, "consumed");
+
+@@DOCSNIPPET@@
+
+const response = await app.serve({
+  method: "POST",
+  path: "/event-state/consume",
+  headers: {},
+  body: "",
+});
+
+assert.equal(response.status, 409, "the guide's handler must answer 409");
+const refusals = metrics.filter((record) => record.name === "apptheory.refusal");
+assert.equal(refusals.length, 1, "the guide's handler must record one refusal");
+assert.deepEqual(refusals[0].tags, {
+  operation: "event_state_consume",
+  reason: "stale_seq",
+});
+console.log("docsnippet: ok");

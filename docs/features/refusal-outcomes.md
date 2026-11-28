@@ -22,20 +22,22 @@ on it.
 Recording goes through the same P2 `Metric` hook that already carries `apptheory.request` and `apptheory.event`. There
 is no second observability surface, no second sink, and no second place to wire.
 
+<!-- docsnippet: go-record-refusal template=go/record-refusal-app.go.tmpl -->
 ```go
 // Go — the handler closes over the app it is registered on.
 app.Post("/event-state/consume", func(ctx *apptheory.Context) (*apptheory.Response, error) {
 	if cursorBehindSequence(ctx) {
 		app.RecordRefusal("event_state_consume", "stale_seq")
-		return apptheory.JSON(409, map[string]string{"error": "stale_sequence"}), nil
+		return apptheory.JSON(409, map[string]string{"error": "stale_sequence"})
 	}
 	return consumeEventState(ctx)
 })
 ```
 
+<!-- docsnippet: ts-record-refusal template=ts/record-refusal-app.mjs.tmpl -->
 ```ts
 // TypeScript
-app.post("/event-state/consume", (ctx) => {
+app.post("/event-state/consume", async (ctx) => {
   if (cursorBehindSequence(ctx)) {
     app.recordRefusal("event_state_consume", "stale_seq");
     return text(409, "stale_sequence");
@@ -44,14 +46,17 @@ app.post("/event-state/consume", (ctx) => {
 });
 ```
 
+<!-- docsnippet: py-record-refusal template=py/record-refusal-app.py.tmpl -->
 ```python
 # Python
-@app.post("/event-state/consume")
 def consume(ctx: Context) -> Response:
     if cursor_behind_sequence(ctx):
         app.record_refusal("event_state_consume", "stale_seq")
         return text(409, "stale_sequence")
     return consume_event_state(ctx)
+
+
+app.post("/event-state/consume", consume)
 ```
 
 The recorder is on the app in hand: `App` and `SecureApp` both carry `RecordRefusal` (Go), `recordRefusal` (TypeScript),
@@ -115,6 +120,7 @@ bytes, UTF-16 code units, or code points.
 This bites exactly where it should. Passing an inbound path segment or a namespaced value through as a label lands on
 `invalid`:
 
+<!-- docsnippet: go-bounded-label template=go/bounded-label.go.tmpl -->
 ```go
 app.RecordRefusal("events/produce/tenant-3f9a1c", "type_outside_prefix:corp.orders/v2")
 // operation=invalid, reason=invalid
@@ -129,12 +135,11 @@ passes the bound. Declaring the reason set is the application's job, and the pla
 ## Alarming on refusals
 
 `AppTheoryRefusalAlarm` declares the alarm. Constructing it is what creates it, so a deployment that does not construct
-it has no refusal alarm.
+it has no refusal alarm. It is exported from `@theory-cloud/apptheory-cdk` alongside the rest of the deployment
+constructs.
 
+<!-- docsnippet: ts-refusal-alarm template=ts/refusal-alarm.mjs.tmpl -->
 ```ts
-import { Duration } from "aws-cdk-lib";
-import { AppTheoryRefusalAlarm } from "@theory-cloud/apptheory-cdk";
-
 new AppTheoryRefusalAlarm(stack, "EventStateRefusalAlarm", {
   serviceName: "theorymcp-events",
   operations: ["event_state_produce", "event_state_consume"],
@@ -228,6 +233,7 @@ and a consumer reads forward from a cursor:
 
 Each is recorded at the refusal site:
 
+<!-- docsnippet: go-worked-example-produce template=go/worked-example-produce.go.tmpl -->
 ```go
 switch {
 case !types.HasPrefix(eventType, producer.TypePrefix):
@@ -239,6 +245,7 @@ case !namespaces.Exists(namespace):
 }
 ```
 
+<!-- docsnippet: go-worked-example-consume template=go/worked-example-consume.go.tmpl -->
 ```go
 if cursor.Seq < head.Seq {
 	app.RecordRefusal("event_state_consume", "stale_seq")
@@ -248,6 +255,7 @@ if cursor.Seq < head.Seq {
 
 The deployment then declares one alarm with the three reasons as its declared set:
 
+<!-- docsnippet: ts-refusal-alarm-worked-example template=ts/refusal-alarm.mjs.tmpl -->
 ```ts
 new AppTheoryRefusalAlarm(stack, "EventStateRefusalAlarm", {
   serviceName: "theorymcp-events",
