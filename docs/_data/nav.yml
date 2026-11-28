@@ -38,6 +38,7 @@ groups:
       - { id: feature-secure-app,     title: SecureApp Routing,       url: /features/secure-app/,        icon: shield-check, tag: new }
       - { id: feature-source,         title: Source Provenance,       url: /features/source-provenance/, icon: shield-check }
       - { id: feature-observability,  title: Observability Hooks,     url: /features/observability/,     icon: activity }
+      - { id: feature-refusals,       title: Refusal Outcomes,        url: /features/refusal-outcomes/,  icon: activity, tag: new }
       - { id: feature-logging,        title: Logging Profiles,        url: /features/logging-profiles/,  icon: activity }
       - { id: feature-naming,         title: Resource Naming,         url: /features/resource-naming/,   icon: tag }
       - { id: feature-security-hub,   title: Security Hub Defaults,  url: /features/security-hub-defaults/, icon: shield-check, tag: new }
@@ -180,6 +181,7 @@ url_to_id:
   /features/secure-app/:                        feature-secure-app
   /features/source-provenance/:                 feature-source
   /features/observability/:                     feature-observability
+  /features/refusal-outcomes/:                  feature-refusals
   /features/logging-profiles/:                  feature-logging
   /features/resource-naming/:                   feature-naming
   /features/security-hub-defaults/:             feature-security-hub

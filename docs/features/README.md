@@ -18,6 +18,7 @@ contract.
 - [Namespace Install Parameters](./install-parameters.md)
 - [S3 Versioned Artifact Ingress](./s3-versioned-ingress.md)
 - [Sanitization](./sanitization.md)
+- [Refusal Outcomes](./refusal-outcomes.md)
 - [Observability Hooks](./observability.md)
 - [Logging Profiles](./logging-profiles.md)
 - [Resource Naming](./resource-naming.md)

@@ -62,6 +62,14 @@ client-supplied tenant hint are excluded from both the dimensions and the EMF en
 and span records, which carry no metric-cardinality cost. A request that matches no route wears the `unmatched` route
 value, and every status code maps to its class (`1xx`..`5xx`, else `unknown`).
 
+## Refusal outcomes
+
+An operation that refuses to do work — a producer rejected for writing outside its type prefix, a consumer rejected for
+a stale sequence — is not an error, so it stays out of the error envelope and off the request error rate. It is still
+recorded on this surface: the same P2 `Metric` hook carries `apptheory.refusal`, and the EMF sink encodes it as a
+`RefusalCount` envelope dimensioned on `service`, `operation`, and `reason`. See
+[Refusal Outcomes](./refusal-outcomes.md) for the recording API and the CDK alarm that consumes it.
+
 ## Relationship to logging profiles
 
 [Logging Profiles](./logging-profiles.md) build on this surface. Profiles validate and encode structured JSON log output,

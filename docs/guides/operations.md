@@ -240,6 +240,15 @@ Operational notes:
 - Use Lambda/platform alarms such as `AppTheoryFunctionAlarms` for Lambda `Errors` and `Throttles`; use
   `AppTheoryObservability` for AppTheory request/error/duration semantics.
 
+## Alarming with `AppTheoryRefusalAlarm`
+
+Refusal outcomes — an operation refused before doing any work, such as a producer rejected for writing outside its type
+prefix or a consumer rejected for a stale sequence — are correct behavior rather than errors, so they do not move the
+request error rate or the error envelope. `AppTheoryRefusalAlarm` alarms on the `RefusalCount` metric instead, with the
+threshold, period, operation set, and reason set all configured as construct properties and an optional application-
+supplied SNS topic for routing. The construct is what creates the alarm; a deployment that does not construct it has no
+refusal alarm. See [Refusal Outcomes](../features/refusal-outcomes.md) for the recording API and the worked example.
+
 ## Escalation checklist
 
 Before declaring a framework bug, capture local, non-secret evidence:
