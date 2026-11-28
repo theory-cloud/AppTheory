@@ -107,7 +107,7 @@ operator-facing deployment guidance. Keep these human-authored groups current wh
 This index is maintained with `scripts/verify-api-docs.sh` so handwritten docs cannot drift from `cdk/.jsii`.
 
 <details>
-<summary>197 exported top-level symbols</summary>
+<summary>199 exported top-level symbols</summary>
 
 ```text
 ApiBypassConfig, AppTheoryApiDomain, AppTheoryApiDomainProps, AppTheoryApp, AppTheoryAppProps,
@@ -133,7 +133,8 @@ AppTheoryMicrovmImageOsCapability, AppTheoryMicrovmImageProps, AppTheoryMicrovmI
 AppTheoryMicrovmNetworkConnectorKind, AppTheoryMicrovmNetworkConnectorProps, AppTheoryMicrovmNetworkConnectorReference, AppTheoryMicrovmNetworkConnectorReferenceProps, AppTheoryMicrovmNetworkProtocol,
 AppTheoryMicrovmRuntimeHooks, AppTheoryObservability, AppTheoryObservabilityProps, AppTheoryPathRoutedFrontend, AppTheoryPathRoutedFrontendProps,
 AppTheoryPythonAppProps, AppTheoryPythonInterface, AppTheoryQueue, AppTheoryQueueConsumer, AppTheoryQueueConsumerProps, AppTheoryQueueProcessor, AppTheoryQueueProcessorProps,
-AppTheoryQueueProps, AppTheoryRegionalWafOptions, AppTheoryRemoteMcpServer, AppTheoryRemoteMcpServerProps, AppTheoryRequestMetricDimensions,
+AppTheoryQueueProps, AppTheoryRefusalAlarm, AppTheoryRefusalAlarmProps, AppTheoryRegionalWafOptions, AppTheoryRemoteMcpServer,
+AppTheoryRemoteMcpServerProps, AppTheoryRequestMetricDimensions,
 AppTheoryRestApi, AppTheoryRestApiProps, AppTheoryRestApiRouteOptions, AppTheoryRestApiRouter, AppTheoryRestApiRouterCorsOptions,
 AppTheoryRestApiRouterDomainOptions, AppTheoryRestApiRouterIntegrationOptions, AppTheoryRestApiRouterProps, AppTheoryRestApiRouterStageOptions, AppTheoryS3Ingest,
 AppTheoryS3IngestProps, AppTheoryS3VersionedIngress, AppTheoryS3VersionedIngressProps, AppTheorySecretConfig, AppTheorySecurityRule,

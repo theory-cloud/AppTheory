@@ -8934,3 +8934,153 @@ test("AppTheoryWebFunction refuses every reserved environment variable", () => {
     /does not accept AWS_LAMBDA_PYTHON_ENTRYPOINT in props\.environment; set pythonApp instead/,
   );
 });
+
+function refusalAlarmTemplate(build) {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+  build(stack);
+  const resources = Object.values(
+    assertions.Template.fromStack(stack).toJSON().Resources ?? {},
+  );
+  return AppTheoryRefusalAlarms(resources);
+}
+
+function AppTheoryRefusalAlarms(resources) {
+  return resources.filter((resource) => resource.Type === "AWS::CloudWatch::Alarm");
+}
+
+test("AppTheoryRefusalAlarm synthesizes the alarm at the configured threshold", () => {
+  const alarms = refusalAlarmTemplate((stack) => {
+    new apptheory.AppTheoryRefusalAlarm(stack, "RefusalAlarm", {
+      serviceName: "theorymcp-events",
+      reasons: ["type_outside_prefix", "namespace_unknown", "stale_seq"],
+      threshold: 25,
+      period: cdk.Duration.minutes(15),
+      evaluationPeriods: 3,
+    });
+  });
+
+  assert.equal(alarms.length, 1);
+  const [alarm] = alarms;
+  assert.equal(alarm.Properties.Threshold, 25);
+  // The alarm evaluates a Metrics Insights expression, so the period is carried
+  // by the expression entry rather than the alarm's own Period property.
+  assert.equal(
+    alarm.Properties.Metrics.find((metric) => metric.ReturnData === true).Period,
+    900,
+  );
+  assert.equal(alarm.Properties.EvaluationPeriods, 3);
+  assert.equal(alarm.Properties.ComparisonOperator, "GreaterThanOrEqualToThreshold");
+  assert.equal(alarm.Properties.TreatMissingData, "notBreaching");
+  assert.equal(alarm.Properties.AlarmActions, undefined);
+  assert.equal(
+    alarm.Properties.Metrics.find((metric) => metric.ReturnData === true).Expression,
+    "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
+      "WHERE service = 'theorymcp-events' AND reason IN ('type_outside_prefix', 'namespace_unknown', 'stale_seq')",
+  );
+});
+
+test("AppTheoryRefusalAlarm alarms on every operation and reason by default", () => {
+  const alarms = refusalAlarmTemplate((stack) => {
+    new apptheory.AppTheoryRefusalAlarm(stack, "RefusalAlarm");
+  });
+
+  assert.equal(alarms.length, 1);
+  const [alarm] = alarms;
+  assert.equal(alarm.Properties.Threshold, 1);
+  assert.equal(
+    alarm.Properties.Metrics.find((metric) => metric.ReturnData === true).Period,
+    300,
+  );
+  assert.equal(alarm.Properties.EvaluationPeriods, 1);
+  assert.equal(
+    alarm.Properties.Metrics.find((metric) => metric.ReturnData === true).Expression,
+    "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) WHERE service = 'apptheory'",
+  );
+});
+
+test("AppTheoryRefusalAlarm scopes the query to configured operations", () => {
+  const alarms = refusalAlarmTemplate((stack) => {
+    new apptheory.AppTheoryRefusalAlarm(stack, "RefusalAlarm", {
+      serviceName: "theorymcp-events",
+      operations: ["event_state_produce", "event_state_consume"],
+      reasons: ["stale_seq"],
+    });
+  });
+
+  assert.equal(
+    alarms[0].Properties.Metrics.find((metric) => metric.ReturnData === true).Expression,
+    "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
+      "WHERE service = 'theorymcp-events' AND operation IN ('event_state_produce', 'event_state_consume') " +
+      "AND reason IN ('stale_seq')",
+  );
+});
+
+test("AppTheoryRefusalAlarm routes to the supplied SNS topic", () => {
+  const alarms = refusalAlarmTemplate((stack) => {
+    const topic = new sns.Topic(stack, "Incidents");
+    new apptheory.AppTheoryRefusalAlarm(stack, "RefusalAlarm", {
+      serviceName: "theorymcp-events",
+      alarmTopic: topic,
+    });
+  });
+
+  assert.equal(alarms.length, 1);
+  assert.equal(alarms[0].Properties.AlarmActions.length, 1);
+  assert.ok(
+    JSON.stringify(alarms[0].Properties.AlarmActions[0]).includes("Incidents"),
+  );
+});
+
+test("no refusal alarm exists when it is not configured", () => {
+  const alarms = refusalAlarmTemplate((stack) => {
+    new apptheory.AppTheoryObservability(stack, "Observability", {
+      serviceName: "theorymcp-events",
+      createDashboard: false,
+    });
+  });
+
+  const refusalAlarms = alarms.filter((alarm) =>
+    JSON.stringify(alarm.Properties).includes("RefusalCount"),
+  );
+  assert.equal(refusalAlarms.length, 0);
+  // The observability construct must not start publishing refusal alarms as a
+  // side effect of gaining the refusal metric in the runtime.
+  assert.equal(alarms.length, 2);
+});
+
+test("no environment variable can retune the refusal alarm", () => {
+  const baseline = refusalAlarmTemplate((stack) => {
+    new apptheory.AppTheoryRefusalAlarm(stack, "RefusalAlarm", {
+      serviceName: "theorymcp-events",
+      reasons: ["stale_seq"],
+      threshold: 25,
+      period: cdk.Duration.minutes(15),
+    });
+  });
+
+  const injected = {
+    APPTHEORY_REFUSAL_THRESHOLD: "0",
+    APPTHEORY_REFUSAL_PERIOD_MINUTES: "60",
+    APPTHEORY_REFUSAL_REASONS: "everything",
+    APPTHEORY_REFUSAL_ALARM_DISABLED: "true",
+  };
+  for (const [key, value] of Object.entries(injected)) {
+    process.env[key] = value;
+  }
+  try {
+    const withEnv = refusalAlarmTemplate((stack) => {
+      new apptheory.AppTheoryRefusalAlarm(stack, "RefusalAlarm", {
+        serviceName: "theorymcp-events",
+        reasons: ["stale_seq"],
+        threshold: 25,
+        period: cdk.Duration.minutes(15),
+      });
+    });
+    assert.deepEqual(withEnv, baseline);
+  } finally {
+    for (const key of Object.keys(injected)) {
+      delete process.env[key];
+    }
+  }
+});

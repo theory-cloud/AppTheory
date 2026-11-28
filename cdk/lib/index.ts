@@ -6,6 +6,7 @@ export * from "./naming-bucket";
 export * from "./keeper-visibility";
 export * from "./function-alarms";
 export * from "./observability";
+export * from "./refusal-alarm";
 export * from "./hosted-zone";
 export * from "./certificate";
 export * from "./api-domain";

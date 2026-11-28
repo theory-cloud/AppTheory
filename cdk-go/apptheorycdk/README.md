@@ -22,6 +22,7 @@ The inventory below is generated from `cdk/lib/index.ts` exports. Run `./scripts
 * `AppTheoryKeeperVisibility` — exported from `cdk/lib/keeper-visibility.ts`.
 * `AppTheoryFunctionAlarms` — exported from `cdk/lib/function-alarms.ts`.
 * `AppTheoryObservability` — exported from `cdk/lib/observability.ts`.
+* `AppTheoryRefusalAlarm` — exported from `cdk/lib/refusal-alarm.ts`.
 * `AppTheoryHostedZone` — exported from `cdk/lib/hosted-zone.ts`.
 * `AppTheoryCertificate` — exported from `cdk/lib/certificate.ts`.
 * `AppTheoryApiDomain` — exported from `cdk/lib/api-domain.ts`.
