@@ -5,16 +5,16 @@
         "bash",
         "scripts/verify-cdk-go-drift.sh"
       ],
-      "durationSeconds": 19.515,
+      "durationSeconds": 22.218,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-27T04:44:47Z",
+      "finishedAt": "2026-11-28T18:53:22Z",
       "id": "cdk-go-drift",
-      "inputsDigest": "sha256:b88197b7a22b3254b48d02bd4858ae2a1f909bd84dfcba2f9bf2614ffbc17502",
+      "inputsDigest": "sha256:096ec88bd5c2d55cfdec3bb350bc799bb415aa7ab49e4248d8e6ebbeff619e8b",
       "logDigest": "sha256:d163a2bf6f645a8cb9e68bc0997201a953abc2c00302f75ab58eb2d22bc19aa6",
-      "logRef": "gov-infra/evidence/proportionate/local/cdk-go-drift-cdk-go-drift-20261127T044427Z-66344.log",
+      "logRef": "gov-infra/evidence/proportionate/local/cdk-go-drift-cdk-go-drift-20261128T185300Z-5455.log",
       "reused": false,
-      "startedAt": "2026-11-27T04:44:27Z"
+      "startedAt": "2026-11-28T18:53:00Z"
     }
   ],
   "consumed": [],
@@ -26,7 +26,7 @@
       "arch": "arm64",
       "os": "darwin"
     },
-    "python": "3.14.7"
+    "python": "3.12.14"
   },
   "gate": "cdk-go-drift",
   "kind": "source",
@@ -36,7 +36,7 @@
   },
   "profile": "floor-node22",
   "reason": "",
-  "recordedAt": "2026-11-27T04:44:47Z",
+  "recordedAt": "2026-11-28T18:53:22Z",
   "releaseOnly": {
     "digest": "sha256:804e749acfdab4d66c5929f3352659c57b788b56161b672dd12b9da6d5646ce4",
     "fileCount": 549,
@@ -46,7 +46,7 @@
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:be49e43d4e5d8daa72f887faacf5f8f3a4f54bc9c82fc8d5ee5e549b0748b3bb",
+    "digest": "sha256:879283b67f5120606d5ed5f9014294b8c4c921905f578da856d46f1be5a2a218",
     "fileCount": 666,
     "paths": [
       "cdk/",
@@ -59,8 +59,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:96e53eb84c7a2ab194d61dcc33dd79150c93c0622dada4c68b90fcf1c2be0180",
-    "fileCount": 2851
+    "digest": "sha256:1497a7a87f11392a36dade6d36ee0017658527ec61c83ad713e379e8483f44ac",
+    "fileCount": 2856
   },
   "verdict": "PASS"
 }

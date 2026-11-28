@@ -371,3 +371,48 @@ test("a refused hint never reaches the upstream", async () => {
   );
   assert.equal(calls, 1, "the recording transport must be reached exactly once");
 });
+
+test("the reported bound is the one an injected fetch is held to", async () => {
+  // The parity answer for the injected-transport shape. TypeScript's adapter
+  // applies its own deadline to whatever fetch it is given -- `boundedRequest`
+  // races the call against `timeoutMs`, injected or not -- so the bound it
+  // reports stays the bound the call is held to. Go's adapter does the same by
+  // re-timing the client it was given. Python's adapter does not re-time an
+  // injected transport, so it reports that bound as unknown instead, and
+  // registration skips the check there.
+  const neverSettles = () => new Promise(() => {});
+  const bounded = await newAutheoryProvider({
+    issuer: "https://auth.example.test",
+    fetchImpl: neverSettles,
+    fetchTimeoutSeconds: 0.5,
+  });
+  assert.equal(
+    bounded.upstreamFetchTimeoutSeconds(),
+    0.5,
+    "the reported bound must be the configured one",
+  );
+  const started = Date.now();
+  await assert.rejects(
+    () => bounded.discovery(),
+    (err) => {
+      assert.ok(
+        err instanceof ProviderError,
+        `expected a provider error, got ${String(err)}`,
+      );
+      return true;
+    },
+  );
+  const elapsed = Date.now() - started;
+  assert.ok(
+    elapsed < 5000,
+    `the reported 0.5 s bound must end an injected fetch that never settles, took ${elapsed}ms`,
+  );
+
+  // An injected fetch with no configured bound is still held to the adapter's
+  // own default, so the default it reports is equally true.
+  const defaulted = await newAutheoryProvider({
+    issuer: "https://auth.example.test",
+    fetchImpl: neverSettles,
+  });
+  assert.equal(defaulted.upstreamFetchTimeoutSeconds(), 10);
+});
