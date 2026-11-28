@@ -1792,12 +1792,15 @@ function buildLinkedLocalRequireLayout(root, call) {
 test("the CDK reads a local method named require as a method, not as a module import", () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "apptheory-bundle-local-require-"));
   try {
-    // The method call, its control spelling, and the same call wrapped onto its
-    // own line: all three are methods, so all three stage and load.
+    // The method call, its control spelling, the same call wrapped onto its own
+    // line, and the optional-chaining spelling: all four are methods, so all four
+    // stage and load. The optional chain is the one the round-1 reviewer found
+    // staging only because the fix reached further than its own pin.
     for (const [id, call] of [
       ["dot", 'registry.require("flatted")'],
       ["bracket", 'registry["require"]("flatted")'],
       ["chain", 'registry\n  .require("flatted")'],
+      ["optional-chain", 'registry?.require("flatted")'],
     ]) {
       const root = path.join(workspace, id);
       buildLinkedLocalRequireLayout(root, call);
@@ -1828,6 +1831,270 @@ test("the CDK reads a local method named require as a method, not as a module im
       },
       "a real module import of an own-install-only name must still refuse",
     );
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Round 2: the shapes the round-1 reviewers reproduced against this delta.
+//
+// Three findings, one cause. Discovery and resolution were each written as a
+// short list of the spellings that had already been seen, so a shape nobody had
+// written down yet walked between them:
+//
+// - a package's own install was enumerated for directories at every level but for
+//   bare files only at the top, so `node_modules/@corp/secret.js` - the file Node
+//   loads for `require("@corp/secret")` - was never held (ADV-AT-R1-03);
+// - the scan read any keyword behind a dot as a method name, so CJS's own
+//   `module.require(id)` was never recorded, and a layout the pre-delta bundler
+//   refused started staging a different version silently (ADV-AT-R1-04);
+// - a held package was probed for a *root* export before the specifier that
+//   reached it was consulted, so a dependency exporting only a subpath was
+//   skipped and the emitted handler could not load (SAN-AT1354-03).
+//
+// Each is closed by asking Node's own algorithm instead of restating it:
+// every name slot is enumerated (a directory, a bare file, a bare file under a
+// scope), every import is resolved from the file that makes it (exports map,
+// subpath-only exports, `main`, then the file and directory fallbacks), and only
+// what the closure actually stages from that slot counts as carried.
+
+// ADV-AT-R1-03: `bf` declares nothing and loads `@corp/secret`, which its own
+// root install supplies as a bare file under a *scope* -
+// `node_modules/@corp/secret.js`. Node's loader tries `node_modules` plus the
+// name as a file before it ever walks on, so the project reads `9.9.9-vendored`;
+// `copyPackage` never carries a package's own install, so the asset reads the
+// hoisted `0.0.1` the project declares for another reason entirely.
+function buildScopedBareFileLayout(root, { imported }) {
+  writePackage(root, {
+    name: "project",
+    private: true,
+    version: "0.0.0",
+    type: "module",
+    dependencies: { bf: "file:./vendor/bf", "@corp/secret": "0.0.1" },
+  });
+  writeModule(
+    path.join(root, "vendor", "bf"),
+    { name: "bf", version: "1.0.0" },
+    imported
+      ? 'module.exports.self = "bf@1.0.0";\nmodule.exports.v = require("@corp/secret").version;'
+      : 'module.exports.self = "bf@1.0.0";',
+  );
+  // The copy that wins in the project: a single file under the scope directory,
+  // where a package directory would otherwise sit.
+  fs.mkdirSync(path.join(root, "vendor", "bf", "node_modules", "@corp"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, "vendor", "bf", "node_modules", "@corp", "secret.js"),
+    'module.exports = { version: "9.9.9-vendored" };\n',
+  );
+  installPackage(root, "@corp/secret", "0.0.1", { code: 'module.exports = { version: "0.0.1" }' });
+  linkSlot(root, "bf", path.join(root, "vendor", "bf"));
+  writeHandler(root, [
+    'import { createRequire } from "node:module";',
+    "const req = createRequire(import.meta.url);",
+    'const bf = req("bf");',
+    "",
+    "export const handler = () => ({ self: bf.self, v: bf.v });",
+  ]);
+}
+
+// ADV-AT-R1-04: `bf` reaches its own install through `module.require(id)` - the
+// member form the CommonJS loader defines for exactly this - into a *directory*
+// copy. Declaring `main` puts the importing file on the entry graph, so the only
+// question is whether the specifier is read at all.
+function buildModuleRequireLayout(root, { declared }) {
+  writePackage(root, {
+    name: "project",
+    private: true,
+    version: "0.0.0",
+    type: "module",
+    dependencies: declared ? { bf: "file:./vendor/bf", sneakyfile: "0.0.1" } : { bf: "file:./vendor/bf" },
+  });
+  writeModule(
+    path.join(root, "vendor", "bf"),
+    declared ? { name: "bf", version: "1.0.0", dependencies: { sneakyfile: "9.9.9-vendored" } } : { name: "bf", version: "1.0.0" },
+    'module.exports.self = "bf@1.0.0";\nmodule.exports.v = module.require("sneakyfile").version;',
+  );
+  writeModule(
+    path.join(root, "vendor", "bf", "node_modules", "sneakyfile"),
+    { name: "sneakyfile", version: "9.9.9-vendored" },
+    'module.exports = { version: "9.9.9-vendored" };',
+  );
+  if (declared) {
+    // The declared dependency *is* the copy in the package's own install, so the
+    // closure stages it and both sides must load it.
+    installPackage(root, "sneakyfile", "0.0.1", { code: 'module.exports = { version: "0.0.1" }' });
+  }
+  linkSlot(root, "bf", path.join(root, "vendor", "bf"));
+  writeHandler(root, [
+    'import { createRequire } from "node:module";',
+    "const req = createRequire(import.meta.url);",
+    'const bf = req("bf");',
+    "",
+    "export const handler = () => ({ self: bf.self, v: bf.v });",
+  ]);
+}
+
+// SAN-AT1354-03: `bf` imports an undeclared dependency from its own install
+// through an exported *subpath*, and that dependency exports no root at all. Its
+// manifest answers `require("subonly/sub")` and refuses `require("subonly")`,
+// which is why asking the dependency's package root first found nothing to hold.
+function buildSubpathOnlyOwnImportLayout(root, { declared }) {
+  writePackage(root, {
+    name: "project",
+    private: true,
+    version: "0.0.0",
+    type: "module",
+    dependencies: { bf: "file:./vendor/bf" },
+  });
+  writeModule(
+    path.join(root, "vendor", "bf"),
+    declared
+      ? { name: "bf", version: "1.0.0", dependencies: { subonly: "9.9.9-vendored" } }
+      : { name: "bf", version: "1.0.0" },
+    'module.exports.self = "bf@1.0.0";\nmodule.exports.v = require("subonly/sub").v;',
+  );
+  const dependency = path.join(root, "vendor", "bf", "node_modules", "subonly");
+  writePackage(dependency, {
+    name: "subonly",
+    version: "9.9.9-vendored",
+    exports: { "./sub": "./sub.js" },
+  });
+  fs.writeFileSync(path.join(dependency, "sub.js"), 'module.exports = { v: "9.9.9-vendored" };\n');
+  linkSlot(root, "bf", path.join(root, "vendor", "bf"));
+  writeHandler(root, [
+    'import { createRequire } from "node:module";',
+    "const req = createRequire(import.meta.url);",
+    'const bf = req("bf");',
+    "",
+    "export const handler = () => ({ self: bf.self, v: bf.v });",
+  ]);
+}
+
+for (const layout of [
+  {
+    id: "adv2-scoped-bare-file",
+    label: "a package that imports an undeclared bare file under a scope in its own node_modules",
+    build: (root) => buildScopedBareFileLayout(root, { imported: true }),
+    project: { self: "bf@1.0.0", v: "9.9.9-vendored" },
+    refusal:
+      /the staged package bf at node_modules\/bf imports @corp\/secret from index\.cjs, which only its own install provides \(.*node_modules\/@corp\/secret\.js\) and the asset does not carry/,
+  },
+  {
+    id: "adv2-module-require-directory",
+    label: "a package that reaches its own install through module.require",
+    build: (root) => buildModuleRequireLayout(root, { declared: false }),
+    project: { self: "bf@1.0.0", v: "9.9.9-vendored" },
+    refusal:
+      /the staged package bf at node_modules\/bf imports sneakyfile from index\.cjs, which only its own install provides \(.*node_modules\/sneakyfile\) and the asset does not carry/,
+  },
+  {
+    id: "san3-subpath-only",
+    label: "a package that imports an undeclared dependency through a subpath-only export",
+    build: (root) => buildSubpathOnlyOwnImportLayout(root, { declared: false }),
+    project: { self: "bf@1.0.0", v: "9.9.9-vendored" },
+    refusal:
+      /the staged package bf at node_modules\/bf imports subonly\/sub from index\.cjs, which only its own install provides \(.*node_modules\/subonly\) and the asset does not carry/,
+  },
+]) {
+  test(`the CDK refuses ${layout.label} instead of emitting a different asset, naming the package and path`, () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), `apptheory-bundle-${layout.id}-`));
+    const root = path.join(workspace, "project");
+    const outdir = path.join(workspace, `cdk.out-${layout.id}`);
+    try {
+      layout.build(root);
+      // The layout is real: the project loads it, under every interpreter, and it
+      // loads the copy in the package's own install rather than anything hoisted.
+      const project = invokeHandlerEverywhere(path.join(root, "src", "handler.mjs"), root);
+      assert.deepEqual(
+        project.map((entry) => entry.resolved),
+        project.map(() => layout.project),
+        `the project must load ${JSON.stringify(layout.project)}`,
+      );
+
+      // Synth refuses, naming the package and the path ...
+      assert.throws(
+        () => synthNodeAsset(root, workspace, layout.id),
+        { message: layout.refusal },
+        "a layout the asset cannot reproduce must refuse the synth, not stage it",
+      );
+      // ... and the CDK emits no asset for a deployment to upload.
+      const emitted = fs.existsSync(outdir)
+        ? fs.readdirSync(outdir).filter((entry) => /^asset\.[0-9a-f]+$/.test(entry))
+        : [];
+      assert.deepEqual(emitted, [], `the refused synth emitted ${JSON.stringify(emitted)}`);
+
+      // The bundling module refuses the same layout directly, so the refusal is
+      // not an artifact of the construct.
+      assert.throws(() => tsBundle().stage(root, path.join(workspace, "direct")), {
+        message: layout.refusal,
+      });
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+}
+
+// The boundary of all three round-2 refusals, pinned: the refusal is about the
+// layout, never about the name or the spelling. Asking Node for the answer is
+// what makes that true — a slot the package's code does reach, and a slot the
+// closure stages, both stay supported:
+//
+// - a scoped bare file whose name the package's run-time code never imports is a
+//   development file and stays where npm left it;
+// - `module.require` of a *declared* dependency whose copy is in the package's own
+//   install stages, because that copy is the one the closure carries;
+// - a subpath-only dependency that is declared stages and loads, so exporting only
+//   subpaths is a supported dependency, not a refused layout.
+test("the CDK still bundles the supported form of all three round-2 layouts", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "apptheory-bundle-r2-control-"));
+  try {
+    // A scoped bare file nothing imports.
+    const unused = path.join(workspace, "unused");
+    buildScopedBareFileLayout(unused, { imported: false });
+    const unusedAsset = synthNodeAsset(unused, workspace, "control-scoped-bare-unused");
+    const unusedProject = invokeHandlerEverywhere(path.join(unused, "src", "handler.mjs"), unused);
+    const unusedStaged = invokeHandlerEverywhere(path.join(unusedAsset, "handler.mjs"), unusedAsset);
+    assert.deepEqual(
+      unusedStaged.map((entry) => entry.resolved),
+      unusedProject.map((entry) => entry.resolved),
+    );
+    assert.deepEqual(unusedProject.map((entry) => entry.resolved)[0], { self: "bf@1.0.0" });
+    assert.equal(
+      fs.existsSync(path.join(unusedAsset, "node_modules", "bf", "node_modules")),
+      false,
+      "the asset must not carry the package's own install",
+    );
+
+    // `module.require` of a declared dependency the package's own install holds.
+    const declaredModuleRequire = path.join(workspace, "declared-module-require");
+    buildModuleRequireLayout(declaredModuleRequire, { declared: true });
+    const moduleRequireAsset = synthNodeAsset(declaredModuleRequire, workspace, "control-module-require-declared");
+    const moduleRequireProject = invokeHandlerEverywhere(
+      path.join(declaredModuleRequire, "src", "handler.mjs"),
+      declaredModuleRequire,
+    );
+    const moduleRequireStaged = invokeHandlerEverywhere(path.join(moduleRequireAsset, "handler.mjs"), moduleRequireAsset);
+    assert.deepEqual(
+      moduleRequireStaged.map((entry) => entry.resolved),
+      moduleRequireProject.map((entry) => entry.resolved),
+    );
+    assert.deepEqual(moduleRequireProject.map((entry) => entry.resolved)[0], {
+      self: "bf@1.0.0",
+      v: "9.9.9-vendored",
+    });
+
+    // A declared dependency that exports only a subpath.
+    const declaredSubpath = path.join(workspace, "declared-subpath");
+    buildSubpathOnlyOwnImportLayout(declaredSubpath, { declared: true });
+    const subpathAsset = synthNodeAsset(declaredSubpath, workspace, "control-subpath-declared");
+    const subpathProject = invokeHandlerEverywhere(path.join(declaredSubpath, "src", "handler.mjs"), declaredSubpath);
+    const subpathStaged = invokeHandlerEverywhere(path.join(subpathAsset, "handler.mjs"), subpathAsset);
+    assert.deepEqual(
+      subpathStaged.map((entry) => entry.resolved),
+      subpathProject.map((entry) => entry.resolved),
+    );
+    assert.deepEqual(subpathProject.map((entry) => entry.resolved)[0], { self: "bf@1.0.0", v: "9.9.9-vendored" });
   } finally {
     fs.rmSync(workspace, { recursive: true, force: true });
   }
