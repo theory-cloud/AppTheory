@@ -633,6 +633,15 @@ function refuseUnfaithfulLayouts(output, stagedAt, closure) {
 // imperfectly (a regular expression it mistakes for a string) can drop an import
 // from this list, but can never add one: a name this returns is written in an
 // import position in the file.
+//
+// A keyword that is a *member name* is a method call, not a module import:
+// `registry.require("flatted")`, `loader.import("x")` and `Array.from("x")` name
+// a method on an object whose local code has nothing to do with Node's module
+// resolution. The keyword rules below therefore require the word to stand at a
+// call site of its own — never immediately behind a `.` (or an `?.`) — so a
+// package's own local method called `require` is not read as an import of the
+// argument. The bracket spelling (`registry["require"]("flatted")`) is masked as
+// a string body and was never read as a keyword.
 function staticSpecifiers(text) {
   const literals = new Map();
   const masked = maskStringsAndComments(text, literals);
@@ -646,6 +655,15 @@ function staticSpecifiers(text) {
     }
     return at;
   };
+  // The last significant character before `index`, or "" at the start of the
+  // file: the character that says whether the keyword stands on its own.
+  const before = (index) => {
+    let at = index - 1;
+    while (at >= 0 && /\s/.test(masked[at])) {
+      at -= 1;
+    }
+    return at < 0 ? "" : masked[at];
+  };
   const record = (from) => {
     const value = literals.get(skipSpace(from));
     if (typeof value === "string" && value.length > 0) {
@@ -656,6 +674,11 @@ function staticSpecifiers(text) {
   const keywords = /\b(import|require|from)\b/g;
   let match;
   while ((match = keywords.exec(masked)) !== null) {
+    if (before(match.index) === ".") {
+      // A member access: the word is a property or method name, not the module
+      // form this function is about.
+      continue;
+    }
     const after = match.index + match[0].length;
     if (match[1] === "from") {
       record(after);
