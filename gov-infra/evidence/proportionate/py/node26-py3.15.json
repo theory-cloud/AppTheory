@@ -5,16 +5,16 @@
         "bash",
         "scripts/verify-python-build.sh"
       ],
-      "durationSeconds": 3.403,
+      "durationSeconds": 3.444,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-28T22:07:46Z",
+      "finishedAt": "2026-11-28T22:49:14Z",
       "id": "py-build",
-      "inputsDigest": "sha256:60711ec456343ff777f710ad43308714cef12a017b94e3edea7fc37042aac058",
+      "inputsDigest": "sha256:aa9c668e955bf27983add047cd4175b5a9941bd60fe6d924df8df4e257f45098",
       "logDigest": "sha256:f5cba3390d89192077a0cf36b9c25e045a7bc2420b296b32012ca95cee858866",
-      "logRef": "gov-infra/evidence/proportionate/local/py-py-build-20261128T220743Z-16590.log",
+      "logRef": "gov-infra/evidence/proportionate/local/py-py-build-20261128T224911Z-10245.log",
       "reused": false,
-      "startedAt": "2026-11-28T22:07:43Z"
+      "startedAt": "2026-11-28T22:49:11Z"
     }
   ],
   "consumed": [],
@@ -36,17 +36,17 @@
   },
   "profile": "node26-py3.15",
   "reason": "",
-  "recordedAt": "2026-11-28T22:07:46Z",
+  "recordedAt": "2026-11-28T22:49:14Z",
   "releaseOnly": {
-    "digest": "sha256:72fa588ba1a75625368149d259d60e575eb534eb02d1a60548a55ae383c2a4fa",
+    "digest": "sha256:8e9eac3e79ee894fdd7a4d236ba24b4197dd33484469d3df39fc65278cffc40b",
     "fileCount": 559,
-    "normalizedDigest": "sha256:2073eff6a0767883cb7edbfd6a617de81e1f47c1662244d1b8b99d0784403ba9",
+    "normalizedDigest": "sha256:af4290c1562ed2717539c7006808c76656863866b6eb4e8e5ea819637304ada2",
     "version": "7.5.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:30bf19f83dbf5e796d344e46c53049f39465f05b1aad9d30c5465463938dcea8",
+    "digest": "sha256:f15097f5ea24564008bae2157fec2680106a61754d8ad8be4639134f2dac6126",
     "fileCount": 138,
     "paths": [
       "py/",
@@ -56,7 +56,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:a7ca1c5120590f75caebd2254375d93500a134a91a744889a9efb0e4ea9f9568",
+    "digest": "sha256:697fd8960bfef33492324f227da120ce889ee98a73f0150b1472212ef0d36a9c",
     "fileCount": 2868
   },
   "verdict": "PASS"

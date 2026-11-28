@@ -5,16 +5,16 @@
         "bash",
         "scripts/verify-cdk-go-drift.sh"
       ],
-      "durationSeconds": 18.583,
+      "durationSeconds": 17.629,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-28T21:36:53Z",
+      "finishedAt": "2026-11-28T22:34:26Z",
       "id": "cdk-go-drift",
-      "inputsDigest": "sha256:a6b2b27599cb0d46ba478acd5eee0014d54cb11b0bdfa466833bfa9b01c4de7c",
+      "inputsDigest": "sha256:9c780b89be2175266fa899785099c9d90939a8587d2195e1b0dbebbab86e4157",
       "logDigest": "sha256:1b3a08d9e40b7e7aa76dd21e663483f1553fa86fdabd162615075cdd8917511b",
-      "logRef": "gov-infra/evidence/proportionate/local/cdk-go-drift-cdk-go-drift-20261128T213635Z-48761.log",
+      "logRef": "gov-infra/evidence/proportionate/local/cdk-go-drift-cdk-go-drift-20261128T223408Z-71136.log",
       "reused": false,
-      "startedAt": "2026-11-28T21:36:35Z"
+      "startedAt": "2026-11-28T22:34:08Z"
     }
   ],
   "consumed": [],
@@ -36,17 +36,17 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-11-28T21:36:53Z",
+  "recordedAt": "2026-11-28T22:34:26Z",
   "releaseOnly": {
-    "digest": "sha256:72fa588ba1a75625368149d259d60e575eb534eb02d1a60548a55ae383c2a4fa",
+    "digest": "sha256:8e9eac3e79ee894fdd7a4d236ba24b4197dd33484469d3df39fc65278cffc40b",
     "fileCount": 559,
-    "normalizedDigest": "sha256:2073eff6a0767883cb7edbfd6a617de81e1f47c1662244d1b8b99d0784403ba9",
+    "normalizedDigest": "sha256:af4290c1562ed2717539c7006808c76656863866b6eb4e8e5ea819637304ada2",
     "version": "7.5.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:93e854b6c20fbcb0e6190bb02c7f469ac009dd0faaaf3749a2bc6f87e75ff5d1",
+    "digest": "sha256:6e561db2f39f3727a601a97c12f90c6da7c6feed65a702089b258b03fc8b3a9b",
     "fileCount": 676,
     "paths": [
       "cdk/",
@@ -59,7 +59,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:a7ca1c5120590f75caebd2254375d93500a134a91a744889a9efb0e4ea9f9568",
+    "digest": "sha256:697fd8960bfef33492324f227da120ce889ee98a73f0150b1472212ef0d36a9c",
     "fileCount": 2868
   },
   "verdict": "PASS"
