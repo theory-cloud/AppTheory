@@ -5,16 +5,16 @@
         "make",
         "rubric"
       ],
-      "durationSeconds": 293.847,
+      "durationSeconds": 521.722,
       "executed": true,
-      "exitCode": 2,
-      "finishedAt": "2026-11-28T21:49:25Z",
+      "exitCode": 0,
+      "finishedAt": "2026-11-28T22:20:40Z",
       "id": "rubric",
       "inputsDigest": "sha256:155e20c2b31b55091862033af36e994c4b5aa762e04668cf31c11eea8af35b5a",
-      "logDigest": "sha256:cf748a9fb62095e05eed8e173914eab1f9b6758482033c5876ec193de4b2ed2b",
-      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261128T214431Z-48761.log",
+      "logDigest": "sha256:80b552dfdad4fe026f5d9c72b23189ffa5df3795d94de01ae1fef998542b1240",
+      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261128T221158Z-23323.log",
       "reused": false,
-      "startedAt": "2026-11-28T21:44:31Z"
+      "startedAt": "2026-11-28T22:11:58Z"
     }
   ],
   "consumed": [
@@ -22,6 +22,26 @@
       "digest": "sha256:93e854b6c20fbcb0e6190bb02c7f469ac009dd0faaaf3749a2bc6f87e75ff5d1",
       "gate": "cdk-go-drift",
       "recordedAt": "2026-11-28T21:36:53Z"
+    },
+    {
+      "digest": "sha256:0e34cad1a6e17e5dd9544eeda3ada52fab9bc7dd292940b59ccb2e80f7f23ef2",
+      "gate": "contract-tests",
+      "recordedAt": "2026-11-28T21:38:18Z"
+    },
+    {
+      "digest": "sha256:cb8889eb8f5d0f8c7f71508a834dbe528d3bd61c3d660a660830daf7b05b4722",
+      "gate": "deterministic-builds",
+      "recordedAt": "2026-11-28T21:39:19Z"
+    },
+    {
+      "digest": "sha256:458374de63a87b9d65323244a93928804db8d6962bc839b254e669034ed996dd",
+      "gate": "go",
+      "recordedAt": "2026-11-28T21:36:45Z"
+    },
+    {
+      "digest": "sha256:d56ace9177abba7d80d7254419a335dcb8cb0387eddacc381fb7de933171c10c",
+      "gate": "unit",
+      "recordedAt": "2026-11-28T21:44:31Z"
     }
   ],
   "description": "Full local rubric gate used by the staging required context; composes independently produced product records and executes only rubric-unique checks",
@@ -41,8 +61,8 @@
     "tool": "scripts/evidence/validation_evidence.py"
   },
   "profile": "default",
-  "reason": "command failed: rubric exit=2",
-  "recordedAt": "2026-11-28T21:49:25Z",
+  "reason": "",
+  "recordedAt": "2026-11-28T22:20:40Z",
   "releaseOnly": {
     "digest": "sha256:72fa588ba1a75625368149d259d60e575eb534eb02d1a60548a55ae383c2a4fa",
     "fileCount": 559,
@@ -63,5 +83,5 @@
     "digest": "sha256:a7ca1c5120590f75caebd2254375d93500a134a91a744889a9efb0e4ea9f9568",
     "fileCount": 2868
   },
-  "verdict": "FAIL"
+  "verdict": "PASS"
 }
