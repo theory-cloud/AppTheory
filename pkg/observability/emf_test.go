@@ -176,3 +176,75 @@ type errorWriter struct{}
 func (errorWriter) Write([]byte) (int, error) {
 	return 0, errors.New("write failed")
 }
+
+func TestEMFMetricSink_EncodesRefusalMetric(t *testing.T) {
+	var buf bytes.Buffer
+	sink := NewEMFMetricSink(
+		WithEMFWriter(&buf),
+		WithEMFClock(func() time.Time { return time.Unix(0, 0).UTC() }),
+	)
+
+	sink.RecordMetric(apptheory.MetricRecord{
+		Name:  apptheory.RefusalMetricName,
+		Value: 1,
+		Tags: map[string]string{
+			"operation": "event_state_consume",
+			"reason":    "stale_seq",
+		},
+	})
+
+	want := `{"_aws":{"Timestamp":0,"CloudWatchMetrics":[{"Namespace":"AppTheory","Dimensions":[["service","operation","reason"]],"Metrics":[{"Name":"RefusalCount","Unit":"Count"}]}]},"service":"apptheory","operation":"event_state_consume","reason":"stale_seq","RefusalCount":1}`
+	if got := strings.TrimSpace(buf.String()); got != want {
+		t.Fatalf("EMF refusal line mismatch:\nwant %s\n got %s", want, got)
+	}
+}
+
+// TestEMFMetricSink_RefusalDimensionsAreBounded pins the sink-level guarantee: a
+// caller that reaches the sink directly cannot mint a refusal series from a
+// per-tenant, per-id, or per-path label, because the sink re-derives both
+// dimension values instead of trusting the tags it is handed.
+func TestEMFMetricSink_RefusalDimensionsAreBounded(t *testing.T) {
+	sink := NewEMFMetricSink(WithEMFWriter(io.Discard))
+	line, err := sink.EncodeRefusalMetric(apptheory.MetricRecord{
+		Name:  apptheory.RefusalMetricName,
+		Value: 1,
+		Tags: map[string]string{
+			"operation": "events/produce/tenant-3f9a1c",
+			"reason":    "type_outside_prefix:corp.orders/v2",
+		},
+	})
+	if err != nil {
+		t.Fatalf("EncodeRefusalMetric returned error: %v", err)
+	}
+	got := string(line)
+	for _, forbidden := range []string{"tenant-3f9a1c", "corp.orders"} {
+		if strings.Contains(got, forbidden) {
+			t.Fatalf("refusal envelope must not carry %q: %s", forbidden, got)
+		}
+	}
+	if !strings.Contains(got, `"operation":"invalid"`) || !strings.Contains(got, `"reason":"invalid"`) {
+		t.Fatalf("expected both labels bounded to the invalid sentinel: %s", got)
+	}
+}
+
+// TestEMFMetricSink_DropsUnknownMetricNames keeps the AppTheory dimension tuples
+// owned by the framework: a name the sink does not encode mints no series.
+func TestEMFMetricSink_DropsUnknownMetricNames(t *testing.T) {
+	var buf bytes.Buffer
+	sink := NewEMFMetricSink(WithEMFWriter(&buf), WithEMFClock(func() time.Time { return time.Unix(0, 0).UTC() }))
+
+	sink.RecordMetric(apptheory.MetricRecord{Name: "apptheory.unknown", Value: 1})
+	sink.RecordMetric(apptheory.MetricRecord{Name: apptheory.RefusalMetricName, Value: 1, Tags: map[string]string{"operation": "event_state_produce", "reason": "namespace_unknown"}})
+	sink.RecordMetric(apptheory.MetricRecord{Name: "apptheory.request", Value: 1, Tags: map[string]string{"method": "GET", "route": "/x", "status": "200"}})
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected exactly the refusal and request lines, got %d: %q", len(lines), buf.String())
+	}
+	if !strings.Contains(lines[0], `"RefusalCount":1`) {
+		t.Fatalf("expected the refusal line first, got %q", lines[0])
+	}
+	if !strings.Contains(lines[1], `"RequestCount":1`) {
+		t.Fatalf("expected the request line second, got %q", lines[1])
+	}
+}

@@ -1240,6 +1240,8 @@ func WithProfileWriter(io.Writer) ProfileLoggerOption
 
 func (*EMFMetricSink) EncodeMetric(apptheory.MetricRecord) ([]byte, error)
 
+func (*EMFMetricSink) EncodeRefusalMetric(apptheory.MetricRecord) ([]byte, error)
+
 func (*EMFMetricSink) RecordMetric(apptheory.MetricRecord)
 
 func (*LoggingProfileValidationError) Error() string
@@ -2657,6 +2659,8 @@ func BindHandler[Req, Resp any](BindConfig[Req], func(*Context, Req) (Resp, erro
 func BindHandlerContext[Req, Resp any](BindConfig[Req], func(context.Context, Req) (Resp, error)) Handler
 
 func BindRequest[Req any](*Context, BindConfig[Req]) (Req, error)
+
+func BoundedRefusalLabel(string) string
 
 func CacheControlISR(int, int) string
 

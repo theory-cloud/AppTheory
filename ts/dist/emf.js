@@ -1,5 +1,8 @@
+import { REFUSAL_METRIC_NAME, boundedRefusalLabel, } from "./internal/refusal-metric.js";
 const DEFAULT_EMF_NAMESPACE = "AppTheory";
 const DEFAULT_EMF_SERVICE = "apptheory";
+/** The runtime metric the request envelope encodes. */
+const REQUEST_METRIC_NAME = "apptheory.request";
 export class EMFMetricSink {
     namespace;
     service;
@@ -18,10 +21,54 @@ export class EMFMetricSink {
                 };
         this.clock = options.clock ?? (() => new Date());
     }
+    /**
+     * Records one AppTheory metric as one EMF JSON log line.
+     *
+     * The sink encodes the two metric families the runtime emits: the per-request
+     * `apptheory.request` record and the per-refusal `apptheory.refusal` record.
+     * Any other name is not an AppTheory metric and is dropped, so a caller
+     * cannot mint an AppTheory dimension tuple the framework does not own.
+     */
     recordMetric(record) {
-        if (String(record.name ?? "").trim() !== "apptheory.request")
+        const name = String(record?.name ?? "").trim();
+        if (name === REFUSAL_METRIC_NAME) {
+            this.writeLine(this.encodeRefusalMetric(record));
+            return;
+        }
+        if (name !== REQUEST_METRIC_NAME)
             return;
         this.writeLine(this.encodeMetric(record));
+    }
+    /**
+     * Returns the exact JSON log line for one structured refusal outcome.
+     *
+     * The dimension tuple is bounded to the service, the refusing operation, and
+     * the reason code, and nothing else: no tenant, request, record, or resource
+     * identifier can reach it, so a busy tenant or a per-id label cannot mint an
+     * unbounded number of CloudWatch series. The sink re-derives both labels
+     * through the runtime's bounding rule rather than trusting the tags it is
+     * handed, so the guarantee holds even for a caller that reaches the sink
+     * directly.
+     */
+    encodeRefusalMetric(record) {
+        const tags = record.tags ?? {};
+        const envelope = {
+            _aws: {
+                Timestamp: this.clock().getTime(),
+                CloudWatchMetrics: [
+                    {
+                        Namespace: this.namespace,
+                        Dimensions: [["service", "operation", "reason"]],
+                        Metrics: [{ Name: "RefusalCount", Unit: "Count" }],
+                    },
+                ],
+            },
+            service: this.service,
+            operation: boundedRefusalLabel(tags["operation"]),
+            reason: boundedRefusalLabel(tags["reason"]),
+            RefusalCount: nonNegativeInteger(record.value),
+        };
+        return JSON.stringify(envelope);
     }
     encodeMetric(record) {
         const tags = record.tags ?? {};

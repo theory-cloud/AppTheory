@@ -114,6 +114,17 @@ func (a *App) RecordRefusal(operation, reason string) {
 // regardless of whether the runtime measures length in bytes, UTF-16 code
 // units, or code points, and every ASCII label measures the same everywhere.
 func boundedRefusalLabel(value string) string {
+	return BoundedRefusalLabel(value)
+}
+
+// BoundedRefusalLabel normalizes one refusal label into a bounded dimension
+// value.
+//
+// It is exported because the first-party EMF sink re-derives the dimension
+// values instead of trusting the tags it is handed, exactly as it already
+// re-derives the request metric's route and status class. A caller that reaches
+// the sink directly therefore still cannot mint unbounded refusal dimensions.
+func BoundedRefusalLabel(value string) string {
 	label := strings.ToLower(strings.TrimSpace(value))
 	if label == "" {
 		return refusalLabelUnspecified
