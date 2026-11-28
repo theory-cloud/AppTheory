@@ -43,8 +43,3 @@ export function boundedRefusalLabel(value: unknown): string {
   if (label.length > REFUSAL_LABEL_MAX_LENGTH) return REFUSAL_LABEL_INVALID;
   return label;
 }
-
-/** Returns true when the metric name is the refusal metric. */
-export function isRefusalMetricName(name: unknown): boolean {
-  return String(name ?? "").trim() === REFUSAL_METRIC_NAME;
-}

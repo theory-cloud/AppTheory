@@ -50,8 +50,3 @@ def bounded_refusal_label(value: Any) -> str:
     if len(label) > REFUSAL_LABEL_MAX_LENGTH:
         return REFUSAL_LABEL_INVALID
     return label
-
-
-def is_refusal_metric_name(name: Any) -> bool:
-    """Return True when the metric name is the refusal metric."""
-    return str(name or "").strip() == REFUSAL_METRIC_NAME

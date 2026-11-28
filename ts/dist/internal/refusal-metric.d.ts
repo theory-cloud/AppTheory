@@ -30,6 +30,4 @@ export declare const REFUSAL_LABEL_MAX_LENGTH = 64;
  * points, and every ASCII label measures the same everywhere.
  */
 export declare function boundedRefusalLabel(value: unknown): string;
-/** Returns true when the metric name is the refusal metric. */
-export declare function isRefusalMetricName(name: unknown): boolean;
 //# sourceMappingURL=refusal-metric.d.ts.map

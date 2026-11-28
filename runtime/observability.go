@@ -102,19 +102,10 @@ func (a *App) RecordRefusal(operation, reason string) {
 		Name:  RefusalMetricName,
 		Value: 1,
 		Tags: map[string]string{
-			"operation": boundedRefusalLabel(operation),
-			"reason":    boundedRefusalLabel(reason),
+			"operation": BoundedRefusalLabel(operation),
+			"reason":    BoundedRefusalLabel(reason),
 		},
 	})
-}
-
-// boundedRefusalLabel normalizes one refusal label into a bounded dimension
-// value. The alphabet check runs before the length check so that the outcome is
-// identical in every runtime: a label outside the ASCII alphabet is "invalid"
-// regardless of whether the runtime measures length in bytes, UTF-16 code
-// units, or code points, and every ASCII label measures the same everywhere.
-func boundedRefusalLabel(value string) string {
-	return BoundedRefusalLabel(value)
 }
 
 // BoundedRefusalLabel normalizes one refusal label into a bounded dimension

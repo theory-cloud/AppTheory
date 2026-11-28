@@ -41,8 +41,4 @@ export function boundedRefusalLabel(value) {
         return REFUSAL_LABEL_INVALID;
     return label;
 }
-/** Returns true when the metric name is the refusal metric. */
-export function isRefusalMetricName(name) {
-    return String(name ?? "").trim() === REFUSAL_METRIC_NAME;
-}
 //# sourceMappingURL=refusal-metric.js.map
