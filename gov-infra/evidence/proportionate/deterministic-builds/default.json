@@ -5,16 +5,16 @@
         "bash",
         "scripts/verify-builds.sh"
       ],
-      "durationSeconds": 61.247,
+      "durationSeconds": 60.887,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-28T19:43:14Z",
+      "finishedAt": "2026-11-28T21:39:19Z",
       "id": "deterministic-builds",
-      "inputsDigest": "sha256:b1afe8713c458ee0f986b17fdf44b7dfe1ec2503607057311fb2229b54218be9",
-      "logDigest": "sha256:5846f235decb00ee09b091925e9fff98dcc6b8840e9471aafaa6d6a3fb608a55",
-      "logRef": "gov-infra/evidence/proportionate/local/deterministic-builds-deterministic-builds-20261128T194213Z-64374.log",
+      "inputsDigest": "sha256:2bdd5ca00ba27b7c69ee8561b17837bd35a00794ad13de3ab9de4803120406d3",
+      "logDigest": "sha256:c344db89fb0e977602aa122aa9e0b493815c516c5f380612cd31cc2ab19b840f",
+      "logRef": "gov-infra/evidence/proportionate/local/deterministic-builds-deterministic-builds-20261128T213818Z-48761.log",
       "reused": false,
-      "startedAt": "2026-11-28T19:42:13Z"
+      "startedAt": "2026-11-28T21:38:18Z"
     }
   ],
   "consumed": [],
@@ -36,18 +36,18 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-11-28T19:43:14Z",
+  "recordedAt": "2026-11-28T21:39:19Z",
   "releaseOnly": {
-    "digest": "sha256:804e749acfdab4d66c5929f3352659c57b788b56161b672dd12b9da6d5646ce4",
-    "fileCount": 549,
-    "normalizedDigest": "sha256:61b495727ef251b66d265d7a811254d48fe9718b8256e4c4fa833c2186775840",
+    "digest": "sha256:72fa588ba1a75625368149d259d60e575eb534eb02d1a60548a55ae383c2a4fa",
+    "fileCount": 559,
+    "normalizedDigest": "sha256:2073eff6a0767883cb7edbfd6a617de81e1f47c1662244d1b8b99d0784403ba9",
     "version": "7.5.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:28b9422b39d00ed15f4387d970c23f8bdaa8f359d5746f117a1ecc223ee7af57",
-    "fileCount": 960,
+    "digest": "sha256:cb8889eb8f5d0f8c7f71508a834dbe528d3bd61c3d660a660830daf7b05b4722",
+    "fileCount": 974,
     "paths": [
       "VERSION",
       "ts/",
@@ -69,8 +69,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:e9ca4e2900d7704a0f43c23c89affea1c29e61d4ec5930e19c8c97789f23789a",
-    "fileCount": 2856
+    "digest": "sha256:a7ca1c5120590f75caebd2254375d93500a134a91a744889a9efb0e4ea9f9568",
+    "fileCount": 2868
   },
   "verdict": "PASS"
 }
