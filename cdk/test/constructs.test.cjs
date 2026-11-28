@@ -8962,20 +8962,38 @@ test("AppTheoryRefusalAlarm synthesizes the alarm at the configured threshold", 
   assert.equal(alarms.length, 1);
   const [alarm] = alarms;
   assert.equal(alarm.Properties.Threshold, 25);
-  // The alarm evaluates a Metrics Insights expression, so the period is carried
-  // by the expression entry rather than the alarm's own Period property.
+  // The period rides each Metrics Insights query; the expression that sums them
+  // has no period of its own.
   assert.equal(
     alarm.Properties.Metrics.find((metric) => metric.ReturnData === true).Period,
-    900,
+    undefined,
   );
+  for (const query of alarm.Properties.Metrics.filter((metric) => metric.ReturnData !== true)) {
+    assert.equal(query.Period, 900);
+  }
   assert.equal(alarm.Properties.EvaluationPeriods, 3);
   assert.equal(alarm.Properties.ComparisonOperator, "GreaterThanOrEqualToThreshold");
   assert.equal(alarm.Properties.TreatMissingData, "notBreaching");
   assert.equal(alarm.Properties.AlarmActions, undefined);
+  // Three configured reasons are three equality queries summed, because the
+  // documented Metrics Insights grammar has no IN, no OR and no grouping.
+  const metrics = alarm.Properties.Metrics;
   assert.equal(
-    alarm.Properties.Metrics.find((metric) => metric.ReturnData === true).Expression,
-    "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
-      "WHERE service = 'theorymcp-events' AND reason IN ('type_outside_prefix', 'namespace_unknown', 'stale_seq')",
+    metrics.find((metric) => metric.ReturnData === true).Expression,
+    "refusal1 + refusal2 + refusal3",
+  );
+  assert.deepEqual(
+    metrics
+      .filter((metric) => metric.ReturnData !== true)
+      .map((metric) => metric.Expression),
+    [
+      "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
+        "WHERE service = 'theorymcp-events' AND reason = 'type_outside_prefix'",
+      "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
+        "WHERE service = 'theorymcp-events' AND reason = 'namespace_unknown'",
+      "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
+        "WHERE service = 'theorymcp-events' AND reason = 'stale_seq'",
+    ],
   );
 });
 
@@ -9009,9 +9027,18 @@ test("AppTheoryRefusalAlarm scopes the query to configured operations", () => {
 
   assert.equal(
     alarms[0].Properties.Metrics.find((metric) => metric.ReturnData === true).Expression,
-    "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
-      "WHERE service = 'theorymcp-events' AND operation IN ('event_state_produce', 'event_state_consume') " +
-      "AND reason IN ('stale_seq')",
+    "refusal1 + refusal2",
+  );
+  assert.deepEqual(
+    alarms[0].Properties.Metrics
+      .filter((metric) => metric.ReturnData !== true)
+      .map((metric) => metric.Expression),
+    [
+      "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
+        "WHERE service = 'theorymcp-events' AND operation = 'event_state_produce' AND reason = 'stale_seq'",
+      "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
+        "WHERE service = 'theorymcp-events' AND operation = 'event_state_consume' AND reason = 'stale_seq'",
+    ],
   );
 });
 

@@ -5,7 +5,8 @@ import type * as sns from "aws-cdk-lib/aws-sns";
 import { Construct } from "constructs";
 
 import {
-  metricInsightsQuery,
+  METRIC_MATH_ALARM_METRIC_LIMIT,
+  metricInsightsQueries,
   normalized,
 } from "./internal/metric-insights";
 
@@ -156,17 +157,53 @@ export class AppTheoryRefusalAlarm extends Construct {
       filters.reason = reasons;
     }
 
-    this.refusals = new cloudwatch.MathExpression({
-      expression: metricInsightsQuery(
-        namespace,
-        REFUSAL_SCHEMA_DIMENSIONS,
-        REFUSAL_METRIC_NAME,
-        "SUM",
-        filters,
-      ),
-      label: REFUSAL_METRIC_NAME,
-      period,
-    });
+    // The documented Metrics Insights grammar has no `IN`, no `OR`, and no
+    // parentheses, so "this dimension is one of these values" is one query per
+    // value, summed. CloudWatch caps an alarm's metric-math graph at ten
+    // metrics, so a configured set that would need more refuses here rather
+    // than failing at deploy time.
+    const expressions = metricInsightsQueries(
+      namespace,
+      REFUSAL_SCHEMA_DIMENSIONS,
+      REFUSAL_METRIC_NAME,
+      "SUM",
+      filters,
+    );
+    if (expressions.length > METRIC_MATH_ALARM_METRIC_LIMIT) {
+      throw new Error(
+        `AppTheoryRefusalAlarm: operations and reasons expand to ${expressions.length} Metrics Insights queries, ` +
+          `but an alarm's metric math graph can reference at most ${METRIC_MATH_ALARM_METRIC_LIMIT} metrics; ` +
+          "narrow the operation or reason set",
+      );
+    }
+
+    const queryMetrics = expressions.map(
+      (expression, index) =>
+        new cloudwatch.MathExpression({
+          expression,
+          label:
+            expressions.length === 1
+              ? REFUSAL_METRIC_NAME
+              : `${REFUSAL_METRIC_NAME}${index + 1}`,
+          period,
+        }),
+    );
+    if (queryMetrics.length === 1) {
+      this.refusals = queryMetrics[0];
+    } else {
+      const usingMetrics: Record<string, cloudwatch.IMetric> = {};
+      const summands = queryMetrics.map((metric, index) => {
+        const id = `refusal${index + 1}`;
+        usingMetrics[id] = metric;
+        return id;
+      });
+      this.refusals = new cloudwatch.MathExpression({
+        expression: summands.join(" + "),
+        usingMetrics,
+        label: REFUSAL_METRIC_NAME,
+        period,
+      });
+    }
 
     this.alarm = new cloudwatch.Alarm(this, "Alarm", {
       metric: this.refusals,

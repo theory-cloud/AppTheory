@@ -142,15 +142,36 @@ new AppTheoryRefusalAlarm(stack, "EventStateRefusalAlarm", {
 });
 ```
 
-The construct evaluates a CloudWatch Metrics Insights query over the emitted tuple:
+The construct evaluates CloudWatch Metrics Insights queries over the emitted tuple. The documented Metrics Insights
+`WHERE` grammar admits equality and inequality predicates joined by `AND` — there is no `IN`, no `OR`, and no
+parenthesised grouping — so "one of these reasons" is one query per value:
 
 ```
 SELECT SUM(RefusalCount)
 FROM SCHEMA("AppTheory", service, operation, reason)
-WHERE service = 'theorymcp-events'
-  AND operation IN ('event_state_produce', 'event_state_consume')
-  AND reason IN ('type_outside_prefix', 'namespace_unknown', 'stale_seq')
+WHERE service = 'theorymcp-events' AND reason = 'type_outside_prefix'
 ```
+
+```
+SELECT SUM(RefusalCount)
+FROM SCHEMA("AppTheory", service, operation, reason)
+WHERE service = 'theorymcp-events' AND reason = 'namespace_unknown'
+```
+
+```
+SELECT SUM(RefusalCount)
+FROM SCHEMA("AppTheory", service, operation, reason)
+WHERE service = 'theorymcp-events' AND reason = 'stale_seq'
+```
+
+and the alarm's metric is their sum, `refusal1 + refusal2 + refusal3`. Summing is exact rather than approximate here:
+a refusal series carries exactly one operation and one reason, so each matching series is named by exactly one query and
+counted once. A single configured reason is a single query with the alarm evaluating it directly, with no sum.
+
+CloudWatch caps an alarm's metric-math graph at ten metrics, and each query is one metric, so a configured operation set
+and reason set whose product exceeds ten queries fails at synthesis with the count and the limit instead of deploying an
+alarm CloudWatch rejects. Leave the sets unset for the default posture: with no filter the construct issues exactly one
+query over every operation and reason.
 
 Defaults are the "refusals are not expected" posture:
 
