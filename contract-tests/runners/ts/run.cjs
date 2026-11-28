@@ -6161,7 +6161,7 @@ async function runFixtureP1(fixture) {
   return { actual, effects: newEffects() };
 }
 
-function builtInAppTheoryHandlerP2(runtime, name, effects, clock) {
+function builtInAppTheoryHandlerP2(runtime, name, effects, clock, app) {
   switch (String(name ?? "").trim()) {
     case "advance_clock_25ms":
       return () => {
@@ -6172,6 +6172,20 @@ function builtInAppTheoryHandlerP2(runtime, name, effects, clock) {
       return () => {
         clock.advance(13);
         throw new runtime.AppTheoryError("app.internal", "internal error");
+      };
+    case "record_refusal_event_state_consume":
+      // The worked TheoryMCP-shaped example: a consumer refused because its
+      // cursor is behind the producer's sequence.
+      return () => {
+        app.recordRefusal("event_state_consume", "stale_seq");
+        return runtime.text(200, "refused");
+      };
+    case "record_refusal_request_derived_labels":
+      // The same call made with values a handler derived from an inbound path
+      // and namespace instead of declaring them as constants.
+      return () => {
+        app.recordRefusal("events/produce/tenant-3f9a1c", "type_outside_prefix:corp.orders/v2");
+        return runtime.text(200, "refused");
       };
     default:
       return builtInAppTheoryHandler(runtime, name, effects);
@@ -6340,7 +6354,7 @@ async function runFixtureP2(fixture) {
   });
 
   for (const route of fixture.setup?.routes ?? []) {
-    const handler = builtInAppTheoryHandlerP2(runtime, route.handler, effects, clock);
+    const handler = builtInAppTheoryHandlerP2(runtime, route.handler, effects, clock, app);
     if (!handler) {
       throw new Error(`unknown handler ${JSON.stringify(route.handler)}`);
     }
