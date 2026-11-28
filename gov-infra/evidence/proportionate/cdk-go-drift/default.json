@@ -5,23 +5,23 @@
         "bash",
         "scripts/verify-cdk-go-drift.sh"
       ],
-      "durationSeconds": 20.042,
+      "durationSeconds": 18.264,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-28T12:21:07Z",
+      "finishedAt": "2026-11-28T17:24:41Z",
       "id": "cdk-go-drift",
-      "inputsDigest": "sha256:0f2f7f124cfc0dfef31c2463acc606985234263c42165abc896a4d27b759cf39",
+      "inputsDigest": "sha256:866de70db4415fc4564f23eca0c65e5ac886d5183cd80b30d50e5748edaf24a7",
       "logDigest": "sha256:d163a2bf6f645a8cb9e68bc0997201a953abc2c00302f75ab58eb2d22bc19aa6",
-      "logRef": "gov-infra/evidence/proportionate/local/cdk-go-drift-cdk-go-drift-20261128T122047Z-39285.log",
+      "logRef": "gov-infra/evidence/proportionate/local/cdk-go-drift-cdk-go-drift-20261128T172423Z-82814.log",
       "reused": false,
-      "startedAt": "2026-11-28T12:20:47Z"
+      "startedAt": "2026-11-28T17:24:23Z"
     }
   ],
   "consumed": [],
   "description": "CDK Go bindings regeneration equality",
   "environment": {
     "go": "go1.27.4",
-    "node": "v24.21.0",
+    "node": "v24.13.1",
     "platform": {
       "arch": "arm64",
       "os": "darwin"
@@ -36,7 +36,7 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-11-28T12:21:07Z",
+  "recordedAt": "2026-11-28T17:24:41Z",
   "releaseOnly": {
     "digest": "sha256:804e749acfdab4d66c5929f3352659c57b788b56161b672dd12b9da6d5646ce4",
     "fileCount": 549,
@@ -46,7 +46,7 @@
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:558c858ab1d2d503e54b824b8825762a66a0224c712cac29382ee8ba3612c1d3",
+    "digest": "sha256:5f16fca10792529a8a5b3936f8f621409b0bd668f4a22612ad7747a8d54394fe",
     "fileCount": 666,
     "paths": [
       "cdk/",
@@ -59,8 +59,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:0298cbbd5fe273f9faef8390f41612e8962d4e4199a074384e8d469c1dc191fa",
-    "fileCount": 2853
+    "digest": "sha256:8488270859df1fa02aef7df239855d883b96173a962bd38dfccc6560613f02ae",
+    "fileCount": 2856
   },
   "verdict": "PASS"
 }
