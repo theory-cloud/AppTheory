@@ -1530,6 +1530,309 @@ test("the CDK still bundles the supported form of both round-6 layouts", () => {
   }
 });
 
+// ADV-AT-R7-01: `bf` declares nothing and requires `sneakyfile`, which its own
+// root-level install supplies as a bare file — `node_modules/sneakyfile.js`, the
+// file Node loads for `require("sneakyfile")` before it walks any further.
+// `copyPackage` never carries a package's `node_modules`, so the asset cannot
+// carry the file the project loaded: it loads whichever copy the walk reaches
+// instead (`9.9.9-vendored` in the project, the hoisted `0.0.1` from the asset),
+// or nothing at all.
+function buildUndeclaredBareFileLayout(root, hoisted) {
+  writePackage(root, {
+    name: "project",
+    private: true,
+    version: "0.0.0",
+    type: "module",
+    dependencies: hoisted ? { bf: "file:./vendor/bf", sneakyfile: "0.0.1" } : { bf: "file:./vendor/bf" },
+  });
+  writeModule(
+    path.join(root, "vendor", "bf"),
+    { name: "bf", version: "1.0.0" },
+    'module.exports.self = "bf@1.0.0";\nmodule.exports.sneaky = require("sneakyfile").version;',
+  );
+  // The copy that wins in the project, in the shape npm leaves when a package's
+  // own install holds a single file where a package directory would sit.
+  fs.mkdirSync(path.join(root, "vendor", "bf", "node_modules"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, "vendor", "bf", "node_modules", "sneakyfile.js"),
+    'module.exports = { version: "9.9.9-vendored" };\n',
+  );
+  if (hoisted) {
+    installPackage(root, "sneakyfile", "0.0.1", { code: 'module.exports = { version: "0.0.1" }' });
+  }
+  linkSlot(root, "bf", path.join(root, "vendor", "bf"));
+  writeHandler(root, [
+    'import { createRequire } from "node:module";',
+    "const req = createRequire(import.meta.url);",
+    'const bf = req("bf");',
+    "",
+    "export const handler = () => ({ self: bf.self, sneaky: bf.sneaky });",
+  ]);
+}
+
+// ADV-AT-R7-02: `p` reaches `feature.js` only through its own name
+// (`require("p/feature")`), a static literal import Node resolves through the
+// package's own files. `feature.js` requires `ownx`, which only `p`'s own install
+// holds, so the entry graph has to follow the self-name import to see it — the
+// file Node loads at run time is reachable, not dynamic.
+function buildSelfImportLayout(root, hoisted) {
+  writePackage(root, {
+    name: "project",
+    private: true,
+    version: "0.0.0",
+    type: "module",
+    dependencies: hoisted ? { p: "file:./vendor/p", ownx: "0.0.1" } : { p: "file:./vendor/p" },
+  });
+  writeModule(
+    path.join(root, "vendor", "p"),
+    { name: "p", version: "1.0.0" },
+    'module.exports.self = "p@1.0.0";\nmodule.exports.v = require("p/feature").v;',
+  );
+  fs.writeFileSync(path.join(root, "vendor", "p", "feature.js"), 'module.exports = { v: require("ownx").version };\n');
+  writeModule(
+    path.join(root, "vendor", "p", "node_modules", "ownx"),
+    { name: "ownx", version: "9.9.9-vendored" },
+    'module.exports = { version: "9.9.9-vendored" };',
+  );
+  if (hoisted) {
+    installPackage(root, "ownx", "0.0.1", { code: 'module.exports = { version: "0.0.1" }' });
+  }
+  linkSlot(root, "p", path.join(root, "vendor", "p"));
+  writeHandler(root, [
+    'import { createRequire } from "node:module";',
+    "const req = createRequire(import.meta.url);",
+    'const p = req("p");',
+    "",
+    "export const handler = () => ({ self: p.self, v: p.v });",
+  ]);
+}
+
+for (const layout of [
+  {
+    id: "adv-bare-file-own-root-hoisted",
+    label: "a package that imports an undeclared bare-file module from its own node_modules",
+    build: (root) => buildUndeclaredBareFileLayout(root, true),
+    // What the project itself loads, before any bundling: the bare file wins.
+    project: { self: "bf@1.0.0", sneaky: "9.9.9-vendored" },
+    refusal:
+      /the staged package bf at node_modules\/bf imports sneakyfile from index\.cjs, which only its own install provides \(.*node_modules\/sneakyfile\.js\) and the asset does not carry/,
+  },
+  {
+    id: "adv-bare-file-own-root-alone",
+    label: "a package that imports an undeclared bare-file module nothing else installs",
+    build: (root) => buildUndeclaredBareFileLayout(root, false),
+    project: { self: "bf@1.0.0", sneaky: "9.9.9-vendored" },
+    refusal:
+      /the staged package bf at node_modules\/bf imports sneakyfile from index\.cjs, which only its own install provides \(.*node_modules\/sneakyfile\.js\) and the asset does not carry/,
+  },
+  {
+    id: "adv-self-name-import-hoisted",
+    label: "a package reached only through a self-name import that needs its own node_modules",
+    build: (root) => buildSelfImportLayout(root, true),
+    project: { self: "p@1.0.0", v: "9.9.9-vendored" },
+    refusal:
+      /the staged package p at node_modules\/p imports ownx from feature\.js, which only its own install provides \(.*node_modules\/ownx\) and the asset does not carry/,
+  },
+  {
+    id: "adv-self-name-import-alone",
+    label: "a self-name import whose file needs an undeclared name nothing else installs",
+    build: (root) => buildSelfImportLayout(root, false),
+    project: { self: "p@1.0.0", v: "9.9.9-vendored" },
+    refusal:
+      /the staged package p at node_modules\/p imports ownx from feature\.js, which only its own install provides \(.*node_modules\/ownx\) and the asset does not carry/,
+  },
+]) {
+  test(`the CDK refuses ${layout.label} instead of emitting a different asset, naming the package and path`, () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), `apptheory-bundle-${layout.id}-`));
+    const root = path.join(workspace, "project");
+    const outdir = path.join(workspace, `cdk.out-${layout.id}`);
+    try {
+      layout.build(root);
+      // The layout is real: the project loads it, under every interpreter.
+      const project = invokeHandlerEverywhere(path.join(root, "src", "handler.mjs"), root);
+      assert.deepEqual(
+        project.map((entry) => entry.resolved),
+        project.map(() => layout.project),
+        `the project must load ${JSON.stringify(layout.project)}`,
+      );
+
+      // Synth refuses, naming the package and the path ...
+      assert.throws(
+        () => synthNodeAsset(root, workspace, layout.id),
+        { message: layout.refusal },
+        "a layout the asset cannot reproduce must refuse the synth, not stage it",
+      );
+      // ... and the CDK emits no asset for a deployment to upload.
+      const emitted = fs.existsSync(outdir)
+        ? fs.readdirSync(outdir).filter((entry) => /^asset\.[0-9a-f]+$/.test(entry))
+        : [];
+      assert.deepEqual(emitted, [], `the refused synth emitted ${JSON.stringify(emitted)}`);
+
+      // The bundling module refuses the same layout directly, so the refusal is
+      // not an artifact of the construct.
+      assert.throws(() => tsBundle().stage(root, path.join(workspace, "direct")), {
+        message: layout.refusal,
+      });
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+}
+
+// The boundary of both round-1 refusals, pinned: the refusal is about the
+// resolution the project actually performs, never about what the tree holds. A
+// bare file nothing imports still stages, and a package whose own install is the
+// name its own run-time code reaches stages when its manifest declares it — the
+// closure then carries the copy the project loads, at the path that project walk
+// reaches.
+test("the CDK still bundles the supported form of both round-1 layouts", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "apptheory-bundle-r1-control-"));
+  try {
+    // `bf` with a bare file in its own install that its run-time code never
+    // imports: the development file stays where npm left it.
+    const unused = path.join(workspace, "unused");
+    writePackage(unused, {
+      name: "project",
+      private: true,
+      version: "0.0.0",
+      type: "module",
+      dependencies: { bf: "file:./vendor/bf" },
+    });
+    writeModule(
+      path.join(unused, "vendor", "bf"),
+      { name: "bf", version: "1.0.0" },
+      'module.exports.self = "bf@1.0.0";',
+    );
+    fs.mkdirSync(path.join(unused, "vendor", "bf", "node_modules"), { recursive: true });
+    fs.writeFileSync(
+      path.join(unused, "vendor", "bf", "node_modules", "dev-bare.js"),
+      'module.exports = { tool: "dev-bare" };\n',
+    );
+    linkSlot(unused, "bf", path.join(unused, "vendor", "bf"));
+    writeHandler(unused, ['import bf from "bf";', "", "export const handler = () => ({ self: bf.self });"]);
+    const unusedAsset = synthNodeAsset(unused, workspace, "control-bare-file-unused");
+    const unusedProject = invokeHandlerEverywhere(path.join(unused, "src", "handler.mjs"), unused);
+    const unusedStaged = invokeHandlerEverywhere(path.join(unusedAsset, "handler.mjs"), unusedAsset);
+    assert.deepEqual(
+      unusedStaged.map((entry) => entry.resolved),
+      unusedProject.map((entry) => entry.resolved),
+    );
+    assert.deepEqual(unusedProject.map((entry) => entry.resolved)[0], { self: "bf@1.0.0" });
+    assert.deepEqual(fs.readdirSync(path.join(unusedAsset, "node_modules")), ["bf"]);
+
+    // `p` self-imports `p/feature` and *declares* `ownx`, so its own install is
+    // the copy the closure stages for it and both sides load the vendored copy.
+    const declared = path.join(workspace, "declared");
+    buildSelfImportLayout(declared, true);
+    writePackage(path.join(declared, "vendor", "p"), {
+      name: "p",
+      version: "1.0.0",
+      main: "index.cjs",
+      dependencies: { ownx: "9.9.9-vendored" },
+    });
+    const declaredAsset = synthNodeAsset(declared, workspace, "control-self-import-declared");
+    const declaredProject = invokeHandlerEverywhere(path.join(declared, "src", "handler.mjs"), declared);
+    const declaredStaged = invokeHandlerEverywhere(path.join(declaredAsset, "handler.mjs"), declaredAsset);
+    assert.deepEqual(
+      declaredStaged.map((entry) => entry.resolved),
+      declaredProject.map((entry) => entry.resolved),
+    );
+    assert.deepEqual(declaredProject.map((entry) => entry.resolved)[0], { self: "p@1.0.0", v: "9.9.9-vendored" });
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+// SAN-AT1354-01: a linked package's own local method called `require` is a
+// method, not a Node import. Reading it as one refused a supported npm link: the
+// generated app passed its own test and its dependency-free CDK synth refused,
+// naming a package the linked code never asked Node for. The bracket spelling
+// was never read as a keyword and is the control beside it.
+function buildLinkedLocalRequireLayout(root, call) {
+  writePackage(root, {
+    name: "project",
+    private: true,
+    version: "0.0.0",
+    type: "module",
+    dependencies: { "linked-registry": "file:./vendor/linked-registry" },
+  });
+  writePackage(path.join(root, "vendor", "linked-registry"), {
+    name: "linked-registry",
+    version: "1.0.0",
+    main: "index.cjs",
+    // The unused development install npm leaves in a link's own install: it is
+    // what the false refusal reached for.
+    devDependencies: { flatted: "3.4.2" },
+  });
+  fs.writeFileSync(
+    path.join(root, "vendor", "linked-registry", "index.cjs"),
+    [
+      "const registry = {",
+      "  require(name) {",
+      "    return `registered:${name}`;",
+      "  },",
+      "};",
+      `module.exports = ${call};`,
+      "",
+    ].join("\n"),
+  );
+  writeModule(
+    path.join(root, "vendor", "linked-registry", "node_modules", "flatted"),
+    { name: "flatted", version: "3.4.2" },
+    'module.exports = "flatted@3.4.2";',
+  );
+  linkSlot(root, "linked-registry", path.join(root, "vendor", "linked-registry"));
+  writeHandler(root, [
+    'import registry from "linked-registry";',
+    "",
+    "export const handler = () => ({ registry });",
+  ]);
+}
+
+test("the CDK reads a local method named require as a method, not as a module import", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "apptheory-bundle-local-require-"));
+  try {
+    // The method call, its control spelling, and the same call wrapped onto its
+    // own line: all three are methods, so all three stage and load.
+    for (const [id, call] of [
+      ["dot", 'registry.require("flatted")'],
+      ["bracket", 'registry["require"]("flatted")'],
+      ["chain", 'registry\n  .require("flatted")'],
+    ]) {
+      const root = path.join(workspace, id);
+      buildLinkedLocalRequireLayout(root, call);
+      const project = invokeHandlerEverywhere(path.join(root, "src", "handler.mjs"), root);
+      assert.deepEqual(project.map((entry) => entry.resolved), project.map(() => ({ registry: "registered:flatted" })));
+      const asset = synthNodeAsset(root, workspace, `local-require-${id}`);
+      const staged = invokeHandlerEverywhere(path.join(asset, "handler.mjs"), asset);
+      assert.deepEqual(staged.map((entry) => entry.resolved), project.map((entry) => entry.resolved));
+      // The development install the false refusal reached for is not staged, and
+      // the staged method still returns the string the project's own call did.
+      assert.equal(fs.existsSync(path.join(asset, "node_modules", "flatted")), false, `${id}: staged flatted`);
+      assert.equal(
+        fs.existsSync(path.join(asset, "node_modules", "linked-registry", "node_modules")),
+        false,
+        `${id}: staged the linked package's own install`,
+      );
+    }
+
+    // The rule itself is unchanged: a real `require("flatted")` in the same
+    // package, at the same call site, is still refused by name.
+    const real = path.join(workspace, "real");
+    buildLinkedLocalRequireLayout(real, 'require("flatted")');
+    assert.throws(
+      () => synthNodeAsset(real, workspace, "local-require-real"),
+      {
+        message:
+          /the staged package linked-registry at node_modules\/linked-registry imports flatted from index\.cjs, which only its own install provides \(.*node_modules\/flatted\) and the asset does not carry/,
+      },
+      "a real module import of an own-install-only name must still refuse",
+    );
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
 // Part 1 of the round-4 change: acceptance is Node's resolver on the staged
 // tree. Round 3's phantom slot, injected into the real bundling path, must
 // refuse the synth and name the edge rather than emit an asset that cannot load.
