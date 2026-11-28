@@ -173,6 +173,12 @@ and reason set whose product exceeds ten queries fails at synthesis with the cou
 alarm CloudWatch rejects. Leave the sets unset for the default posture: with no filter the construct issues exactly one
 query over every operation and reason.
 
+The `operations` and `reasons` values are bounded by the **same** rule the runtime applies to the labels, so the constant
+an application declares can be passed to `RecordRefusal` and to the alarm verbatim: `Stale_Seq` and `stale_seq` configure
+one series and one query, and a value that bounds to `invalid` configures the `invalid` series the runtime emits. A blank
+configured value names the `unspecified` series rather than being dropped, so a configuration mistake cannot silently
+widen the alarm to every value; only leaving the prop unset means "every value".
+
 Defaults are the "refusals are not expected" posture:
 
 | Prop | Default | Meaning |

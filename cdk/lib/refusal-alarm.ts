@@ -9,6 +9,7 @@ import {
   metricInsightsQueries,
   normalized,
 } from "./internal/metric-insights";
+import { boundedRefusalLabels } from "./internal/refusal-labels";
 
 /**
  * The EMF dimension tuple the runtime emits for a refusal outcome.
@@ -48,6 +49,12 @@ export interface AppTheoryRefusalAlarmProps {
   /**
    * Operation names to alarm on.
    *
+   * Values are bounded exactly as the runtime bounds the metric label, so the
+   * application can pass the same constant it passes to `RecordRefusal`: a mixed
+   * case or whitespace-padded constant names the series the runtime emits, and a
+   * blank value names the `unspecified` series. Leaving the prop unset is what
+   * means "every operation".
+   *
    * Leave unset to alarm on every refusing operation, which is the default
    * because a refusal is not expected at all. Set it when an application has an
    * operation that refuses as part of normal operation and should not page.
@@ -63,6 +70,10 @@ export interface AppTheoryRefusalAlarmProps {
    * application's value is semantically low cardinality, so the alarm names the
    * reason set explicitly. A reason outside the set is still recorded, and still
    * visible on the EMF record, but does not breach this alarm.
+   *
+   * Values are bounded exactly as the runtime bounds the metric label, so a
+   * declared constant can be used here verbatim. Values that bound to the same
+   * label are one series and are queried once.
    * @default - every reason
    */
   readonly reasons?: string[];
@@ -148,11 +159,11 @@ export class AppTheoryRefusalAlarm extends Construct {
     const period = props.period ?? Duration.minutes(5);
 
     const filters: Record<string, string | readonly string[]> = { service };
-    const operations = cleanSet(props.operations);
+    const operations = boundedRefusalLabels(props.operations);
     if (operations.length > 0) {
       filters.operation = operations;
     }
-    const reasons = cleanSet(props.reasons);
+    const reasons = boundedRefusalLabels(props.reasons);
     if (reasons.length > 0) {
       filters.reason = reasons;
     }
@@ -223,22 +234,4 @@ export class AppTheoryRefusalAlarm extends Construct {
       this.alarm.addAlarmAction(new cloudwatchActions.SnsAction(props.alarmTopic));
     }
   }
-}
-
-/**
- * Normalizes a configured label set: trimmed, de-duplicated, order preserved.
- *
- * A blank entry is dropped rather than emitted as an empty query literal, and a
- * duplicate is dropped rather than repeated in the query.
- */
-function cleanSet(input: string[] | undefined): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of input ?? []) {
-    const value = String(raw ?? "").trim();
-    if (!value || seen.has(value)) continue;
-    seen.add(value);
-    out.push(value);
-  }
-  return out;
 }

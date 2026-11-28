@@ -28552,7 +28552,7 @@
       "initializer": {
         "locationInModule": {
           "filename": "lib/refusal-alarm.ts",
-          "line": 143
+          "line": 154
         },
         "parameters": [
           {
@@ -28579,7 +28579,7 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/refusal-alarm.ts",
-        "line": 136
+        "line": 147
       },
       "name": "AppTheoryRefusalAlarm",
       "properties": [
@@ -28590,7 +28590,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/refusal-alarm.ts",
-            "line": 141
+            "line": 152
           },
           "name": "alarm",
           "type": {
@@ -28604,7 +28604,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/refusal-alarm.ts",
-            "line": 138
+            "line": 149
           },
           "name": "refusals",
           "type": {
@@ -28625,7 +28625,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/refusal-alarm.ts",
-        "line": 35
+        "line": 36
       },
       "name": "AppTheoryRefusalAlarmProps",
       "properties": [
@@ -28638,7 +28638,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/refusal-alarm.ts",
-            "line": 98
+            "line": 109
           },
           "name": "alarmDescription",
           "optional": true,
@@ -28655,7 +28655,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/refusal-alarm.ts",
-            "line": 92
+            "line": 103
           },
           "name": "alarmName",
           "optional": true,
@@ -28673,7 +28673,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/refusal-alarm.ts",
-            "line": 108
+            "line": 119
           },
           "name": "alarmTopic",
           "optional": true,
@@ -28690,7 +28690,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/refusal-alarm.ts",
-            "line": 86
+            "line": 97
           },
           "name": "evaluationPeriods",
           "optional": true,
@@ -28707,7 +28707,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/refusal-alarm.ts",
-            "line": 40
+            "line": 41
           },
           "name": "metricNamespace",
           "optional": true,
@@ -28719,13 +28719,13 @@
           "abstract": true,
           "docs": {
             "default": "- every operation",
-            "remarks": "Leave unset to alarm on every refusing operation, which is the default\nbecause a refusal is not expected at all. Set it when an application has an\noperation that refuses as part of normal operation and should not page.",
+            "remarks": "Values are bounded exactly as the runtime bounds the metric label, so the\napplication can pass the same constant it passes to `RecordRefusal`: a mixed\ncase or whitespace-padded constant names the series the runtime emits, and a\nblank value names the `unspecified` series. Leaving the prop unset is what\nmeans \"every operation\".\n\nLeave unset to alarm on every refusing operation, which is the default\nbecause a refusal is not expected at all. Set it when an application has an\noperation that refuses as part of normal operation and should not page.",
             "summary": "Operation names to alarm on."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/refusal-alarm.ts",
-            "line": 56
+            "line": 63
           },
           "name": "operations",
           "optional": true,
@@ -28747,7 +28747,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/refusal-alarm.ts",
-            "line": 80
+            "line": 91
           },
           "name": "period",
           "optional": true,
@@ -28759,13 +28759,13 @@
           "abstract": true,
           "docs": {
             "default": "- every reason",
-            "remarks": "This is the converged declaration of what the application considers a\nrefusal: the runtime bounds a label's shape but cannot know whether an\napplication's value is semantically low cardinality, so the alarm names the\nreason set explicitly. A reason outside the set is still recorded, and still\nvisible on the EMF record, but does not breach this alarm.",
+            "remarks": "This is the converged declaration of what the application considers a\nrefusal: the runtime bounds a label's shape but cannot know whether an\napplication's value is semantically low cardinality, so the alarm names the\nreason set explicitly. A reason outside the set is still recorded, and still\nvisible on the EMF record, but does not breach this alarm.\n\nValues are bounded exactly as the runtime bounds the metric label, so a\ndeclared constant can be used here verbatim. Values that bound to the same\nlabel are one series and are queried once.",
             "summary": "Reason codes to alarm on."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/refusal-alarm.ts",
-            "line": 68
+            "line": 79
           },
           "name": "reasons",
           "optional": true,
@@ -28787,7 +28787,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/refusal-alarm.ts",
-            "line": 46
+            "line": 47
           },
           "name": "serviceName",
           "optional": true,
@@ -28804,7 +28804,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/refusal-alarm.ts",
-            "line": 74
+            "line": 85
           },
           "name": "threshold",
           "optional": true,
@@ -36233,5 +36233,5 @@
     }
   },
   "version": "7.5.0",
-  "fingerprint": "RSmgnitYgdivcJLmg055Q1Pl+nutobVs5MBPhh18Sec="
+  "fingerprint": "ODlgaxUjkevQWEXjJUl7N2Ffyo9pG2Re+LXTu/xrx+k="
 }
