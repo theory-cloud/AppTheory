@@ -634,14 +634,26 @@ function refuseUnfaithfulLayouts(output, stagedAt, closure) {
 // from this list, but can never add one: a name this returns is written in an
 // import position in the file.
 //
-// A keyword that is a *member name* is a method call, not a module import:
-// `registry.require("flatted")`, `loader.import("x")` and `Array.from("x")` name
-// a method on an object whose local code has nothing to do with Node's module
-// resolution. The keyword rules below therefore require the word to stand at a
-// call site of its own — never immediately behind a `.` (or an `?.`) — so a
-// package's own local method called `require` is not read as an import of the
-// argument. The bracket spelling (`registry["require"]("flatted")`) is masked as
-// a string body and was never read as a keyword.
+// A keyword behind a `.` is a *member name*, and the question is then what the
+// receiver is, not what the keyword is. When the receiver cannot be the module
+// object, the word names a method the local code defines and says nothing about
+// Node's resolution - `registry.require("flatted")`, `registry?.require(x)`,
+// `loader.import("x")`, `Array.from("x")` - so it is skipped, which is what kept a
+// linked package's own `require` method from refusing a supported layout. When
+// the receiver *is* a module object, the word names a module import and its
+// argument is a specifier: `module.require(id)` is Node's own documented member
+// form and loads `id` exactly as the free `require` does, so masking it as a
+// method leaves a package free to import a name from its own install with the
+// refusal blind to it.
+//
+// Which receivers are module objects is decided from what the loader binds, not
+// from which spellings are allowed: the current module (`module`), plus the two
+// further bindings it exposes for a module object (`require.main`,
+// `process.mainModule`). A receiver counts as one of those only as a complete
+// dotted expression - `x.module.require(id)` is a property of `x`, not the module
+// object - so a local object with its own `require` stays a method. The bracket
+// spellings (`registry["require"]("flatted")`, `module["require"](id)`) are masked
+// as string bodies and have never been read as keywords.
 function staticSpecifiers(text) {
   const literals = new Map();
   const masked = maskStringsAndComments(text, literals);
@@ -655,15 +667,51 @@ function staticSpecifiers(text) {
     }
     return at;
   };
-  // The last significant character before `index`, or "" at the start of the
-  // file: the character that says whether the keyword stands on its own.
-  const before = (index) => {
+  // The dotted identifier chain a member access stands on, left to right, or
+  // null when `index` does not sit behind a `.`/`?.` at all. Only a complete
+  // chain counts: a property of a property (`x.module`) records
+  // `["x", "module"]` and is therefore not the module object, while `module` on
+  // its own records `["module"]`.
+  const receiverChain = (index) => {
     let at = index - 1;
-    while (at >= 0 && /\s/.test(masked[at])) {
+    const skipBack = () => {
+      while (at >= 0 && /\s/.test(masked[at])) {
+        at -= 1;
+      }
+    };
+    skipBack();
+    if (at >= 0 && masked[at] === "?") {
       at -= 1;
+      skipBack();
     }
-    return at < 0 ? "" : masked[at];
+    if (at < 0 || masked[at] !== ".") {
+      return null;
+    }
+    const chain = [];
+    for (;;) {
+      at -= 1;
+      skipBack();
+      const last = at;
+      while (at >= 0 && /[A-Za-z0-9_$]/.test(masked[at])) {
+        at -= 1;
+      }
+      const name = last < 0 ? "" : masked.slice(at + 1, last + 1);
+      if (name === "" || !/^[A-Za-z_$]/.test(name)) {
+        // A call, an index, a literal, or the start of the file: not an
+        // identifier chain, so not a module object.
+        return [];
+      }
+      chain.unshift(name);
+      skipBack();
+      if (at >= 0 && masked[at] === ".") {
+        continue;
+      }
+      return chain;
+    }
   };
+  // The expressions the loader binds for a module object.
+  const MODULE_OBJECTS = ["module", "require.main", "process.mainModule"];
+  const isModuleObject = (chain) => chain !== null && MODULE_OBJECTS.includes(chain.join("."));
   const record = (from) => {
     const value = literals.get(skipSpace(from));
     if (typeof value === "string" && value.length > 0) {
@@ -674,10 +722,14 @@ function staticSpecifiers(text) {
   const keywords = /\b(import|require|from)\b/g;
   let match;
   while ((match = keywords.exec(masked)) !== null) {
-    if (before(match.index) === ".") {
-      // A member access: the word is a property or method name, not the module
-      // form this function is about.
-      continue;
+    const receiver = receiverChain(match.index);
+    if (receiver !== null) {
+      // A member access. `module.require(id)` is a module import on a module
+      // object; every other receiver names a property or method of local code,
+      // and `from` and `import` have no module-object member form at all.
+      if (match[1] !== "require" || !isModuleObject(receiver)) {
+        continue;
+      }
     }
     const after = match.index + match[0].length;
     if (match[1] === "from") {
