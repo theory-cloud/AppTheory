@@ -1,6 +1,9 @@
 package apptheory
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 func TestRecordRefusal_EmitsBoundedRefusalMetric(t *testing.T) {
 	var metrics []MetricRecord
@@ -169,6 +172,49 @@ func TestRecordRefusal_NoMetricHookIsNoOp(t *testing.T) {
 
 	var nilApp *App
 	nilApp.RecordRefusal("event_state_consume", "stale_seq")
+}
+
+// TestSecureApp_RecordRefusalReachesTheSecureHandler pins the facade seam: the
+// refusal recorder is reachable from the closed-by-default surface, so a secure
+// handler records a refusal and returns its contractual 409 without leaving
+// SecureApp for the core app.
+func TestSecureApp_RecordRefusalReachesTheSecureHandler(t *testing.T) {
+	var metrics []MetricRecord
+
+	app := NewSecure(SecureOptions{
+		Tier: TierP2,
+		Observability: ObservabilityHooks{
+			Metric: func(r MetricRecord) {
+				metrics = append(metrics, r)
+			},
+		},
+	})
+	app.Post("/event-state/consume", func(ctx *Context) (*Response, error) {
+		app.RecordRefusal("event_state_consume", "stale_seq")
+		return JSON(409, map[string]string{"error": "stale_sequence"})
+	}, Public())
+
+	resp := app.Serve(context.Background(), Request{Method: "POST", Path: "/event-state/consume"})
+	if resp.Status != 409 {
+		t.Fatalf("expected the refusal response status 409, got %d: %s", resp.Status, resp.Body)
+	}
+
+	var refusals []MetricRecord
+	for _, record := range metrics {
+		if record.Name == RefusalMetricName {
+			refusals = append(refusals, record)
+		}
+	}
+	if len(refusals) != 1 {
+		t.Fatalf("expected exactly one refusal metric from the secure handler, got %d: %v", len(refusals), metrics)
+	}
+	got := refusals[0]
+	want := map[string]string{"operation": "event_state_consume", "reason": "stale_seq"}
+	for key, value := range want {
+		if got.Tags[key] != value {
+			t.Fatalf("expected tag %q=%q, got %q (all tags: %v)", key, value, got.Tags[key], got.Tags)
+		}
+	}
 }
 
 func longRefusalLabel(length int) string {

@@ -1966,6 +1966,16 @@ class SecureApp:
         self.__core._secure_routes = []
         self.__core._websocket_enabled = bool(websocket_support)
 
+    def record_refusal(self, operation: str, reason: str) -> None:
+        """Record one structured refusal outcome through this app's hooks.
+
+        The secure facade exposes the recorder so a closed-by-default application
+        does not have to leave the secure surface to record a refusal: it
+        delegates to the core app, so the secure path and the core path cannot
+        disagree about the record or its bounded labels.
+        """
+        self.__core.record_refusal(operation, reason)
+
     def handle(
         self,
         method: str,

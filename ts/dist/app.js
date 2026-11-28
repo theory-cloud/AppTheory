@@ -1491,6 +1491,18 @@ export class SecureApp {
     delete(pattern, handler, posture, options = {}) {
         return this.handle("DELETE", pattern, handler, posture, options);
     }
+    /**
+     * Records one structured refusal outcome through this app's observability
+     * hooks.
+     *
+     * The secure facade exposes the recorder so a closed-by-default application
+     * does not have to leave the secure surface to record a refusal: it delegates
+     * to the core app, so the secure path and the core path cannot disagree about
+     * the record or its bounded labels.
+     */
+    recordRefusal(operation, reason) {
+        this.#core.recordRefusal(operation, reason);
+    }
     appSyncField(parentTypeName, fieldName, handler, posture) {
         this.#core[secureRegisterAppSync](parentTypeName, fieldName, handler, posture);
         return this;

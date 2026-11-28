@@ -336,6 +336,16 @@ export declare class SecureApp {
     patch(pattern: string, handler: Handler, posture: AuthPosture, options?: RouteOptions): this;
     options(pattern: string, handler: Handler, posture: AuthPosture, options?: RouteOptions): this;
     delete(pattern: string, handler: Handler, posture: AuthPosture, options?: RouteOptions): this;
+    /**
+     * Records one structured refusal outcome through this app's observability
+     * hooks.
+     *
+     * The secure facade exposes the recorder so a closed-by-default application
+     * does not have to leave the secure surface to record a refusal: it delegates
+     * to the core app, so the secure path and the core path cannot disagree about
+     * the record or its bounded labels.
+     */
+    recordRefusal(operation: string, reason: string): void;
     appSyncField(parentTypeName: string, fieldName: string, handler: Handler, posture: AuthPosture): this;
     webSocket(routeKey: string, handler: Handler, posture: AuthPosture): this;
     routes(): SecureRoute[];

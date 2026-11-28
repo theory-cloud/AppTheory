@@ -7,7 +7,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "py" / "src"))
 
-from apptheory import App, ObservabilityHooks  # noqa: E402
+import apptheory  # noqa: E402
+from apptheory import App, ObservabilityHooks, text  # noqa: E402
 from apptheory.app import MetricRecord  # noqa: E402
 
 
@@ -17,6 +18,65 @@ def _capture():
         observability=ObservabilityHooks(metric=metrics.append),
     )
     return app, metrics
+
+
+class SecureAppRecordRefusalTests(unittest.TestCase):
+    """The refusal recorder is reachable from the closed-by-default surface.
+
+    A developer adding refusal recording to a SecureApp handler calls it on the
+    app in hand. When the facade does not expose it the call raises inside the
+    handler and the request answers 500 with no refusal metric recorded — a
+    refusal reported as a server error, which is the one thing the primitive
+    exists to prevent.
+    """
+
+    def _secure(self):
+        from apptheory import SecureApp, public
+
+        metrics: list[MetricRecord] = []
+        app = SecureApp(observability=ObservabilityHooks(metric=metrics.append))
+        return app, public, metrics
+
+    def test_secure_handler_records_the_refusal_and_answers_409(self) -> None:
+        app, public, metrics = self._secure()
+
+        def handler(_ctx):
+            app.record_refusal("event_state_consume", "stale_seq")
+            return text(409, "stale_sequence")
+
+        app.post("/event-state/consume", handler, public())
+
+        response = app.serve(apptheory.Request(method="POST", path="/event-state/consume"))
+
+        self.assertEqual(response.status, 409)
+        refusals = [record for record in metrics if record.name == "apptheory.refusal"]
+        self.assertEqual(len(refusals), 1)
+        self.assertEqual(
+            refusals[0].tags,
+            {"operation": "event_state_consume", "reason": "stale_seq"},
+        )
+
+    def test_secure_recorder_bounds_labels_like_the_core_app(self) -> None:
+        app, _public, metrics = self._secure()
+
+        app.record_refusal("  Event_State_Produce  ", "Type_Outside_Prefix")
+        app.record_refusal("", "   ")
+        app.record_refusal("events/produce/tenant-3f9a1c", "type_outside_prefix:corp.orders/v2")
+
+        refusals = [record for record in metrics if record.name == "apptheory.refusal"]
+        self.assertEqual(
+            [record.tags for record in refusals],
+            [
+                {"operation": "event_state_produce", "reason": "type_outside_prefix"},
+                {"operation": "unspecified", "reason": "unspecified"},
+                {"operation": "invalid", "reason": "invalid"},
+            ],
+        )
+
+    def test_secure_recorder_is_a_no_op_without_a_metric_hook(self) -> None:
+        from apptheory import SecureApp
+
+        SecureApp(tier="p0").record_refusal("event_state_consume", "stale_seq")
 
 
 class RecordRefusalTests(unittest.TestCase):

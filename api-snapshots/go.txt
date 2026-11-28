@@ -2982,6 +2982,8 @@ func (*SecureApp) Post(string, Handler, AuthPosture) *SecureApp
 
 func (*SecureApp) Put(string, Handler, AuthPosture) *SecureApp
 
+func (*SecureApp) RecordRefusal(string, string)
+
 func (*SecureApp) Routes() []SecureRoute
 
 func (*SecureApp) SNS(string, SNSHandler) *SecureApp

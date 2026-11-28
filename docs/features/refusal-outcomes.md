@@ -54,6 +54,10 @@ def consume(ctx: Context) -> Response:
     return consume_event_state(ctx)
 ```
 
+The recorder is on the app in hand: `App` and `SecureApp` both carry `RecordRefusal` (Go), `recordRefusal` (TypeScript),
+and `record_refusal` (Python), and the secure facade delegates to the same core recording path, so a closed-by-default
+handler records a refusal without leaving the secure surface and without a second observability wire.
+
 Both arguments are required, and there is no third. The record carries **exactly two labels**:
 
 | Label | Meaning | Example |
