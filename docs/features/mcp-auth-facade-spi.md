@@ -205,7 +205,7 @@ The brokered refresh handle has four encoded policy values (see `FacadeConfig.Ro
   The budget is the deadline of the call only if the transport lets it be one. An adapter that bounds its own HTTP
   client reports that bound through the optional companion of the provider SPI — `oauth.UpstreamFetchTimeoutReporter`
   (`UpstreamFetchTimeout() time.Duration`), `upstreamFetchTimeoutSeconds(): number`, and
-  `upstream_fetch_timeout_seconds() -> float` — and registration refuses a policy whose budget exceeds it:
+  `upstream_fetch_timeout_seconds() -> float | None` — and registration refuses a policy whose budget exceeds it:
   `… route refresh policy refresh budget 12s exceeds the provider's upstream fetch timeout 10s, which would end the
   refresh call first: raise the provider's fetch timeout to at least 12s or lower the refresh budget to at most 10s`.
   This is the honesty rule of the encoded policy: the facade will not reach into a provider's transport (that bound is
@@ -214,6 +214,19 @@ The brokered refresh handle has four encoded policy values (see `FacadeConfig.Ro
   and stays the binding deadline; a provider that reports no bound states nothing to check. The Autheory adapter's
   bound is `AutheoryProviderOptions.FetchTimeout` (`fetchTimeoutSeconds` / `http_timeout_seconds`), 10 s by default,
   so an encoded 12 s budget requires a 12 s fetch timeout.
+
+  An adapter reports only a bound it actually enforces. Two runtime facts make that a per-runtime answer rather than
+  one number copied three ways, and both keep the same rule:
+
+  - **Go and TypeScript re-time an injected transport.** Go clones the supplied `HTTPClient` and sets its `Timeout`;
+    TypeScript races every call against `timeoutMs` in its bounded request. So a caller-injected client or `fetch`
+    is still held to the reported bound, and the report stays true — a 12 s budget over an injected 10 s transport is
+    still refused, correctly.
+  - **Python does not.** An injected `http_get` is caller-owned and is not re-timed or re-plumbed with the guard, so
+    the adapter states the bound as unknown (`None`) instead of naming the default transport's 10 s, and registration
+    skips the check exactly as for a provider that does not report at all: **the caller owns the bound**. The one
+    knowable injected bound is the framework's own bounded transport — passed directly or through a
+    `functools.partial` of it, whose `timeout` keyword is the bound it applies — which is reported as that value.
 
 ### Rotation intent, post-timeout lineage verify, and the ambiguity horizon
 
