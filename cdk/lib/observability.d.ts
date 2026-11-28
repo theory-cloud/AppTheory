@@ -5,8 +5,15 @@ import { Construct } from "constructs";
  * Dimensions for AppTheory EMF request metrics.
  *
  * The runtime emits metrics in namespace `AppTheory` with metric names
- * `RequestCount`, `RequestDuration`, and `RequestErrors`. EMF dimensions are:
- * `service`, `method`, `path`, `status`, `tenant_id`, and `error_code`.
+ * `RequestCount`, `RequestDuration`, and `RequestErrors`. The emitted dimension
+ * tuple is exactly `service`, `method`, `route`, `status_class`, and
+ * `error_code`; Metrics Insights `FROM SCHEMA(...)` matches only a metric whose
+ * dimension set is exactly the listed set, so these props mirror the emitted
+ * tuple and nothing else. A narrower filter slices on the bounded values the
+ * runtime actually emits: the matched route template rather than a concrete
+ * path, the status class rather than a raw status code, and no tenant dimension
+ * at all, because an unverified caller-supplied tenant hint must not become a
+ * CloudWatch dimension.
  */
 export interface AppTheoryRequestMetricDimensions {
     /**
@@ -20,20 +27,23 @@ export interface AppTheoryRequestMetricDimensions {
      */
     readonly method?: string;
     /**
-     * HTTP route/path dimension.
+     * HTTP route template dimension.
+     *
+     * This is the bounded route label the runtime emits: a registered route
+     * template, or `unmatched` for a request that matched no route. There is no
+     * prop for the concrete request path, because the runtime never dimensions on
+     * one.
      * @default undefined
      */
-    readonly path?: string;
+    readonly route?: string;
     /**
-     * HTTP status dimension.
+     * HTTP status class dimension (`1xx` through `5xx`, or `unknown`).
+     *
+     * There is no prop for the raw status code, because the runtime dimensions on
+     * the finite class.
      * @default undefined
      */
-    readonly status?: string;
-    /**
-     * Tenant id dimension.
-     * @default undefined
-     */
-    readonly tenantId?: string;
+    readonly statusClass?: string;
     /**
      * Error code dimension.
      * @default undefined

@@ -4036,9 +4036,8 @@ test("AppTheoryObservability synthesizes dashboard and alarms for AppTheory runt
     alarmDimensions: {
       service: "orders",
       method: "GET",
-      path: "/orders",
-      status: "500",
-      tenantId: "tenant-1",
+      route: "/orders",
+      statusClass: "5xx",
       errorCode: "app.internal",
     },
     requestErrorThreshold: 2,
@@ -4060,8 +4059,8 @@ test("AppTheoryObservability synthesizes dashboard and alarms for AppTheory runt
     assert.ok(alarm.Properties?.Metrics, "Default alarms should use Metrics Insights queries");
   }
   assert.deepEqual(alarmExpressions, [
-    "SELECT MAX(RequestDuration) FROM SCHEMA(\"AppTheory\", service, method, path, status, tenant_id, error_code) WHERE service = 'orders' AND method = 'GET' AND path = '/orders' AND status = '500' AND tenant_id = 'tenant-1' AND error_code = 'app.internal'",
-    "SELECT SUM(RequestErrors) FROM SCHEMA(\"AppTheory\", service, method, path, status, tenant_id, error_code) WHERE service = 'orders' AND method = 'GET' AND path = '/orders' AND status = '500' AND tenant_id = 'tenant-1' AND error_code = 'app.internal'",
+    "SELECT MAX(RequestDuration) FROM SCHEMA(\"AppTheory\", service, method, route, status_class, error_code) WHERE service = 'orders' AND method = 'GET' AND route = '/orders' AND status_class = '5xx' AND error_code = 'app.internal'",
+    "SELECT SUM(RequestErrors) FROM SCHEMA(\"AppTheory\", service, method, route, status_class, error_code) WHERE service = 'orders' AND method = 'GET' AND route = '/orders' AND status_class = '5xx' AND error_code = 'app.internal'",
   ]);
   assert.ok(dashboardBody.includes("RequestCount"));
   assert.ok(dashboardBody.includes("RequestDuration"));
@@ -4087,8 +4086,8 @@ test("AppTheoryObservability default alarms query the emitted full EMF schema", 
   assert.equal(alarms.length, 2);
   assert.equal(alarmJson.includes("\"Dimensions\":[{\"Name\":\"service\",\"Value\":\"orders\"}]"), false);
   assert.deepEqual(alarmExpressions, [
-    "SELECT MAX(RequestDuration) FROM SCHEMA(\"AppTheory\", service, method, path, status, tenant_id, error_code) WHERE service = 'orders'",
-    "SELECT SUM(RequestErrors) FROM SCHEMA(\"AppTheory\", service, method, path, status, tenant_id, error_code) WHERE service = 'orders'",
+    "SELECT MAX(RequestDuration) FROM SCHEMA(\"AppTheory\", service, method, route, status_class, error_code) WHERE service = 'orders'",
+    "SELECT SUM(RequestErrors) FROM SCHEMA(\"AppTheory\", service, method, route, status_class, error_code) WHERE service = 'orders'",
   ]);
   assert.ok(!alarmJson.includes("SEARCH("), "CloudWatch alarms must not use SEARCH expressions");
 });
@@ -9083,4 +9082,63 @@ test("no environment variable can retune the refusal alarm", () => {
       delete process.env[key];
     }
   }
+});
+
+// The runtime owns the EMF schema; a construct that graphs or alarms those
+// metrics has to name the emitted dimension tuple exactly, because a Metrics
+// Insights `FROM SCHEMA(...)` over a tuple the runtime does not emit returns no
+// data, and an alarm over no data never fires. These cases read the emitted
+// envelope out of the shared contract fixtures instead of restating it, so the
+// construct cannot drift from the runtime again without a fixture failing.
+function emittedEmfDimensions(fixtureRelPath) {
+  const fixture = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "..", "..", fixtureRelPath), "utf8"),
+  );
+  const line = (fixture.expect?.emf_logs ?? [])[0];
+  assert.ok(line, `fixture ${fixtureRelPath} must pin an emitted EMF line`);
+  const envelope = JSON.parse(line);
+  return envelope._aws.CloudWatchMetrics[0].Dimensions[0];
+}
+
+function schemaDimensionsIn(expression) {
+  const match = /FROM SCHEMA\("AppTheory", ([^)]+)\)/.exec(String(expression));
+  assert.ok(match, `expected a SCHEMA clause in ${expression}`);
+  return match[1].split(",").map((dimension) => dimension.trim());
+}
+
+test("AppTheoryObservability alarms name the request EMF dimension tuple the runtime emits", () => {
+  const emitted = emittedEmfDimensions(
+    "contract-tests/fixtures/observability/request-emf-error.json",
+  );
+
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+  new apptheory.AppTheoryObservability(stack, "Observability", {
+    serviceName: "orders",
+    createDashboard: false,
+  });
+
+  const resources = Object.values(assertions.Template.fromStack(stack).toJSON().Resources ?? {});
+  const alarms = resources.filter((resource) => resource.Type === "AWS::CloudWatch::Alarm");
+  assert.equal(alarms.length, 2);
+  for (const alarm of alarms) {
+    const expression = alarm.Properties.Metrics.find((metric) => metric.ReturnData === true).Expression;
+    assert.deepEqual(schemaDimensionsIn(expression), emitted, expression);
+  }
+});
+
+test("AppTheoryRefusalAlarm names the refusal EMF dimension tuple the runtime emits", () => {
+  const emitted = emittedEmfDimensions(
+    "contract-tests/fixtures/observability/refusal-metric.json",
+  );
+
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+  new apptheory.AppTheoryRefusalAlarm(stack, "RefusalAlarm", { serviceName: "orders" });
+
+  const resources = Object.values(assertions.Template.fromStack(stack).toJSON().Resources ?? {});
+  const alarms = resources.filter((resource) => resource.Type === "AWS::CloudWatch::Alarm");
+  assert.equal(alarms.length, 1);
+  const expression = alarms[0].Properties.Metrics.find((metric) => metric.ReturnData === true).Expression;
+  assert.deepEqual(schemaDimensionsIn(expression), emitted, expression);
 });

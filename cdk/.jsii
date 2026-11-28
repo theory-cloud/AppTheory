@@ -26519,7 +26519,7 @@
       "initializer": {
         "locationInModule": {
           "filename": "lib/observability.ts",
-          "line": 123
+          "line": 137
         },
         "parameters": [
           {
@@ -26546,7 +26546,7 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/observability.ts",
-        "line": 115
+        "line": 129
       },
       "name": "AppTheoryObservability",
       "properties": [
@@ -26554,7 +26554,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/observability.ts",
-            "line": 117
+            "line": 131
           },
           "name": "requestCount",
           "type": {
@@ -26565,7 +26565,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/observability.ts",
-            "line": 118
+            "line": 132
           },
           "name": "requestDuration",
           "type": {
@@ -26576,7 +26576,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/observability.ts",
-            "line": 121
+            "line": 135
           },
           "name": "requestDurationAlarm",
           "type": {
@@ -26587,7 +26587,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/observability.ts",
-            "line": 119
+            "line": 133
           },
           "name": "requestErrors",
           "type": {
@@ -26598,7 +26598,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/observability.ts",
-            "line": 120
+            "line": 134
           },
           "name": "requestErrorsAlarm",
           "type": {
@@ -26609,7 +26609,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/observability.ts",
-            "line": 116
+            "line": 130
           },
           "name": "dashboard",
           "optional": true,
@@ -26627,7 +26627,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/observability.ts",
-        "line": 50
+        "line": 64
       },
       "name": "AppTheoryObservabilityProps",
       "properties": [
@@ -26641,7 +26641,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/observability.ts",
-            "line": 73
+            "line": 87
           },
           "name": "alarmDimensions",
           "optional": true,
@@ -26658,7 +26658,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/observability.ts",
-            "line": 109
+            "line": 123
           },
           "name": "createDashboard",
           "optional": true,
@@ -26675,7 +26675,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/observability.ts",
-            "line": 79
+            "line": 93
           },
           "name": "dashboardName",
           "optional": true,
@@ -26692,7 +26692,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/observability.ts",
-            "line": 103
+            "line": 117
           },
           "name": "evaluationPeriods",
           "optional": true,
@@ -26709,7 +26709,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/observability.ts",
-            "line": 55
+            "line": 69
           },
           "name": "metricNamespace",
           "optional": true,
@@ -26726,7 +26726,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/observability.ts",
-            "line": 85
+            "line": 99
           },
           "name": "period",
           "optional": true,
@@ -26743,7 +26743,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/observability.ts",
-            "line": 97
+            "line": 111
           },
           "name": "requestDurationThresholdMs",
           "optional": true,
@@ -26760,7 +26760,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/observability.ts",
-            "line": 91
+            "line": 105
           },
           "name": "requestErrorThreshold",
           "optional": true,
@@ -26777,7 +26777,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/observability.ts",
-            "line": 61
+            "line": 75
           },
           "name": "serviceName",
           "optional": true,
@@ -29498,14 +29498,14 @@
       "assembly": "@theory-cloud/apptheory-cdk",
       "datatype": true,
       "docs": {
-        "remarks": "The runtime emits metrics in namespace `AppTheory` with metric names\n`RequestCount`, `RequestDuration`, and `RequestErrors`. EMF dimensions are:\n`service`, `method`, `path`, `status`, `tenant_id`, and `error_code`.",
+        "remarks": "The runtime emits metrics in namespace `AppTheory` with metric names\n`RequestCount`, `RequestDuration`, and `RequestErrors`. The emitted dimension\ntuple is exactly `service`, `method`, `route`, `status_class`, and\n`error_code`; Metrics Insights `FROM SCHEMA(...)` matches only a metric whose\ndimension set is exactly the listed set, so these props mirror the emitted\ntuple and nothing else. A narrower filter slices on the bounded values the\nruntime actually emits: the matched route template rather than a concrete\npath, the status class rather than a raw status code, and no tenant dimension\nat all, because an unverified caller-supplied tenant hint must not become a\nCloudWatch dimension.",
         "summary": "Dimensions for AppTheory EMF request metrics."
       },
       "fqn": "@theory-cloud/apptheory-cdk.AppTheoryRequestMetricDimensions",
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/observability.ts",
-        "line": 12
+        "line": 24
       },
       "name": "AppTheoryRequestMetricDimensions",
       "properties": [
@@ -29518,7 +29518,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/observability.ts",
-            "line": 47
+            "line": 61
           },
           "name": "errorCode",
           "optional": true,
@@ -29535,7 +29535,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/observability.ts",
-            "line": 23
+            "line": 35
           },
           "name": "method",
           "optional": true,
@@ -29547,14 +29547,15 @@
           "abstract": true,
           "docs": {
             "default": "undefined",
-            "summary": "HTTP route/path dimension."
+            "remarks": "This is the bounded route label the runtime emits: a registered route\ntemplate, or `unmatched` for a request that matched no route. There is no\nprop for the concrete request path, because the runtime never dimensions on\none.",
+            "summary": "HTTP route template dimension."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/observability.ts",
-            "line": 29
+            "line": 46
           },
-          "name": "path",
+          "name": "route",
           "optional": true,
           "type": {
             "primitive": "string"
@@ -29569,7 +29570,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/observability.ts",
-            "line": 17
+            "line": 29
           },
           "name": "service",
           "optional": true,
@@ -29581,31 +29582,15 @@
           "abstract": true,
           "docs": {
             "default": "undefined",
-            "summary": "HTTP status dimension."
+            "remarks": "There is no prop for the raw status code, because the runtime dimensions on\nthe finite class.",
+            "summary": "HTTP status class dimension (`1xx` through `5xx`, or `unknown`)."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/observability.ts",
-            "line": 35
+            "line": 55
           },
-          "name": "status",
-          "optional": true,
-          "type": {
-            "primitive": "string"
-          }
-        },
-        {
-          "abstract": true,
-          "docs": {
-            "default": "undefined",
-            "summary": "Tenant id dimension."
-          },
-          "immutable": true,
-          "locationInModule": {
-            "filename": "lib/observability.ts",
-            "line": 41
-          },
-          "name": "tenantId",
+          "name": "statusClass",
           "optional": true,
           "type": {
             "primitive": "string"
@@ -36248,5 +36233,5 @@
     }
   },
   "version": "7.5.0",
-  "fingerprint": "QHEO3oSNnn3gV9BKbtcr6m5n+hne7x1CHxdfTccZZSs="
+  "fingerprint": "dcUTV33wDnaamLCg99jioKxmISrjsCRtTOBEHffYDeQ="
 }

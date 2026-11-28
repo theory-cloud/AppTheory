@@ -210,9 +210,16 @@ CloudWatch dashboard plus two default alarms:
 - `requestErrorsAlarm` over `RequestErrors` using `SUM`;
 - `requestDurationAlarm` over `RequestDuration` using `MAX`.
 
-The construct queries the AppTheory EMF schema with Metrics Insights. The expected dimensions are `service`, `method`,
-`path`, `status`, `tenant_id`, and `error_code`, and the default filter is the service dimension. Use `alarmDimensions`
-when an operator needs a narrower method/path/status/tenant/error-code slice.
+The construct queries the AppTheory EMF schema with Metrics Insights, and the schema it names is the tuple the runtime
+actually emits: `service`, `method`, `route`, `status_class`, and `error_code`. Metrics Insights `FROM SCHEMA(...)`
+matches only a metric whose dimension set is exactly the listed set, so a query that names a dimension the runtime does
+not emit returns no data and its alarm can never fire. The default filter is the service dimension; use
+`alarmDimensions` when an operator needs a narrower method/route/status-class/error-code slice.
+
+The emitted tuple is deliberately bounded, and the construct props mirror it: `route` is the matched route template (or
+`unmatched`), `status_class` is the finite class rather than the raw status code, and there is no tenant dimension at
+all, because a caller-supplied tenant hint must never become a CloudWatch dimension. A narrow slice is therefore
+expressed with the same values the runtime records, not with a concrete path or a raw status code.
 
 Minimal pattern:
 
