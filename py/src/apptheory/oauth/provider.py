@@ -165,12 +165,17 @@ class UpstreamFetchTimeoutReporter(Protocol):
 
     An adapter that does not report a bound states nothing, and the caller
     accepts its own wiring as-is: this is how a provider becomes answerable, not
-    a new requirement on every provider.
+    a new requirement on every provider. The same holds when the adapter cannot
+    know the bound -- a transport the caller injected and the adapter does not
+    re-time -- which it reports as ``None`` rather than naming a bound the call
+    is not held to. Registration then skips the budget check and the caller owns
+    the bound.
     """
 
-    def upstream_fetch_timeout_seconds(self) -> float:
+    def upstream_fetch_timeout_seconds(self) -> float | None:
         """The ceiling the adapter places on one upstream call, discovery,
-        token refresh, and key-set fetch alike, in seconds. It is positive."""
+        token refresh, and key-set fetch alike, in seconds; positive, or
+        ``None`` when the adapter cannot know it."""
         ...
 
 

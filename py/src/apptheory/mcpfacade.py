@@ -1172,13 +1172,24 @@ def _validate_route_refresh_budget_transport(policy: RouteRefreshPolicy, provide
     binding deadline.
 
     A provider that does not report a bound (``UpstreamFetchTimeoutReporter``)
-    states nothing to check; its own transport is then the whole story.
+    states nothing to check, and neither does one that reports the bound as
+    unknown: a caller-injected transport the adapter does not re-time is the
+    caller's own wiring, so the caller owns the bound and registration accepts
+    the budget rather than naming a bound the call is not held to. In both cases
+    the provider's own transport is the whole story.
     """
     reporter = getattr(provider, "upstream_fetch_timeout_seconds", None)
     if not callable(reporter):
         return
     try:
-        bound = float(cast("Any", reporter)())
+        reported = cast("Any", reporter)()
+    except TypeError:
+        return
+    if reported is None:
+        # Unknown: the adapter cannot state the bound its transport enforces.
+        return
+    try:
+        bound = float(reported)
     except (TypeError, ValueError):
         return
     budget = policy.refresh_budget_seconds
