@@ -166,6 +166,7 @@ const RUNTIME_TREE = {
   destination: "apptheory",
   modules: [
     "__init__.py",
+    "_refusal.py",
     "_safe_log.py",
     "app.py",
     "aws_events.py",
