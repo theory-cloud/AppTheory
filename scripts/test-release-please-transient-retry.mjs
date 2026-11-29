@@ -1,0 +1,400 @@
+#!/usr/bin/env node
+// Purpose: prove the release-please launcher retries a transient GitHub 5xx (and
+// a network timeout) at the request level, so one bad history page retries that
+// page instead of failing the whole multi-page walk, and prove a real error is
+// never retried.
+//
+// The release lanes walk the target branch through GraphQL ten commits at a
+// time. A 300-commit promotion needs ~33 clean pages, and release-please
+// 17.11.2 only retries `err.status === 502`, so a single 503/504 on any page
+// fails the lane (`scripts/run-release-please-pr.sh` then finds no release pull
+// request because none was ever created).
+//
+// This test never touches the network. It builds a fake pinned release-please
+// package whose transport is a programmable stand-in for @octokit/request, then
+// runs the real `scripts/invoke-release-please-pr.mjs` launcher against it. The
+// fakes mirror the pinned implementation's shape where the retry has to hold:
+//
+//   * @octokit/graphql captures `@octokit/request`'s `request` export at module
+//     load time and builds its default `graphql` export from it, and
+//     release-please builds its own `graphql` from that module-level export
+//     (`build/src/github-api.js` create -> `graphql_1.graphql.defaults`).
+//     So the retry patch must be installed before any of those modules load,
+//     and the fake fails if it is not.
+//   * release-please calls the transport once per history page, so a retried
+//     page must be the identical request.
+//   * The launcher must never log the credential or a request body.
+
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const scriptPath = fileURLToPath(import.meta.url);
+const repoRoot = path.resolve(path.dirname(scriptPath), "..");
+const launcher = path.join(repoRoot, "scripts", "invoke-release-please-pr.mjs");
+
+const TOKEN_SENTINEL = "ghs_release_please_transient_retry_token";
+const BODY_SENTINEL = "GRAPHQL_BODY_SENTINEL_MUST_NOT_BE_LOGGED";
+
+const failures = [];
+function check(condition, message) {
+  if (!condition) {
+    failures.push(message);
+  }
+}
+
+function writeFile(root, relativePath, contents) {
+  const target = path.join(root, relativePath);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, contents);
+}
+
+const FAKE_OCTOKIT_REQUEST = String.raw`
+// Fake @octokit/request. Mirrors the surface release-please and the launcher's
+// retry wrapper depend on: request.defaults(), request.endpoint.DEFAULTS, and a
+// single-object call shape for GraphQL. Failure plans are injected per attempt
+// so a test can fail one page and let the retry succeed.
+const fs = require("node:fs");
+
+const DEFAULTS = { baseUrl: "https://api.github.com", method: "GET", url: "/" };
+const state = { attempts: 0, calls: [] };
+const reportPath = process.env.FAKE_TRANSPORT_REPORT || "";
+
+function writeReport() {
+  if (!reportPath) {
+    return;
+  }
+  try {
+    fs.writeFileSync(reportPath, JSON.stringify(state));
+  } catch (error) {
+    // The report is test scaffolding; never mask the launcher's own result.
+  }
+}
+process.on("exit", writeReport);
+
+function failurePlan() {
+  try {
+    return JSON.parse(process.env.FAKE_TRANSPORT_FAILURES || "[]");
+  } catch (error) {
+    return [];
+  }
+}
+
+function normalize(defaults, route, parameters) {
+  const merged = Object.assign({}, defaults);
+  if (typeof route === "string") {
+    const match = route.match(/^([A-Za-z]+)\s+(\S.*)$/);
+    if (match) {
+      merged.method = match[1].toUpperCase();
+      merged.url = match[2];
+    } else {
+      merged.url = route;
+    }
+  } else if (route && typeof route === "object") {
+    Object.assign(merged, route);
+  }
+  if (parameters && typeof parameters === "object") {
+    Object.assign(merged, parameters);
+  }
+  return merged;
+}
+
+function createRequest(defaults) {
+  const request = async (route, parameters) => {
+    const options = normalize(defaults, route, parameters);
+    state.attempts += 1;
+    state.calls.push({
+      attempt: state.attempts,
+      method: options.method,
+      url: options.url,
+      graphql: typeof options.query === "string",
+      variables: options.variables || null,
+    });
+
+    const plan = failurePlan();
+    const failure = plan[state.attempts - 1];
+    if (failure && failure.code) {
+      const error = new Error("request to " + options.url + " failed, reason: " + failure.code);
+      error.code = failure.code;
+      throw error;
+    }
+    if (failure && failure.status) {
+      const error = new Error(failure.message || "server error while executing GraphQL query");
+      error.status = failure.status;
+      error.name = "HttpError";
+      throw error;
+    }
+
+    return {
+      status: 200,
+      headers: {},
+      url: options.url,
+      data: { data: { repository: { ref: { target: { history: { nodes: [] } } } } } },
+    };
+  };
+  request.defaults = (newDefaults) => createRequest(Object.assign({}, defaults, newDefaults));
+  request.endpoint = { DEFAULTS };
+  return request;
+}
+
+const requestInstance = createRequest({});
+const transportExport = {};
+Object.defineProperty(transportExport, "request", {
+  get: () => requestInstance,
+  enumerable: true,
+  configurable: false,
+});
+module.exports = transportExport;
+`;
+
+const FAKE_OCTOKIT_GRAPHQL = String.raw`
+// Fake @octokit/graphql. The real package builds its default "graphql" export
+// from the @octokit/request module's export at load time, and release-please
+// builds the transport it walks history with from that module-level export
+// (build/src/github-api.js: graphql_1.graphql.defaults({...})). A launcher that
+// patches the request transport after this module loads therefore retries
+// nothing on the history walk, and this fake reproduces exactly that.
+const { request: moduleRequest } = require("@octokit/request");
+
+function graphqlCall(requestFn, query, options) {
+  if (!requestFn.endpoint || !requestFn.endpoint.DEFAULTS) {
+    throw new Error("graphql transport endpoint is unavailable");
+  }
+  const parsed = typeof query === "string" ? Object.assign({ query }, options) : query;
+  const requestOptions = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (["query", "headers", "method", "url", "baseUrl"].includes(key)) {
+      requestOptions[key] = value;
+    } else {
+      if (!requestOptions.variables) {
+        requestOptions.variables = {};
+      }
+      requestOptions.variables[key] = value;
+    }
+  }
+  return requestFn(requestOptions).then((response) => response.data.data);
+}
+
+function withDefaults(requestFn, newDefaults) {
+  const newRequest = requestFn.defaults(newDefaults);
+  const newApi = (query, options) => graphqlCall(newRequest, query, options);
+  return Object.assign(newApi, {
+    defaults: withDefaults.bind(null, newRequest),
+    endpoint: newRequest.endpoint,
+  });
+}
+
+module.exports = { graphql: withDefaults(moduleRequest, { method: "POST", url: "/graphql" }) };
+`;
+
+const FAKE_RELEASE_PLEASE_PARSER = String.raw`
+// Fake pinned release-please parser. It reproduces the transport shape the real
+// implementation uses for the generated release pull request: a module-level
+// graphql client authenticated with the in-memory token, one GraphQL request per
+// page of target-branch history, then a commit through the vendored
+// code-suggester transport.
+const { graphql } = require("@octokit/graphql");
+const { request } = require("@octokit/request");
+const codeSuggester = require("../util/code-suggester");
+
+const PAGES = Number.parseInt(process.env.FAKE_TRANSPORT_PAGES || "4", 10);
+const SPECIAL = JSON.parse(process.env.FAKE_TRANSPORT_SPECIAL || "{}");
+const QUERY =
+  "query($cursor:String!){ repository(owner:$owner,name:$repo){ ref(qualifiedName:$targetBranch){ target { ... on Commit { history(first:$num, after:$cursor){ nodes { oid } } } } } } } /* " +
+  process.env.FAKE_TRANSPORT_BODY_SENTINEL +
+  " */";
+const MUTATION =
+  "mutation($id:ID!){ addLabelsToLabelable(input:{labelableId:$id, labelIds:[]}) { clientMutationId } } /* " +
+  process.env.FAKE_TRANSPORT_BODY_SENTINEL +
+  " */";
+
+exports.parser = {
+  parseAsync: async (args) => {
+    const tokenIndex = args.indexOf("--token");
+    const token = tokenIndex >= 0 ? args[tokenIndex + 1] : "";
+    const api = graphql.defaults({
+      headers: {
+        authorization: "token " + token,
+        "content-type": "application/vnd.github.v3+json",
+      },
+    });
+    // The REST surface release-please uses goes through an Octokit instance's
+    // defaults-returned request, exactly like @octokit/core builds its own.
+    const rest = request.defaults({
+      baseUrl: "https://api.github.com",
+      headers: { authorization: "token " + token },
+    });
+
+    let cursor = "";
+    for (let page = 1; page <= PAGES; page += 1) {
+      if (SPECIAL.mutationAtPage === page) {
+        await api(MUTATION, { id: "PR_kwDOtest" });
+      } else if (SPECIAL.restGetAtPage === page) {
+        await rest("GET /repos/{owner}/{repo}/commits/{ref}", {
+          owner: "theory-cloud",
+          repo: "AppTheory",
+          ref: "f64c8674",
+        });
+      } else if (SPECIAL.restPostAtPage === page) {
+        await rest("POST /repos/{owner}/{repo}/pulls", {
+          owner: "theory-cloud",
+          repo: "AppTheory",
+          title: "fix(premain): release 7.6.0-rc",
+        });
+      } else {
+        await api(QUERY, {
+          cursor,
+          num: 10,
+          owner: "theory-cloud",
+          repo: "AppTheory",
+          targetBranch: process.env.RELEASE_PLEASE_TARGET_BRANCH || "premain",
+        });
+      }
+      cursor = "cursor-" + page;
+    }
+
+    await codeSuggester.createPullRequest(null, [], { message: "fix(premain): release 7.6.0-rc" });
+    console.log("fake-release-please: history walk completed over " + PAGES + " page(s)");
+  },
+};
+`;
+
+const FAKE_CODE_SUGGESTER = String.raw`
+// Mirrors release-please's vendored commit transport, which the launcher patches
+// with the automated-commit policy. The fake proves the patch is still applied.
+exports.createPullRequest = async (_octokit, _changes, options) => {
+  if (typeof options?.message !== "string" || !options.message.endsWith("\n\n[skip ci]")) {
+    throw new Error("release-please commit did not suppress redundant pull_request CI");
+  }
+};
+`;
+
+function stageFakePackage() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "apptheory-release-please-retry."));
+  const packageRoot = path.join(root, "node_modules", "release-please");
+  const cliModule = path.join(packageRoot, "build", "src", "bin", "release-please.js");
+
+  writeFile(root, "node_modules/release-please/package.json", JSON.stringify({ name: "release-please", version: "0.0.0-fake" }));
+  writeFile(root, "node_modules/@octokit/request/index.js", FAKE_OCTOKIT_REQUEST);
+  writeFile(root, "node_modules/@octokit/request/package.json", JSON.stringify({ name: "@octokit/request", version: "0.0.0-fake" }));
+  writeFile(root, "node_modules/@octokit/graphql/index.js", FAKE_OCTOKIT_GRAPHQL);
+  writeFile(root, "node_modules/@octokit/graphql/package.json", JSON.stringify({ name: "@octokit/graphql", version: "0.0.0-fake" }));
+  writeFile(root, "node_modules/release-please/build/src/bin/release-please.js", FAKE_RELEASE_PLEASE_PARSER);
+  writeFile(root, "node_modules/release-please/build/src/util/code-suggester/index.js", FAKE_CODE_SUGGESTER);
+
+  return { root, packageRoot, cliModule };
+}
+
+function runLauncher(staged, { failures: plan, pages, ...special }) {
+  const reportPath = path.join(staged.root, "transport-report.json");
+  fs.rmSync(reportPath, { force: true });
+
+  const result = spawnSync(process.execPath, [launcher], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      RELEASE_PLEASE_TOKEN: TOKEN_SENTINEL,
+      RELEASE_PLEASE_REPO_URL: "theory-cloud/AppTheory",
+      RELEASE_PLEASE_TARGET_BRANCH: "premain",
+      RELEASE_PLEASE_CONFIG_FILE: "release-please-config.premain.json",
+      RELEASE_PLEASE_MANIFEST_FILE: ".release-please-manifest.premain.json",
+      RELEASE_PLEASE_PACKAGE_ROOT: staged.packageRoot,
+      RELEASE_PLEASE_CLI_MODULE: staged.cliModule,
+      FAKE_TRANSPORT_FAILURES: JSON.stringify(plan ?? []),
+      FAKE_TRANSPORT_PAGES: String(pages ?? 4),
+      FAKE_TRANSPORT_SPECIAL: JSON.stringify(special ?? {}),
+      FAKE_TRANSPORT_BODY_SENTINEL: BODY_SENTINEL,
+      FAKE_TRANSPORT_REPORT: reportPath,
+      GH_TOKEN: undefined,
+      GITHUB_TOKEN: undefined,
+    },
+  });
+
+  let report = { attempts: 0, calls: [] };
+  if (fs.existsSync(reportPath)) {
+    report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+  }
+  const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+  return { status: result.status, output, report };
+}
+
+function requireSilentTransport(run, scenario) {
+  check(!run.output.includes(TOKEN_SENTINEL), `${scenario}: the credential reached the log`);
+  check(!run.output.includes(BODY_SENTINEL), `${scenario}: a request body reached the log`);
+}
+
+function main() {
+  const staged = stageFakePackage();
+
+  // 1. A 504 on the third history page retries that page, and the walk finishes.
+  //    This is the release-lane failure that blocked the 7.6.0 RC generation.
+  const transient504 = runLauncher(staged, { failures: [null, null, { status: 504, message: "Unicorn! This is not the page you are looking for" }], pages: 4 });
+  check(transient504.status === 0, `graphql 504 retry: launcher exited ${transient504.status}\n${transient504.output}`);
+  check(transient504.report.attempts === 5, `graphql 504 retry: expected 5 transport attempts (4 pages + 1 retry), saw ${transient504.report.attempts}`);
+  check(transient504.output.includes("history walk completed"), "graphql 504 retry: the history walk did not complete");
+  const failedPage = transient504.report.calls[2];
+  const retriedPage = transient504.report.calls[3];
+  check(
+    JSON.stringify(failedPage?.variables) === JSON.stringify(retriedPage?.variables),
+    `graphql 504 retry: the retry did not replay the failed page (${JSON.stringify(failedPage?.variables)} vs ${JSON.stringify(retriedPage?.variables)})`,
+  );
+  check(/release-please-pr: retrying GraphQL request after status 504 \(attempt 1\/5\)/.test(transient504.output), `graphql 504 retry: missing the 504 retry log line\n${transient504.output}`);
+  requireSilentTransport(transient504, "graphql 504 retry");
+
+  // 2. 503 is transient too, and a network timeout with no status is the
+  //    "no GraphQL response" case the lane also has to survive.
+  const transient503 = runLauncher(staged, { failures: [null, { status: 503 }], pages: 3 });
+  check(transient503.status === 0, `graphql 503 retry: launcher exited ${transient503.status}\n${transient503.output}`);
+  check(transient503.report.attempts === 4, `graphql 503 retry: expected 4 transport attempts (3 pages + 1 retry), saw ${transient503.report.attempts}`);
+
+  const transientTimeout = runLauncher(staged, { failures: [null, { code: "ETIMEDOUT" }], pages: 3 });
+  check(transientTimeout.status === 0, `graphql timeout retry: launcher exited ${transientTimeout.status}\n${transientTimeout.output}`);
+  check(transientTimeout.report.attempts === 4, `graphql timeout retry: expected 4 transport attempts (3 pages + 1 retry), saw ${transientTimeout.report.attempts}`);
+  check(/release-please-pr: retrying GraphQL request after network error ETIMEDOUT \(attempt 1\/5\)/.test(transientTimeout.output), `graphql timeout retry: missing the timeout retry log line\n${transientTimeout.output}`);
+
+  // 3. Real errors are never retried: the first failure fails the run at once.
+  for (const status of [401, 403, 404, 422]) {
+    const fatal = runLauncher(staged, { failures: [{ status }], pages: 4 });
+    check(fatal.status !== 0, `graphql ${status}: launcher exited 0 for a fatal status`);
+    check(fatal.report.attempts === 1, `graphql ${status}: expected exactly 1 transport attempt, saw ${fatal.report.attempts}`);
+    check(!/release-please-pr: retrying/.test(fatal.output), `graphql ${status}: a fatal status was retried\n${fatal.output}`);
+    check(fatal.output.includes(String(status)), `graphql ${status}: the real error message was not surfaced\n${fatal.output}`);
+    requireSilentTransport(fatal, `graphql ${status}`);
+  }
+
+  // 4. Retries are bounded: a page that stays unavailable fails the run after
+  //    the attempt budget instead of retrying forever.
+  const exhausted = runLauncher(staged, { failures: Array.from({ length: 12 }, () => ({ status: 504 })), pages: 4 });
+  check(exhausted.status !== 0, "graphql 504 exhaustion: launcher exited 0 while the transport never succeeded");
+  check(exhausted.report.attempts === 5, `graphql 504 exhaustion: expected the 5-attempt budget, saw ${exhausted.report.attempts}`);
+
+  // 5. A GraphQL mutation is never retried, even on a transient status: retrying
+  //    a write would duplicate its effect.
+  const mutation = runLauncher(staged, { failures: [null, { status: 504 }], pages: 3, mutationAtPage: 2 });
+  check(mutation.status !== 0, "graphql mutation: launcher exited 0 for a failed mutation");
+
+  // 6. REST reads are retried on the same policy; REST writes are not.
+  const restRead = runLauncher(staged, { failures: [null, { status: 504 }], pages: 3, restGetAtPage: 2 });
+  check(restRead.status === 0, `rest GET retry: launcher exited ${restRead.status}\n${restRead.output}`);
+  check(/release-please-pr: retrying GET \/repos\/\{owner\}\/\{repo\}\/commits\/\{ref\}/.test(restRead.output), `rest GET retry: missing the request retry log line\n${restRead.output}`);
+
+  const restWrite = runLauncher(staged, { failures: [{ status: 504 }], pages: 1, restPostAtPage: 1 });
+  check(restWrite.status !== 0, "rest POST: launcher exited 0 for a failed write");
+  check(restWrite.report.attempts === 1, `rest POST: a write was retried (${restWrite.report.attempts} attempts)`);
+
+  fs.rmSync(staged.root, { recursive: true, force: true });
+
+  if (failures.length > 0) {
+    for (const message of failures) {
+      console.error(`release-please-transient-retry: FAIL (${message})`);
+    }
+    process.exitCode = 1;
+    return;
+  }
+  console.log("release-please-transient-retry: PASS");
+}
+
+main();
