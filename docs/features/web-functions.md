@@ -97,10 +97,52 @@ all of its traffic to the revision this construct created. For a weighted split,
 
 ```ts
 web.endpoint.resource.revisionWeights = [
-  { revisionId: web.revisionId, weight: 90 },
-  { revisionId: nextRevisionId, weight: 10 },
+  { revisionId: priorRevisionId, weight: 90 },
+  { revisionId: web.revisionId, weight: 10 },
 ];
 ```
+
+### What a revision ID is, and where the prior one comes from
+
+A weight addresses a revision **by ID**, and every ID is produced by a deploy: `web.revisionId` is a value
+CloudFormation resolves, so the ID of the revision a *previous* deploy created is the one that deploy reported.
+Publish it as an output and read it back after the deploy — the worked example does exactly that:
+
+```ts
+new CfnOutput(this, "RevisionId", { value: web.revisionId });
+```
+
+```bash
+aws cloudformation describe-stacks --stack-name <stack> \
+  --query "Stacks[0].Outputs[?OutputKey=='RevisionId'].OutputValue" --output text
+```
+
+That literal ID is what a split names, and it is the whole of a rollback: one entry, that ID, weight 100. Nothing
+recomputes it, so the output is the record to keep.
+
+### A superseded revision is kept
+
+A code or configuration change **replaces** the revision resource, and a revision the endpoint still routes weight to
+**cannot** be deleted: the service refuses with
+`The revision rev-… cannot be deleted because the endpoints […] are using it`. In a lab deploy on 2026-11-29 that
+refusal cost the update about 13 minutes of cleanup retries and left the revision serving 50% of traffic outside the
+stack.
+
+So the revision resource carries a retain policy — `DeletionPolicy: Retain` and `UpdateReplacePolicy: Retain` — and a
+deploy that supersedes a revision leaves it in place: still managed by the stack, still serving any weight that
+addresses it, with the update's cleanup finishing in one pass. The synthesis assertions pin those two attributes, so a
+template that schedules the prior revision for deletion fails the build instead of the deploy.
+
+There is deliberately no property to change that policy. A revision a weight can address has to exist, so "delete the
+revision I just replaced" is the failure this retain exists to prevent, not an option — and the construct cannot see
+which revisions an endpoint's weights address, because they are assigned on the L1 after composition.
+
+### How a superseded revision is removed
+
+Deleting the function removes its revisions with it, and that is the only removal path. The lab measured it on
+teardown: `cdk destroy` deleted the function, and the service removed every revision with it, including the revisions
+the stack had retained. A superseded revision therefore lives exactly as long as its function does — retained on
+purpose, and not orphaned.
 
 The service accepts one entry with weight 100, or two entries summing to 100. AppTheory does not wrap this in a
 second API: the L1 property is the way, and it is what the synthesis assertion covers.

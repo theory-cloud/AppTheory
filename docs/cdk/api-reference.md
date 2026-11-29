@@ -74,7 +74,8 @@ constructs, read `cdk/.jsii`, `cdk/lib/index.ts`, and `cdk/lib/*.d.ts`.
   the endpoint it serves on, `IamAuth` by default. Node.js runtimes start their own server and name an
   `entryPoint`; `python3.15` (upstream public preview) serves an ASGI or WSGI application named by
   `pythonApp`, with `AppTheoryPythonInterface` choosing `ASGI` or `WSGI`; `AppTheoryPythonAppProps`
-  carries the module and callable
+  carries the module and callable. The revision is retained when a change supersedes it, so a weighted
+  split or a rollback can still address it, and deleting the function is how its revisions are removed
 
 ## Governed namespace install parameters
 
