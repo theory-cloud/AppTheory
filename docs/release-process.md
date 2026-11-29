@@ -136,6 +136,39 @@ its command arguments, and operating-system process arguments are observable out
 `bash scripts/verify-release-please-token-safety.sh` to exercise the sentinel regression test. The release
 workflow verifier runs that test automatically.
 
+### Transient GitHub failures during release PR generation
+
+Release Please walks the target branch ten commits per GraphQL page, so a large promotion needs tens of clean
+pages: the `7.6.0` release-candidate line had 321 commits on `premain` since the previous RC tag, which is ~33
+pages. GitHub answers a small fraction of those pages with its hard server timeout, so every walk has a real
+chance of meeting a `503` or `504`. Pinned `release-please@17.11.2` retries only `err.status === 502`
+(`build/src/github.js` and `build/src/github-api.js` `graphqlRequest`) and rethrows every other status, which
+fails the entire run — and `scripts/run-release-please-pr.sh` cannot recover by finding an already-open draft
+release PR, because the PR was never created.
+
+`scripts/invoke-release-please-pr.mjs` therefore installs a request-level retry on the pinned package's own
+`@octokit/request` transport before release-please, Octokit, or `@octokit/graphql` load. The order is part of
+the contract: release-please walks history through `@octokit/graphql`'s module-level client, and that client
+captures the request transport when it loads, so a later patch would retry nothing. The policy is deliberately
+narrow:
+
+- Retried: `500`, `502`, `503`, `504`, and a request that produced no response at all (network
+  timeout/reset codes), on GraphQL read documents and on `GET`/`HEAD` REST requests — the branch walk, the pull
+  request sweep and the commit-file paging. One bad page retries that page; the walk is not restarted.
+- Never retried: any `4xx`, a GraphQL response error (a real answer, not a transport failure), and any write —
+  GraphQL mutations and non-`GET` REST calls. A `5xx` that did reach GitHub still fails the lane instead of being
+  applied twice.
+- Bounded: five attempts, exponential backoff from 500 ms capped at 4 s. After the budget the original error is
+  rethrown, so the lane still fails, with the GitHub status in the message. Each retry logs the request label,
+  the status or network code, and the attempt count; the credential, headers and request bodies are never
+  logged.
+
+The retry is in memory only. No release-please source file is forked or patched on disk, the credential
+transport is unchanged, and both the `premain` (`prerelease-pr.yml`) and `main` (`release-pr.yml`) lanes reach it
+through the same wrapper. `node scripts/test-release-please-transient-retry.mjs` is the regression gate: it runs
+the real launcher against a fake pinned package and proves a retried page, the bounded budget, the mutation and
+`4xx` exemptions, and the load-order contract.
+
 Generated release PR artifact sync commits on both `release-please--branches--premain` and
 `release-please--branches--main` are product release-automation commits. CI is not a signing key holder
 and no workflow-held private signing key exists. The sync workflow draft-locks the release PR, regenerates
