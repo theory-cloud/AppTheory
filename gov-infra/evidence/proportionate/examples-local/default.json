@@ -5,39 +5,39 @@
         "make",
         "examples-local"
       ],
-      "durationSeconds": 585.196,
+      "durationSeconds": 583.309,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-29T08:07:47Z",
+      "finishedAt": "2026-11-29T09:05:18Z",
       "id": "examples-harness",
-      "inputsDigest": "sha256:9f6086c5c665f8102898b4857ffaba9db16b65f19b9d2f713bbcf49d83e03177",
-      "logDigest": "sha256:935c33d046012de4c4c06a4ea2e4874af346a4d82fe1eb8340708668ba6f0266",
-      "logRef": "gov-infra/evidence/proportionate/local/examples-local-examples-harness-20261129T075802Z-39869.log",
+      "inputsDigest": "sha256:f3a1b0204ca1ebecaf1660c8148c16b0be2f0682bc723244bf2e3a74f6440355",
+      "logDigest": "sha256:1eeee80cb4a34956777f24ab5cff982c91c0128288506cac811446b3cfa511a4",
+      "logRef": "gov-infra/evidence/proportionate/local/examples-local-examples-harness-20261129T085534Z-11844.log",
       "reused": false,
-      "startedAt": "2026-11-29T07:58:02Z"
+      "startedAt": "2026-11-29T08:55:34Z"
     },
     {
       "argv": [
         "make",
         "verify-cdk-synth-location-independent"
       ],
-      "durationSeconds": 144.415,
-      "executed": true,
+      "durationSeconds": 140.784,
+      "executed": false,
       "exitCode": 0,
-      "finishedAt": "2026-11-29T08:10:12Z",
+      "finishedAt": "2026-11-29T08:54:31Z",
       "id": "examples-relocated-synth",
-      "inputsDigest": "sha256:45834ff27e05d6ff555b98a3f2e050200c750d4be0b453688b2b97bff5d0fc5b",
-      "logDigest": "sha256:7af130576f9e4e90002be6cfe206b72d501e613bc82e114520b57860af817a27",
-      "logRef": "gov-infra/evidence/proportionate/local/examples-local-examples-relocated-synth-20261129T080747Z-39869.log",
-      "reused": false,
-      "startedAt": "2026-11-29T08:07:47Z"
+      "inputsDigest": "sha256:d90be26de6361c60fa7083e936485a15deb3439a2da1399efe942c6fbe7b01f3",
+      "logDigest": "sha256:d84b43c89aecd2a61f94200579404667753453a9a92281d30aaf51ca6c8bd6d2",
+      "logRef": "gov-infra/evidence/proportionate/local/examples-local-examples-relocated-synth-20261129T085210Z-4315.log",
+      "reused": true,
+      "startedAt": "2026-11-29T08:52:10Z"
     }
   ],
   "consumed": [],
   "description": "Local examples harness plus relocated-copy synth proof (local journey, produced on the approved host)",
   "environment": {
     "go": "go1.27.4",
-    "node": "v24.21.0",
+    "node": "v24.13.1",
     "platform": {
       "arch": "arm64",
       "os": "darwin"
@@ -52,17 +52,17 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-11-29T08:10:12Z",
+  "recordedAt": "2026-11-29T09:05:18Z",
   "releaseOnly": {
-    "digest": "sha256:dc4d908f07ba756dc992b84a0d2933ee80dbea1dc4adb5c7e663e2a13ba5c8de",
+    "digest": "sha256:a86a46285287aa1b39ed7185ff5d1e23647b4049b5dc0c05a996d155c2377d2f",
     "fileCount": 562,
-    "normalizedDigest": "sha256:52ec71bb9fbd50fbfb3d1cd4fc2fdbd53d7796299999fe60519cdbf6aa63a075",
+    "normalizedDigest": "sha256:b737b460b1fe799eeca5909c5c2634c08e7afd39fbaa878537f0d8091305d136",
     "version": "7.5.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:f5bc50c0de94fe87d30aab32d6875a0759db17d3308f0e4af516c38a4a19b1ec",
+    "digest": "sha256:5e93d20d7e56640f60a24732d0c1afbfa4e15e6dbf01514c90f68a769e2ad617",
     "fileCount": 2674,
     "paths": [
       "Makefile",
@@ -88,7 +88,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:c1992613e37bd53f77d6d288f001273d31e9a9012e6763e7208caff3dcc1ba74",
+    "digest": "sha256:6f8cc7ade2bfeeac2e761116dba4967c901c0af00601daa1585dbe73e1eb1b52",
     "fileCount": 2883
   },
   "verdict": "PASS"
