@@ -304,7 +304,41 @@ if [[ "${RUN_STATUS}" -eq 0 ]]; then
 ${RUN_OUTPUT}"
 fi
 
-# 4. SAN-ATRP504-02 case a. The pre-run `gh pr list` read can fail on its own. It
+# 4. SAN-ATRP504-02 case b. release-please pushes the release branch and *then*
+#    rewrites the pull request, so a run that dies in between leaves the head
+#    moved and the title/body stale. A moved head is half a refresh, and half a
+#    refresh is not evidence that this run completed the PR write: the lane must
+#    fail instead of crediting it.
+run_case "pr" 1 "branch"
+if [[ "${RUN_STATUS}" -eq 0 ]]; then
+  fail "a run that pushed the release branch but never wrote the pull request was credited as a refresh
+${RUN_OUTPUT}"
+fi
+if [[ "${RUN_STATUS}" -ne 1 ]]; then
+  fail "a branch-push-only failure must propagate its status, saw ${RUN_STATUS}
+${RUN_OUTPUT}"
+fi
+
+# 5. A failed run that created the release PR is not a success either: the rule
+#    does not depend on what the wrapper can see afterwards.
+run_case "no-pr" 1 "create"
+if [[ "${RUN_STATUS}" -eq 0 ]]; then
+  fail "a failed run that created the release PR exited 0; a failed run is never credited
+${RUN_OUTPUT}"
+fi
+if [[ "${RUN_OUTPUT}" == *"created open draft premain release PR #900"* ]]; then
+  fail "a failed run claimed it created the release PR
+${RUN_OUTPUT}"
+fi
+
+# 6. The same for a moved head with a completed pull request write.
+run_case "pr" 1 "refresh"
+if [[ "${RUN_STATUS}" -eq 0 ]]; then
+  fail "a failed run that refreshed the release PR exited 0; the wrapper cannot prove the write landed
+${RUN_OUTPUT}"
+fi
+
+# 7. SAN-ATRP504-02 case a. The pre-run `gh pr list` read can fail on its own. It
 #    must not look like "no release PR": a failed run below an unreadable
 #    baseline used to claim it created the draft that was already open.
 run_case "unlistable-pre-run" 1 "none"
@@ -324,57 +358,31 @@ if [[ "${RUN_OUTPUT}" == *"created open draft premain release PR"* ]]; then
   fail "an unreadable pre-run listing was reported as a created release PR
 ${RUN_OUTPUT}"
 fi
-if [[ "${RUN_OUTPUT}" != *"cannot show it created or refreshed"* ]]; then
-  fail "the lane must say that an unreadable baseline credits nothing
-${RUN_OUTPUT}"
-fi
 
-# 5. The same read failure with no release PR open at all is still fatal.
+# 8. The same read failure with no release PR open at all is still fatal.
 run_case "unlistable-pre-run-no-pr" 2 "none"
 if [[ "${RUN_STATUS}" -ne 2 ]]; then
   fail "a failed run under an unreadable pre-run listing and no open PR must propagate status 2, saw ${RUN_STATUS}
 ${RUN_OUTPUT}"
 fi
 
-# 6. A failed run that created the release PR is a legitimate success.
-run_case "no-pr" 1 "create"
-if [[ "${RUN_STATUS}" -ne 0 ]]; then
-  fail "a failed run that created the release PR must pass, saw ${RUN_STATUS}
-${RUN_OUTPUT}"
-fi
-if [[ "${RUN_OUTPUT}" != *"created open draft premain release PR #900"* ]]; then
-  fail "a created release PR must be reported as created
-${RUN_OUTPUT}"
-fi
-
-# 7. A failed run that advanced the release branch is a legitimate refresh.
-run_case "pr" 1 "refresh"
-if [[ "${RUN_STATUS}" -ne 0 ]]; then
-  fail "a failed run that refreshed the release PR must pass, saw ${RUN_STATUS}
-${RUN_OUTPUT}"
-fi
-if [[ "${RUN_OUTPUT}" != *"refreshed open draft premain release PR #77"* ]]; then
-  fail "a refreshed release PR must be reported as refreshed
-${RUN_OUTPUT}"
-fi
-
-# 8. A failed run with no release PR at all still fails, on the original path.
+# 9. A failed run with no release PR at all still fails, on the original path.
 run_case "no-pr" 1 "none"
 if [[ "${RUN_STATUS}" -eq 0 ]]; then
   fail "a failed run with no release PR exited 0
 ${RUN_OUTPUT}"
 fi
 
-# 9. An unreadable release branch head does not turn a failed run into a refresh.
+# 10. An unreadable release branch head does not rescue a failed run either.
 run_case "unreadable-head" 1 "refresh"
 if [[ "${RUN_STATUS}" -eq 0 ]]; then
-  fail "an unprovable refresh was accepted when the prior head was unreadable
+  fail "a failed run passed while the release branch head was unreadable
 ${RUN_OUTPUT}"
 fi
 
-# --- A successful run passes -----------------------------------------------------
+# --- A successful run passes and reports what it achieved ------------------------
 
-# 10. A successful run with no release PR needed passes.
+# 11. A successful run with no release PR needed passes.
 run_case "no-pr" 0 "none"
 if [[ "${RUN_STATUS}" -ne 0 ]]; then
   fail "a successful run with no release PR needed must pass, saw ${RUN_STATUS}
@@ -385,15 +393,53 @@ if [[ "${RUN_OUTPUT}" != *"no release PR needed for premain"* ]]; then
 ${RUN_OUTPUT}"
 fi
 
-# 11. A successful run with an already up to date release PR passes.
+# 12. A successful run with an unchanged (already up to date) release PR passes.
 run_case "pr" 0 "none"
 if [[ "${RUN_STATUS}" -ne 0 ]]; then
   fail "a successful run with an up-to-date release PR must pass, saw ${RUN_STATUS}
 ${RUN_OUTPUT}"
 fi
+if [[ "${RUN_OUTPUT}" != *"already up to date"* ]]; then
+  fail "an up-to-date release PR must be reported as up to date
+${RUN_OUTPUT}"
+fi
 
-# 12. A successful run above an unreadable pre-run listing passes, because
-#     release-please completed, and claims nothing about creating the PR.
+# 13. A successful run that created the release PR passes and says so.
+run_case "no-pr" 0 "create"
+if [[ "${RUN_STATUS}" -ne 0 ]]; then
+  fail "a successful run that created the release PR must pass, saw ${RUN_STATUS}
+${RUN_OUTPUT}"
+fi
+if [[ "${RUN_OUTPUT}" != *"created open draft premain release PR #900"* ]]; then
+  fail "a created release PR must be reported as created
+${RUN_OUTPUT}"
+fi
+
+# 14. A successful run that refreshed the release PR passes and says so.
+run_case "pr" 0 "refresh"
+if [[ "${RUN_STATUS}" -ne 0 ]]; then
+  fail "a successful run that refreshed the release PR must pass, saw ${RUN_STATUS}
+${RUN_OUTPUT}"
+fi
+if [[ "${RUN_OUTPUT}" != *"refreshed open draft premain release PR #77"* ]]; then
+  fail "a refreshed release PR must be reported as refreshed
+${RUN_OUTPUT}"
+fi
+
+# 15. A successful run whose release branch head cannot be read still passes —
+#     release-please completed — but it makes no created/refreshed claim.
+run_case "unreadable-head" 0 "none"
+if [[ "${RUN_STATUS}" -ne 0 ]]; then
+  fail "a successful run must pass even when the release branch head is unreadable, saw ${RUN_STATUS}
+${RUN_OUTPUT}"
+fi
+if [[ "${RUN_OUTPUT}" == *"refreshed open draft premain release PR"* || "${RUN_OUTPUT}" == *"created open draft premain release PR"* ]]; then
+  fail "a successful run claimed a created/refreshed release PR it could not prove
+${RUN_OUTPUT}"
+fi
+
+# 16. A successful run above an unreadable pre-run listing passes, and claims
+#     nothing about creating or refreshing the PR.
 run_case "unlistable-pre-run" 0 "none"
 if [[ "${RUN_STATUS}" -ne 0 ]]; then
   fail "a successful run must pass even when the pre-run listing failed, saw ${RUN_STATUS}

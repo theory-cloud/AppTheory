@@ -146,39 +146,33 @@ draft_lock_release_pr() {
   fi
 }
 
-use_existing_open_release_pr() {
-  local context="$1"
-
-  detect_open_release_pr
-  case "${release_pr_list_state}" in
-    none)
-      return 1
-      ;;
-    found)
-      local pr_number
-      pr_number="$(release_pr_number)"
-      draft_lock_release_pr "${pr_number}"
-      echo "release-please-pr: PASS (${context}; using open draft ${target_branch} release PR #${pr_number})"
-      return 0
-      ;;
-    *)
-      # The listing failed, so there is nothing to lock. release-please itself
-      # completed, which is the fact this exit stands on.
-      echo "release-please-pr: PASS (${context}; the open ${target_branch} release PR list could not be read, so its state is unverified)"
-      return 0
-      ;;
-  esac
-}
-
-# The head of the release branch as the open release PR carries it. A refresh
-# means this branch moved, so the head is the only signal that shows a run wrote
-# the release PR's content; touched metadata alone does not.
+# The head of the release branch as the open release PR carries it. Reporting
+# only: no part of the lane's exit status depends on this read succeeding.
 release_pr_head() {
   gh pr view "$1" --json headRefOid --jq '.headRefOid' 2>/dev/null || true
 }
 
-release_pr_updated_at() {
-  gh pr view "$1" --json updatedAt --jq '.updatedAt' 2>/dev/null || true
+release_pr_state_description() {
+  detect_open_release_pr
+  case "${release_pr_list_state}" in
+    none)
+      printf '%s' "no open ${target_branch} release PR"
+      ;;
+    found)
+      local pr_number
+      local head
+      pr_number="$(release_pr_number)"
+      head="$(release_pr_head "${pr_number}")"
+      if [[ -n "${head}" ]]; then
+        printf '%s' "open ${target_branch} release PR #${pr_number} at head ${head}"
+      else
+        printf '%s' "open ${target_branch} release PR #${pr_number} (head unreadable)"
+      fi
+      ;;
+    *)
+      printf '%s' "the open ${target_branch} release PR list could not be read"
+      ;;
+  esac
 }
 
 draft_lock_existing_open_release_pr_before_refresh() {
@@ -191,81 +185,37 @@ draft_lock_existing_open_release_pr_before_refresh() {
   echo "release-please-pr: found open ${target_branch} release PR #${pr_number}; refreshing it through release-please"
 }
 
-# A failed release-please run may still be a success, but only when this run
-# demonstrably created or refreshed the release PR. Accepting any open draft
-# release PR meant an earlier PR masked a terminal failure (a persistent 5xx on
-# the history walk, a 404/422 configuration error): the lane exited 0 and the
-# release PR was never refreshed.
-#
-# "This run created the PR" needs a baseline that says there was none. A pre-run
-# listing that could not be read is not that baseline: it used to look exactly
-# like "no release PR", so a failed run credited itself with creating the draft
-# that was already open. An unreadable baseline therefore credits nothing.
-release_pr_created_or_refreshed() {
-  local prior_state="$1"
-  local prior_pr_number="$2"
-  local prior_head="$3"
-  local context="$4"
-
-  detect_open_release_pr
-  if [[ "${release_pr_list_state}" != "found" ]]; then
-    return 1
-  fi
-
-  local pr_number
-  pr_number="$(release_pr_number)"
-  if [[ -z "${pr_number}" ]]; then
-    return 1
-  fi
-
-  if [[ "${prior_state}" == "none" ]]; then
-    draft_lock_release_pr "${pr_number}"
-    echo "release-please-pr: PASS (${context}; this run created open draft ${target_branch} release PR #${pr_number})"
-    return 0
-  fi
-
-  if [[ "${prior_state}" != "found" ]]; then
-    echo "release-please-pr: the pre-run ${target_branch} release PR listing could not be read, so this run cannot show it created or refreshed #${pr_number}" >&2
-    return 1
-  fi
-
-  if [[ "${pr_number}" != "${prior_pr_number}" ]]; then
-    draft_lock_release_pr "${pr_number}"
-    echo "release-please-pr: PASS (${context}; this run created open draft ${target_branch} release PR #${pr_number})"
-    return 0
-  fi
-
-  # Fail closed when the pre-run head could not be read: without it there is no
-  # way to show this run moved the release branch.
-  local current_head
-  current_head="$(release_pr_head "${pr_number}")"
-  if [[ -n "${prior_head}" && -n "${current_head}" && "${current_head}" != "${prior_head}" ]]; then
-    draft_lock_release_pr "${pr_number}"
-    echo "release-please-pr: PASS (${context}; this run refreshed open draft ${target_branch} release PR #${pr_number})"
-    return 0
-  fi
-
-  local updated_at
-  updated_at="$(release_pr_updated_at "${pr_number}")"
-  echo "release-please-pr: open ${target_branch} release PR #${pr_number} did not move (head ${current_head:-unknown}, prior head ${prior_head:-unknown}, updated ${updated_at:-unknown}); this run neither created nor refreshed it" >&2
-  return 1
-}
-
 # The baseline this run is judged against, read before release-please starts.
 prior_pr_state=""
 prior_pr_number=""
 prior_pr_head=""
+prior_pr_description=""
 
-detect_open_release_pr
-prior_pr_state="${release_pr_list_state}"
-if [[ "${prior_pr_state}" == "found" ]]; then
-  prior_pr_number="$(release_pr_number)"
-  prior_pr_head="$(release_pr_head "${prior_pr_number}")"
-fi
-if [[ "${prior_pr_state}" == "error" ]]; then
-  echo "release-please-pr: WARN (the open ${target_branch} release PR list could not be read before the run; this run has no baseline, so it will not be credited with creating or refreshing a release PR)" >&2
-fi
+read_prior_release_pr() {
+  detect_open_release_pr
+  prior_pr_state="${release_pr_list_state}"
 
+  case "${prior_pr_state}" in
+    found)
+      prior_pr_number="$(release_pr_number)"
+      prior_pr_head="$(release_pr_head "${prior_pr_number}")"
+      if [[ -n "${prior_pr_head}" ]]; then
+        prior_pr_description="open ${target_branch} release PR #${prior_pr_number} at head ${prior_pr_head}"
+      else
+        prior_pr_description="open ${target_branch} release PR #${prior_pr_number} (head unreadable)"
+      fi
+      ;;
+    none)
+      prior_pr_description="no open ${target_branch} release PR"
+      ;;
+    *)
+      prior_pr_description="the open ${target_branch} release PR list could not be read before the run"
+      echo "release-please-pr: WARN (${prior_pr_description}; this run has no baseline, so it will not be credited with creating or refreshing a release PR)" >&2
+      ;;
+  esac
+}
+
+read_prior_release_pr
 draft_lock_existing_open_release_pr_before_refresh "${prior_pr_number}"
 
 set +e
@@ -279,16 +229,69 @@ release_please_status=$?
 set -e
 
 if [[ "${release_please_status}" -ne 0 ]]; then
-  if release_pr_created_or_refreshed "${prior_pr_state}" "${prior_pr_number}" "${prior_pr_head}" "release-please exited ${release_please_status} after creating or refreshing the release PR"; then
-    exit 0
-  fi
-
-  echo "release-please-pr: FAIL (release-please exited ${release_please_status} and no open draft ${target_branch} release PR was created or refreshed by this run)" >&2
+  # A failed release-please run fails the lane, always. There is no positive
+  # evidence that such a run completed the release PR write, so there is nothing
+  # to credit:
+  #
+  #   * release-please pushes the release branch and *then* creates or rewrites
+  #     the pull request, so a moved release branch head is half a refresh — the
+  #     title and body can still be stale, and `gh` cannot show that the metadata
+  #     write landed;
+  #   * an open release PR proves only that some earlier run created it, which is
+  #     why accepting one let a terminal failure (a persistent 5xx on the history
+  #     walk, a 404/422 configuration error) leave the release PR unrefreshed
+  #     behind a green lane;
+  #   * a pre-run listing that failed leaves no baseline at all, so this run
+  #     cannot show that it created the PR either.
+  #
+  # The recovery is a re-run: release-please is idempotent and will refresh the
+  # same release PR. The diagnostic says what the wrapper saw, because none of it
+  # changes the decision.
+  echo "release-please-pr: FAIL (release-please exited ${release_please_status}; this run has no positive evidence that it completed the release PR write, so the release PR was neither created nor refreshed by a completed run — pre-run: ${prior_pr_description}; now: $(release_pr_state_description))" >&2
   exit "${release_please_status}"
 fi
 
-if use_existing_open_release_pr "release-please completed"; then
+# release-please completed. The lane has already passed, so everything below is
+# reporting what this run achieved: created, refreshed, already up to date, or no
+# release PR needed.
+detect_open_release_pr
+
+case "${release_pr_list_state}" in
+  none)
+    echo "release-please-pr: PASS (release-please completed; no release PR needed for ${target_branch})"
+    exit 0
+    ;;
+  found)
+    pr_number="$(release_pr_number)"
+    ;;
+  *)
+    echo "release-please-pr: PASS (release-please completed; the open ${target_branch} release PR list could not be read afterwards, so its state is unverified)"
+    exit 0
+    ;;
+esac
+
+draft_lock_release_pr "${pr_number}"
+
+current_head="$(release_pr_head "${pr_number}")"
+
+if [[ "${prior_pr_state}" == "none" ]]; then
+  echo "release-please-pr: PASS (release-please completed; this run created open draft ${target_branch} release PR #${pr_number})"
   exit 0
 fi
 
-echo "release-please-pr: PASS (release-please completed; no release PR needed for ${target_branch})"
+if [[ "${prior_pr_state}" == "found" && "${pr_number}" != "${prior_pr_number}" ]]; then
+  echo "release-please-pr: PASS (release-please completed; this run replaced open draft ${target_branch} release PR #${prior_pr_number} with #${pr_number})"
+  exit 0
+fi
+
+if [[ "${prior_pr_state}" == "found" && -n "${prior_pr_head}" && -n "${current_head}" && "${current_head}" != "${prior_pr_head}" ]]; then
+  echo "release-please-pr: PASS (release-please completed; this run refreshed open draft ${target_branch} release PR #${pr_number})"
+  exit 0
+fi
+
+if [[ "${prior_pr_state}" == "found" && -n "${prior_pr_head}" && "${current_head}" == "${prior_pr_head}" ]]; then
+  echo "release-please-pr: PASS (release-please completed; open draft ${target_branch} release PR #${pr_number} was already up to date)"
+  exit 0
+fi
+
+echo "release-please-pr: PASS (release-please completed; open draft ${target_branch} release PR #${pr_number})"

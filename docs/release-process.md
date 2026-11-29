@@ -190,21 +190,25 @@ the real launcher against a fake pinned package and proves a retried page, the b
 `4xx` exemptions, the load-order contract, and the per-page wire counts for a sustained `502` (one healthy page
 plus release-please's own six attempts) and a sustained `504` (one healthy page plus the launcher's five).
 
-A failed release-please run fails the lane even when an older release PR is open. The wrapper's inherited
-fallback accepted any open draft release PR, so an earlier PR masked a terminal failure — a persistent `5xx` on
-the history walk, or a `404`/`422` configuration error — and the lane went green without refreshing it. The
-wrapper now captures the open release PR's head before the run and, when release-please exits non-zero, accepts
-only a PR this run created (no PR before, a PR now) or refreshed (the release branch head moved). Metadata churn
-alone does not count, and an unreadable pre-run head fails closed.
+A failed release-please run fails the lane. The wrapper's inherited fallback accepted any open draft release PR,
+so an earlier PR masked a terminal failure — a persistent `5xx` on the history walk, or a `404`/`422`
+configuration error — and the lane went green without refreshing it. The first repair credited a failed run with
+a release PR this run had created or refreshed, and that credit was still unprovable: release-please pushes the
+release branch and *then* creates or rewrites the pull request, so a moved release branch head is half a refresh
+with the title and body possibly stale, and `gh` cannot show that the metadata write landed.
+
+The rule is therefore keyed on the mode, not on what the wrapper can see afterwards: a non-zero release-please
+exit fails the lane, with the failing status propagated and a diagnostic naming the pre-run baseline and the
+present state. Re-run the lane to recover — release-please is idempotent and refreshes the same release PR. A
+successful run passes and reports what it achieved: the release PR created, refreshed, already up to date, or not
+needed.
 
 The pre-run read is three-way, because "there is no open release PR" and "the release PR list could not be read"
-are different facts. The inherited shape swallowed the read failure (`|| true`), so a transient `5xx` on the
-pre-run `gh pr list` looked like an empty baseline, and a terminally failed run then reported that it had created
-the draft that was already open. A failed run is now credited with creation only when the pre-run listing
-succeeded and said there was none; an unreadable baseline credits nothing, prints a warning naming the unreadable
-read. The status still propagates, the ordinary success path is unchanged — a successful run with an already
-up-to-date release PR passes — and `bash scripts/test-release-please-pr-lane.sh` proves all of it against the
-real wrapper, a stub launcher, and a fake `gh`, with no network.
+are different facts; the inherited shape swallowed the read failure (`|| true`), so a transient `5xx` on the
+pre-run `gh pr list` looked like an empty baseline. The baseline is now recorded as found, none, or unreadable,
+and an unreadable one credits nothing and prints a warning naming the unreadable read.
+`bash scripts/test-release-please-pr-lane.sh` proves all of it against the real wrapper, a stub launcher, and a
+fake `gh`, with no network.
 
 Generated release PR artifact sync commits on both `release-please--branches--premain` and
 `release-please--branches--main` are product release-automation commits. CI is not a signing key holder

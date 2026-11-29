@@ -1083,8 +1083,8 @@ require_order(
 require_order(
     "scripts/run-release-please-pr.sh",
     "bash scripts/invoke-release-please-pr.sh",
-    'if release_pr_created_or_refreshed "${prior_pr_state}" "${prior_pr_number}" "${prior_pr_head}" "release-please exited ${release_please_status} after creating or refreshing the release PR"; then',
-    "release-please PR generation may credit a failed run only with the pre-run baseline, the release PR number and the release branch head",
+    'if [[ "${release_please_status}" -ne 0 ]]; then',
+    "release-please PR generation must decide on the release-please status before any open release PR is consulted",
 )
 require_not_contains(
     "scripts/run-release-please-pr.sh",
@@ -1552,8 +1552,8 @@ subprocess.run(["node", "scripts/test-release-please-transient-retry.mjs"], chec
 # inherited fallback exited 0 whenever any draft release PR was open, so a
 # terminal failure (persistent 5xx, 404/422 config error) went green without
 # refreshing it. The lane test runs the real wrapper against a stub launcher and
-# a fake gh and proves the failed-run rule, the created/refreshed exemptions and
-# the ordinary success path.
+# a fake gh and proves the failed-run rule, the unreadable pre-run listing and
+# every ordinary success path (created, refreshed, already up to date, none).
 subprocess.run(["bash", "scripts/test-release-please-pr-lane.sh"], check=True)
 require_contains(
     "scripts/run-release-please-pr.sh",
@@ -1562,8 +1562,13 @@ require_contains(
 )
 require_contains(
     "scripts/run-release-please-pr.sh",
-    'if [[ "${prior_state}" != "found" ]]; then',
-    "a failed release-please run must not claim it created a release PR without a pre-run baseline that says there was none",
+    "this run has no positive evidence that it completed the release PR write",
+    "a failed release-please run must fail the lane: release-please pushes the release branch before it writes the pull request, so a moved head proves half a refresh and an open PR proves only that an earlier run created it",
+)
+require_not_contains(
+    "scripts/run-release-please-pr.sh",
+    "release_pr_created_or_refreshed",
+    "a failed release-please run must not be credited with a release PR write it cannot prove",
 )
 require_contains(
     "scripts/run-release-please-pr.sh",
