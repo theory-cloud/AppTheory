@@ -1,20 +1,30 @@
 #!/usr/bin/env bash
 # Purpose: prove the release PR wrapper cannot report success for a run that
-# neither created nor refreshed the release PR, and still passes every
-# legitimate path.
+# neither completed its release PR write nor proved it created the PR, and still
+# passes every legitimate path.
 #
-# scripts/run-release-please-pr.sh used to fall back to *any* open draft release
-# PR when release-please exited non-zero, so a terminal failure (a persistent 5xx
-# on the history walk, a 404/422 configuration error) exited 0 whenever an older
-# release PR happened to be open — and the lane went green without refreshing it.
+# scripts/run-release-please-pr.sh has failed this twice.
+#
+#   1. It fell back to *any* open draft release PR when release-please exited
+#      non-zero, so a terminal failure (a persistent 5xx on the history walk, a
+#      404/422 configuration error) exited 0 whenever an older release PR
+#      happened to be open — the lane went green without refreshing it.
+#   2. The first repair kept two seams open. The pre-run `gh pr list` read
+#      swallowed its own failure (`|| true`), so "the list could not be read"
+#      became "there is no release PR", and a failed run claimed it had created a
+#      draft that was already open. It also credited a moved release branch head
+#      as a completed refresh, but release-please pushes the branch before it
+#      rewrites the PR title and body, so a run that dies in between leaves the
+#      release PR stale behind a green lane.
+#
+# The rule now: a non-zero release-please exit fails the lane, always. The wrapper
+# has no positive evidence that a failed run completed the PR write — the title
+# and body are rewritten last — so it does not credit one. A re-run is the
+# recovery. A successful run passes and reports what it achieved: created,
+# refreshed, already up to date, or no release PR needed.
 #
 # This test never touches GitHub. It runs the real wrapper against a stub
-# launcher and a fake `gh`, so it proves the wrapper's own decision:
-#
-#   * a failed run with an untouched older draft PR fails the lane, and the
-#     release-please status is propagated;
-#   * a failed run that created the PR, or advanced its head, passes;
-#   * a successful run with an unchanged (already up to date) PR passes.
+# launcher and a fake `gh`, so it proves the wrapper's own decision.
 
 set -euo pipefail
 
@@ -41,6 +51,11 @@ cp scripts/run-release-please-pr.sh "${root}/repo/scripts/run-release-please-pr.
 # Stub launcher: applies the scenario's write to the fake PR state, then exits
 # with the scenario's status. It also asserts the wrapper still passes the
 # environment-only interface through.
+#
+# The writes model what the pinned release-please actually does, in order:
+# `branch` pushes the release branch (the head moves) and then fails before
+# rewriting the pull request, so `updatedAt` and the metadata stay untouched;
+# `refresh` is the same push with the pull request write completed.
 cat > "${root}/repo/scripts/invoke-release-please-pr.sh" <<'STUB_LAUNCHER'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -70,12 +85,16 @@ if write == "create":
             "updatedAt": "2026-11-29T15:00:00Z",
         }
     )
+elif write == "branch":
+    # The branch push landed; the pull request write did not.
+    for pull in state["prs"]:
+        pull["headRefOid"] = "pushed000000000000000000000000000000000003"
 elif write == "refresh":
     for pull in state["prs"]:
         pull["headRefOid"] = "refreshed00000000000000000000000000000002"
         pull["updatedAt"] = "2026-11-29T15:05:00Z"
 elif write == "touch":
-    # Metadata only: the release branch did not move, so the PR was not refreshed.
+    # Metadata only: the release branch did not move.
     for pull in state["prs"]:
         pull["updatedAt"] = "2026-11-29T15:06:00Z"
 elif write != "none":
@@ -90,7 +109,8 @@ STUB_LAUNCHER
 
 # Fake `gh`: a single open release PR in a JSON state file. Only the commands the
 # wrapper issues are implemented, and an unimplemented shape is a hard error so a
-# wrapper change cannot silently pass this test.
+# wrapper change cannot silently pass this test. `listFailures` fails that many
+# `pr list` calls, which is how a transient read failure is modelled.
 cat > "${root}/bin/gh" <<'FAKE_GH'
 #!/usr/bin/env python3
 import json
@@ -135,6 +155,11 @@ if argv[1] == "list":
             index += 1
     if jq not in (None, ".[0] // empty"):
         die(f"unsupported --jq {jq!r} for pr list")
+    if state.get("listFailures", 0) > 0:
+        state["listFailures"] = state["listFailures"] - 1
+        save(state)
+        sys.stderr.write("fake-gh: HTTP 502: Bad Gateway (https://api.github.com/graphql)\n")
+        raise SystemExit(1)
     if not state["prs"]:
         raise SystemExit(0)
     first = state["prs"][0]
@@ -211,9 +236,14 @@ pull = {
     "headRefOid": "older000000000000000000000000000000000000",
     "updatedAt": "2026-11-29T09:00:00Z",
 }
+state = {"prs": [] if scenario.startswith("no-pr") else [pull], "listFailures": 0}
 if scenario == "unreadable-head":
     pull["headReadable"] = False
-state = {"prs": [] if scenario == "no-pr" else [pull]}
+if scenario == "unlistable-pre-run":
+    state["listFailures"] = 1
+if scenario == "unlistable-pre-run-no-pr":
+    state["prs"] = []
+    state["listFailures"] = 1
 with open(state_path, "w") as handle:
     json.dump(state, handle)
 PY
@@ -240,7 +270,10 @@ run_case() {
   )" && RUN_STATUS=0 || RUN_STATUS=$?
 }
 
-# 1. The defect: a failed run must not borrow an older, untouched release PR.
+# --- A failed run fails the lane -------------------------------------------------
+
+# 1. The original defect: a failed run must not borrow an older, untouched
+#    release PR.
 run_case "pr" 1 "none"
 if [[ "${RUN_STATUS}" -eq 0 ]]; then
   fail "a failed release-please run exited 0 because an older release PR was open
@@ -271,15 +304,39 @@ if [[ "${RUN_STATUS}" -eq 0 ]]; then
 ${RUN_OUTPUT}"
 fi
 
-# 3b. When the pre-run head cannot be read, the lane fails closed rather than
-#     inventing a refresh it cannot prove.
-run_case "unreadable-head" 1 "refresh"
+# 4. SAN-ATRP504-02 case a. The pre-run `gh pr list` read can fail on its own. It
+#    must not look like "no release PR": a failed run below an unreadable
+#    baseline used to claim it created the draft that was already open.
+run_case "unlistable-pre-run" 1 "none"
 if [[ "${RUN_STATUS}" -eq 0 ]]; then
-  fail "an unprovable refresh was accepted when the prior head was unreadable
+  fail "a failed run under an unreadable pre-run listing exited 0 and claimed creation
+${RUN_OUTPUT}"
+fi
+if [[ "${RUN_STATUS}" -ne 1 ]]; then
+  fail "a failed run under an unreadable pre-run listing must propagate status 1, saw ${RUN_STATUS}
+${RUN_OUTPUT}"
+fi
+if [[ "${RUN_OUTPUT}" != *"could not be read"* ]]; then
+  fail "the lane must say that the pre-run release PR listing was unreadable
+${RUN_OUTPUT}"
+fi
+if [[ "${RUN_OUTPUT}" == *"created open draft premain release PR"* ]]; then
+  fail "an unreadable pre-run listing was reported as a created release PR
+${RUN_OUTPUT}"
+fi
+if [[ "${RUN_OUTPUT}" != *"cannot show it created or refreshed"* ]]; then
+  fail "the lane must say that an unreadable baseline credits nothing
 ${RUN_OUTPUT}"
 fi
 
-# 4. A failed run that created the release PR is a legitimate success.
+# 5. The same read failure with no release PR open at all is still fatal.
+run_case "unlistable-pre-run-no-pr" 2 "none"
+if [[ "${RUN_STATUS}" -ne 2 ]]; then
+  fail "a failed run under an unreadable pre-run listing and no open PR must propagate status 2, saw ${RUN_STATUS}
+${RUN_OUTPUT}"
+fi
+
+# 6. A failed run that created the release PR is a legitimate success.
 run_case "no-pr" 1 "create"
 if [[ "${RUN_STATUS}" -ne 0 ]]; then
   fail "a failed run that created the release PR must pass, saw ${RUN_STATUS}
@@ -290,7 +347,7 @@ if [[ "${RUN_OUTPUT}" != *"created open draft premain release PR #900"* ]]; then
 ${RUN_OUTPUT}"
 fi
 
-# 5. A failed run that advanced the release branch is a legitimate refresh.
+# 7. A failed run that advanced the release branch is a legitimate refresh.
 run_case "pr" 1 "refresh"
 if [[ "${RUN_STATUS}" -ne 0 ]]; then
   fail "a failed run that refreshed the release PR must pass, saw ${RUN_STATUS}
@@ -301,25 +358,49 @@ if [[ "${RUN_OUTPUT}" != *"refreshed open draft premain release PR #77"* ]]; the
 ${RUN_OUTPUT}"
 fi
 
-# 6. The legitimate "PR already up to date" path survives: a successful run with
-#    an unchanged release PR passes.
-run_case "pr" 0 "none"
-if [[ "${RUN_STATUS}" -ne 0 ]]; then
-  fail "a successful run with an up-to-date release PR must pass, saw ${RUN_STATUS}
-${RUN_OUTPUT}"
-fi
-
-# 7. A failure with no release PR at all still fails, on the original path.
+# 8. A failed run with no release PR at all still fails, on the original path.
 run_case "no-pr" 1 "none"
 if [[ "${RUN_STATUS}" -eq 0 ]]; then
   fail "a failed run with no release PR exited 0
 ${RUN_OUTPUT}"
 fi
 
-# 8. A successful run with no release PR needed passes.
+# 9. An unreadable release branch head does not turn a failed run into a refresh.
+run_case "unreadable-head" 1 "refresh"
+if [[ "${RUN_STATUS}" -eq 0 ]]; then
+  fail "an unprovable refresh was accepted when the prior head was unreadable
+${RUN_OUTPUT}"
+fi
+
+# --- A successful run passes -----------------------------------------------------
+
+# 10. A successful run with no release PR needed passes.
 run_case "no-pr" 0 "none"
 if [[ "${RUN_STATUS}" -ne 0 ]]; then
   fail "a successful run with no release PR needed must pass, saw ${RUN_STATUS}
+${RUN_OUTPUT}"
+fi
+if [[ "${RUN_OUTPUT}" != *"no release PR needed for premain"* ]]; then
+  fail "a completed run with no release PR must say so
+${RUN_OUTPUT}"
+fi
+
+# 11. A successful run with an already up to date release PR passes.
+run_case "pr" 0 "none"
+if [[ "${RUN_STATUS}" -ne 0 ]]; then
+  fail "a successful run with an up-to-date release PR must pass, saw ${RUN_STATUS}
+${RUN_OUTPUT}"
+fi
+
+# 12. A successful run above an unreadable pre-run listing passes, because
+#     release-please completed, and claims nothing about creating the PR.
+run_case "unlistable-pre-run" 0 "none"
+if [[ "${RUN_STATUS}" -ne 0 ]]; then
+  fail "a successful run must pass even when the pre-run listing failed, saw ${RUN_STATUS}
+${RUN_OUTPUT}"
+fi
+if [[ "${RUN_OUTPUT}" == *"created open draft premain release PR"* ]]; then
+  fail "an unreadable pre-run listing was reported as a created release PR
 ${RUN_OUTPUT}"
 fi
 

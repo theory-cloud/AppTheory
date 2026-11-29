@@ -195,10 +195,16 @@ fallback accepted any open draft release PR, so an earlier PR masked a terminal 
 the history walk, or a `404`/`422` configuration error — and the lane went green without refreshing it. The
 wrapper now captures the open release PR's head before the run and, when release-please exits non-zero, accepts
 only a PR this run created (no PR before, a PR now) or refreshed (the release branch head moved). Metadata churn
-alone does not count, and an unreadable pre-run head fails closed. The status still propagates, the ordinary
-success path is unchanged — a successful run with an already up-to-date release PR passes — and
-`bash scripts/test-release-please-pr-lane.sh` proves all of it against the real wrapper, a stub launcher, and a
-fake `gh`, with no network.
+alone does not count, and an unreadable pre-run head fails closed.
+
+The pre-run read is three-way, because "there is no open release PR" and "the release PR list could not be read"
+are different facts. The inherited shape swallowed the read failure (`|| true`), so a transient `5xx` on the
+pre-run `gh pr list` looked like an empty baseline, and a terminally failed run then reported that it had created
+the draft that was already open. A failed run is now credited with creation only when the pre-run listing
+succeeded and said there was none; an unreadable baseline credits nothing, prints a warning naming the unreadable
+read. The status still propagates, the ordinary success path is unchanged — a successful run with an already
+up-to-date release PR passes — and `bash scripts/test-release-please-pr-lane.sh` proves all of it against the
+real wrapper, a stub launcher, and a fake `gh`, with no network.
 
 Generated release PR artifact sync commits on both `release-please--branches--premain` and
 `release-please--branches--main` are product release-automation commits. CI is not a signing key holder

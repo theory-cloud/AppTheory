@@ -85,14 +85,48 @@ if ! command -v npm >/dev/null 2>&1; then
   exit 1
 fi
 
+# Reading the open release PR is three-way on purpose. A listing that comes back
+# empty is a fact this run can build on: there was no open release PR. A listing
+# that could not be read is an unknown, and the two must never be the same
+# answer. The inherited shape swallowed the failure (`|| true`), so a transient
+# 5xx on this read looked exactly like "no release PR", and a terminally failed
+# run then claimed it had created the draft that was already open.
+release_pr_list_state="" # found | none | error
+release_pr_list_json=""
+
+release_pr_number() {
+  jq -r '.number // empty' <<<"${release_pr_list_json}" 2>/dev/null || true
+}
+
 detect_open_release_pr() {
-  gh pr list \
-    --state open \
-    --base "${target_branch}" \
-    --head "${release_branch}" \
-    --json number,isDraft,baseRefName,headRefName,state \
-    --jq '.[0] // empty' \
-    2>/dev/null || true
+  release_pr_list_state=""
+  release_pr_list_json=""
+
+  local listed
+  if ! listed="$(gh pr list \
+      --state open \
+      --base "${target_branch}" \
+      --head "${release_branch}" \
+      --json number,isDraft,baseRefName,headRefName,state \
+      --jq '.[0] // empty' 2>/dev/null)"; then
+    release_pr_list_state="error"
+    return 0
+  fi
+
+  if [[ -z "${listed}" ]]; then
+    release_pr_list_state="none"
+    return 0
+  fi
+
+  release_pr_list_json="${listed}"
+  if [[ -z "$(release_pr_number)" ]]; then
+    # A listing that parsed into nothing usable is an unknown, not a finding.
+    release_pr_list_json=""
+    release_pr_list_state="error"
+    return 0
+  fi
+
+  release_pr_list_state="found"
 }
 
 draft_lock_release_pr() {
@@ -114,21 +148,26 @@ draft_lock_release_pr() {
 
 use_existing_open_release_pr() {
   local context="$1"
-  local pr_json
-  pr_json="$(detect_open_release_pr)"
-  if [[ -z "${pr_json}" ]]; then
-    return 1
-  fi
 
-  local pr_number
-  pr_number="$(jq -r '.number' <<<"${pr_json}")"
-  if [[ -z "${pr_number}" || "${pr_number}" == "null" ]]; then
-    return 1
-  fi
-
-  draft_lock_release_pr "${pr_number}"
-  echo "release-please-pr: PASS (${context}; using open draft ${target_branch} release PR #${pr_number})"
-  return 0
+  detect_open_release_pr
+  case "${release_pr_list_state}" in
+    none)
+      return 1
+      ;;
+    found)
+      local pr_number
+      pr_number="$(release_pr_number)"
+      draft_lock_release_pr "${pr_number}"
+      echo "release-please-pr: PASS (${context}; using open draft ${target_branch} release PR #${pr_number})"
+      return 0
+      ;;
+    *)
+      # The listing failed, so there is nothing to lock. release-please itself
+      # completed, which is the fact this exit stands on.
+      echo "release-please-pr: PASS (${context}; the open ${target_branch} release PR list could not be read, so its state is unverified)"
+      return 0
+      ;;
+  esac
 }
 
 # The head of the release branch as the open release PR carries it. A refresh
@@ -157,24 +196,40 @@ draft_lock_existing_open_release_pr_before_refresh() {
 # release PR meant an earlier PR masked a terminal failure (a persistent 5xx on
 # the history walk, a 404/422 configuration error): the lane exited 0 and the
 # release PR was never refreshed.
+#
+# "This run created the PR" needs a baseline that says there was none. A pre-run
+# listing that could not be read is not that baseline: it used to look exactly
+# like "no release PR", so a failed run credited itself with creating the draft
+# that was already open. An unreadable baseline therefore credits nothing.
 release_pr_created_or_refreshed() {
-  local prior_pr_number="$1"
-  local prior_head="$2"
-  local context="$3"
+  local prior_state="$1"
+  local prior_pr_number="$2"
+  local prior_head="$3"
+  local context="$4"
 
-  local pr_json
-  pr_json="$(detect_open_release_pr)"
-  if [[ -z "${pr_json}" ]]; then
+  detect_open_release_pr
+  if [[ "${release_pr_list_state}" != "found" ]]; then
     return 1
   fi
 
   local pr_number
-  pr_number="$(jq -r '.number' <<<"${pr_json}")"
-  if [[ -z "${pr_number}" || "${pr_number}" == "null" ]]; then
+  pr_number="$(release_pr_number)"
+  if [[ -z "${pr_number}" ]]; then
     return 1
   fi
 
-  if [[ -z "${prior_pr_number}" || "${pr_number}" != "${prior_pr_number}" ]]; then
+  if [[ "${prior_state}" == "none" ]]; then
+    draft_lock_release_pr "${pr_number}"
+    echo "release-please-pr: PASS (${context}; this run created open draft ${target_branch} release PR #${pr_number})"
+    return 0
+  fi
+
+  if [[ "${prior_state}" != "found" ]]; then
+    echo "release-please-pr: the pre-run ${target_branch} release PR listing could not be read, so this run cannot show it created or refreshed #${pr_number}" >&2
+    return 1
+  fi
+
+  if [[ "${pr_number}" != "${prior_pr_number}" ]]; then
     draft_lock_release_pr "${pr_number}"
     echo "release-please-pr: PASS (${context}; this run created open draft ${target_branch} release PR #${pr_number})"
     return 0
@@ -196,14 +251,19 @@ release_pr_created_or_refreshed() {
   return 1
 }
 
-prior_pr_json="$(detect_open_release_pr)"
+# The baseline this run is judged against, read before release-please starts.
+prior_pr_state=""
 prior_pr_number=""
 prior_pr_head=""
-if [[ -n "${prior_pr_json}" ]]; then
-  prior_pr_number="$(jq -r '.number // empty' <<<"${prior_pr_json}")"
-  if [[ -n "${prior_pr_number}" ]]; then
-    prior_pr_head="$(release_pr_head "${prior_pr_number}")"
-  fi
+
+detect_open_release_pr
+prior_pr_state="${release_pr_list_state}"
+if [[ "${prior_pr_state}" == "found" ]]; then
+  prior_pr_number="$(release_pr_number)"
+  prior_pr_head="$(release_pr_head "${prior_pr_number}")"
+fi
+if [[ "${prior_pr_state}" == "error" ]]; then
+  echo "release-please-pr: WARN (the open ${target_branch} release PR list could not be read before the run; this run has no baseline, so it will not be credited with creating or refreshing a release PR)" >&2
 fi
 
 draft_lock_existing_open_release_pr_before_refresh "${prior_pr_number}"
@@ -219,7 +279,7 @@ release_please_status=$?
 set -e
 
 if [[ "${release_please_status}" -ne 0 ]]; then
-  if release_pr_created_or_refreshed "${prior_pr_number}" "${prior_pr_head}" "release-please exited ${release_please_status} after creating or refreshing the release PR"; then
+  if release_pr_created_or_refreshed "${prior_pr_state}" "${prior_pr_number}" "${prior_pr_head}" "release-please exited ${release_please_status} after creating or refreshing the release PR"; then
     exit 0
   fi
 
