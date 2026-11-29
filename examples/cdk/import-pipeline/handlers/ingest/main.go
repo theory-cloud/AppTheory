@@ -17,7 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 
 	"github.com/theory-cloud/apptheory/v7/pkg/jobs"
-	"github.com/theory-cloud/tabletheory/v6"
+	"github.com/theory-cloud/tabletheory/v7"
 )
 
 type s3ObjectCreatedDetail struct {

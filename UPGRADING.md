@@ -17,6 +17,67 @@ or deprecation posture must add or update a section here before the release is p
 
 ### Unreleased
 
+- **TableTheory v7: the Go module path moves to `/v7`, and managed lifecycle timestamps become opt-in.** AppTheory
+  now builds on `github.com/theory-cloud/tabletheory/v7 v7.0.0` in Go, `theory-cloud-tabletheory-ts-7.0.0.tgz` in
+  TypeScript and `tabletheory_py-7.0.0-py3-none-any.whl` in Python. Nothing about routing, the error envelope, event
+  normalization, middleware order or any contract fixture changes: the 328 contract fixtures and 83 resource-naming
+  fixtures pass unchanged in all three runtimes, and no CDK construct, template, resource name or synthesized
+  property moves.
+
+  **Go consumers must move their own TableTheory to v7 in the same change.** The module path moves from
+  `github.com/theory-cloud/tabletheory/v6` to `/v7`, and `/v6` and `/v7` `core.DB` are distinct interface types:
+  neither implements the other. These **7 exported AppTheory constructors** take a TableTheory v7 `tablecore.DB` and
+  no longer accept a TableTheory v6 client:
+
+  | Constructor | Package |
+  | --- | --- |
+  | `NewDynamoJobLedger(db tablecore.DB, cfg *Config) *DynamoJobLedger` | `pkg/jobs` |
+  | `NewDynamoRateLimiter(db tablecore.DB, cfg *Config, strategy RateLimitStrategy) *DynamoRateLimiter` | `pkg/limited` |
+  | `NewDynamoDBEventBus(db tablecore.DB, cfg EventBusConfig) *DynamoDBEventBus` | `pkg/services` |
+  | `NewDynamoSessionStore(db tablecore.DB) SessionStore` | `runtime/mcp` |
+  | `NewDynamoStreamStore(db tablecore.DB, opts ...DynamoStreamStoreOption) StreamStore` | `runtime/mcp` |
+  | `NewDynamoTaskStore(db tablecore.DB) TaskStore` | `runtime/mcp` |
+  | `NewTableTheorySessionRegistry(db tablecore.DB) (*TableTheorySessionRegistry, error)` | `runtime/microvm` |
+
+  Their names and shapes are unchanged; only the TableTheory major behind their `core.DB` parameter moves. Before
+  upgrading, `go get github.com/theory-cloud/tabletheory/v7@v7.0.0`, then rewrite every TableTheory `/v6` import to
+  `/v7` and pass a v7 handle. Do not keep both TableTheory majors in one application — their otherwise similar
+  interfaces are distinct types, and mixing them fails at compile time.
+
+  By maintainer classification the release carrying this change, and the request-metric alarm rename below, is a
+  **minor line** — the `7.6.0` line, not `8.0.0` — because the consuming applications move TableTheory to v7 in the
+  same change; the generated changelog still lists both under `⚠ BREAKING CHANGES`, and
+  [the release-note correction](./docs/release-notes-corrections.md) records the classification. The classification
+  sets the version number only: the parameter types above really do change, so a build that passes a TableTheory v6
+  client stops compiling.
+
+  TypeScript and Python consumers need no action: the TableTheory package specifier does not change with the major,
+  v7's `Model` and `defineModel` declarations are byte-identical to v6.5.3, and v7 exports nothing AppTheory's public
+  surface re-exports under a new name. No TableTheory type appears in AppTheory's exported CDK or Python API.
+
+  **Managed lifecycle timestamps are now opt-in (Go only).** TableTheory v7 stops inferring a managed `created_at` /
+  `updated_at` timestamp from a `time.Time` field's *name*. A model opts in with the tag:
+
+  ```go
+  CreatedAt time.Time `theorydb:"created_at"`
+  UpdatedAt time.Time `theorydb:"updated_at"`
+  ```
+
+  AppTheory opts every one of its own persisted models back in, so no timestamp AppTheory used to manage is silently
+  dropped: `jobs.JobMeta`, `jobs.JobRecord`, `jobs.JobLock`, `jobs.JobRequest`, `jobs.SemaphoreLease`,
+  `microvm.SessionRegistryRecord`, and the MCP session, task and stream DynamoDB records all gained the tag. If you
+  model your own tables through TableTheory and relied on the name-based inference, add the tag — TableTheory's
+  `registry.GetMetadata(...).Warnings` names the exact field and the exact tag to add.
+
+  **One v7 behavior changes without a tag to restore it.** Managed `created_at` is now written once: a write whose
+  model already carries a creation time keeps it, and only a write whose model carries none takes the clock. Before
+  v7 every write restamped it, so a read-modify-write round trip moved an item's creation time forward. AppTheory's
+  DynamoDB seams always carry the creation time they read, so they now preserve it instead of advancing it. The
+  companion consequence is TableTheory's, not AppTheory's: writing a **newly constructed** model with an empty
+  `created_at` over an existing item is treated as a creation, so read the item first when you mean to update it. Use
+  the conditional create (`Create()` in Go, `ifNotExists` in TypeScript) when you need write-once to be enforced
+  rather than observed.
+
 - **The request-metric alarm props mirror the emitted dimension tuple.** `AppTheoryRequestMetricDimensions` renames
   `path` to `route`, renames `status` to `statusClass`, and removes `tenantId`. `AppTheoryObservability`'s default alarm
   and dashboard queries named `SCHEMA("AppTheory", service, method, path, status, tenant_id, error_code)`, but the

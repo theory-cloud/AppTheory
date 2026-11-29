@@ -280,8 +280,8 @@ import (
   "os"
 
   "github.com/theory-cloud/apptheory/v7/runtime/mcp"
-  "github.com/theory-cloud/tabletheory/v6"
-  "github.com/theory-cloud/tabletheory/v6/pkg/session"
+  "github.com/theory-cloud/tabletheory/v7"
+  "github.com/theory-cloud/tabletheory/v7/pkg/session"
 )
 
 func buildMcpServerWithDynamoSessions() (*mcp.Server, error) {

@@ -5,23 +5,29 @@
         "bash",
         "scripts/verify-python-build.sh"
       ],
-      "durationSeconds": 0.882,
-      "executed": false,
+      "durationSeconds": 0.461,
+      "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-29T01:11:17Z",
+      "finishedAt": "2026-11-29T03:55:49Z",
       "id": "py-build",
-      "inputsDigest": "sha256:51bf94a2944c880651559eb3b280bcf5058e74bfbb9ba646e02549b711e2d849",
-      "logDigest": "sha256:d33b8a577901db8d45de914111f2926b226917a5d49a70472b1d96f16d5d2814",
-      "logRef": "gov-infra/evidence/proportionate/local/py-py-build-20261129T011117Z-65857.log",
-      "reused": true,
-      "startedAt": "2026-11-29T01:11:17Z"
+      "inputsDigest": "sha256:0c9b31252f339d8274b152a722fc1eaa94600b5918554431691c9fef6f91321c",
+      "logDigest": "sha256:4c907acfc6a120bee2cc3769759419a427a19b062abd32a9f922813203e1b057",
+      "logRef": "gov-infra/evidence/proportionate/local/py-py-build-20261129T035548Z-61414.log",
+      "reused": false,
+      "startedAt": "2026-11-29T03:55:48Z"
     }
   ],
-  "consumed": [],
+  "consumed": [
+    {
+      "digest": "sha256:389d95eca7b64c59045bde135ca917de43c8339d01ad019b87b66610737eb9a6",
+      "gate": "deterministic-builds",
+      "recordedAt": "2026-11-29T03:54:25Z"
+    }
+  ],
   "description": "Python wheel and sdist build",
   "environment": {
     "go": "go1.27.4",
-    "node": "v24.13.1",
+    "node": "v24.21.0",
     "platform": {
       "arch": "arm64",
       "os": "darwin"
@@ -36,17 +42,17 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-11-29T02:36:12Z",
+  "recordedAt": "2026-11-29T03:55:49Z",
   "releaseOnly": {
-    "digest": "sha256:37159c801e14047e288efe9d29800c94a5c7bd9740f9587453fbd2c5e8c1ea84",
+    "digest": "sha256:07ed82ec7f5fc9b73c1dca373ccd444544ffd25801d83ceb218b24bb1250f918",
     "fileCount": 562,
-    "normalizedDigest": "sha256:ca6d61ebef1c282906cba18cba76740bc997d8ac8bca81805fc27227d0ac3bb6",
+    "normalizedDigest": "sha256:c18fe927e0445bd43917944da5ce7ee6a6e1c519496a713ac3ee34051dc85fa8",
     "version": "7.5.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:f57e154915356fe1df699c8156668b909af088415bc56a7ffb24c78037e2d189",
+    "digest": "sha256:c32b855efe986aa8876b6209985306249a9ca62140515bd65dcc05a9b8be64f1",
     "fileCount": 138,
     "paths": [
       "py/",
@@ -56,7 +62,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:f2c5ab187cdbd7bb973cc74c5dd0ddbcb4c9994d9697e7e79bd27d4c81d2504a",
+    "digest": "sha256:877415df3d1b71cde0ef30dda4c030a303a5cca141d13d3b40fccdc9dfde6af9",
     "fileCount": 2883
   },
   "verdict": "PASS"
