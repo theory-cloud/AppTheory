@@ -1573,6 +1573,11 @@ require_contains(
 )
 require_contains(
     "scripts/invoke-release-please-pr.mjs",
+    "carryEndpoint(inheritedDefaults, request);",
+    "release PR transport retry must classify the merged endpoint, not only the call-time arguments: Octokit endpoint methods bind method and URL with request.defaults()",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
     "cachedModule.exports = wrappedExports;",
     "the retry must replace the cached module exports object, the only seam @octokit's getter-only interop export leaves",
 )

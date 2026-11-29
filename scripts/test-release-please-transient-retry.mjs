@@ -197,6 +197,7 @@ const FAKE_RELEASE_PLEASE_PARSER = String.raw`
 // code-suggester transport.
 const { graphql } = require("@octokit/graphql");
 const { request } = require("@octokit/request");
+const restEndpoints = require("@octokit/rest").endpoints;
 const codeSuggester = require("../util/code-suggester");
 
 const PAGES = Number.parseInt(process.env.FAKE_TRANSPORT_PAGES || "4", 10);
@@ -237,6 +238,17 @@ exports.parser = {
           repo: "AppTheory",
           ref: "f64c8674",
         });
+      } else if (SPECIAL.restEndpointGetAtPage === page) {
+        // A real Octokit endpoint method: method and URL come from the defaults
+        // the method was built with, and the call passes only owner/repo.
+        await restEndpoints(rest).repos.get({ owner: "theory-cloud", repo: "AppTheory" });
+      } else if (SPECIAL.restEndpointWriteAtPage === page) {
+        await restEndpoints(rest).issues.addLabels({
+          owner: "theory-cloud",
+          repo: "AppTheory",
+          issue_number: 1,
+          labels: ["autorelease: pending"],
+        });
       } else if (SPECIAL.restPostAtPage === page) {
         await rest("POST /repos/{owner}/{repo}/pulls", {
           owner: "theory-cloud",
@@ -261,6 +273,42 @@ exports.parser = {
 };
 `;
 
+const FAKE_OCTOKIT_REST = String.raw`
+// Fake @octokit/rest. The real package takes its endpoint methods from
+// @octokit/plugin-rest-endpoint-methods, which binds each one as
+// \`octokit.request.defaults({method, url})\` and then calls it with only the route
+// parameters (plugin-rest-endpoint-methods/dist-node/index.js:2159-2168). The
+// method and URL are therefore never in the call-time arguments -- the shape
+// release-please's own \`GitHubApi.defaultBranch\` (\`octokit.repos.get({owner,
+// repo})\`) uses, and the shape a call-time-only classifier silently misses.
+const { request } = require("@octokit/request");
+
+function endpointMethod(requestFn, endpointDefaults) {
+  const bound = requestFn.defaults(endpointDefaults);
+  return (parameters) => {
+    // The fake must stay this restrictive: an endpoint method that handed the
+    // method or URL to the call would pass a classifier that cannot merge
+    // defaults, which is the bug this test exists to catch.
+    if (parameters !== null && typeof parameters === "object" && (parameters.method || parameters.url)) {
+      throw new Error("fake endpoint method must not pass method or url at call time");
+    }
+    return parameters === undefined ? bound() : bound(parameters);
+  };
+}
+
+exports.endpoints = (requestFn) => ({
+  repos: {
+    get: endpointMethod(requestFn, { method: "GET", url: "/repos/{owner}/{repo}" }),
+  },
+  issues: {
+    addLabels: endpointMethod(requestFn, {
+      method: "POST",
+      url: "/repos/{owner}/{repo}/issues/{issue_number}/labels",
+    }),
+  },
+});
+`;
+
 const FAKE_CODE_SUGGESTER = String.raw`
 // Mirrors release-please's vendored commit transport, which the launcher patches
 // with the automated-commit policy. The fake proves the patch is still applied.
@@ -281,6 +329,8 @@ function stageFakePackage() {
   writeFile(root, "node_modules/@octokit/request/package.json", JSON.stringify({ name: "@octokit/request", version: "0.0.0-fake" }));
   writeFile(root, "node_modules/@octokit/graphql/index.js", FAKE_OCTOKIT_GRAPHQL);
   writeFile(root, "node_modules/@octokit/graphql/package.json", JSON.stringify({ name: "@octokit/graphql", version: "0.0.0-fake" }));
+  writeFile(root, "node_modules/@octokit/rest/index.js", FAKE_OCTOKIT_REST);
+  writeFile(root, "node_modules/@octokit/rest/package.json", JSON.stringify({ name: "@octokit/rest", version: "0.0.0-fake" }));
   writeFile(root, "node_modules/release-please/build/src/bin/release-please.js", FAKE_RELEASE_PLEASE_PARSER);
   writeFile(root, "node_modules/release-please/build/src/util/code-suggester/index.js", FAKE_CODE_SUGGESTER);
 
@@ -384,6 +434,39 @@ function main() {
   const restWrite = runLauncher(staged, { failures: [{ status: 504 }], pages: 1, restPostAtPage: 1 });
   check(restWrite.status !== 0, "rest POST: launcher exited 0 for a failed write");
   check(restWrite.report.attempts === 1, `rest POST: a write was retried (${restWrite.report.attempts} attempts)`);
+
+  // 7. Octokit endpoint methods retry their reads. release-please reads the
+  //    repository's default branch before it walks history (`GitHubApi.
+  //    defaultBranch` -> `octokit.repos.get({owner, repo})`), and the endpoint
+  //    method carries its method and URL in the defaults it was built with, not
+  //    in the call. A one-off 504 there used to abort both lanes before any
+  //    history page was fetched, so the classifier has to read the merged
+  //    endpoint (@octokit/plugin-rest-endpoint-methods binds every method with
+  //    `octokit.request.defaults({method, url})`).
+  const endpointRead = runLauncher(staged, { failures: [null, { status: 504 }], pages: 3, restEndpointGetAtPage: 2 });
+  check(endpointRead.status === 0, `endpoint GET retry: launcher exited ${endpointRead.status}\n${endpointRead.output}`);
+  check(endpointRead.report.attempts === 4, `endpoint GET retry: expected 4 transport attempts (3 pages + 1 retry), saw ${endpointRead.report.attempts}`);
+  check(
+    /release-please-pr: retrying GET \/repos\/\{owner\}\/\{repo\} after status 504 \(attempt 1\/5\)/.test(endpointRead.output),
+    `endpoint GET retry: missing the merged-endpoint retry log line\n${endpointRead.output}`,
+  );
+  check(
+    JSON.stringify(endpointRead.report.calls[1]?.url) === JSON.stringify(endpointRead.report.calls[2]?.url),
+    `endpoint GET retry: the retry did not replay the same endpoint (${JSON.stringify(endpointRead.report.calls[1]?.url)} vs ${JSON.stringify(endpointRead.report.calls[2]?.url)})`,
+  );
+  requireSilentTransport(endpointRead, "endpoint GET retry");
+
+  //    An endpoint-method 404 is still a real answer: one attempt, no retry.
+  const endpointReadFatal = runLauncher(staged, { failures: [null, { status: 404 }], pages: 3, restEndpointGetAtPage: 2 });
+  check(endpointReadFatal.status !== 0, "endpoint GET 404: launcher exited 0 for a fatal status");
+  check(endpointReadFatal.report.attempts === 2, `endpoint GET 404: expected 2 transport attempts, saw ${endpointReadFatal.report.attempts}`);
+
+  //    An endpoint-method write stays single-attempt: merging defaults must not
+  //    turn a POST into a replayable request.
+  const endpointWrite = runLauncher(staged, { failures: [{ status: 504 }], pages: 1, restEndpointWriteAtPage: 1 });
+  check(endpointWrite.status !== 0, "endpoint POST: launcher exited 0 for a failed write");
+  check(endpointWrite.report.attempts === 1, `endpoint POST: a write was retried (${endpointWrite.report.attempts} attempts)`);
+  check(!/release-please-pr: retrying/.test(endpointWrite.output), `endpoint POST: a write was retried\n${endpointWrite.output}`);
 
   fs.rmSync(staged.root, { recursive: true, force: true });
 

@@ -155,6 +155,11 @@ narrow:
 - Retried: `500`, `502`, `503`, `504`, and a request that produced no response at all (network
   timeout/reset codes), on GraphQL read documents and on `GET`/`HEAD` REST requests — the branch walk, the pull
   request sweep and the commit-file paging. One bad page retries that page; the walk is not restarted.
+- A REST read is classified on its merged endpoint, not on its call arguments. Octokit endpoint methods bind
+  their method and URL with `octokit.request.defaults({method, url})` and the call carries only the route
+  parameters, which is the shape release-please's own `GitHubApi.defaultBranch` uses (`octokit.repos.get({owner,
+  repo})`). A 504 on that read used to abort the lane before the first history page; it now retries like any
+  other read, while an endpoint-method write stays single-attempt.
 - Never retried: any `4xx`, a GraphQL response error (a real answer, not a transport failure), and any write —
   GraphQL mutations and non-`GET` REST calls. A `5xx` that did reach GitHub still fails the lane instead of being
   applied twice.

@@ -83,9 +83,36 @@ function sleep(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-function classifyRequest(args) {
+// Only the three fields classification reads are carried: an Octokit defaults
+// object also holds headers and the authorization, and none of that is allowed
+// to travel with a request label.
+const ENDPOINT_FIELDS = ["method", "url", "query"];
+const NO_ENDPOINT_DEFAULTS = { method: "", url: "", query: "" };
+
+function carryEndpoint(source, request) {
+  if (source === null || typeof source !== "object") {
+    return;
+  }
+  for (const field of ENDPOINT_FIELDS) {
+    if (typeof source[field] === "string" && source[field].length > 0) {
+      request[field] = field === "method" ? source[field].toUpperCase() : source[field];
+    }
+  }
+}
+
+// A request's identity is the *merged endpoint*, not the call arguments.
+// @octokit/plugin-rest-endpoint-methods builds every endpoint method with
+// `octokit.request.defaults({method, url})` and then calls it with only the route
+// parameters (plugin-rest-endpoint-methods/dist-node/index.js:2159-2168), so the
+// call-time arguments carry neither the method nor the URL. The wrapper
+// therefore accumulates the defaults bound at each `.defaults()` level and merges
+// them here in @octokit/request's own precedence: defaults, then route, then
+// parameters (with-defaults.js: `endpoint2.merge(route, parameters)`).
+function classifyRequest(inheritedDefaults, args) {
   const [route, parameters] = args;
   const request = { method: "", url: "", query: "" };
+
+  carryEndpoint(inheritedDefaults, request);
 
   if (typeof route === "string") {
     const match = /^([A-Za-z]+)\s+(\S.*)$/.exec(route);
@@ -95,29 +122,11 @@ function classifyRequest(args) {
     } else {
       request.url = route;
     }
-  } else if (route !== null && typeof route === "object") {
-    if (typeof route.method === "string") {
-      request.method = route.method.toUpperCase();
-    }
-    if (typeof route.url === "string") {
-      request.url = route.url;
-    }
-    if (typeof route.query === "string") {
-      request.query = route.query;
-    }
+  } else {
+    carryEndpoint(route, request);
   }
 
-  if (parameters !== null && typeof parameters === "object") {
-    if (typeof parameters.method === "string") {
-      request.method = parameters.method.toUpperCase();
-    }
-    if (typeof parameters.url === "string") {
-      request.url = parameters.url;
-    }
-    if (typeof parameters.query === "string") {
-      request.query = parameters.query;
-    }
-  }
+  carryEndpoint(parameters, request);
 
   return request;
 }
@@ -127,8 +136,8 @@ function classifyRequest(args) {
 // GraphQL read documents and REST reads; its writes (branch refs, pull
 // requests, labels, commits) stay single-attempt so a 5xx that did reach GitHub
 // still fails the lane instead of being applied twice.
-function describeReplayableRequest(args) {
-  const request = classifyRequest(args);
+function describeReplayableRequest(inheritedDefaults, args) {
+  const request = classifyRequest(inheritedDefaults, args);
 
   if (request.query.length > 0) {
     const document = request.query.replace(GRAPHQL_LEADING_TRIVIA, "");
@@ -144,6 +153,38 @@ function describeReplayableRequest(args) {
   }
 
   return null;
+}
+
+// The path of a resolved request URL, without the origin, the search string or
+// the fragment: a label may name the endpoint, never the credential that rode in
+// a header or the query string that carried request data.
+function resolvedUrlPath(url) {
+  if (typeof url !== "string" || url.length === 0) {
+    return "";
+  }
+  const withoutFragment = url.split("#")[0].split("?")[0];
+  const pathname = withoutFragment.replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/]*/, "");
+  return pathname.startsWith("/") ? pathname : "";
+}
+
+// A transport error carries the request that produced it after every default was
+// merged (`RequestError.request` is `{method, url, headers, body}`), so the wire
+// method itself proves whether replaying is safe. This is the fallback for a
+// binding shape the defaults merge does not see; it can only make a read
+// replayable, never a write, and it reads no header and no body.
+function describeResolvedFailure(error) {
+  const resolved = error?.request;
+  if (resolved === null || typeof resolved !== "object" || typeof resolved.method !== "string") {
+    return null;
+  }
+
+  const method = resolved.method.toUpperCase();
+  if (method !== "GET" && method !== "HEAD") {
+    return null;
+  }
+
+  const pathname = resolvedUrlPath(resolved.url);
+  return { label: pathname.length > 0 ? `${method} ${pathname}` : method };
 }
 
 function transientReason(error) {
@@ -174,14 +215,18 @@ function transientReason(error) {
   return null;
 }
 
-async function requestWithTransientRetry(originalRequest, args, target) {
+// `targetFor` resolves the request label from the plan (when the call shape
+// already proves what the request is) or, failing that, from the error the
+// transport raised, so the budget still counts the first attempt.
+async function requestWithTransientRetry(originalRequest, args, targetFor) {
   let delay = TRANSPORT_RETRY_BASE_DELAY_MS;
 
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await originalRequest(...args);
     } catch (error) {
-      const reason = transientReason(error);
+      const target = targetFor(error);
+      const reason = target === null ? null : transientReason(error);
       if (reason === null || attempt >= TRANSPORT_MAX_ATTEMPTS) {
         throw error;
       }
@@ -198,24 +243,30 @@ async function requestWithTransientRetry(originalRequest, args, target) {
   }
 }
 
-function wrapRequestTransport(originalRequest) {
+function wrapRequestTransport(originalRequest, inheritedDefaults) {
   const wrappedRequest = (...args) => {
-    const target = describeReplayableRequest(args);
-    if (target === null) {
-      return Promise.resolve().then(() => originalRequest(...args));
-    }
-    return requestWithTransientRetry(originalRequest, args, target);
+    const planned = describeReplayableRequest(inheritedDefaults, args);
+    return requestWithTransientRetry(originalRequest, args, (error) => planned ?? describeResolvedFailure(error));
   };
 
   // release-please reaches this transport through three shapes, so the wrapper
   // keeps all of them: `request(...)` directly, the `.defaults(...)` request
-  // @octokit/core assigns to every Octokit instance, and the
-  // `.endpoint.DEFAULTS` the GraphQL client reads for its base URL.
-  wrappedRequest.defaults = (defaults) => wrapRequestTransport(originalRequest.defaults(defaults));
+  // @octokit/core assigns to every Octokit instance and that Octokit's endpoint
+  // methods bind their method and URL with, and the `.endpoint.DEFAULTS` the
+  // GraphQL client reads for its base URL.
+  wrappedRequest.defaults = (defaults) =>
+    wrapRequestTransport(originalRequest.defaults(defaults), mergeEndpointDefaults(inheritedDefaults, defaults));
   wrappedRequest.endpoint = originalRequest.endpoint;
   Object.defineProperty(wrappedRequest, TRANSPORT_RETRY_MARKER, { value: true });
 
   return wrappedRequest;
+}
+
+function mergeEndpointDefaults(inheritedDefaults, defaults) {
+  const merged = { method: "", url: "", query: "" };
+  carryEndpoint(inheritedDefaults, merged);
+  carryEndpoint(defaults, merged);
+  return merged;
 }
 
 // `packageRoot` is the staged pinned release-please package and `cliModule` its
@@ -249,7 +300,7 @@ function installTransientRequestRetry(packageRoot, cliModule) {
       installed += 1;
       continue;
     }
-    if (replaceCachedExports(modulePath, transport, wrapRequestTransport(transport.request))) {
+    if (replaceCachedExports(modulePath, transport, wrapRequestTransport(transport.request, NO_ENDPOINT_DEFAULTS))) {
       installed += 1;
     }
   }
