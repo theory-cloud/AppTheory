@@ -80,7 +80,15 @@
 //   node examples/cdk/_shared/python-package-asset.mjs --trees <example-dir> [asset]  # prints one tree per line
 //   node examples/cdk/_shared/python-package-asset.mjs --assets <example-dir>         # prints one asset per line
 
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -640,7 +648,35 @@ function main(argv) {
   process.stdout.write(`${stagePythonPackage(first, second)}\n`);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// The entry-point test compares RESOLVED REAL PATHS on both sides.
+//
+// `path.resolve()` makes a path absolute but keeps a symlink in the spelling, while
+// `import.meta.url` is the real path Node resolved. Comparing them decides "is this the entry
+// point?" with two different spellings of the same file: every invocation that travelled through a
+// link - a linked checkout, a wrapper's link farm, the macOS `/var` -> `/private/var` temporary
+// directory a temp path passes through - compared unequal, `main()` never ran, and the process
+// exited 0 having staged nothing. That is the one outcome this script must never produce: a CI or
+// `make examples-local` run reported success for a package it never built, and a missing package
+// surfaced later as a failed synth or a deployment of whatever the last run left behind.
+//
+// If the comparison itself cannot be made, this reads as the entry point rather than as "not the
+// entry point": an unresolvable comparison is not evidence that someone else owns this invocation,
+// and the wrong answer in that direction is another silent no-op. The failure in the other
+// direction - `main()` running in a process that only imported this module - is loud, and importing
+// still gets the ordinary answer, because a resolvable argv[1] naming a different file is the
+// common case.
+function invokedAsEntryPoint() {
+  if (process.argv[1] === undefined) {
+    return false;
+  }
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return true;
+  }
+}
+
+if (invokedAsEntryPoint()) {
   try {
     main(process.argv.slice(2));
   } catch (error) {
