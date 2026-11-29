@@ -5,39 +5,39 @@
         "make",
         "examples-local"
       ],
-      "durationSeconds": 577.431,
+      "durationSeconds": 582.373,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-29T07:36:59Z",
+      "finishedAt": "2026-11-29T06:29:50Z",
       "id": "examples-harness",
-      "inputsDigest": "sha256:71d66355ab2a3a762d74dc4359847e32891bfea2f2f7943f2c6888844404f2d7",
-      "logDigest": "sha256:d30ff43290553923f84b6022acb6701cb4a3120394654a67eb2f06bb4068693c",
-      "logRef": "gov-infra/evidence/proportionate/local/examples-local-examples-harness-20261129T072722Z-77105.log",
+      "inputsDigest": "sha256:df8d63ee052526240123627903446a58b11baea158d3d236c2e051150b2faa34",
+      "logDigest": "sha256:2801c7ad5911fc9b4e36c63c174b583e40c72fa9a4265c650bd3b8d1047419fe",
+      "logRef": "gov-infra/evidence/proportionate/local/examples-local-examples-harness-20261129T062008Z-89051.log",
       "reused": false,
-      "startedAt": "2026-11-29T07:27:22Z"
+      "startedAt": "2026-11-29T06:20:08Z"
     },
     {
       "argv": [
         "make",
         "verify-cdk-synth-location-independent"
       ],
-      "durationSeconds": 145.41,
+      "durationSeconds": 143.444,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-29T07:39:25Z",
+      "finishedAt": "2026-11-29T06:32:13Z",
       "id": "examples-relocated-synth",
-      "inputsDigest": "sha256:f2c37697ae12596192d043b2706c03d6c3aa57991d3292bf3054e2d2141a85b0",
-      "logDigest": "sha256:7af130576f9e4e90002be6cfe206b72d501e613bc82e114520b57860af817a27",
-      "logRef": "gov-infra/evidence/proportionate/local/examples-local-examples-relocated-synth-20261129T073659Z-77105.log",
+      "inputsDigest": "sha256:98f32023dd2c98214c9f1d25541ecac473c8b6b724b48f5e180ee2f1aa225f76",
+      "logDigest": "sha256:d84b43c89aecd2a61f94200579404667753453a9a92281d30aaf51ca6c8bd6d2",
+      "logRef": "gov-infra/evidence/proportionate/local/examples-local-examples-relocated-synth-20261129T062950Z-89051.log",
       "reused": false,
-      "startedAt": "2026-11-29T07:36:59Z"
+      "startedAt": "2026-11-29T06:29:50Z"
     }
   ],
   "consumed": [],
   "description": "Local examples harness plus relocated-copy synth proof (local journey, produced on the approved host)",
   "environment": {
     "go": "go1.27.4",
-    "node": "v24.21.0",
+    "node": "v24.13.1",
     "platform": {
       "arch": "arm64",
       "os": "darwin"
@@ -52,17 +52,17 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-11-29T07:39:25Z",
+  "recordedAt": "2026-11-29T06:32:13Z",
   "releaseOnly": {
-    "digest": "sha256:dc4d908f07ba756dc992b84a0d2933ee80dbea1dc4adb5c7e663e2a13ba5c8de",
+    "digest": "sha256:07ed82ec7f5fc9b73c1dca373ccd444544ffd25801d83ceb218b24bb1250f918",
     "fileCount": 562,
-    "normalizedDigest": "sha256:52ec71bb9fbd50fbfb3d1cd4fc2fdbd53d7796299999fe60519cdbf6aa63a075",
+    "normalizedDigest": "sha256:c18fe927e0445bd43917944da5ce7ee6a6e1c519496a713ac3ee34051dc85fa8",
     "version": "7.5.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:1db328548fa2553d2b4a5aafebac8f334ba532048861178a4ddb5d5079fb78e5",
+    "digest": "sha256:10785e78e21a6376e007d5aac9200e13db7d5ca2564a950c91c39378361c84e3",
     "fileCount": 2674,
     "paths": [
       "Makefile",
@@ -88,7 +88,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:9a6afabfd4c2d852e244a971d11c7b8752598617a1c2a3c8d709abeef3232160",
+    "digest": "sha256:3bf66f166bbf08b1164736ba4793a519b0581174232420463b989869133cc03d",
     "fileCount": 2883
   },
   "verdict": "PASS"

@@ -5,23 +5,23 @@
         "make",
         "rubric"
       ],
-      "durationSeconds": 524.809,
+      "durationSeconds": 506.643,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-29T07:56:16Z",
+      "finishedAt": "2026-11-29T06:45:52Z",
       "id": "rubric",
-      "inputsDigest": "sha256:8d35ab62a7972276266536d1a0d835d450f4b8e160126ea155991c7b7eb3d449",
-      "logDigest": "sha256:8899de2b2e47f530beb69e70f096b949bba0f5c74696fb9b030456252cad9544",
-      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261129T074731Z-12999.log",
+      "inputsDigest": "sha256:85632bf1bfe251ce3dc0491cac9727254475e5d62c187585420fecd1cbad9c36",
+      "logDigest": "sha256:1b58483ad61d1e6e978245c43e3ae39ac33d2f750112f8aa519aba051d36395f",
+      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261129T063726Z-25294.log",
       "reused": false,
-      "startedAt": "2026-11-29T07:47:31Z"
+      "startedAt": "2026-11-29T06:37:26Z"
     }
   ],
   "consumed": [
     {
-      "digest": "sha256:fb126d8567d1807531edcef5333b67c0aa36c1dcb8d5f18bdf754284b85ccaf6",
+      "digest": "sha256:da22d0ed8141b76fdad417098dcae2d2b781b2f57254007cef00478d9a7ce2b0",
       "gate": "cdk-go-drift",
-      "recordedAt": "2026-11-29T07:11:24Z"
+      "recordedAt": "2026-11-29T02:22:35Z"
     },
     {
       "digest": "sha256:311d820785d051e8c479c48fc5e5dc9a92729c68fb734518156d82acd52162bf",
@@ -29,25 +29,25 @@
       "recordedAt": "2026-11-29T03:56:26Z"
     },
     {
-      "digest": "sha256:2bba0d8da59d5e8da738adb6c856a52a09ee52212120137b1ee0f551f6586d34",
+      "digest": "sha256:389d95eca7b64c59045bde135ca917de43c8339d01ad019b87b66610737eb9a6",
       "gate": "deterministic-builds",
-      "recordedAt": "2026-11-29T07:11:06Z"
+      "recordedAt": "2026-11-29T03:54:25Z"
     },
     {
-      "digest": "sha256:c5ce1bcdf8999f73360a2db18f8f92214cf19443ee987953875b137438d6e4aa",
+      "digest": "sha256:aafa1ae1d7642f5a0112f1048b372f5b628f79144c64b1d54c4b4cf3b2e78806",
       "gate": "go",
-      "recordedAt": "2026-11-29T07:10:04Z"
+      "recordedAt": "2026-11-29T06:20:17Z"
     },
     {
       "digest": "sha256:ea354f615f1af479d6ba6997a76546fd9cbb662a1f45cf931b45f0b6ffc4bdc8",
       "gate": "unit",
-      "recordedAt": "2026-11-29T07:41:50Z"
+      "recordedAt": "2026-11-29T06:32:13Z"
     }
   ],
   "description": "Full local rubric gate used by the staging required context; composes independently produced product records and executes only rubric-unique checks",
   "environment": {
     "go": "go1.27.4",
-    "node": "v24.21.0",
+    "node": "v24.13.1",
     "platform": {
       "arch": "arm64",
       "os": "darwin"
@@ -62,17 +62,17 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-11-29T07:56:16Z",
+  "recordedAt": "2026-11-29T06:45:52Z",
   "releaseOnly": {
-    "digest": "sha256:dc4d908f07ba756dc992b84a0d2933ee80dbea1dc4adb5c7e663e2a13ba5c8de",
+    "digest": "sha256:07ed82ec7f5fc9b73c1dca373ccd444544ffd25801d83ceb218b24bb1250f918",
     "fileCount": 562,
-    "normalizedDigest": "sha256:52ec71bb9fbd50fbfb3d1cd4fc2fdbd53d7796299999fe60519cdbf6aa63a075",
+    "normalizedDigest": "sha256:c18fe927e0445bd43917944da5ce7ee6a6e1c519496a713ac3ee34051dc85fa8",
     "version": "7.5.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:1015b78e3299d13d66260989db11cc55eb5e6be4bfa9eb1b10198a474044b5dc",
+    "digest": "sha256:9b48e8d0fdf57aab669ca79b348a9261c7e6100831a9b6331447c6c48e93e909",
     "fileCount": 3445,
     "paths": [
       "**"
@@ -80,7 +80,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:9a6afabfd4c2d852e244a971d11c7b8752598617a1c2a3c8d709abeef3232160",
+    "digest": "sha256:3bf66f166bbf08b1164736ba4793a519b0581174232420463b989869133cc03d",
     "fileCount": 2883
   },
   "verdict": "PASS"
