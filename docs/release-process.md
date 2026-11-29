@@ -174,6 +174,16 @@ through the same wrapper. `node scripts/test-release-please-transient-retry.mjs`
 the real launcher against a fake pinned package and proves a retried page, the bounded budget, the mutation and
 `4xx` exemptions, and the load-order contract.
 
+A failed release-please run fails the lane even when an older release PR is open. The wrapper's inherited
+fallback accepted any open draft release PR, so an earlier PR masked a terminal failure — a persistent `5xx` on
+the history walk, or a `404`/`422` configuration error — and the lane went green without refreshing it. The
+wrapper now captures the open release PR's head before the run and, when release-please exits non-zero, accepts
+only a PR this run created (no PR before, a PR now) or refreshed (the release branch head moved). Metadata churn
+alone does not count, and an unreadable pre-run head fails closed. The status still propagates, the ordinary
+success path is unchanged — a successful run with an already up-to-date release PR passes — and
+`bash scripts/test-release-please-pr-lane.sh` proves all of it against the real wrapper, a stub launcher, and a
+fake `gh`, with no network.
+
 Generated release PR artifact sync commits on both `release-please--branches--premain` and
 `release-please--branches--main` are product release-automation commits. CI is not a signing key holder
 and no workflow-held private signing key exists. The sync workflow draft-locks the release PR, regenerates

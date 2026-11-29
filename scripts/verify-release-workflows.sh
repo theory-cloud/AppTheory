@@ -1083,8 +1083,8 @@ require_order(
 require_order(
     "scripts/run-release-please-pr.sh",
     "bash scripts/invoke-release-please-pr.sh",
-    'if use_existing_open_release_pr "release-please exited ${release_please_status} after creating or finding a release PR"; then',
-    "release-please PR generation must recover when stale release-please state errors after a valid PR exists",
+    'if release_pr_created_or_refreshed "${prior_pr_number}" "${prior_pr_head}" "release-please exited ${release_please_status} after creating or refreshing the release PR"; then',
+    "release-please PR generation must recover when release-please errors after this run created or refreshed the release PR",
 )
 require_not_contains(
     "scripts/run-release-please-pr.sh",
@@ -1548,6 +1548,23 @@ subprocess.run(["bash", "scripts/verify-release-please-token-safety.sh"], check=
 # write, and that the retry is installed before @octokit/graphql captures the
 # transport it walks history with.
 subprocess.run(["node", "scripts/test-release-please-transient-retry.mjs"], check=True)
+# A failed release-please run must not borrow an older open release PR: the
+# inherited fallback exited 0 whenever any draft release PR was open, so a
+# terminal failure (persistent 5xx, 404/422 config error) went green without
+# refreshing it. The lane test runs the real wrapper against a stub launcher and
+# a fake gh and proves the failed-run rule, the created/refreshed exemptions and
+# the ordinary success path.
+subprocess.run(["bash", "scripts/test-release-please-pr-lane.sh"], check=True)
+require_contains(
+    "scripts/run-release-please-pr.sh",
+    "release_pr_created_or_refreshed \"${prior_pr_number}\" \"${prior_pr_head}\"",
+    "a failed release-please run must only pass when this run created or refreshed the release PR",
+)
+require_contains(
+    "scripts/run-release-please-pr.sh",
+    "prior_pr_head=\"$(release_pr_head \"${prior_pr_number}\")\"",
+    "the wrapper must capture the release PR head before release-please runs, or a refresh cannot be proven",
+)
 # The retry is only worth anything if it is narrow and installed on time, so pin
 # the policy itself: the transient status set, the bounded budget and capped
 # backoff, the write guard, and the load-order contract.

@@ -131,16 +131,20 @@ use_existing_open_release_pr() {
   return 0
 }
 
-draft_lock_existing_open_release_pr_before_refresh() {
-  local pr_json
-  pr_json="$(detect_open_release_pr)"
-  if [[ -z "${pr_json}" ]]; then
-    return 0
-  fi
+# The head of the release branch as the open release PR carries it. A refresh
+# means this branch moved, so the head is the only signal that shows a run wrote
+# the release PR's content; touched metadata alone does not.
+release_pr_head() {
+  gh pr view "$1" --json headRefOid --jq '.headRefOid' 2>/dev/null || true
+}
 
-  local pr_number
-  pr_number="$(jq -r '.number' <<<"${pr_json}")"
-  if [[ -z "${pr_number}" || "${pr_number}" == "null" ]]; then
+release_pr_updated_at() {
+  gh pr view "$1" --json updatedAt --jq '.updatedAt' 2>/dev/null || true
+}
+
+draft_lock_existing_open_release_pr_before_refresh() {
+  local pr_number="$1"
+  if [[ -z "${pr_number}" ]]; then
     return 0
   fi
 
@@ -148,7 +152,61 @@ draft_lock_existing_open_release_pr_before_refresh() {
   echo "release-please-pr: found open ${target_branch} release PR #${pr_number}; refreshing it through release-please"
 }
 
-draft_lock_existing_open_release_pr_before_refresh
+# A failed release-please run may still be a success, but only when this run
+# demonstrably created or refreshed the release PR. Accepting any open draft
+# release PR meant an earlier PR masked a terminal failure (a persistent 5xx on
+# the history walk, a 404/422 configuration error): the lane exited 0 and the
+# release PR was never refreshed.
+release_pr_created_or_refreshed() {
+  local prior_pr_number="$1"
+  local prior_head="$2"
+  local context="$3"
+
+  local pr_json
+  pr_json="$(detect_open_release_pr)"
+  if [[ -z "${pr_json}" ]]; then
+    return 1
+  fi
+
+  local pr_number
+  pr_number="$(jq -r '.number' <<<"${pr_json}")"
+  if [[ -z "${pr_number}" || "${pr_number}" == "null" ]]; then
+    return 1
+  fi
+
+  if [[ -z "${prior_pr_number}" || "${pr_number}" != "${prior_pr_number}" ]]; then
+    draft_lock_release_pr "${pr_number}"
+    echo "release-please-pr: PASS (${context}; this run created open draft ${target_branch} release PR #${pr_number})"
+    return 0
+  fi
+
+  # Fail closed when the pre-run head could not be read: without it there is no
+  # way to show this run moved the release branch.
+  local current_head
+  current_head="$(release_pr_head "${pr_number}")"
+  if [[ -n "${prior_head}" && -n "${current_head}" && "${current_head}" != "${prior_head}" ]]; then
+    draft_lock_release_pr "${pr_number}"
+    echo "release-please-pr: PASS (${context}; this run refreshed open draft ${target_branch} release PR #${pr_number})"
+    return 0
+  fi
+
+  local updated_at
+  updated_at="$(release_pr_updated_at "${pr_number}")"
+  echo "release-please-pr: open ${target_branch} release PR #${pr_number} did not move (head ${current_head:-unknown}, prior head ${prior_head:-unknown}, updated ${updated_at:-unknown}); this run neither created nor refreshed it" >&2
+  return 1
+}
+
+prior_pr_json="$(detect_open_release_pr)"
+prior_pr_number=""
+prior_pr_head=""
+if [[ -n "${prior_pr_json}" ]]; then
+  prior_pr_number="$(jq -r '.number // empty' <<<"${prior_pr_json}")"
+  if [[ -n "${prior_pr_number}" ]]; then
+    prior_pr_head="$(release_pr_head "${prior_pr_number}")"
+  fi
+fi
+
+draft_lock_existing_open_release_pr_before_refresh "${prior_pr_number}"
 
 set +e
 RELEASE_PLEASE_REPO_URL="${GITHUB_REPOSITORY}" \
@@ -161,11 +219,11 @@ release_please_status=$?
 set -e
 
 if [[ "${release_please_status}" -ne 0 ]]; then
-  if use_existing_open_release_pr "release-please exited ${release_please_status} after creating or finding a release PR"; then
+  if release_pr_created_or_refreshed "${prior_pr_number}" "${prior_pr_head}" "release-please exited ${release_please_status} after creating or refreshing the release PR"; then
     exit 0
   fi
 
-  echo "release-please-pr: FAIL (release-please exited ${release_please_status} and no open draft ${target_branch} release PR exists)" >&2
+  echo "release-please-pr: FAIL (release-please exited ${release_please_status} and no open draft ${target_branch} release PR was created or refreshed by this run)" >&2
   exit "${release_please_status}"
 fi
 
