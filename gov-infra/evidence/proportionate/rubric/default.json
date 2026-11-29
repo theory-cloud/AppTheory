@@ -5,16 +5,16 @@
         "make",
         "rubric"
       ],
-      "durationSeconds": 519.812,
+      "durationSeconds": 501.863,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-29T09:59:51Z",
+      "finishedAt": "2026-11-29T13:40:36Z",
       "id": "rubric",
-      "inputsDigest": "sha256:62f8dff82c358b0bfc848fae15317b68fc7f081d78d8bbebcfc8001240e43873",
-      "logDigest": "sha256:820a332f538e15a74f57dd55dc8aa41f3cbdb2dd72da0b151e0bdb9f2b135b21",
-      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261129T095111Z-94600.log",
+      "inputsDigest": "sha256:c6d0c06a6a975ee1131dacc64eb2529238e0f0f5d4b1fd6f1e529584f7ac4d01",
+      "logDigest": "sha256:d012e22e7973245c117b68161cbe4dd679f81cb4b84c386c87b6e0e0fecc4cc5",
+      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261129T133214Z-51053.log",
       "reused": false,
-      "startedAt": "2026-11-29T09:51:11Z"
+      "startedAt": "2026-11-29T13:32:14Z"
     }
   ],
   "consumed": [
@@ -47,7 +47,7 @@
   "description": "Full local rubric gate used by the staging required context; composes independently produced product records and executes only rubric-unique checks",
   "environment": {
     "go": "go1.27.4",
-    "node": "v24.13.1",
+    "node": "v24.21.0",
     "platform": {
       "arch": "arm64",
       "os": "darwin"
@@ -62,7 +62,7 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-11-29T09:59:51Z",
+  "recordedAt": "2026-11-29T13:40:36Z",
   "releaseOnly": {
     "digest": "sha256:a86a46285287aa1b39ed7185ff5d1e23647b4049b5dc0c05a996d155c2377d2f",
     "fileCount": 562,
@@ -72,16 +72,16 @@
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:2278ebce45bb45181a048b38b1a5c58e130997f55fb1fbc994c261d9002acfab",
-    "fileCount": 3445,
+    "digest": "sha256:925b07740555c4159b45d33b3e4fb23b9e91c3673fccc1e6e6c688a4a12e6d2b",
+    "fileCount": 3446,
     "paths": [
       "**"
     ],
     "version": 1
   },
   "source": {
-    "digest": "sha256:301b5b0b867181d2f878e28753d7400a5be3cf5619f6d7818bf307c6634e3c56",
-    "fileCount": 2883
+    "digest": "sha256:e83bd4e6676cdc51bc90c809d79f0b7b329b3d962bcaa059f8c62f76edc2f160",
+    "fileCount": 2884
   },
   "verdict": "PASS"
 }
