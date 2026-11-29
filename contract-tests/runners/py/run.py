@@ -6927,7 +6927,7 @@ class _EMFListWriter:
         return len(text)
 
 
-def _built_in_apptheory_handler_p2(runtime: Any, name: str, effects: Any, clock: Any):
+def _built_in_apptheory_handler_p2(runtime: Any, name: str, effects: Any, clock: Any, app: Any):
     name = str(name or "").strip()
     if name == "advance_clock_25ms":
 
@@ -6942,6 +6942,26 @@ def _built_in_apptheory_handler_p2(runtime: Any, name: str, effects: Any, clock:
         def handler(_ctx):
             clock.advance(dt.timedelta(milliseconds=13))
             raise runtime.AppTheoryError("app.internal", "internal error")
+
+        return handler
+
+    if name == "record_refusal_event_state_consume":
+        # The worked TheoryMCP-shaped example: a consumer refused because its
+        # cursor is behind the producer's sequence.
+
+        def handler(_ctx):
+            app.record_refusal("event_state_consume", "stale_seq")
+            return runtime.text(200, "refused")
+
+        return handler
+
+    if name == "record_refusal_request_derived_labels":
+        # The same call made with values a handler derived from an inbound path
+        # and namespace instead of declaring them as constants.
+
+        def handler(_ctx):
+            app.record_refusal("events/produce/tenant-3f9a1c", "type_outside_prefix:corp.orders/v2")
+            return runtime.text(200, "refused")
 
         return handler
 
@@ -7024,7 +7044,7 @@ def run_fixture_p2(
 
     for route in setup.get("routes", []) or []:
         name = str(route.get("handler", ""))
-        handler = _built_in_apptheory_handler_p2(runtime, name, effects, clock)
+        handler = _built_in_apptheory_handler_p2(runtime, name, effects, clock, app)
         if handler is None:
             raise RuntimeError(f"unknown handler {name!r}")
         app.handle(

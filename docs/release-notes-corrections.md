@@ -69,6 +69,52 @@ key, or deployment default changes, and no released consumer depended on the rem
 A deployment that consumed the removed revocation-on-reuse telemetry should read the `rotated_from_head` outcome
 instead of a revocation event.
 
+## v7.6.0 — both `⚠ BREAKING CHANGES` entries ship as a minor line by maintainer classification
+
+**Incorrect release note.** The generated `7.6.0` section of `CHANGELOG.md` will list two commits under
+`⚠ BREAKING CHANGES`, because both subjects carry a `!` marker and Release Please renders the marker as a breaking
+change:
+
+- `feat(deps)!: move TableTheory to v7.0.0 in Go, TypeScript and Python` — commit
+  [`a9bd637e`](https://github.com/theory-cloud/AppTheory/commit/a9bd637efc8a4a5a717efe5c61ffb376c31db7de), pull
+  request [#1357](https://github.com/theory-cloud/AppTheory/pull/1357).
+- `fix(cdk)!: query the emitted EMF schema in the observability alarms` — commit
+  [`7dba2f12`](https://github.com/theory-cloud/AppTheory/commit/7dba2f124a3861d53804f4b3eae6a675b4e11c5e), pull
+  request [#1356](https://github.com/theory-cloud/AppTheory/pull/1356).
+
+**Correct classification.** The maintainer classifies the release that carries both commits as a minor line: `7.6.0`
+follows `7.5.0`, not `8.0.0`. The classification rests on the consumer base rather than on the shape of either change.
+The consumers of these two surfaces are the operator's own applications and the Theory Cloud framework layer, and
+they move TableTheory to v7 in the same change that moves AppTheory; Pay Theory upgrades late and is not affected by
+either change in this release. The version is set when the release is cut, with a `Release-As` footer, as `v7.5.0-rc.1`
+was — it is deliberately not set by this pull request, because further AppTheory work lands before the cut.
+
+**Neither `!` is cosmetic, and the classification does not soften either one.** A minor line here describes the
+version number; it does not describe the migration. Both commits change types a consumer compiles against, and both
+fail at compile time rather than degrading silently.
+
+**Consumer action (Go, from `feat(deps)!`).** Move your own TableTheory to v7 in the same change that moves
+AppTheory. The module path moves from `github.com/theory-cloud/tabletheory/v6` to `/v7`, and `/v6` and `/v7` `core.DB`
+are distinct interface types: neither implements the other, so a build that keeps a v6 handle no longer compiles.
+Seven exported AppTheory constructors now take a TableTheory v7 `tablecore.DB`: `jobs.NewDynamoJobLedger`,
+`limited.NewDynamoRateLimiter`, `services.NewDynamoDBEventBus`, `mcp.NewDynamoSessionStore`,
+`mcp.NewDynamoStreamStore`, `mcp.NewDynamoTaskStore`, and `microvm.NewTableTheorySessionRegistry`. Their names and
+shapes are unchanged, and TypeScript and Python consumers need no action. Read [`UPGRADING.md`](../UPGRADING.md#unreleased),
+section `v7.x line` → `Unreleased` → **TableTheory v7: the Go module path moves to `/v7`, and managed lifecycle
+timestamps become opt-in**: it lists all seven constructors, the timestamp-opt-in rule, and the write-once `created_at`
+behavior that no tag restores.
+
+**Consumer action (CDK, from `fix(cdk)!`).** Rename the fields you pass to `alarmDimensions` on
+`AppTheoryObservability`, if you pass them at all. `AppTheoryRequestMetricDimensions` renames `path` to `route`,
+renames `status` to `statusClass`, and removes `tenantId`: `{ path: "/orders/{id}" }` becomes
+`{ route: "/orders/{id}" }`, `{ status: "5xx" }` becomes `{ statusClass: "5xx" }`, and `tenantId` is deleted because
+the runtime does not dimension on tenant. The rename is compile-loud in Go, TypeScript and Python — there is no shim
+and no deprecated alias, because a silently ignored prop is how the dead query shipped in the first place. If you do not
+set `alarmDimensions`, nothing is required of you: the default alarm and dashboard queries now name the emitted tuple
+`service, method, route, status_class, error_code`, which is what makes them able to fire. Read
+[`UPGRADING.md`](../UPGRADING.md#unreleased), section `v7.x line` → `Unreleased` → **The request-metric alarm props
+mirror the emitted dimension tuple**.
+
 ## What is deliberately *not* done here
 
 - The published `6.0.0` **tag and its assets are immutable** and are never rewritten.

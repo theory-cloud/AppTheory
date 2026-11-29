@@ -74,7 +74,106 @@ function assertHasActionPrefix(statements, prefix) {
   );
 }
 
+// A revision the endpoint may still route weight to must survive the update that supersedes it.
+// CloudFormation deletes a replaced resource unless the template retains it, and deleting a
+// revision that carries weight fails (the lab measured the retry loop and the unmanaged revision
+// that followed). Every revision here therefore has to say so in the template itself.
+function assertRevisionsAreRetained() {
+  const revisions = byType("AWS::Lambda::WebFunctionRevision");
+  assert.ok(revisions.length > 0, "expected at least one Web Function revision");
+  for (const [id, revision] of revisions) {
+    assert.equal(revision.UpdateReplacePolicy, "Retain", `${id} must retain the revision it supersedes`);
+    assert.equal(revision.DeletionPolicy, "Retain", `${id} must not delete the revision out from under the endpoint`);
+  }
+}
+
 const assertions = {
+  AppTheoryWebFunctionExample() {
+    // The example exists to show both sides of the endpoint authorization decision over one
+    // application, so the template must carry two complete compositions and both auth types.
+    const webFunctions = byType("AWS::Lambda::WebFunction");
+    assert.equal(webFunctions.length, 2, "expected two Web Functions");
+    assert.equal(byType("AWS::Lambda::WebFunctionRevision").length, 2, "expected one revision each");
+    const endpoints = byType("AWS::Lambda::WebFunctionEndpoint");
+    assert.equal(endpoints.length, 2, "expected one endpoint each");
+
+    const authTypes = endpoints.map(([, endpoint]) => endpoint.Properties.AuthType).sort();
+    assert.deepEqual(authTypes, ["ApplicationManaged", "IamAuth"]);
+
+    const endpointNames = endpoints.map(([, endpoint]) => endpoint.Properties.EndpointName).sort();
+    assert.deepEqual(endpointNames, ["private", "public"]);
+
+    for (const [id, endpoint] of endpoints) {
+      const weights = endpoint.Properties.RevisionWeights;
+      assert.equal(weights.length, 1, `${id} must send its traffic to one revision`);
+      assert.equal(weights[0].Weight, 100);
+    }
+
+    // An IamAuth endpoint is only reachable by a signed request, so the example must not lose
+    // the safe default by drifting both endpoints to ApplicationManaged.
+    const privateEndpoint = endpoints.find(([, endpoint]) => endpoint.Properties.EndpointName === "private");
+    assert.equal(privateEndpoint[1].Properties.AuthType, "IamAuth");
+
+    for (const [id, revision] of byType("AWS::Lambda::WebFunctionRevision")) {
+      assert.equal(revision.Properties.BuildConfig.RuntimeConfig.Runtime, "nodejs24.x", `${id} runtime`);
+      // The application reads AWS_LAMBDA_HTTP_ENDPOINT for its listen address; the example sets
+      // only the entry file, which is what the L2 encodes for Node.js runtimes.
+      const environment = revision.Properties.ServiceConfig.EnvironmentVariables;
+      assert.equal(environment.AWS_LAMBDA_NODEJS_ENTRYPOINT, "server.mjs", `${id} entry point`);
+      assert.equal(
+        Object.hasOwn(environment, "AWS_LAMBDA_HTTP_ENDPOINT"),
+        false,
+        `${id} must not set the variable the Lambda service owns`,
+      );
+    }
+
+    // A weighted rollout or a rollback addresses a revision an earlier deploy produced, so the
+    // example's revisions must be the kind that survive being superseded.
+    assertRevisionsAreRetained();
+  },
+
+  AppTheoryWebFunctionPythonExample() {
+    // The example exists to show both interfaces a Python Web Function can serve, over one
+    // application: two complete compositions, two python3.15 revisions, and the entry point each
+    // one declares instead of an environment variable an operator could override.
+    assert.equal(byType("AWS::Lambda::WebFunction").length, 2, "expected two Web Functions");
+    assert.equal(byType("AWS::Lambda::WebFunctionRevision").length, 2, "expected one revision each");
+    const endpoints = byType("AWS::Lambda::WebFunctionEndpoint");
+    assert.equal(endpoints.length, 2, "expected one endpoint each");
+
+    const authTypes = endpoints.map(([, endpoint]) => endpoint.Properties.AuthType).sort();
+    assert.deepEqual(authTypes, ["IamAuth", "IamAuth"], "both endpoints must keep the safe default");
+    const endpointNames = endpoints.map(([, endpoint]) => endpoint.Properties.EndpointName).sort();
+    assert.deepEqual(endpointNames, ["asgi", "wsgi"]);
+    for (const [id, endpoint] of endpoints) {
+      const weights = endpoint.Properties.RevisionWeights;
+      assert.equal(weights.length, 1, `${id} must send its traffic to one revision`);
+      assert.equal(weights[0].Weight, 100);
+    }
+
+    const entryPoints = [];
+    for (const [id, revision] of byType("AWS::Lambda::WebFunctionRevision")) {
+      assert.equal(
+        revision.Properties.BuildConfig.RuntimeConfig.Runtime,
+        "python3.15",
+        `${id} must run the Python Web Function runtime`,
+      );
+      const environment = revision.Properties.ServiceConfig.EnvironmentVariables;
+      entryPoints.push(environment.AWS_LAMBDA_PYTHON_ENTRYPOINT);
+      // A Python application never learns where to listen, so the variable the Node.js side reads
+      // must not appear here.
+      assert.equal(
+        Object.hasOwn(environment, "AWS_LAMBDA_HTTP_ENDPOINT"),
+        false,
+        `${id} must not set the variable only a Node.js application reads`,
+      );
+    }
+    assert.deepEqual(entryPoints.sort(), ["asgi:main:app", "wsgi:main_wsgi:application"]);
+
+    // Same reason as the Node.js example: a Python revision can be a split or rollback target too.
+    assertRevisionsAreRetained();
+  },
+
   AppTheoryCodeBuildJobRunnerExample() {
     const projects = byType("AWS::CodeBuild::Project");
     assert.equal(projects.length, 1, "expected one CodeBuild project");

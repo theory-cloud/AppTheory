@@ -17,6 +17,122 @@ or deprecation posture must add or update a section here before the release is p
 
 ### Unreleased
 
+- **TableTheory v7: the Go module path moves to `/v7`, and managed lifecycle timestamps become opt-in.** AppTheory
+  now builds on `github.com/theory-cloud/tabletheory/v7 v7.0.0` in Go, `theory-cloud-tabletheory-ts-7.0.0.tgz` in
+  TypeScript and `tabletheory_py-7.0.0-py3-none-any.whl` in Python. Nothing about routing, the error envelope, event
+  normalization, middleware order or any contract fixture changes: the 328 contract fixtures and 83 resource-naming
+  fixtures pass unchanged in all three runtimes, and no CDK construct, template, resource name or synthesized
+  property moves.
+
+  **Go consumers must move their own TableTheory to v7 in the same change.** The module path moves from
+  `github.com/theory-cloud/tabletheory/v6` to `/v7`, and `/v6` and `/v7` `core.DB` are distinct interface types:
+  neither implements the other. These **7 exported AppTheory constructors** take a TableTheory v7 `tablecore.DB` and
+  no longer accept a TableTheory v6 client:
+
+  | Constructor | Package |
+  | --- | --- |
+  | `NewDynamoJobLedger(db tablecore.DB, cfg *Config) *DynamoJobLedger` | `pkg/jobs` |
+  | `NewDynamoRateLimiter(db tablecore.DB, cfg *Config, strategy RateLimitStrategy) *DynamoRateLimiter` | `pkg/limited` |
+  | `NewDynamoDBEventBus(db tablecore.DB, cfg EventBusConfig) *DynamoDBEventBus` | `pkg/services` |
+  | `NewDynamoSessionStore(db tablecore.DB) SessionStore` | `runtime/mcp` |
+  | `NewDynamoStreamStore(db tablecore.DB, opts ...DynamoStreamStoreOption) StreamStore` | `runtime/mcp` |
+  | `NewDynamoTaskStore(db tablecore.DB) TaskStore` | `runtime/mcp` |
+  | `NewTableTheorySessionRegistry(db tablecore.DB) (*TableTheorySessionRegistry, error)` | `runtime/microvm` |
+
+  Their names and shapes are unchanged; only the TableTheory major behind their `core.DB` parameter moves. Before
+  upgrading, `go get github.com/theory-cloud/tabletheory/v7@v7.0.0`, then rewrite every TableTheory `/v6` import to
+  `/v7` and pass a v7 handle. Do not keep both TableTheory majors in one application — their otherwise similar
+  interfaces are distinct types, and mixing them fails at compile time.
+
+  By maintainer classification the release carrying this change, and the request-metric alarm rename below, is a
+  **minor line** — the `7.6.0` line, not `8.0.0` — because the consuming applications move TableTheory to v7 in the
+  same change; the generated changelog still lists both under `⚠ BREAKING CHANGES`, and
+  [the release-note correction](./docs/release-notes-corrections.md) records the classification. The classification
+  sets the version number only: the parameter types above really do change, so a build that passes a TableTheory v6
+  client stops compiling.
+
+  TypeScript and Python consumers need no action: the TableTheory package specifier does not change with the major,
+  v7's `Model` and `defineModel` declarations are byte-identical to v6.5.3, and v7 exports nothing AppTheory's public
+  surface re-exports under a new name. No TableTheory type appears in AppTheory's exported CDK or Python API.
+
+  **Managed lifecycle timestamps are now opt-in (Go only).** TableTheory v7 stops inferring a managed `created_at` /
+  `updated_at` timestamp from a `time.Time` field's *name*. A model opts in with the tag:
+
+  ```go
+  CreatedAt time.Time `theorydb:"created_at"`
+  UpdatedAt time.Time `theorydb:"updated_at"`
+  ```
+
+  AppTheory opts every one of its own persisted models back in, so no timestamp AppTheory used to manage is silently
+  dropped: `jobs.JobMeta`, `jobs.JobRecord`, `jobs.JobLock`, `jobs.JobRequest`, `jobs.SemaphoreLease`,
+  `microvm.SessionRegistryRecord`, and the MCP session, task and stream DynamoDB records all gained the tag. If you
+  model your own tables through TableTheory and relied on the name-based inference, add the tag — TableTheory's
+  `registry.GetMetadata(...).Warnings` names the exact field and the exact tag to add.
+
+  **One v7 behavior changes without a tag to restore it.** Managed `created_at` is now written once: a write whose
+  model already carries a creation time keeps it, and only a write whose model carries none takes the clock. Before
+  v7 every write restamped it, so a read-modify-write round trip moved an item's creation time forward. AppTheory's
+  DynamoDB seams always carry the creation time they read, so they now preserve it instead of advancing it. The
+  companion consequence is TableTheory's, not AppTheory's: writing a **newly constructed** model with an empty
+  `created_at` over an existing item is treated as a creation, so read the item first when you mean to update it. Use
+  the conditional create (`Create()` in Go, `ifNotExists` in TypeScript) when you need write-once to be enforced
+  rather than observed.
+
+- **The request-metric alarm props mirror the emitted dimension tuple.** `AppTheoryRequestMetricDimensions` renames
+  `path` to `route`, renames `status` to `statusClass`, and removes `tenantId`. `AppTheoryObservability`'s default alarm
+  and dashboard queries named `SCHEMA("AppTheory", service, method, path, status, tenant_id, error_code)`, but the
+  runtime has emitted `service, method, route, status_class, error_code` since the bounded-dimension change. Metrics
+  Insights matches a `FROM SCHEMA(...)` clause only against a metric whose dimension set is exactly the listed set, so
+  both default request alarms were querying a schema that no longer existed: they returned no data, and with
+  `treatMissingData: NOT_BREACHING` they could never fire. The construct now names the emitted tuple, so a deployment
+  that upgrades gets working alarms instead of silent ones.
+
+  Consumer action: if you pass `alarmDimensions` to `AppTheoryObservability`, rename the fields —
+  `{ path: "/orders/{id}" }` becomes `{ route: "/orders/{id}" }`, and `{ status: "5xx" }` becomes
+  `{ statusClass: "5xx" }`. Delete any `tenantId`: the runtime does not dimension on tenant, so the prop could only
+  ever produce a query that returns nothing. The rename is compile-loud in Go, TypeScript, and Python — there is no
+  shim and no deprecated alias, because a silently ignored prop is how the dead query got shipped in the first place.
+  If you do not set `alarmDimensions`, nothing is required of you: the default queries are already over the emitted
+  tuple.
+
+- **Node.js 26 and Python 3.15 are supported; Node.js 22 is deprecated.** Both newest lines are tested by the
+  contract corpus, the package builds, the CDK Go bindings and the clean-consumer install proof.
+
+  Consumer action now: **none**. Every floor is unchanged — `ts/package.json` and `cdk/package.json` still declare
+  `engines.node: ">=22"`, `py/pyproject.toml` still declares `requires-python: ">=3.12"`, and the construct and
+  template selections are unchanged (`NODEJS_24_X` for TypeScript, `PYTHON_3_14` for Python). One deployed resource
+  does move: `AppTheoryRestV1ChallengeRestoration`'s CloudFront edge function now targets `NODEJS_24_X` instead of
+  `NODEJS_22_X`, so a stack that uses it updates that function on the next deploy. Nothing else changes shape, name or
+  selection.
+
+  What the notice means:
+
+  - AppTheory stops testing Node.js 22 with the **2027-02 major**: that release raises the floor to `>=24` and drops
+    Node.js 22 from the tested set. It is AppTheory's one cutoff, and the release that will require action on a
+    Node.js 22 deployment; it is announced here so the migration can be planned rather than discovered.
+  - AWS ends support for the Node.js 22 Lambda runtime on **2027-04-30**. That is upstream context only, not the
+    AppTheory cutoff: 2027-02 comes first, so no deployment outlives the runtime it runs on.
+  - Releases published before this line — including **v7.5.0** — were tested on Node.js 22 and 24 and on Python 3.12
+    and 3.14 only. If you run a published release, this section does not ask you to change anything; the newest lines
+    are supported from the next release onward.
+
+  Selecting `NODEJS_26_X` or `PYTHON_3_15` for your own functions through `AppTheoryFunction`'s `runtime` prop is
+  supported today: both runtimes exist in the pinned `aws-cdk-lib`, both resolve their own bundling image, a stack that
+  declares them synthesizes, and the clean-consumer install proof bundles a real asset per line through the
+  `apptheory-init` bundlers and loads and invokes the handler it produces. The single support table lives in
+  [Runtime Support](./docs/runtimes/support.md); link to it rather than restating support status elsewhere.
+
+- **`apptheory-init` bundles the whole production dependency closure.** The generated TypeScript project used to bundle
+  only `node_modules/@theory-cloud/apptheory`, so its asset was missing the packages the runtime imports — the AWS SDK
+  v3 clients and `@theory-cloud/tabletheory-ts` — and the handler failed at load with `ERR_MODULE_NOT_FOUND`. The
+  scaffold now stages the project's complete production dependency closure, read from the project's own installed tree,
+  and runs the same module from the bundling image and from local bundling. The Python scaffold's dependency install is
+  unchanged and is now the same shared module. Regenerate a project with `apptheory-init` to pick it up; the asset no
+  longer depends on which packages the Lambda runtime happens to provide.
+
+  The clean-consumer install proof covers this: it bundles one asset per line through these bundlers and loads and
+  invokes the handler that landed in the emitted asset directory under the matching interpreter.
+
 - **`FRONTED` front-door verification from a well-known SSM parameter.** The `FRONTED` origin posture no longer
   requires the front-door secret as a literal in application source. `frontDoorVerification` takes exactly one of
   `secretValue` (the existing literal form, unchanged) or `secretParameterName`, a well-known, stage-qualified

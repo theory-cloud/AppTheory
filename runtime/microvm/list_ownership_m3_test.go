@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
-	tablemocks "github.com/theory-cloud/tabletheory/v6/pkg/mocks"
+	tablemocks "github.com/theory-cloud/tabletheory/v7/pkg/mocks"
 )
 
 const m3ListOwnershipFixture = "../../contract-tests/conformance/microvm-list-ownership.v1.json"

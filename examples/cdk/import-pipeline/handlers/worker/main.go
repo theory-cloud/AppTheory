@@ -10,7 +10,7 @@ import (
 	"github.com/aws/aws-lambda-go/lambda"
 
 	"github.com/theory-cloud/apptheory/v7/pkg/jobs"
-	"github.com/theory-cloud/tabletheory/v6"
+	"github.com/theory-cloud/tabletheory/v7"
 )
 
 type recordMessage struct {

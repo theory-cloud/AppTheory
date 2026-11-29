@@ -1,0 +1,53 @@
+// Renders the worked example's stale-cursor `if` and runs it.
+//
+// The block is the cursor check a TheoryMCP consumer keeps at its read site; the
+// harness supplies the cursor type and the sentinel error so the block compiles
+// as written and both outcomes can be driven.
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+
+	apptheory "github.com/theory-cloud/apptheory/v7/runtime"
+)
+
+type cursor struct {
+	Seq int
+}
+
+var ErrStaleSequence = errors.New("cursor is behind the producer's sequence")
+
+var docSnippetMetrics []apptheory.MetricRecord
+
+var app = apptheory.New(apptheory.WithObservability(apptheory.ObservabilityHooks{
+	Metric: func(record apptheory.MetricRecord) {
+		docSnippetMetrics = append(docSnippetMetrics, record)
+	},
+}))
+
+func refuseStaleConsume(cursor, head cursor) error {
+	@@DOCSNIPPET@@
+	return nil
+}
+
+func main() {
+	if err := refuseStaleConsume(cursor{Seq: 3}, cursor{Seq: 9}); !errors.Is(err, ErrStaleSequence) {
+		fmt.Fprintf(os.Stderr, "docsnippet: expected the stale-sequence refusal, got %v\n", err)
+		os.Exit(1)
+	}
+	if err := refuseStaleConsume(cursor{Seq: 9}, cursor{Seq: 9}); err != nil {
+		fmt.Fprintf(os.Stderr, "docsnippet: expected a current cursor to read, got %v\n", err)
+		os.Exit(1)
+	}
+	if len(docSnippetMetrics) != 1 {
+		fmt.Fprintf(os.Stderr, "docsnippet: expected one refusal metric, got %d (%v)\n", len(docSnippetMetrics), docSnippetMetrics)
+		os.Exit(1)
+	}
+	if docSnippetMetrics[0].Tags["reason"] != "stale_seq" || docSnippetMetrics[0].Tags["operation"] != "event_state_consume" {
+		fmt.Fprintf(os.Stderr, "docsnippet: unexpected refusal tags %v\n", docSnippetMetrics[0].Tags)
+		os.Exit(1)
+	}
+	fmt.Println("docsnippet: ok")
+}

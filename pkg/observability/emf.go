@@ -14,6 +14,8 @@ import (
 const (
 	defaultEMFNamespace = "AppTheory"
 	defaultEMFService   = "apptheory"
+	// emfRequestMetricName is the runtime metric the request envelope encodes.
+	emfRequestMetricName = "apptheory.request"
 )
 
 type EMFMetricSinkOption func(*EMFMetricSink)
@@ -90,18 +92,70 @@ func WithEMFClock(clock func() time.Time) EMFMetricSinkOption {
 	}
 }
 
-// RecordMetric records one AppTheory request metric as one EMF JSON log line.
+// RecordMetric records one AppTheory metric as one EMF JSON log line.
+//
+// The sink encodes the two metric families the runtime emits: the per-request
+// `apptheory.request` record and the per-refusal `apptheory.refusal` record.
+// Any other name is not an AppTheory metric and is dropped, so a caller cannot
+// mint an AppTheory dimension tuple the framework does not own.
 func (sink *EMFMetricSink) RecordMetric(record apptheory.MetricRecord) {
-	if sink == nil || strings.TrimSpace(record.Name) != "apptheory.request" {
+	if sink == nil {
 		return
 	}
-	line, err := sink.EncodeMetric(record)
+	var line []byte
+	var err error
+	switch strings.TrimSpace(record.Name) {
+	case apptheory.RefusalMetricName:
+		line, err = sink.EncodeRefusalMetric(record)
+	case emfRequestMetricName:
+		line, err = sink.EncodeMetric(record)
+	default:
+		return
+	}
 	if err != nil {
 		return
 	}
 	if _, writeErr := sink.writer.Write(append(line, '\n')); writeErr != nil {
 		return
 	}
+}
+
+// EncodeRefusalMetric returns the exact JSON log line for one structured refusal
+// outcome.
+//
+// The dimension tuple is bounded to the service, the refusing operation, and the
+// reason code, and nothing else: no tenant, request, record, or resource
+// identifier can reach it, so a busy tenant or a per-id label cannot mint an
+// unbounded number of CloudWatch series. The sink re-derives both labels through
+// the runtime's bounding rule rather than trusting the tags it is handed, so the
+// guarantee holds even for a caller that reaches the sink directly.
+func (sink *EMFMetricSink) EncodeRefusalMetric(record apptheory.MetricRecord) ([]byte, error) {
+	if sink == nil {
+		sink = NewEMFMetricSink(WithEMFWriter(io.Discard))
+	}
+	envelope := emfRefusalEnvelope{
+		AWS: emfAWSMetadata{
+			Timestamp: sink.clock().UTC().UnixMilli(),
+			CloudWatchMetrics: []emfCloudWatchMetrics{
+				{
+					Namespace:  strings.TrimSpace(sink.namespace),
+					Dimensions: [][]string{{"service", "operation", "reason"}},
+					Metrics:    []emfMetricDefinition{{Name: "RefusalCount", Unit: "Count"}},
+				},
+			},
+		},
+		Service:      strings.TrimSpace(sink.service),
+		Operation:    apptheory.BoundedRefusalLabel(record.Tags["operation"]),
+		Reason:       apptheory.BoundedRefusalLabel(record.Tags["reason"]),
+		RefusalCount: nonNegativeInt(record.Value),
+	}
+	if len(envelope.AWS.CloudWatchMetrics) > 0 && envelope.AWS.CloudWatchMetrics[0].Namespace == "" {
+		envelope.AWS.CloudWatchMetrics[0].Namespace = defaultEMFNamespace
+	}
+	if envelope.Service == "" {
+		envelope.Service = defaultEMFService
+	}
+	return json.Marshal(envelope)
 }
 
 // EncodeMetric returns the exact JSON log line for an AppTheory request metric.
@@ -202,6 +256,17 @@ type emfRequestEnvelope struct {
 	RequestCount    int            `json:"RequestCount"`
 	RequestDuration int            `json:"RequestDuration"`
 	RequestErrors   int            `json:"RequestErrors"`
+}
+
+// emfRefusalEnvelope is the EMF envelope for one structured refusal outcome. Its
+// dimension tuple is service, operation, and reason, and its only metric is
+// RefusalCount.
+type emfRefusalEnvelope struct {
+	AWS          emfAWSMetadata `json:"_aws"`
+	Service      string         `json:"service"`
+	Operation    string         `json:"operation"`
+	Reason       string         `json:"reason"`
+	RefusalCount int            `json:"RefusalCount"`
 }
 
 type emfAWSMetadata struct {

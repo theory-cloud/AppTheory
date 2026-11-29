@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
-	tableerrors "github.com/theory-cloud/tabletheory/v6/pkg/errors"
-	tablemocks "github.com/theory-cloud/tabletheory/v6/pkg/mocks"
+	tableerrors "github.com/theory-cloud/tabletheory/v7/pkg/errors"
+	tablemocks "github.com/theory-cloud/tabletheory/v7/pkg/mocks"
 )
 
 func TestDynamoSessionStore_Get_Success(t *testing.T) {
@@ -130,7 +130,7 @@ func TestSessionRecord_TheoryDBTagsMatchCanonicalSessionTableSchema(t *testing.T
 
 	createdAt, ok := tp.FieldByName("CreatedAt")
 	require.True(t, ok)
-	require.Equal(t, "attr:createdAt", createdAt.Tag.Get("theorydb"))
+	require.Equal(t, "created_at,attr:createdAt", createdAt.Tag.Get("theorydb"))
 
 	expiresAt, ok := tp.FieldByName("ExpiresAt")
 	require.True(t, ok)

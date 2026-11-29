@@ -5,14 +5,14 @@ import (
 	"os"
 	"time"
 
-	tablecore "github.com/theory-cloud/tabletheory/v6/pkg/core"
-	tableerrors "github.com/theory-cloud/tabletheory/v6/pkg/errors"
+	tablecore "github.com/theory-cloud/tabletheory/v7/pkg/core"
+	tableerrors "github.com/theory-cloud/tabletheory/v7/pkg/errors"
 )
 
 // sessionRecord is the DynamoDB representation of an MCP session.
 type sessionRecord struct {
 	SessionID string            `theorydb:"pk,attr:sessionId" json:"sessionId"`
-	CreatedAt time.Time         `theorydb:"attr:createdAt" json:"createdAt"`
+	CreatedAt time.Time         `theorydb:"created_at,attr:createdAt" json:"createdAt"`
 	ExpiresAt int64             `theorydb:"ttl,attr:expiresAt" json:"expiresAt"`
 	Principal string            `theorydb:"attr:principal,omitempty" json:"principal,omitempty"`
 	Data      map[string]string `theorydb:"attr:data,omitempty" json:"data,omitempty"`

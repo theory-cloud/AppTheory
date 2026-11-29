@@ -22,6 +22,7 @@ The inventory below is generated from `cdk/lib/index.ts` exports. Run `./scripts
 - `AppTheoryKeeperVisibility` — exported from `cdk/lib/keeper-visibility.ts`.
 - `AppTheoryFunctionAlarms` — exported from `cdk/lib/function-alarms.ts`.
 - `AppTheoryObservability` — exported from `cdk/lib/observability.ts`.
+- `AppTheoryRefusalAlarm` — exported from `cdk/lib/refusal-alarm.ts`.
 - `AppTheoryHostedZone` — exported from `cdk/lib/hosted-zone.ts`.
 - `AppTheoryCertificate` — exported from `cdk/lib/certificate.ts`.
 - `AppTheoryApiDomain` — exported from `cdk/lib/api-domain.ts`.
@@ -64,6 +65,7 @@ The inventory below is generated from `cdk/lib/index.ts` exports. Run `./scripts
 - `AppTheoryMcpProtectedResource` — exported from `cdk/lib/mcp-protected-resource.ts`.
 - `AppTheoryRemoteMcpServer` — exported from `cdk/lib/remote-mcp-server.ts`.
 - `AppTheoryRestV1ChallengeRestoration` — exported from `cdk/lib/rest-v1-challenge-restoration.ts`.
+- `AppTheoryWebFunction` — exported from `cdk/lib/web-function.ts`.
 <!-- apptheory-cdk-inventory:end -->
 
 ## Minimal example

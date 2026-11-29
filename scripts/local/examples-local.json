@@ -209,6 +209,11 @@
   }
  },
  "entrypoints": {
+  "examples/cdk/_shared/python-package-asset.mjs": {
+   "coveredBy": "examples/cdk/hello-world/bin/apptheory-hello-world.ts",
+   "class": "I",
+   "description": "Builds every Python deployment asset under examples/cdk/: each example's declared modules at the archive root, with the AppTheory runtime under apptheory/ for the examples whose handlers import it, staging exactly the files an explicit allow-list names and refusing by name an importable unit the list does not declare (a module, a sourceless .pyc kept beside its siblings, an extension module .so/.pyd, a package or namespace package directory) or an entry that is not a regular file or a regular directory, while a byte-code cache inside a __pycache__ stays residue only in the name the interpreter writes (<module>.<implementation>-<version>[.opt-N].pyc) and any other byte-code file there is a namespace-package module refused by name. One rule for hello-world, multilang, web-function-python, lambda-packaging (function and layer), local-iam and local-tls; --trees <example> [asset] prints the trees it packages and --assets <example> the assets it stages. The harness self-tests plant local-only files, a local test tree, an undeclared module, a sourceless module, an extension module, a tagged byte-code cache, an untagged byte-code module inside a __pycache__ and a symbolic link in every packaged tree of every example and prove the residue never reaches the synthesized asset while the rest is refused by name."
+  },
   "examples/cdk/codebuild-job-runner/bin/app.ts": {
    "coveredBy": "examples/cdk/hello-world/bin/apptheory-hello-world.ts",
    "class": "I",
@@ -909,6 +914,39 @@
    "class": "L3",
    "gap": "The edge network and IAM policy evaluation are docs/125 true limits (real network properties; IAM policy evaluation in general).",
    "description": "SSR site asset uploader: the real AWS CLI syncs the assets and copies the generated manifest to the local s3proxy endpoint with dummy credentials; the gateway serves both with the script's cache-control and the uploaded manifest. The site's bucket declares no event notification; the notification destinations are proven by the sqs-queue row. s3proxy serves the objects without bucket policies or IAM."
+  },
+  "examples/cdk/web-function/app/server.mjs": {
+   "run": "web-function",
+   "class": "L2",
+   "gap": "The application runs as a host process on the lane's port with AWS_LAMBDA_HTTP_ENDPOINT set, not under the Lambda Web Function service: endpoint TLS termination on 443, the lambda-web-request-id correlation header, the 10-second startup bound, the 2 GB environment memory, and the service's enforcement of maxConcurrencyPerEnvironment are not reproduced. Isolation is exercised by two overlapping streams inside one process, which is the unit the runtime contract is written against, not by the service's full fan-out.",
+   "description": "AppTheory Web Function application: the real Node HTTP server starts exactly as a Web Function environment starts it (it reads the address from AWS_LAMBDA_HTTP_ENDPOINT), serves the page with text/html and a no-store cache header, answers health 200 and an unknown route 404, streams a response chunk by chunk with no content-length (the row observes the first event 0.24s before the last), and answers two overlapping streams in one environment where each stream carries only its own tag and its own 1..4 tick sequence."
+  },
+  "examples/cdk/web-function/bin/app.ts": {
+   "coveredBy": "examples/cdk/hello-world/bin/apptheory-hello-world.ts",
+   "class": "I",
+   "description": "Web Function CDK app, synthesized and hash-checked with focused assertions: two compositions over one application, an IamAuth endpoint and an ApplicationManaged opt-in, each with its own revision and a single-revision weight of 100."
+  },
+  "examples/cdk/web-function-python/app/main.py": {
+   "run": "web-function-python",
+   "class": "L2",
+   "gap": "The application runs under uvicorn, a host ASGI server, not under the Lambda Web Function service: endpoint TLS termination on 443, the service's lambda-web-request-id correlation header, the 10-second startup bound, the 2 GB environment memory and the service's enforcement of maxConcurrencyPerEnvironment are not reproduced; the request id on each response is therefore the runtime's own rather than the service's. Isolation is exercised by two overlapping streams inside one process on one event loop, which is the unit the runtime contract is written against, not the service's full fan-out.",
+   "description": "AppTheory Python Web Function ASGI entry point: the example's apptheory.ASGIApp is served by the real uvicorn ASGI server (one event loop, concurrent requests) through the deployment package's own main:app entry point, and the page arrives as text/html with health 200 and an unknown route 404; a server-sent event response is delivered chunk by chunk with no content-length (the row observes the first event 0.24s before the last), and two overlapping streams in one environment each carry only their own tag and their own 1..4 tick sequence."
+  },
+  "examples/cdk/web-function-python/app/main_wsgi.py": {
+   "run": "web-function-python-wsgi",
+   "class": "L2",
+   "gap": "The application runs under the Python standard library's WSGI server with a threading mixin, not under the Lambda Web Function service: the service's own HTTP server, TLS termination on 443, the lambda-web-request-id header, the 10-second startup bound and the 2 GB environment memory are not reproduced, and connection handling differs from the service's server. Requests are answered one worker thread each, which is upstream's WSGI model, not the service's full fan-out.",
+   "description": "AppTheory Python Web Function WSGI entry point: the example's apptheory.WSGIApp is called by the standard library's threaded WSGI server (one worker thread per request) through the deployment package's own wsgi:main_wsgi:application callable, and the page arrives as text/html with health 200 and an unknown route 404; a server-sent event response is delivered chunk by chunk with no content-length, and two overlapping requests each carry only their own tag and their own 1..4 tick sequence."
+  },
+  "examples/cdk/web-function-python/bin/app.ts": {
+   "coveredBy": "examples/cdk/hello-world/bin/apptheory-hello-world.ts",
+   "class": "I",
+   "description": "Python Web Function CDK app, synthesized and hash-checked with focused assertions: one application served twice, an ASGI composition and a WSGI composition, each with its own python3.15 revision carrying asgi:main:app or wsgi:main_wsgi:application, and an IamAuth endpoint pinned to a single revision of weight 100."
+  },
+  "examples/cdk/web-function-python/scripts/serve-wsgi.py": {
+   "coveredBy": "examples/cdk/web-function-python/app/main_wsgi.py",
+   "class": "L2",
+   "description": "Local stand-in for the server Lambda manages for a WSGI Web Function: the standard library's WSGI server with a threading mixin binds the lane's port and calls the example's wsgi:main_wsgi:application callable, which is the entry point the web-function-python-wsgi row drives."
   },
   "examples/mcp/resumable-sse/main.go": {
    "run": "mcp-go-resumable-sse",

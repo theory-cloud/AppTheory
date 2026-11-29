@@ -4036,9 +4036,8 @@ test("AppTheoryObservability synthesizes dashboard and alarms for AppTheory runt
     alarmDimensions: {
       service: "orders",
       method: "GET",
-      path: "/orders",
-      status: "500",
-      tenantId: "tenant-1",
+      route: "/orders",
+      statusClass: "5xx",
       errorCode: "app.internal",
     },
     requestErrorThreshold: 2,
@@ -4060,8 +4059,8 @@ test("AppTheoryObservability synthesizes dashboard and alarms for AppTheory runt
     assert.ok(alarm.Properties?.Metrics, "Default alarms should use Metrics Insights queries");
   }
   assert.deepEqual(alarmExpressions, [
-    "SELECT MAX(RequestDuration) FROM SCHEMA(\"AppTheory\", service, method, path, status, tenant_id, error_code) WHERE service = 'orders' AND method = 'GET' AND path = '/orders' AND status = '500' AND tenant_id = 'tenant-1' AND error_code = 'app.internal'",
-    "SELECT SUM(RequestErrors) FROM SCHEMA(\"AppTheory\", service, method, path, status, tenant_id, error_code) WHERE service = 'orders' AND method = 'GET' AND path = '/orders' AND status = '500' AND tenant_id = 'tenant-1' AND error_code = 'app.internal'",
+    "SELECT MAX(\"RequestDuration\") FROM SCHEMA(\"AppTheory\", \"service\", \"method\", \"route\", \"status_class\", \"error_code\") WHERE \"service\" = 'orders' AND \"method\" = 'GET' AND \"route\" = '/orders' AND \"status_class\" = '5xx' AND \"error_code\" = 'app.internal'",
+    "SELECT SUM(\"RequestErrors\") FROM SCHEMA(\"AppTheory\", \"service\", \"method\", \"route\", \"status_class\", \"error_code\") WHERE \"service\" = 'orders' AND \"method\" = 'GET' AND \"route\" = '/orders' AND \"status_class\" = '5xx' AND \"error_code\" = 'app.internal'",
   ]);
   assert.ok(dashboardBody.includes("RequestCount"));
   assert.ok(dashboardBody.includes("RequestDuration"));
@@ -4087,8 +4086,8 @@ test("AppTheoryObservability default alarms query the emitted full EMF schema", 
   assert.equal(alarms.length, 2);
   assert.equal(alarmJson.includes("\"Dimensions\":[{\"Name\":\"service\",\"Value\":\"orders\"}]"), false);
   assert.deepEqual(alarmExpressions, [
-    "SELECT MAX(RequestDuration) FROM SCHEMA(\"AppTheory\", service, method, path, status, tenant_id, error_code) WHERE service = 'orders'",
-    "SELECT SUM(RequestErrors) FROM SCHEMA(\"AppTheory\", service, method, path, status, tenant_id, error_code) WHERE service = 'orders'",
+    "SELECT MAX(\"RequestDuration\") FROM SCHEMA(\"AppTheory\", \"service\", \"method\", \"route\", \"status_class\", \"error_code\") WHERE \"service\" = 'orders'",
+    "SELECT SUM(\"RequestErrors\") FROM SCHEMA(\"AppTheory\", \"service\", \"method\", \"route\", \"status_class\", \"error_code\") WHERE \"service\" = 'orders'",
   ]);
   assert.ok(!alarmJson.includes("SEARCH("), "CloudWatch alarms must not use SEARCH expressions");
 });
@@ -8603,4 +8602,657 @@ test("AppTheoryS3VersionedIngress rejects a scope outside a Stack", () => {
     () => new apptheory.AppTheoryS3VersionedIngress(root, "Ingress"),
     /CfnBucket at 'Root\/Ingress\/Bucket\/Resource' should be created in the scope of a Stack/,
   );
+});
+
+function webFunctionCode(stack) {
+  const bucket = new s3.Bucket(stack, "Code", { versioned: true });
+  return lambda.WebFunctionCode.fromBucket(bucket, "app.zip");
+}
+
+// One phase of a deploy: the same construct at the same path, over the code object named by
+// `codeKey`. Synthesizing two phases in one process is how a test sees what CloudFormation would
+// do on the second deploy without deploying anything.
+function synthWebFunctionPhase(codeKey, weights) {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+  const bucket = new s3.Bucket(stack, "Code", { versioned: true });
+  const web = new apptheory.AppTheoryWebFunction(stack, "Web", {
+    code: lambda.WebFunctionCode.fromBucket(bucket, codeKey),
+    runtime: lambda.WebFunctionRuntime.NODEJS_24_X,
+    entryPoint: "server.mjs",
+  });
+  if (weights !== undefined) {
+    web.endpoint.resource.revisionWeights = weights(web);
+  }
+  return assertions.Template.fromStack(stack).toJSON();
+}
+
+function webFunctionRevision(template) {
+  const entries = Object.entries(template.Resources ?? {}).filter(
+    ([, resource]) => resource.Type === "AWS::Lambda::WebFunctionRevision",
+  );
+  assert.equal(entries.length, 1, "a composition creates exactly one revision");
+  return entries[0];
+}
+
+function webFunctionResources(template, type) {
+  return Object.values(template.Resources ?? {}).filter((resource) => resource.Type === type);
+}
+
+function webFunctionWarnings(stack) {
+  const warnings = [];
+  for (const construct of stack.node.findAll()) {
+    for (const metadata of construct.node.metadata) {
+      if (metadata.type === "aws:cdk:warning") warnings.push(String(metadata.data));
+    }
+  }
+  return warnings;
+}
+
+test("AppTheoryWebFunction synthesizes a function, its revision and an IamAuth endpoint", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+
+  new apptheory.AppTheoryWebFunction(stack, "Web", {
+    code: webFunctionCode(stack),
+    runtime: lambda.WebFunctionRuntime.NODEJS_24_X,
+    entryPoint: "server.mjs",
+  });
+
+  const template = assertions.Template.fromStack(stack).toJSON();
+  if (process.env.UPDATE_SNAPSHOTS === "1") {
+    writeSnapshot("web-function", template);
+  } else {
+    expectSnapshot("web-function", template);
+  }
+
+  const functions = webFunctionResources(template, "AWS::Lambda::WebFunction");
+  const revisions = webFunctionResources(template, "AWS::Lambda::WebFunctionRevision");
+  const endpoints = webFunctionResources(template, "AWS::Lambda::WebFunctionEndpoint");
+  assert.equal(functions.length, 1, "Should synthesize exactly one WebFunction");
+  assert.equal(revisions.length, 1, "Should synthesize exactly one revision");
+  assert.equal(endpoints.length, 1, "Should synthesize exactly one endpoint");
+  assert.equal(endpoints[0].Properties.AuthType, "IamAuth");
+});
+
+test("AppTheoryWebFunction defaults to IamAuth and warns nothing", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+
+  const web = new apptheory.AppTheoryWebFunction(stack, "Web", {
+    code: webFunctionCode(stack),
+    runtime: lambda.WebFunctionRuntime.NODEJS_24_X,
+  });
+
+  const template = assertions.Template.fromStack(stack).toJSON();
+  const endpoints = webFunctionResources(template, "AWS::Lambda::WebFunctionEndpoint");
+  assert.equal(endpoints[0].Properties.AuthType, "IamAuth");
+  assert.equal(web.endpoint.authType, lambda.WebFunctionAuthType.IAM_AUTH);
+  assert.deepEqual(
+    webFunctionWarnings(stack).filter((warning) => /APPLICATION_MANAGED/.test(warning)),
+    [],
+    "an IamAuth endpoint must not warn about a public endpoint",
+  );
+});
+
+test("AppTheoryWebFunction makes an endpoint public only on an explicit ApplicationManaged opt-in", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+
+  new apptheory.AppTheoryWebFunction(stack, "Web", {
+    code: webFunctionCode(stack),
+    runtime: lambda.WebFunctionRuntime.NODEJS_24_X,
+    authType: lambda.WebFunctionAuthType.APPLICATION_MANAGED,
+  });
+
+  const template = assertions.Template.fromStack(stack).toJSON();
+  const endpoints = webFunctionResources(template, "AWS::Lambda::WebFunctionEndpoint");
+  assert.equal(endpoints[0].Properties.AuthType, "ApplicationManaged");
+  const publicWarnings = webFunctionWarnings(stack).filter((warning) => /APPLICATION_MANAGED/.test(warning));
+  assert.equal(publicWarnings.length, 1, "the documented public-endpoint warning must reach the author");
+  assert.match(publicWarnings[0], /will not enforce authentication/);
+});
+
+test("AppTheoryWebFunction pins all traffic to its own revision by default", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+
+  new apptheory.AppTheoryWebFunction(stack, "Web", {
+    code: webFunctionCode(stack),
+    runtime: lambda.WebFunctionRuntime.NODEJS_24_X,
+  });
+
+  const template = assertions.Template.fromStack(stack).toJSON();
+  const endpoints = webFunctionResources(template, "AWS::Lambda::WebFunctionEndpoint");
+  const weights = endpoints[0].Properties.RevisionWeights;
+  assert.equal(weights.length, 1, "the endpoint sends all traffic to one revision");
+  assert.equal(weights[0].Weight, 100);
+});
+
+test("AppTheoryWebFunction shifts traffic between revisions through the L1 escape hatch", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+
+  const web = new apptheory.AppTheoryWebFunction(stack, "Web", {
+    code: webFunctionCode(stack),
+    runtime: lambda.WebFunctionRuntime.NODEJS_24_X,
+  });
+
+  // WebFunctionTraffic only expresses single(revisionId), so a weighted split is the
+  // documented L1 escape hatch: assign the underlying CfnWebFunctionEndpoint's property.
+  web.endpoint.resource.revisionWeights = [
+    { revisionId: web.revisionId, weight: 90 },
+    { revisionId: "4d0a6f3c-1c66-4d63-9db2-8dbd4a1a9c7e", weight: 10 },
+  ];
+
+  const template = assertions.Template.fromStack(stack).toJSON();
+  const endpoints = webFunctionResources(template, "AWS::Lambda::WebFunctionEndpoint");
+  const weights = endpoints[0].Properties.RevisionWeights;
+  assert.equal(weights.length, 2);
+  assert.equal(weights[0].Weight, 90);
+  assert.equal(weights[1].Weight, 10);
+  assert.equal(weights[1].RevisionId, "4d0a6f3c-1c66-4d63-9db2-8dbd4a1a9c7e");
+});
+
+test("AppTheoryWebFunction keeps the revision it supersedes, so a code change never deletes it", () => {
+  // Two phases of one deploy, as the lab ran them (factory receipt 2026-11-29, finding AT-W2-F1):
+  // deploy v1, then deploy v2 while the endpoint still routes weight to v1's revision.
+  const v1 = synthWebFunctionPhase("app-v1.zip");
+  const v2 = synthWebFunctionPhase("app-v2.zip");
+
+  const [v1Id, v1Revision] = webFunctionRevision(v1);
+  const [v2Id, v2Revision] = webFunctionRevision(v2);
+
+  // The code change replaces the revision resource in place rather than adding a second one, so
+  // CloudFormation's cleanup after the update is what would delete the prior revision.
+  assert.equal(v2Id, v1Id, "a code change must replace the one revision, not create another resource");
+  assert.notDeepEqual(
+    v2Revision.Properties.BuildConfig.CodeConfig,
+    v1Revision.Properties.BuildConfig.CodeConfig,
+    "the two phases must deploy different code, so the update replaces the revision",
+  );
+
+  // CloudFormation deletes the prior revision on replacement unless the resource says otherwise,
+  // and the deletion fails for any revision the endpoint still routes to. The lab measured that
+  // failure: 822 s of cleanup retries and a revision left serving traffic outside the stack.
+  assert.equal(
+    v2Revision.UpdateReplacePolicy,
+    "Retain",
+    "replacing the revision must retain the prior one, not schedule it for deletion",
+  );
+  assert.equal(v2Revision.DeletionPolicy, "Retain", "the revision is not deleted out from under the endpoint");
+  assert.equal(v2Revision.Condition, undefined, "the retain policy must not be conditional");
+});
+
+test("AppTheoryWebFunction keeps a prior revision that a weighted split still routes to", () => {
+  // The documented split: v2 at 50, the revision v1 deployed at 50, addressed by the literal
+  // revision id an operator reads back from the stack outputs.
+  const priorRevisionId = "rev-mc9yn";
+  const split = synthWebFunctionPhase("app-v2.zip", (web) => [
+    { revisionId: web.revisionId, weight: 50 },
+    { revisionId: priorRevisionId, weight: 50 },
+  ]);
+
+  const [revisionId, revision] = webFunctionRevision(split);
+  const endpoint = webFunctionResources(split, "AWS::Lambda::WebFunctionEndpoint")[0];
+  assert.deepEqual(
+    endpoint.Properties.RevisionWeights.map((entry) => entry.Weight),
+    [50, 50],
+    "the split the lab measured must be expressible through the documented escape hatch",
+  );
+  assert.equal(endpoint.Properties.RevisionWeights[1].RevisionId, priorRevisionId);
+
+  assert.equal(
+    revision.UpdateReplacePolicy,
+    "Retain",
+    `a revision resource (${revisionId}) that serves half the traffic must survive the next code change`,
+  );
+  assert.equal(revision.DeletionPolicy, "Retain");
+});
+
+test("AppTheoryWebFunction accepts nodejs26.x through the runtime escape", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+
+  new apptheory.AppTheoryWebFunction(stack, "Web", {
+    code: webFunctionCode(stack),
+    runtime: lambda.WebFunctionRuntime.of("nodejs26.x"),
+  });
+
+  const template = assertions.Template.fromStack(stack).toJSON();
+  assert.equal(webFunctionResources(template, "AWS::Lambda::WebFunction").length, 1);
+});
+
+test("AppTheoryWebFunction composes a Python ASGI Web Function and writes its entry point", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+
+  new apptheory.AppTheoryWebFunction(stack, "Web", {
+    code: webFunctionCode(stack),
+    runtime: lambda.WebFunctionRuntime.of("python3.15"),
+    pythonApp: { module: "main", interface: apptheory.AppTheoryPythonInterface.ASGI },
+  });
+
+  const template = assertions.Template.fromStack(stack).toJSON();
+  if (process.env.UPDATE_SNAPSHOTS === "1") {
+    writeSnapshot("web-function-python", template);
+  } else {
+    expectSnapshot("web-function-python", template);
+  }
+
+  const revisions = webFunctionResources(template, "AWS::Lambda::WebFunctionRevision");
+  assert.equal(revisions.length, 1, "Should synthesize exactly one revision");
+  assert.equal(revisions[0].Properties.BuildConfig.RuntimeConfig.Runtime, "python3.15");
+  assert.deepEqual(
+    revisions[0].Properties.ServiceConfig.EnvironmentVariables,
+    { AWS_LAMBDA_PYTHON_ENTRYPOINT: "asgi:main:app" },
+    "the interface is part of the entry point, so the runtime never detects one",
+  );
+  const endpoints = webFunctionResources(template, "AWS::Lambda::WebFunctionEndpoint");
+  assert.equal(endpoints[0].Properties.AuthType, "IamAuth");
+});
+
+test("AppTheoryWebFunction composes a Python WSGI Web Function", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+
+  new apptheory.AppTheoryWebFunction(stack, "Web", {
+    code: webFunctionCode(stack),
+    runtime: lambda.WebFunctionRuntime.of("python3.15"),
+    pythonApp: { module: "api", callable: "application", interface: apptheory.AppTheoryPythonInterface.WSGI },
+  });
+
+  const template = assertions.Template.fromStack(stack).toJSON();
+  const revisions = webFunctionResources(template, "AWS::Lambda::WebFunctionRevision");
+  assert.deepEqual(revisions[0].Properties.ServiceConfig.EnvironmentVariables, {
+    AWS_LAMBDA_PYTHON_ENTRYPOINT: "wsgi:api:application",
+  });
+});
+
+test("AppTheoryWebFunction keeps author environment variables beside the composed entry point", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+
+  new apptheory.AppTheoryWebFunction(stack, "Web", {
+    code: webFunctionCode(stack),
+    runtime: lambda.WebFunctionRuntime.of("python3.15"),
+    environment: { APP_THEORY_TENANT: "example" },
+    pythonApp: { module: "main", interface: apptheory.AppTheoryPythonInterface.ASGI },
+  });
+
+  const template = assertions.Template.fromStack(stack).toJSON();
+  const revisions = webFunctionResources(template, "AWS::Lambda::WebFunctionRevision");
+  assert.deepEqual(revisions[0].Properties.ServiceConfig.EnvironmentVariables, {
+    APP_THEORY_TENANT: "example",
+    AWS_LAMBDA_PYTHON_ENTRYPOINT: "asgi:main:app",
+  });
+});
+
+test("AppTheoryWebFunction requires pythonApp with a Python runtime", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+
+  assert.throws(
+    () =>
+      new apptheory.AppTheoryWebFunction(stack, "Web", {
+        code: webFunctionCode(stack),
+        runtime: lambda.WebFunctionRuntime.of("python3.15"),
+      }),
+    /requires pythonApp with "python3\.15": a Python Web Function serves an ASGI or WSGI application/,
+  );
+});
+
+test("AppTheoryWebFunction refuses pythonApp with a Node.js runtime", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+
+  assert.throws(
+    () =>
+      new apptheory.AppTheoryWebFunction(stack, "Web", {
+        code: webFunctionCode(stack),
+        runtime: lambda.WebFunctionRuntime.NODEJS_24_X,
+        pythonApp: { module: "main", interface: apptheory.AppTheoryPythonInterface.ASGI },
+      }),
+    /does not accept pythonApp with "nodejs24\.x": only a Python Web Function serves an ASGI or WSGI application/,
+  );
+});
+
+test("AppTheoryWebFunction refuses a Node.js entry file with a Python runtime", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+
+  assert.throws(
+    () =>
+      new apptheory.AppTheoryWebFunction(stack, "Web", {
+        code: webFunctionCode(stack),
+        runtime: lambda.WebFunctionRuntime.of("python3.15"),
+        entryPoint: "server.mjs",
+        pythonApp: { module: "main", interface: apptheory.AppTheoryPythonInterface.ASGI },
+      }),
+    /does not accept entryPoint with "python3\.15": a Python Web Function serves an ASGI or WSGI application named by pythonApp/,
+  );
+});
+
+test("AppTheoryWebFunction refuses an entry point smuggled through pythonApp", () => {
+  const attempt = (pythonApp) => () => {
+    const stack = new cdk.Stack(new cdk.App(), "TestStack");
+    new apptheory.AppTheoryWebFunction(stack, "Web", {
+      code: webFunctionCode(stack),
+      runtime: lambda.WebFunctionRuntime.of("python3.15"),
+      pythonApp,
+    });
+  };
+
+  assert.throws(
+    attempt({ module: "asgi:main", interface: apptheory.AppTheoryPythonInterface.ASGI }),
+    /does not accept "asgi:main" as pythonApp\.module; give the module name only/,
+  );
+  assert.throws(
+    attempt({ module: "main", callable: "app:extra", interface: apptheory.AppTheoryPythonInterface.ASGI }),
+    /does not accept "app:extra" as pythonApp\.callable; give the callable name only/,
+  );
+  assert.throws(
+    attempt({ module: "  ", interface: apptheory.AppTheoryPythonInterface.ASGI }),
+    /requires pythonApp\.module/,
+  );
+});
+
+test("AppTheoryWebFunction refuses a Python interface it cannot write", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+
+  assert.throws(
+    () =>
+      new apptheory.AppTheoryWebFunction(stack, "Web", {
+        code: webFunctionCode(stack),
+        runtime: lambda.WebFunctionRuntime.of("python3.15"),
+        pythonApp: { module: "main", interface: "auto" },
+      }),
+    /does not accept "auto" as pythonApp\.interface; use asgi or wsgi/,
+  );
+});
+
+test("AppTheoryWebFunction refuses a runtime it cannot compose", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+
+  assert.throws(
+    () =>
+      new apptheory.AppTheoryWebFunction(stack, "Web", {
+        code: webFunctionCode(stack),
+        runtime: lambda.WebFunctionRuntime.of("nodejs18.x"),
+      }),
+    /does not support runtime "nodejs18\.x"; supported runtimes are nodejs24\.x, nodejs26\.x, python3\.15/,
+  );
+});
+
+test("AppTheoryWebFunction refuses every reserved environment variable", () => {
+  const attempt = (props) => () => {
+    const stack = new cdk.Stack(new cdk.App(), "TestStack");
+    new apptheory.AppTheoryWebFunction(stack, "Web", { code: webFunctionCode(stack), ...props });
+  };
+
+  assert.throws(
+    attempt({
+      runtime: lambda.WebFunctionRuntime.NODEJS_24_X,
+      environment: { AWS_LAMBDA_HTTP_ENDPOINT: "127.0.0.1:3000" },
+    }),
+    /does not accept AWS_LAMBDA_HTTP_ENDPOINT in props\.environment; the Lambda service sets it and the application reads it/,
+  );
+  assert.throws(
+    attempt({
+      runtime: lambda.WebFunctionRuntime.NODEJS_24_X,
+      environment: { AWS_LAMBDA_NODEJS_ENTRYPOINT: "server.mjs" },
+    }),
+    /does not accept AWS_LAMBDA_NODEJS_ENTRYPOINT in props\.environment; set entryPoint instead/,
+  );
+  assert.throws(
+    attempt({
+      runtime: lambda.WebFunctionRuntime.of("python3.15"),
+      environment: { AWS_LAMBDA_PYTHON_ENTRYPOINT: "asgi:main:app" },
+      pythonApp: { module: "main", interface: apptheory.AppTheoryPythonInterface.ASGI },
+    }),
+    /does not accept AWS_LAMBDA_PYTHON_ENTRYPOINT in props\.environment; set pythonApp instead/,
+  );
+});
+
+function refusalAlarmTemplate(build) {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+  build(stack);
+  const resources = Object.values(
+    assertions.Template.fromStack(stack).toJSON().Resources ?? {},
+  );
+  return AppTheoryRefusalAlarms(resources);
+}
+
+function AppTheoryRefusalAlarms(resources) {
+  return resources.filter((resource) => resource.Type === "AWS::CloudWatch::Alarm");
+}
+
+test("AppTheoryRefusalAlarm synthesizes the alarm at the configured threshold", () => {
+  const alarms = refusalAlarmTemplate((stack) => {
+    new apptheory.AppTheoryRefusalAlarm(stack, "RefusalAlarm", {
+      serviceName: "theorymcp-events",
+      reasons: ["type_outside_prefix", "namespace_unknown", "stale_seq"],
+      threshold: 25,
+      period: cdk.Duration.minutes(15),
+      evaluationPeriods: 3,
+    });
+  });
+
+  assert.equal(alarms.length, 1);
+  const [alarm] = alarms;
+  assert.equal(alarm.Properties.Threshold, 25);
+  // The period rides each Metrics Insights query; the expression that sums them
+  // has no period of its own.
+  assert.equal(
+    alarm.Properties.Metrics.find((metric) => metric.ReturnData === true).Period,
+    undefined,
+  );
+  for (const query of alarm.Properties.Metrics.filter((metric) => metric.ReturnData !== true)) {
+    assert.equal(query.Period, 900);
+  }
+  assert.equal(alarm.Properties.EvaluationPeriods, 3);
+  assert.equal(alarm.Properties.ComparisonOperator, "GreaterThanOrEqualToThreshold");
+  assert.equal(alarm.Properties.TreatMissingData, "notBreaching");
+  assert.equal(alarm.Properties.AlarmActions, undefined);
+  // Three configured reasons are three equality queries summed, because the
+  // documented Metrics Insights grammar has no IN, no OR and no grouping.
+  const metrics = alarm.Properties.Metrics;
+  assert.equal(
+    metrics.find((metric) => metric.ReturnData === true).Expression,
+    "refusal1 + refusal2 + refusal3",
+  );
+  assert.deepEqual(
+    metrics
+      .filter((metric) => metric.ReturnData !== true)
+      .map((metric) => metric.Expression),
+    [
+      "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") " +
+        "WHERE \"service\" = 'theorymcp-events' AND \"reason\" = 'type_outside_prefix'",
+      "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") " +
+        "WHERE \"service\" = 'theorymcp-events' AND \"reason\" = 'namespace_unknown'",
+      "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") " +
+        "WHERE \"service\" = 'theorymcp-events' AND \"reason\" = 'stale_seq'",
+    ],
+  );
+});
+
+test("AppTheoryRefusalAlarm alarms on every operation and reason by default", () => {
+  const alarms = refusalAlarmTemplate((stack) => {
+    new apptheory.AppTheoryRefusalAlarm(stack, "RefusalAlarm");
+  });
+
+  assert.equal(alarms.length, 1);
+  const [alarm] = alarms;
+  assert.equal(alarm.Properties.Threshold, 1);
+  assert.equal(
+    alarm.Properties.Metrics.find((metric) => metric.ReturnData === true).Period,
+    300,
+  );
+  assert.equal(alarm.Properties.EvaluationPeriods, 1);
+  assert.equal(
+    alarm.Properties.Metrics.find((metric) => metric.ReturnData === true).Expression,
+    "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") WHERE \"service\" = 'apptheory'",
+  );
+});
+
+test("AppTheoryRefusalAlarm scopes the query to configured operations", () => {
+  const alarms = refusalAlarmTemplate((stack) => {
+    new apptheory.AppTheoryRefusalAlarm(stack, "RefusalAlarm", {
+      serviceName: "theorymcp-events",
+      operations: ["event_state_produce", "event_state_consume"],
+      reasons: ["stale_seq"],
+    });
+  });
+
+  assert.equal(
+    alarms[0].Properties.Metrics.find((metric) => metric.ReturnData === true).Expression,
+    "refusal1 + refusal2",
+  );
+  assert.deepEqual(
+    alarms[0].Properties.Metrics
+      .filter((metric) => metric.ReturnData !== true)
+      .map((metric) => metric.Expression),
+    [
+      "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") " +
+        "WHERE \"service\" = 'theorymcp-events' AND \"operation\" = 'event_state_produce' AND \"reason\" = 'stale_seq'",
+      "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") " +
+        "WHERE \"service\" = 'theorymcp-events' AND \"operation\" = 'event_state_consume' AND \"reason\" = 'stale_seq'",
+    ],
+  );
+});
+
+test("AppTheoryRefusalAlarm routes to the supplied SNS topic", () => {
+  const alarms = refusalAlarmTemplate((stack) => {
+    const topic = new sns.Topic(stack, "Incidents");
+    new apptheory.AppTheoryRefusalAlarm(stack, "RefusalAlarm", {
+      serviceName: "theorymcp-events",
+      alarmTopic: topic,
+    });
+  });
+
+  assert.equal(alarms.length, 1);
+  assert.equal(alarms[0].Properties.AlarmActions.length, 1);
+  assert.ok(
+    JSON.stringify(alarms[0].Properties.AlarmActions[0]).includes("Incidents"),
+  );
+});
+
+test("no refusal alarm exists when it is not configured", () => {
+  const alarms = refusalAlarmTemplate((stack) => {
+    new apptheory.AppTheoryObservability(stack, "Observability", {
+      serviceName: "theorymcp-events",
+      createDashboard: false,
+    });
+  });
+
+  const refusalAlarms = alarms.filter((alarm) =>
+    JSON.stringify(alarm.Properties).includes("RefusalCount"),
+  );
+  assert.equal(refusalAlarms.length, 0);
+  // The observability construct must not start publishing refusal alarms as a
+  // side effect of gaining the refusal metric in the runtime.
+  assert.equal(alarms.length, 2);
+});
+
+test("no environment variable can retune the refusal alarm", () => {
+  const baseline = refusalAlarmTemplate((stack) => {
+    new apptheory.AppTheoryRefusalAlarm(stack, "RefusalAlarm", {
+      serviceName: "theorymcp-events",
+      reasons: ["stale_seq"],
+      threshold: 25,
+      period: cdk.Duration.minutes(15),
+    });
+  });
+
+  const injected = {
+    APPTHEORY_REFUSAL_THRESHOLD: "0",
+    APPTHEORY_REFUSAL_PERIOD_MINUTES: "60",
+    APPTHEORY_REFUSAL_REASONS: "everything",
+    APPTHEORY_REFUSAL_ALARM_DISABLED: "true",
+  };
+  for (const [key, value] of Object.entries(injected)) {
+    process.env[key] = value;
+  }
+  try {
+    const withEnv = refusalAlarmTemplate((stack) => {
+      new apptheory.AppTheoryRefusalAlarm(stack, "RefusalAlarm", {
+        serviceName: "theorymcp-events",
+        reasons: ["stale_seq"],
+        threshold: 25,
+        period: cdk.Duration.minutes(15),
+      });
+    });
+    assert.deepEqual(withEnv, baseline);
+  } finally {
+    for (const key of Object.keys(injected)) {
+      delete process.env[key];
+    }
+  }
+});
+
+// The runtime owns the EMF schema; a construct that graphs or alarms those
+// metrics has to name the emitted dimension tuple exactly, because a Metrics
+// Insights `FROM SCHEMA(...)` over a tuple the runtime does not emit returns no
+// data, and an alarm over no data never fires. These cases read the emitted
+// envelope out of the shared contract fixtures instead of restating it, so the
+// construct cannot drift from the runtime again without a fixture failing.
+function emittedEmfDimensions(fixtureRelPath) {
+  const fixture = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "..", "..", fixtureRelPath), "utf8"),
+  );
+  const line = (fixture.expect?.emf_logs ?? [])[0];
+  assert.ok(line, `fixture ${fixtureRelPath} must pin an emitted EMF line`);
+  const envelope = JSON.parse(line);
+  return envelope._aws.CloudWatchMetrics[0].Dimensions[0];
+}
+
+function schemaDimensionsIn(expression) {
+  const match = /FROM SCHEMA\("AppTheory", ([^)]+)\)/.exec(String(expression));
+  assert.ok(match, `expected a SCHEMA clause in ${expression}`);
+  // The builder double-quotes every label key, because a keyword the published
+  // reserved list names must be quoted and `method` and `operation` are on it.
+  // Unwrap the quotes to compare against the emitted dimension names.
+  return match[1]
+    .split(",")
+    .map((dimension) => dimension.trim().replace(/^"(.*)"$/, "$1"));
+}
+
+test("AppTheoryObservability alarms name the request EMF dimension tuple the runtime emits", () => {
+  const emitted = emittedEmfDimensions(
+    "contract-tests/fixtures/observability/request-emf-error.json",
+  );
+
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+  new apptheory.AppTheoryObservability(stack, "Observability", {
+    serviceName: "orders",
+    createDashboard: false,
+  });
+
+  const resources = Object.values(assertions.Template.fromStack(stack).toJSON().Resources ?? {});
+  const alarms = resources.filter((resource) => resource.Type === "AWS::CloudWatch::Alarm");
+  assert.equal(alarms.length, 2);
+  for (const alarm of alarms) {
+    const expression = alarm.Properties.Metrics.find((metric) => metric.ReturnData === true).Expression;
+    assert.deepEqual(schemaDimensionsIn(expression), emitted, expression);
+  }
+});
+
+test("AppTheoryRefusalAlarm names the refusal EMF dimension tuple the runtime emits", () => {
+  const emitted = emittedEmfDimensions(
+    "contract-tests/fixtures/observability/refusal-metric.json",
+  );
+
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+  new apptheory.AppTheoryRefusalAlarm(stack, "RefusalAlarm", { serviceName: "orders" });
+
+  const resources = Object.values(assertions.Template.fromStack(stack).toJSON().Resources ?? {});
+  const alarms = resources.filter((resource) => resource.Type === "AWS::CloudWatch::Alarm");
+  assert.equal(alarms.length, 1);
+  const expression = alarms[0].Properties.Metrics.find((metric) => metric.ReturnData === true).Expression;
+  assert.deepEqual(schemaDimensionsIn(expression), emitted, expression);
 });

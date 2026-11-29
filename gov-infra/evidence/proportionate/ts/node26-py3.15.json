@@ -1,0 +1,84 @@
+{
+  "commands": [
+    {
+      "argv": [
+        "bash",
+        "scripts/verify-ts-dist-drift.sh"
+      ],
+      "durationSeconds": 1.613,
+      "executed": true,
+      "exitCode": 0,
+      "finishedAt": "2026-11-29T04:21:23Z",
+      "id": "ts-dist-drift",
+      "inputsDigest": "sha256:1c376caaad4abeff77ed868f10478c7b09b21994fc9a57eba60425e59ec07dee",
+      "logDigest": "sha256:689cc69789fd8dba267380ace3b0b9f52c5e4f6d5d6edfafe0a46383ccd43758",
+      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-dist-drift-20261129T042121Z-12660.log",
+      "reused": false,
+      "startedAt": "2026-11-29T04:21:21Z"
+    },
+    {
+      "argv": [
+        "bash",
+        "scripts/verify-ts-pack.sh"
+      ],
+      "durationSeconds": 5.094,
+      "executed": true,
+      "exitCode": 0,
+      "finishedAt": "2026-11-29T04:21:28Z",
+      "id": "ts-pack",
+      "inputsDigest": "sha256:150390e2b2c66b513d23f18766ecaec2d399d91ec35f1a57dc7bbfce355afff3",
+      "logDigest": "sha256:aaf88daafa5c25da414c8213b9afd3a4aeb4d71f6d7547b20bdca6ab15fdcbbc",
+      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-pack-20261129T042123Z-12660.log",
+      "reused": false,
+      "startedAt": "2026-11-29T04:21:23Z"
+    }
+  ],
+  "consumed": [],
+  "description": "TypeScript checked-in dist drift and npm pack",
+  "environment": {
+    "go": "go1.27.4",
+    "node": "v26.13.1",
+    "platform": {
+      "arch": "arm64",
+      "os": "darwin"
+    },
+    "python": "3.15.2"
+  },
+  "gate": "ts",
+  "kind": "source",
+  "producer": {
+    "registry": "validation-gates.json",
+    "tool": "scripts/evidence/validation_evidence.py"
+  },
+  "profile": "node26-py3.15",
+  "reason": "",
+  "recordedAt": "2026-11-29T04:21:28Z",
+  "releaseOnly": {
+    "digest": "sha256:07ed82ec7f5fc9b73c1dca373ccd444544ffd25801d83ceb218b24bb1250f918",
+    "fileCount": 562,
+    "normalizedDigest": "sha256:c18fe927e0445bd43917944da5ce7ee6a6e1c519496a713ac3ee34051dc85fa8",
+    "version": "7.5.0"
+  },
+  "reviews": [],
+  "schemaVersion": 1,
+  "scope": {
+    "digest": "sha256:c9d1121030cfbc6303c0a9b38cc18a1c9cc4b8b746447471f5dd1da58f4a7332",
+    "fileCount": 472,
+    "paths": [
+      "ts/",
+      "scripts/verify-ts-dist-drift.sh",
+      "scripts/verify-ts-pack.sh",
+      "scripts/read-version.sh",
+      "scripts/lib/ts-runtime-deps.sh",
+      "scripts/lib/runtime-deps.sh",
+      "scripts/lib/retry.sh",
+      "scripts/lib/blocked.sh"
+    ],
+    "version": 1
+  },
+  "source": {
+    "digest": "sha256:877415df3d1b71cde0ef30dda4c030a303a5cca141d13d3b40fccdc9dfde6af9",
+    "fileCount": 2883
+  },
+  "verdict": "PASS"
+}

@@ -1,0 +1,61 @@
+// Renders the guide's Go recording handler and runs it.
+//
+// The guide's block is the handler registration a reader copies; the harness
+// supplies the surrounding program — the app with a metric sink, the two guards
+// the block closes over — so the block itself is what compiles and what runs.
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+
+	apptheory "github.com/theory-cloud/apptheory/v7/runtime"
+)
+
+var docSnippetMetrics []apptheory.MetricRecord
+
+var app = apptheory.New(
+	apptheory.WithTier(apptheory.TierP2),
+	apptheory.WithObservability(apptheory.ObservabilityHooks{
+		Metric: func(record apptheory.MetricRecord) {
+			docSnippetMetrics = append(docSnippetMetrics, record)
+		},
+	}),
+)
+
+func init() {
+	@@DOCSNIPPET@@
+}
+
+func cursorBehindSequence(*apptheory.Context) bool { return true }
+
+func consumeEventState(*apptheory.Context) (*apptheory.Response, error) {
+	return apptheory.Text(200, "consumed"), nil
+}
+
+func main() {
+	response := app.Serve(context.Background(), apptheory.Request{Method: "POST", Path: "/event-state/consume"})
+	if response.Status != 409 {
+		fmt.Fprintf(os.Stderr, "docsnippet: expected the guide's handler to answer 409, got %d\n", response.Status)
+		os.Exit(1)
+	}
+	var refusals []apptheory.MetricRecord
+	for _, record := range docSnippetMetrics {
+		if record.Name == apptheory.RefusalMetricName {
+			refusals = append(refusals, record)
+		}
+	}
+	if len(refusals) != 1 {
+		fmt.Fprintf(os.Stderr, "docsnippet: expected one refusal metric, got %d (%v)\n", len(refusals), docSnippetMetrics)
+		os.Exit(1)
+	}
+	want := map[string]string{"operation": "event_state_consume", "reason": "stale_seq"}
+	for key, value := range want {
+		if refusals[0].Tags[key] != value {
+			fmt.Fprintf(os.Stderr, "docsnippet: expected %s=%q, got %q\n", key, value, refusals[0].Tags[key])
+			os.Exit(1)
+		}
+	}
+	fmt.Println("docsnippet: ok")
+}

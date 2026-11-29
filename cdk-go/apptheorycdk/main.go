@@ -182,6 +182,18 @@ func init() {
 		"@theory-cloud/apptheory-cdk.AppTheoryCodeBuildJobRunnerProps",
 		reflect.TypeOf((*AppTheoryCodeBuildJobRunnerProps)(nil)).Elem(),
 	)
+	_jsii_.RegisterStruct(
+		"@theory-cloud/apptheory-cdk.AppTheoryDerivedName",
+		reflect.TypeOf((*AppTheoryDerivedName)(nil)).Elem(),
+	)
+	_jsii_.RegisterStruct(
+		"@theory-cloud/apptheory-cdk.AppTheoryDerivedNameInput",
+		reflect.TypeOf((*AppTheoryDerivedNameInput)(nil)).Elem(),
+	)
+	_jsii_.RegisterStruct(
+		"@theory-cloud/apptheory-cdk.AppTheoryDerivedNames",
+		reflect.TypeOf((*AppTheoryDerivedNames)(nil)).Elem(),
+	)
 	_jsii_.RegisterClass(
 		"@theory-cloud/apptheory-cdk.AppTheoryDynamoDBStreamMapping",
 		reflect.TypeOf((*AppTheoryDynamoDBStreamMapping)(nil)).Elem(),
@@ -1093,7 +1105,10 @@ func init() {
 		[]_jsii_.Member{
 			_jsii_.MemberProperty{JsiiProperty: "account", GoGetter: "Account"},
 			_jsii_.MemberProperty{JsiiProperty: "app", GoGetter: "App"},
+			_jsii_.MemberMethod{JsiiMethod: "declareFixedName", GoMethod: "DeclareFixedName"},
+			_jsii_.MemberMethod{JsiiMethod: "declareName", GoMethod: "DeclareName"},
 			_jsii_.MemberProperty{JsiiProperty: "generated", GoGetter: "Generated"},
+			_jsii_.MemberProperty{JsiiProperty: "hosted", GoGetter: "Hosted"},
 			_jsii_.MemberProperty{JsiiProperty: "loggingProfile", GoGetter: "LoggingProfile"},
 			_jsii_.MemberMethod{JsiiMethod: "logGroupName", GoMethod: "LogGroupName"},
 			_jsii_.MemberMethod{JsiiMethod: "logSourcePrefix", GoMethod: "LogSourcePrefix"},
@@ -1130,6 +1145,15 @@ func init() {
 		map[string]interface{}{
 			"DERIVED": AppTheoryNamingProfile_DERIVED,
 			"LEGACY":  AppTheoryNamingProfile_LEGACY,
+		},
+	)
+	_jsii_.RegisterEnum(
+		"@theory-cloud/apptheory-cdk.AppTheoryNamingScope",
+		reflect.TypeOf((*AppTheoryNamingScope)(nil)).Elem(),
+		map[string]interface{}{
+			"ACCOUNT":        AppTheoryNamingScope_ACCOUNT,
+			"ACCOUNT_REGION": AppTheoryNamingScope_ACCOUNT_REGION,
+			"NOT_UNIQUE":     AppTheoryNamingScope_NOT_UNIQUE,
 		},
 	)
 	_jsii_.RegisterClass(
@@ -1181,6 +1205,18 @@ func init() {
 	_jsii_.RegisterStruct(
 		"@theory-cloud/apptheory-cdk.AppTheoryPhysicalName",
 		reflect.TypeOf((*AppTheoryPhysicalName)(nil)).Elem(),
+	)
+	_jsii_.RegisterStruct(
+		"@theory-cloud/apptheory-cdk.AppTheoryPythonAppProps",
+		reflect.TypeOf((*AppTheoryPythonAppProps)(nil)).Elem(),
+	)
+	_jsii_.RegisterEnum(
+		"@theory-cloud/apptheory-cdk.AppTheoryPythonInterface",
+		reflect.TypeOf((*AppTheoryPythonInterface)(nil)).Elem(),
+		map[string]interface{}{
+			"ASGI": AppTheoryPythonInterface_ASGI,
+			"WSGI": AppTheoryPythonInterface_WSGI,
+		},
 	)
 	_jsii_.RegisterClass(
 		"@theory-cloud/apptheory-cdk.AppTheoryQueue",
@@ -1251,6 +1287,26 @@ func init() {
 	_jsii_.RegisterStruct(
 		"@theory-cloud/apptheory-cdk.AppTheoryQueueProps",
 		reflect.TypeOf((*AppTheoryQueueProps)(nil)).Elem(),
+	)
+	_jsii_.RegisterClass(
+		"@theory-cloud/apptheory-cdk.AppTheoryRefusalAlarm",
+		reflect.TypeOf((*AppTheoryRefusalAlarm)(nil)).Elem(),
+		[]_jsii_.Member{
+			_jsii_.MemberProperty{JsiiProperty: "alarm", GoGetter: "Alarm"},
+			_jsii_.MemberProperty{JsiiProperty: "node", GoGetter: "Node"},
+			_jsii_.MemberProperty{JsiiProperty: "refusals", GoGetter: "Refusals"},
+			_jsii_.MemberMethod{JsiiMethod: "toString", GoMethod: "ToString"},
+			_jsii_.MemberMethod{JsiiMethod: "with", GoMethod: "With"},
+		},
+		func() interface{} {
+			j := jsiiProxy_AppTheoryRefusalAlarm{}
+			_jsii_.InitJsiiProxy(&j.Type__constructsConstruct)
+			return &j
+		},
+	)
+	_jsii_.RegisterStruct(
+		"@theory-cloud/apptheory-cdk.AppTheoryRefusalAlarmProps",
+		reflect.TypeOf((*AppTheoryRefusalAlarmProps)(nil)).Elem(),
 	)
 	_jsii_.RegisterStruct(
 		"@theory-cloud/apptheory-cdk.AppTheoryRegionalWafOptions",
@@ -1565,6 +1621,33 @@ func init() {
 	_jsii_.RegisterStruct(
 		"@theory-cloud/apptheory-cdk.AppTheoryWafRuleConfig",
 		reflect.TypeOf((*AppTheoryWafRuleConfig)(nil)).Elem(),
+	)
+	_jsii_.RegisterClass(
+		"@theory-cloud/apptheory-cdk.AppTheoryWebFunction",
+		reflect.TypeOf((*AppTheoryWebFunction)(nil)).Elem(),
+		[]_jsii_.Member{
+			_jsii_.MemberProperty{JsiiProperty: "domainName", GoGetter: "DomainName"},
+			_jsii_.MemberProperty{JsiiProperty: "endpoint", GoGetter: "Endpoint"},
+			_jsii_.MemberProperty{JsiiProperty: "node", GoGetter: "Node"},
+			_jsii_.MemberProperty{JsiiProperty: "revisionId", GoGetter: "RevisionId"},
+			_jsii_.MemberMethod{JsiiMethod: "toString", GoMethod: "ToString"},
+			_jsii_.MemberProperty{JsiiProperty: "webFunction", GoGetter: "WebFunction"},
+			_jsii_.MemberProperty{JsiiProperty: "webFunctionArn", GoGetter: "WebFunctionArn"},
+			_jsii_.MemberMethod{JsiiMethod: "with", GoMethod: "With"},
+		},
+		func() interface{} {
+			j := jsiiProxy_AppTheoryWebFunction{}
+			_jsii_.InitJsiiProxy(&j.Type__constructsConstruct)
+			return &j
+		},
+	)
+	_jsii_.RegisterStruct(
+		"@theory-cloud/apptheory-cdk.AppTheoryWebFunctionEndpointProps",
+		reflect.TypeOf((*AppTheoryWebFunctionEndpointProps)(nil)).Elem(),
+	)
+	_jsii_.RegisterStruct(
+		"@theory-cloud/apptheory-cdk.AppTheoryWebFunctionProps",
+		reflect.TypeOf((*AppTheoryWebFunctionProps)(nil)).Elem(),
 	)
 	_jsii_.RegisterClass(
 		"@theory-cloud/apptheory-cdk.AppTheoryWebSocketApi",

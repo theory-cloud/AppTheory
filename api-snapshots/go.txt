@@ -160,8 +160,8 @@ type JobLock struct {
 	LeaseOwner     string `json:"lease_owner"`
 	LeaseExpiresAt int64  `json:"lease_expires_at"`
 
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	CreatedAt time.Time `json:"created_at" theorydb:"created_at"`
+	UpdatedAt time.Time `json:"updated_at" theorydb:"updated_at"`
 
 	TTL int64 `json:"ttl,omitempty" theorydb:"ttl,omitempty"`
 }
@@ -177,8 +177,8 @@ type JobMeta struct {
 	TenantID string    `json:"tenant_id" theorydb:"index:tenant-created-index,pk"`
 	Status   JobStatus `json:"status" theorydb:"index:status-created-index,pk"`
 
-	CreatedAt time.Time `json:"created_at" theorydb:"index:tenant-created-index,sk,index:status-created-index,sk"`
-	UpdatedAt time.Time `json:"updated_at"`
+	CreatedAt time.Time `json:"created_at" theorydb:"created_at,index:tenant-created-index,sk,index:status-created-index,sk"`
+	UpdatedAt time.Time `json:"updated_at" theorydb:"updated_at"`
 
 	Version int64 `json:"version" theorydb:"version"`
 
@@ -198,8 +198,8 @@ type JobRecord struct {
 
 	Error *ErrorEnvelope `json:"error,omitempty" theorydb:"omitempty"`
 
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	CreatedAt time.Time `json:"created_at" theorydb:"created_at"`
+	UpdatedAt time.Time `json:"updated_at" theorydb:"updated_at"`
 
 	TTL int64 `json:"ttl,omitempty" theorydb:"ttl,omitempty"`
 }
@@ -218,8 +218,8 @@ type JobRequest struct {
 	Result map[string]any `json:"result,omitempty" theorydb:"omitempty"`
 	Error  *ErrorEnvelope `json:"error,omitempty" theorydb:"omitempty"`
 
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	CreatedAt   time.Time `json:"created_at" theorydb:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at" theorydb:"updated_at"`
 	CompletedAt time.Time `json:"completed_at,omitempty" theorydb:"omitempty"`
 
 	TTL int64 `json:"ttl,omitempty" theorydb:"ttl,omitempty"`
@@ -280,8 +280,8 @@ type SemaphoreLease struct {
 	LeaseOwner     string `json:"lease_owner"`
 	LeaseExpiresAt int64  `json:"lease_expires_at"`
 
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	CreatedAt time.Time `json:"created_at" theorydb:"created_at"`
+	UpdatedAt time.Time `json:"updated_at" theorydb:"updated_at"`
 
 	TTL int64 `json:"ttl,omitempty" theorydb:"ttl,omitempty"`
 }
@@ -685,6 +685,8 @@ func SetLogger(observability.StructuredLogger)
 
 const Contract = "theorycloud_resource_naming.v0.1"
 
+const HostedNamespaceMax = 12
+
 const KeeperAllowedNoEvents = "allowed_no_events"
 
 const KeeperEvents = "events"
@@ -698,6 +700,14 @@ const NamingProfileDerived = "derived"
 const NamingProfileLegacy = "legacy"
 
 const RolePolicyMax = 10240
+
+const ScopeAccount = "account"
+
+const ScopeAccountRegion = "account_region"
+
+const ScopeNotUnique = "not_unique"
+
+var ErrUnknownNamingScope = errors.New("a type with no stated naming scope cannot be reserved")
 
 var KeeperActionsGroup = []string{"logs:FilterLogEvents", "logs:DescribeLogStreams"}
 
@@ -748,7 +758,17 @@ type Context struct {
 	Region        string `json:"region"`
 	NamingProfile string `json:"naming_profile,omitempty"`
 
+	Hosted bool `json:"hosted,omitempty"`
+
 	namespaceExplicit bool
+}
+
+type DerivedName struct {
+	Name      string `json:"name,omitempty"`
+	Type      string `json:"type"`
+	Scope     string `json:"scope"`
+	LogicalID string `json:"logical_id"`
+	Generated bool   `json:"generated,omitempty"`
 }
 
 type FutureRules struct {
@@ -760,6 +780,13 @@ type Manifest struct {
 	RuleVersion string      `json:"rule_version"`
 	MatchedNow  []string    `json:"matched_now"`
 	Future      FutureRules `json:"future"`
+}
+
+type NameEntry struct {
+	Name      string `json:"name,omitempty"`
+	Type      string `json:"type"`
+	LogicalID string `json:"logical_id"`
+	Generated bool   `json:"generated,omitempty"`
 }
 
 type Policy struct {
@@ -805,6 +832,8 @@ func LogSourcePrefix(Context) string
 
 func ManifestBuild(Rules, []string) (Manifest, error)
 
+func NamingScope(string) (string, error)
+
 func NormalizeStage(string) string
 
 func PhysicalName(Context, string, string, map[string]string, []string) (ComposedName, error)
@@ -823,7 +852,11 @@ func SelectorMatches(string, string) bool
 
 func ShortenName(string, int) string
 
+func SynthCheck([]NameEntry) ([]DerivedName, error)
+
 func ValidateContext(Context) error
+
+func ValidateHostedNamespace(string) error
 
 func ValidateSelector(string) error
 
@@ -1206,6 +1239,8 @@ func WithProfileSanitizer(SanitizerFunc) ProfileLoggerOption
 func WithProfileWriter(io.Writer) ProfileLoggerOption
 
 func (*EMFMetricSink) EncodeMetric(apptheory.MetricRecord) ([]byte, error)
+
+func (*EMFMetricSink) EncodeRefusalMetric(apptheory.MetricRecord) ([]byte, error)
 
 func (*EMFMetricSink) RecordMetric(apptheory.MetricRecord)
 
@@ -1987,6 +2022,8 @@ const PrincipalInternal PrincipalKind = "internal"
 
 const RateLimitDecisionKey = "rate_limit_decision"
 
+const RefusalMetricName = "apptheory.refusal"
+
 const RequestIDSourceDefault RequestIDSource = "default"
 
 const RequestIDSourceServer RequestIDSource = "server"
@@ -2623,6 +2660,8 @@ func BindHandlerContext[Req, Resp any](BindConfig[Req], func(context.Context, Re
 
 func BindRequest[Req any](*Context, BindConfig[Req]) (Req, error)
 
+func BoundedRefusalLabel(string) string
+
 func CacheControlISR(int, int) string
 
 func CacheControlSSG() string
@@ -2809,6 +2848,8 @@ func (*App) Put(string, Handler, ...RouteOption) *App
 
 func (*App) PutStrict(string, Handler, ...RouteOption) (*App, error)
 
+func (*App) RecordRefusal(string, string)
+
 func (*App) SNS(string, SNSHandler) *App
 
 func (*App) SQS(string, SQSHandler) *App
@@ -2940,6 +2981,8 @@ func (*SecureApp) Patch(string, Handler, AuthPosture) *SecureApp
 func (*SecureApp) Post(string, Handler, AuthPosture) *SecureApp
 
 func (*SecureApp) Put(string, Handler, AuthPosture) *SecureApp
+
+func (*SecureApp) RecordRefusal(string, string)
 
 func (*SecureApp) Routes() []SecureRoute
 
@@ -5180,8 +5223,8 @@ type SessionRegistryRecord struct {
 	IngressNetworkConnectorRefs []string               `theorydb:"attr:ingress_network_connector_refs,omitempty" json:"ingress_network_connector_refs,omitempty"`
 	EgressNetworkConnectorRefs  []string               `theorydb:"attr:egress_network_connector_refs,omitempty" json:"egress_network_connector_refs,omitempty"`
 	ControllerID                string                 `theorydb:"attr:controller_id" json:"controller_id"`
-	CreatedAt                   time.Time              `theorydb:"attr:created_at" json:"created_at"`
-	UpdatedAt                   time.Time              `theorydb:"attr:updated_at" json:"updated_at"`
+	CreatedAt                   time.Time              `theorydb:"created_at,attr:created_at" json:"created_at"`
+	UpdatedAt                   time.Time              `theorydb:"updated_at,attr:updated_at" json:"updated_at"`
 	LastObservedAt              time.Time              `theorydb:"attr:last_observed_at" json:"last_observed_at"`
 	ProviderStartedAt           time.Time              `theorydb:"attr:provider_started_at,omitempty" json:"provider_started_at,omitempty"`
 	ProviderTerminatedAt        time.Time              `theorydb:"attr:provider_terminated_at,omitempty" json:"provider_terminated_at,omitempty"`
@@ -5797,6 +5840,10 @@ type TokenSet struct {
 	IDToken      string `json:"id_token"`
 }
 
+type UpstreamFetchTimeoutReporter interface {
+	UpstreamFetchTimeout() time.Duration
+}
+
 func AsProviderError(error) (*ProviderError, bool)
 
 func AuthorizationServerMetadataHandler(*AuthorizationServerMetadata) apptheory.Handler
@@ -5880,6 +5927,8 @@ func (*AutheoryProvider) Discovery(context.Context) (*ProviderMetadata, error)
 func (*AutheoryProvider) ExchangeCode(context.Context, CodeExchangeRequest) (*TokenSet, error)
 
 func (*AutheoryProvider) Refresh(context.Context, RefreshRequest) (*TokenSet, error)
+
+func (*AutheoryProvider) UpstreamFetchTimeout() time.Duration
 
 func (*AutheoryProvider) ValidateAccessToken(
 	context.Context,

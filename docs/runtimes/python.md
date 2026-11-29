@@ -5,7 +5,7 @@ description: The Python implementation of the AppTheory contract — typed, asyn
 
 # Python Runtime
 
-The Python runtime is an independent implementation of the AppTheory contract — not a port of the Go runtime. It executes the 328 shared runtime fixtures and the 83 resource-naming conformance fixtures in the [427-vector corpus](../reference/contract-fixtures.md), including the SP09 MCP tier, SP12 OAuth tier, and SP13 objectstore tier; the Python suite also loads the shared MCP route-algebra expectations table and the M2 auth-facade acceptance tables, the security-M1 middleware-order table, and the two M3a provider/store conformance tables (JWKS validator, OIDC discovery bootstrap, route challenge, provider conformance, and store conformance), and the multi-window limiter cancellation table. The remaining three CDK-facing facade tables (facade route-inventory, route-model, and transport-posture) are outside Python's scope. <!-- apptheory-fixture-count: 427 -->
+The Python runtime is an independent implementation of the AppTheory contract — not a port of the Go runtime. It executes the 330 shared runtime fixtures and the 116 resource-naming conformance fixtures in the [462-vector corpus](../reference/contract-fixtures.md), including the SP09 MCP tier, SP12 OAuth tier, and SP13 objectstore tier; the Python suite also loads the shared MCP route-algebra expectations table and the M2 auth-facade acceptance tables, the security-M1 middleware-order table, and the two M3a provider/store conformance tables (JWKS validator, OIDC discovery bootstrap, route challenge, provider conformance, and store conformance), and the multi-window limiter cancellation table. The remaining three CDK-facing facade tables (facade route-inventory, route-model, and transport-posture) are outside Python's scope. <!-- apptheory-fixture-count: 462 -->
 
 ## Install
 
@@ -25,8 +25,12 @@ python -m pip install "./apptheory-${VERSION}-py3-none-any.whl"
 ```
 
 Python 3.12+ is required. The floor is pinned by `py/pyproject.toml`, Ruff, Pyright, the pinned TableTheory GitHub
-Release wheel metadata, and CI. Do not document a different Python floor unless `scripts/verify-runtime-floor-claims.sh`
-passes with a CI matrix that includes both the floor and Python 3.14.
+Release wheel metadata, and CI.
+
+Which Python lines are tested, which is the floor, and which lines are being retired are stated once in
+[Runtime Support](support.md). Do not restate a support statement on this page or in a guide: link here, so the answer
+cannot drift. Do not document a different Python floor unless `scripts/verify-runtime-floor-claims.sh` passes with a CI
+matrix that covers both the floor and the newest supported line.
 
 ## Module layout
 
@@ -46,9 +50,12 @@ from apptheory import create_app, text
 
 app = create_app()
 
-@app.get("/ping")
+
 def ping(ctx):
     return text(200, "pong")
+
+
+app.get("/ping", ping)
 
 def handler(event, ctx):
     return app.handle_lambda(event, ctx)
@@ -125,11 +132,12 @@ Applies to HTTP error serialization only.
 
 ## What's verified
 
-The Python runner passes all 328 shared runtime fixtures and the 83 resource-naming conformance fixtures in the 427-vector corpus on every commit. <!-- apptheory-fixture-count: 427 --> It includes the SP09 MCP tier, SP12 OAuth tier, and SP13 objectstore tier; the Python suite also loads the shared MCP route-algebra expectations table and the M2 auth-facade acceptance tables, the security-M1 middleware-order table, and the two M3a provider/store conformance tables (JWKS validator, OIDC discovery bootstrap, route challenge, provider conformance, and store conformance) plus the multi-window limiter cancellation table, while the facade route-inventory, route-model, and transport-posture tables are consumed by Go and CDK-TS. Tests live under `py/tests/` and are exercised by `./scripts/verify-python-tests.sh` and `make rubric`.
+The Python runner passes all 330 shared runtime fixtures and the 116 resource-naming conformance fixtures in the 462-vector corpus on every commit. <!-- apptheory-fixture-count: 462 --> It includes the SP09 MCP tier, SP12 OAuth tier, and SP13 objectstore tier; the Python suite also loads the shared MCP route-algebra expectations table and the M2 auth-facade acceptance tables, the security-M1 middleware-order table, and the two M3a provider/store conformance tables (JWKS validator, OIDC discovery bootstrap, route challenge, provider conformance, and store conformance) plus the multi-window limiter cancellation table, while the facade route-inventory, route-model, and transport-posture tables are consumed by Go and CDK-TS. Tests live under `py/tests/` and are exercised by `./scripts/verify-python-tests.sh` and `make rubric`.
 
 ## Next reads
 
 - [API Reference](../api-reference.md)
 - [HTTP Runtime tiers](../features/http-runtime.md)
 - [MCP Method Surface](../integrations/mcp.md) — transport and JSON-RPC method contract
+- [Concurrency and Request Isolation](../features/concurrency.md) — what one request owns and what the process shares
 - [Contract Fixtures](../reference/contract-fixtures.md)

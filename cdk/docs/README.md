@@ -94,6 +94,12 @@ operator-facing deployment guidance. Keep these human-authored groups current wh
   `AppTheoryLambdaRole`.
 - MicroVM and frontend delivery: `AppTheoryMicrovmController`, `AppTheoryMicrovmImage`,
   `AppTheoryMicrovmNetworkConnector`, path-routed frontends, media CDN, and `AppTheorySsrSite`.
+- Web Function serving: `AppTheoryWebFunction` composes a function that serves HTTP through its own
+  endpoint, `IamAuth` by default and `ApplicationManaged` only on an explicit opt-in, with weighted
+  revision splits through the endpoint's L1 escape hatch. A Node.js runtime starts its own server and
+  names an `entryPoint`; `python3.15` (upstream public preview) serves an ASGI or WSGI application named
+  by `AppTheoryPythonAppProps`, whose `AppTheoryPythonInterface` is `ASGI` or `WSGI` — the construct
+  writes `AWS_LAMBDA_PYTHON_ENTRYPOINT` itself, so no environment variable decides how Python starts.
 
 <!-- apptheory-api-docs:cdk:start -->
 ## CDK snapshot coverage index
@@ -101,7 +107,7 @@ operator-facing deployment guidance. Keep these human-authored groups current wh
 This index is maintained with `scripts/verify-api-docs.sh` so handwritten docs cannot drift from `cdk/.jsii`.
 
 <details>
-<summary>188 exported top-level symbols</summary>
+<summary>199 exported top-level symbols</summary>
 
 ```text
 ApiBypassConfig, AppTheoryApiDomain, AppTheoryApiDomainProps, AppTheoryApp, AppTheoryAppProps,
@@ -126,8 +132,9 @@ AppTheoryMicrovmImageCpuArchitecture, AppTheoryMicrovmImageCpuConfiguration, App
 AppTheoryMicrovmImageOsCapability, AppTheoryMicrovmImageProps, AppTheoryMicrovmImageResources, AppTheoryMicrovmManagedNetworkConnector, AppTheoryMicrovmNetworkConnector,
 AppTheoryMicrovmNetworkConnectorKind, AppTheoryMicrovmNetworkConnectorProps, AppTheoryMicrovmNetworkConnectorReference, AppTheoryMicrovmNetworkConnectorReferenceProps, AppTheoryMicrovmNetworkProtocol,
 AppTheoryMicrovmRuntimeHooks, AppTheoryObservability, AppTheoryObservabilityProps, AppTheoryPathRoutedFrontend, AppTheoryPathRoutedFrontendProps,
-AppTheoryQueue, AppTheoryQueueConsumer, AppTheoryQueueConsumerProps, AppTheoryQueueProcessor, AppTheoryQueueProcessorProps,
-AppTheoryQueueProps, AppTheoryRegionalWafOptions, AppTheoryRemoteMcpServer, AppTheoryRemoteMcpServerProps, AppTheoryRequestMetricDimensions,
+AppTheoryPythonAppProps, AppTheoryPythonInterface, AppTheoryQueue, AppTheoryQueueConsumer, AppTheoryQueueConsumerProps, AppTheoryQueueProcessor, AppTheoryQueueProcessorProps,
+AppTheoryQueueProps, AppTheoryRefusalAlarm, AppTheoryRefusalAlarmProps, AppTheoryRegionalWafOptions, AppTheoryRemoteMcpServer,
+AppTheoryRemoteMcpServerProps, AppTheoryRequestMetricDimensions,
 AppTheoryRestApi, AppTheoryRestApiProps, AppTheoryRestApiRouteOptions, AppTheoryRestApiRouter, AppTheoryRestApiRouterCorsOptions,
 AppTheoryRestApiRouterDomainOptions, AppTheoryRestApiRouterIntegrationOptions, AppTheoryRestApiRouterProps, AppTheoryRestApiRouterStageOptions, AppTheoryS3Ingest,
 AppTheoryS3IngestProps, AppTheoryS3VersionedIngress, AppTheoryS3VersionedIngressProps, AppTheorySecretConfig, AppTheorySecurityRule,
@@ -143,6 +150,9 @@ AppTheoryRestV1OriginLockOptions, AppTheoryRestV1OriginReachability,
 AppTheoryBucket,
 AppTheoryBucketProps,
 AppTheoryCloudFrontLogFormat,
+AppTheoryDerivedName,
+AppTheoryDerivedNameInput,
+AppTheoryDerivedNames,
 AppTheoryKeeperAnswer,
 AppTheoryKeeperVisibility,
 AppTheoryKeeperVisibilityProps,
@@ -151,12 +161,16 @@ AppTheoryNamingContext,
 AppTheoryNamingContextProps,
 AppTheoryNamingContextValues,
 AppTheoryNamingProfile,
+AppTheoryNamingScope,
 AppTheoryPhysicalName,
 AppTheoryResourceNaming,
 AppTheoryVisibilityManifest,
 AppTheoryVisibilityManifestTier,
 AppTheoryVisibilityPreview,
-AppTheoryVisibilityRules
+AppTheoryVisibilityRules,
+AppTheoryWebFunction,
+AppTheoryWebFunctionEndpointProps,
+AppTheoryWebFunctionProps
 ```
 
 </details>

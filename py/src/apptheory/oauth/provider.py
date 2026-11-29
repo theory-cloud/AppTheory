@@ -156,6 +156,29 @@ class Provider(Protocol):
     def validate_access_token(self, token: str, expected: TokenExpectations) -> TokenClaims: ...
 
 
+class UpstreamFetchTimeoutReporter(Protocol):
+    """The optional companion of :class:`Provider`: an adapter that bounds its
+    own transport reports that bound, so a caller can tell whether the deadline
+    it intends to impose is the deadline that will be enforced. A transport
+    bound shorter than the caller's budget ends the call first, so the budget
+    would be a claim the adapter quietly contradicts.
+
+    An adapter that does not report a bound states nothing, and the caller
+    accepts its own wiring as-is: this is how a provider becomes answerable, not
+    a new requirement on every provider. The same holds when the adapter cannot
+    know the bound -- a transport the caller injected and the adapter does not
+    re-time -- which it reports as ``None`` rather than naming a bound the call
+    is not held to. Registration then skips the budget check and the caller owns
+    the bound.
+    """
+
+    def upstream_fetch_timeout_seconds(self) -> float | None:
+        """The ceiling the adapter places on one upstream call, discovery,
+        token refresh, and key-set fetch alike, in seconds; positive, or
+        ``None`` when the adapter cannot know it."""
+        ...
+
+
 __all__ = [
     "ERROR_INVALID_GRANT",
     "ERROR_INVALID_REQUEST",

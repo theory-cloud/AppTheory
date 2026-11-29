@@ -17,7 +17,7 @@ import (
 
 	apptheory "github.com/theory-cloud/apptheory/v7/runtime"
 	"github.com/theory-cloud/apptheory/v7/runtime/microvm"
-	"github.com/theory-cloud/tabletheory/v6"
+	"github.com/theory-cloud/tabletheory/v7"
 )
 
 const (
