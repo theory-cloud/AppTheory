@@ -44,6 +44,13 @@ or deprecation posture must add or update a section here before the release is p
   `/v7` and pass a v7 handle. Do not keep both TableTheory majors in one application — their otherwise similar
   interfaces are distinct types, and mixing them fails at compile time.
 
+  By maintainer classification the release carrying this change, and the request-metric alarm rename below, is a
+  **minor line** — the `7.6.0` line, not `8.0.0` — because the consuming applications move TableTheory to v7 in the
+  same change; the generated changelog still lists both under `⚠ BREAKING CHANGES`, and
+  [the release-note correction](./docs/release-notes-corrections.md) records the classification. The classification
+  sets the version number only: the parameter types above really do change, so a build that passes a TableTheory v6
+  client stops compiling.
+
   TypeScript and Python consumers need no action: the TableTheory package specifier does not change with the major,
   v7's `Model` and `defineModel` declarations are byte-identical to v6.5.3, and v7 exports nothing AppTheory's public
   surface re-exports under a new name. No TableTheory type appears in AppTheory's exported CDK or Python API.
