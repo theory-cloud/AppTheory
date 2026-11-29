@@ -1083,8 +1083,8 @@ require_order(
 require_order(
     "scripts/run-release-please-pr.sh",
     "bash scripts/invoke-release-please-pr.sh",
-    'if use_existing_open_release_pr "release-please exited ${release_please_status} after creating or finding a release PR"; then',
-    "release-please PR generation must recover when stale release-please state errors after a valid PR exists",
+    'if [[ "${release_please_status}" -ne 0 ]]; then',
+    "release-please PR generation must decide on the release-please status before any open release PR is consulted",
 )
 require_not_contains(
     "scripts/run-release-please-pr.sh",
@@ -1095,6 +1095,31 @@ require_contains(
     "scripts/run-release-please-pr.sh",
     'gh pr ready "${pr_number}" --undo',
     "release-please PR generation must draft-lock valid open release PRs before artifact setup",
+)
+require_contains(
+    "scripts/run-release-please-pr.sh",
+    "GH_READ_MAX_ATTEMPTS=3",
+    "a transient 5xx on a read-only gh read must be retried a bounded number of times, or one bad answer fails the lane before release-please runs and again after a fully successful run",
+)
+require_contains(
+    "scripts/run-release-please-pr.sh",
+    "gh_failure_is_transient() {",
+    "the retry must be decided by one narrow transient predicate instead of retrying whatever failed",
+)
+require_contains(
+    "scripts/run-release-please-pr.sh",
+    '*"HTTP 4"*)',
+    "a 4xx is a real answer from GitHub and must never be retried",
+)
+require_contains(
+    "scripts/run-release-please-pr.sh",
+    "--json isDraft --jq ",
+    "the draft-lock reads must still come from gh pr view, now through the bounded retry",
+)
+require_contains(
+    "scripts/run-release-please-pr.sh",
+    "could not be read for its draft state",
+    "an unreadable draft state must still fail the lane closed instead of being treated as draft-locked",
 )
 for workflow, step_name in (
     (".github/workflows/prerelease-pr.yml", "Release Please (PR only)"),
@@ -1539,6 +1564,132 @@ subprocess.run(["bash", "scripts/render-release-notes.sh", "--self-test"], check
 subprocess.run(["bash", "scripts/diagnose-release-state.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/sync-release-pr-generated.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/verify-release-please-token-safety.sh"], check=True)
+# Release PR generation walks the target branch ten commits per GraphQL page, so
+# a 300-commit promotion needs ~33 pages. Pinned release-please retries only a
+# 502, so one 503/504 page used to fail the whole lane and no release PR was ever
+# created. The launcher's request-level retry is the only thing standing between
+# a transient GitHub page failure and a dead release lane: its transport test
+# proves a retried page, one shared per-page budget for both retry loops, no retry
+# of a 4xx, no retry of a write, and that the retry is installed before
+# @octokit/graphql captures the transport it walks history with.
+subprocess.run(["node", "scripts/test-release-please-transient-retry.mjs"], check=True)
+# A failed release-please run must not borrow an older open release PR: the
+# inherited fallback exited 0 whenever any draft release PR was open, so a
+# terminal failure (persistent 5xx, 404/422 config error) went green without
+# refreshing it. The lane test runs the real wrapper against a stub launcher and
+# a fake gh and proves the failed-run rule, the unreadable pre-run listing and
+# every ordinary success path (created, refreshed, already up to date, none).
+subprocess.run(["bash", "scripts/test-release-please-pr-lane.sh"], check=True)
+require_contains(
+    "scripts/run-release-please-pr.sh",
+    'release_pr_list_state="" # found | none | error',
+    "the pre-run release PR read must distinguish 'there is no open release PR' from 'the release PR list could not be read', or a transient read failure looks like an empty baseline",
+)
+require_contains(
+    "scripts/run-release-please-pr.sh",
+    "this run has no positive evidence that it completed the release PR write",
+    "a failed release-please run must fail the lane: release-please pushes the release branch before it writes the pull request, so a moved head proves half a refresh and an open PR proves only that an earlier run created it",
+)
+require_not_contains(
+    "scripts/run-release-please-pr.sh",
+    "release_pr_created_or_refreshed",
+    "a failed release-please run must not be credited with a release PR write it cannot prove",
+)
+require_contains(
+    "scripts/run-release-please-pr.sh",
+    "prior_pr_head=\"$(release_pr_head \"${prior_pr_number}\")\"",
+    "the wrapper must capture the release PR head before release-please runs, or a refresh cannot be proven",
+)
+# The retry is only worth anything if it is narrow and installed on time, so pin
+# the policy itself: the transient status set, the bounded budget and capped
+# backoff, the write guard, and the load-order contract.
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "const TRANSIENT_STATUSES = new Set([500, 502, 503, 504]);",
+    "release PR transport retry must cover the transient 5xx answers and no client error",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "const TRANSPORT_MAX_ATTEMPTS = 5;",
+    "release PR transport retry must stay a bounded attempt budget",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "const TRANSPORT_RETRY_MAX_DELAY_MS = 4000;",
+    "release PR transport retry must cap its backoff",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "const GRAPHQL_WRITE = /^(mutation|subscription)\\b/;",
+    "release PR transport retry must never replay a GraphQL write",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "carryEndpoint(inheritedDefaults, request);",
+    "release PR transport retry must classify the merged endpoint, not only the call-time arguments: Octokit endpoint methods bind method and URL with request.defaults()",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "if (error.status === RELEASE_PLEASE_OWNED_STATUS && target.graphql === true) {",
+    "a GraphQL 502 belongs to release-please's own six-attempt loop: retrying it in the launcher too multiplies the two budgets into thirty requests for one page",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "const PAGE_WIRE_BUDGET = 6;",
+    "the per-page ceiling must be one shared budget: a mixed 502/504 page restarts each loop in turn, which measured twelve requests on one cursor against a documented six",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "    claimWireAttempt(pageKey);",
+    "the page budget must be claimed before every wire attempt, whichever loop is retrying",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "      releasePageBudget(pageKey);",
+    "a successful response must refill the page budget, or a long walk with one bad page fails early",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "const UNCLASSIFIED_PAGE_KEY = \"unclassified request\";",
+    "a call shape nothing classifies must share one fail-closed page budget instead of running untracked",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "function requestPageKey(request, document) {",
+    "the page budget must be keyed to one logical page, or two concurrent reads (release-please loads the config and the manifest with Promise.all) are charged to one six and both fourth attempts are suppressed",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "after-cursor ${request.cursor}",
+    "a GraphQL page must be keyed to its history cursor: release-please halves num while retrying one cursor, and a mixed 502/504 page must still cost a single six",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "function resolvedRoute(request) {",
+    "a REST page key must name the endpoint the wire request reaches, not the shared route template: the config and manifest blob reads differ only in the path parameter",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "cachedModule.exports = wrappedExports;",
+    "the retry must replace the cached module exports object, the only seam @octokit's getter-only interop export leaves",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "pinned release-please request transport could not be wrapped",
+    "a retry that does not reach release-please's own transport must fail closed instead of silently not retrying",
+)
+for release_pr_workflow in (".github/workflows/prerelease-pr.yml", ".github/workflows/release-pr.yml"):
+    require_contains(
+        release_pr_workflow,
+        "scripts/run-release-please-pr.sh",
+        "the transient-retry coverage must reach both release PR lanes through the shared wrapper",
+    )
+require_order(
+    "scripts/invoke-release-please-pr.mjs",
+    "installTransientRequestRetry(releasePleasePackageRoot, releasePleaseModule)",
+    "const { parser } = require(releasePleaseModule)",
+    "the request retry must be installed before release-please loads: @octokit/graphql captures the transport when it loads",
+)
 # The staging release-eligibility predicate carries the opt-in post-release main
 # back-merge exemption; its self-test proves the exemption stays narrow (a
 # chore-only feature PR, a lookalike or forked head ref, and a non-main push
