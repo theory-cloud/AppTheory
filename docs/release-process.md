@@ -182,6 +182,17 @@ narrow:
   every request the walk makes passes through it, the ceiling does not depend on which loop retries. Wire counts
   from the transport gate, whose fake reproduces the pinned loop: a sustained `502` is six, a sustained `504` is
   five, and a mixed `502`/`504` page is six — each plus its healthy pages.
+- One budget per **logical page**, not one budget per process. The page's identity is what a retry repeats: for a
+  REST read its resolved endpoint, with route placeholders filled so the pinned config and manifest blob reads
+  differ by blob SHA rather than sharing one `GET /repos/{owner}/{repo}/git/blobs/{file_sha}` template, and for a
+  GraphQL page its history cursor plus a digest of the document, which is stable while release-please halves
+  `num`. A single process-wide counter was not keyed to anything: pinned release-please loads the config and the
+  manifest with `Promise.all`, so one brief blob-service outage answered both concurrent reads, spent the one
+  budget on them, and suppressed both fourth attempts — failing a promotion that the looser earlier accounting
+  recovered, while each read was still inside its own five-attempt allowance. Distinct concurrent reads now keep
+  their own six, and repeated attempts at one cursor still add up to a single six. A call shape nothing
+  classifies keeps one shared, fail-closed budget instead of running untracked, a page's entry is dropped the
+  moment that page answers, and the table refuses to grow past 256 pages rather than leaving one unbounded.
 - A spent page budget ends the request instead of starting another loop: the launcher raises it without a GitHub
   status, because release-please retries exactly `err.status === 502` and would otherwise restart its own six. The
   line names the budget and the last answer, so the lane still fails, with the GitHub status in the message. Each
@@ -218,6 +229,17 @@ The pre-run read is three-way, because "there is no open release PR" and "the re
 are different facts; the inherited shape swallowed the read failure (`|| true`), so a transient `5xx` on the
 pre-run `gh pr list` looked like an empty baseline. The baseline is now recorded as found, none, or unreadable,
 and an unreadable one credits nothing and prints a warning naming the unreadable read.
+
+The wrapper's own read-only `gh` calls are bounded-retried on a transient failure, because they are asked under
+`set -e` and one `5xx` on them ended the lane: the pre-run draft-state read before release-please ever started,
+and the post-run one after a fully successful run, when only the reporting read was left. That is the same
+partial outage that `504`s GraphQL pages answering these calls. The draft-state read (`gh pr view --json
+isDraft`) spends at most three attempts, 1 s doubling to a 4 s cap. The predicate is narrow — a `5xx` or a
+transport that never produced a response is repeated, a `4xx` never is, because an answer GitHub gave on purpose
+is not a load failure — and when the read genuinely cannot be answered the lane still fails closed, now saying
+"could not be read for its draft state" instead of dying silently. The draft-lock write itself stays
+single-attempt.
+
 `bash scripts/test-release-please-pr-lane.sh` proves all of it against the real wrapper, a stub launcher, and a
 fake `gh`, with no network.
 
