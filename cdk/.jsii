@@ -34858,14 +34858,14 @@
       "base": "constructs.Construct",
       "docs": {
         "example": "// A Python ASGI application (`apptheory.ASGIApp` in main.py), on an IAM-authorized endpoint\nconst pythonApp = new AppTheoryWebFunction(stack, 'PythonWeb', {\n  code: lambda.WebFunctionCode.fromAssetToManagedBucket('app'),\n  runtime: lambda.WebFunctionRuntime.of('python3.15'),\n  pythonApp: { module: 'main', interface: AppTheoryPythonInterface.ASGI },\n});",
-        "remarks": "One composition creates the function, its first revision, and the endpoint it answers on, with\nan endpoint that defaults to `IamAuth` so a function is never public by accident. How the\napplication serves HTTP is decided by its runtime:\n\n- **Node.js** (`nodejs24.x`, `nodejs26.x`) — the application starts its own HTTP server and reads\n  `AWS_LAMBDA_HTTP_ENDPOINT` for the address to listen on. `entryPoint` names the entry file.\n- **Python** (`python3.15`, upstream public preview) — Lambda manages the HTTP server and passes\n  each request to an ASGI or WSGI application. `pythonApp` names the module, the callable and the\n  interface; the construct writes the entry point, and no environment variable decides it.\n\nThere is no adapter and no second entry point either way: `runtime/` serves request/response\nLambda events, and this construct composes the function that serves HTTP directly.",
+        "remarks": "One composition creates the function, its first revision, and the endpoint it answers on, with\nan endpoint that defaults to `IamAuth` so a function is never public by accident. How the\napplication serves HTTP is decided by its runtime:\n\n- **Node.js** (`nodejs24.x`, `nodejs26.x`) — the application starts its own HTTP server and reads\n  `AWS_LAMBDA_HTTP_ENDPOINT` for the address to listen on. `entryPoint` names the entry file.\n- **Python** (`python3.15`, upstream public preview) — Lambda manages the HTTP server and passes\n  each request to an ASGI or WSGI application. `pythonApp` names the module, the callable and the\n  interface; the construct writes the entry point, and no environment variable decides it.\n\nThere is no adapter and no second entry point either way: `runtime/` serves request/response\nLambda events, and this construct composes the function that serves HTTP directly.\n\nA superseded revision is kept: a code or configuration change replaces the revision resource, and\na replaced revision the endpoint still routes weight to cannot be deleted, so the construct\nretains it instead of scheduling its deletion. Deleting the function removes its revisions with\nit, which is the removal path. `revisionId` documents the split and rollback workflow.",
         "summary": "A Lambda Web Function: a function that serves HTTP through its own endpoint."
       },
       "fqn": "@theory-cloud/apptheory-cdk.AppTheoryWebFunction",
       "initializer": {
         "locationInModule": {
           "filename": "lib/web-function.ts",
-          "line": 356
+          "line": 375
         },
         "parameters": [
           {
@@ -34891,7 +34891,7 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/web-function.ts",
-        "line": 325
+        "line": 330
       },
       "name": "AppTheoryWebFunction",
       "properties": [
@@ -34902,7 +34902,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/web-function.ts",
-            "line": 339
+            "line": 344
           },
           "name": "domainName",
           "type": {
@@ -34916,7 +34916,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/web-function.ts",
-            "line": 334
+            "line": 339
           },
           "name": "endpoint",
           "type": {
@@ -34925,13 +34925,13 @@
         },
         {
           "docs": {
-            "remarks": "This is the revision the endpoint sends all of its traffic to. To shift traffic between\nrevisions, set `endpoint.resource.revisionWeights` on the underlying L1 resource: the\n`WebFunctionTraffic` helper only expresses `single(revisionId)`, so a weighted split is the\ndocumented L1 escape hatch.",
+            "remarks": "This is the revision the endpoint sends all of its traffic to. The value is resolved by\nCloudFormation at deploy time, so a weighted split or a later rollback addresses a revision by\nthe ID an earlier deploy produced. Publish this one as an output and read it back after the\ndeploy:\n\n```ts\nnew CfnOutput(this, 'RevisionId', { value: web.revisionId });\n```\n\n`examples/cdk/web-function` does exactly that (`PrivateRevisionId`), and the deployed value is\nwhat `endpoint.resource.revisionWeights` takes as the prior revision's ID. To shift traffic,\nset that L1 property: the `WebFunctionTraffic` helper only expresses `single(revisionId)`, so a\nweighted split is the documented L1 escape hatch.\n\nA revision this construct supersedes is kept rather than deleted, because the endpoint may\nstill route weight to it: the revision resource is retained when a code or configuration change\nreplaces it, so a split or rollback target stays alive through the deploy that superseded it.\nDeleting the function is how its revisions are removed — the service removes them with it.",
             "summary": "The ID of the revision this construct created."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/web-function.ts",
-            "line": 354
+            "line": 373
           },
           "name": "revisionId",
           "type": {
@@ -34945,7 +34945,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/web-function.ts",
-            "line": 329
+            "line": 334
           },
           "name": "webFunction",
           "type": {
@@ -34959,7 +34959,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/web-function.ts",
-            "line": 344
+            "line": 349
           },
           "name": "webFunctionArn",
           "type": {
@@ -36233,5 +36233,5 @@
     }
   },
   "version": "7.5.0",
-  "fingerprint": "ODlgaxUjkevQWEXjJUl7N2Ffyo9pG2Re+LXTu/xrx+k="
+  "fingerprint": "nu5dlbEgz3t67sE2GbOqu1dzoJqQ32eR6cuZ42UFdqw="
 }

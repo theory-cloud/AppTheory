@@ -74,6 +74,19 @@ function assertHasActionPrefix(statements, prefix) {
   );
 }
 
+// A revision the endpoint may still route weight to must survive the update that supersedes it.
+// CloudFormation deletes a replaced resource unless the template retains it, and deleting a
+// revision that carries weight fails (the lab measured the retry loop and the unmanaged revision
+// that followed). Every revision here therefore has to say so in the template itself.
+function assertRevisionsAreRetained() {
+  const revisions = byType("AWS::Lambda::WebFunctionRevision");
+  assert.ok(revisions.length > 0, "expected at least one Web Function revision");
+  for (const [id, revision] of revisions) {
+    assert.equal(revision.UpdateReplacePolicy, "Retain", `${id} must retain the revision it supersedes`);
+    assert.equal(revision.DeletionPolicy, "Retain", `${id} must not delete the revision out from under the endpoint`);
+  }
+}
+
 const assertions = {
   AppTheoryWebFunctionExample() {
     // The example exists to show both sides of the endpoint authorization decision over one
@@ -113,6 +126,10 @@ const assertions = {
         `${id} must not set the variable the Lambda service owns`,
       );
     }
+
+    // A weighted rollout or a rollback addresses a revision an earlier deploy produced, so the
+    // example's revisions must be the kind that survive being superseded.
+    assertRevisionsAreRetained();
   },
 
   AppTheoryWebFunctionPythonExample() {
@@ -152,6 +169,9 @@ const assertions = {
       );
     }
     assert.deepEqual(entryPoints.sort(), ["asgi:main:app", "wsgi:main_wsgi:application"]);
+
+    // Same reason as the Node.js example: a Python revision can be a split or rollback target too.
+    assertRevisionsAreRetained();
   },
 
   AppTheoryCodeBuildJobRunnerExample() {
