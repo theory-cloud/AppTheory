@@ -132,6 +132,17 @@ function createRequest(defaults) {
       const error = new Error(failure.message || "server error while executing GraphQL query");
       error.status = failure.status;
       error.name = "HttpError";
+      if (failure.resolvedRequest) {
+        // A transport error carries the request that produced it after every
+        // default was merged. The header and body sentinels prove the launcher
+        // reads the method and path only.
+        error.request = {
+          method: failure.resolvedRequest.method,
+          url: failure.resolvedRequest.url,
+          headers: { authorization: "token " + process.env.FAKE_TRANSPORT_TOKEN_SENTINEL },
+          body: process.env.FAKE_TRANSPORT_BODY_SENTINEL,
+        };
+      }
       throw error;
     }
 
@@ -280,6 +291,10 @@ exports.parser = {
           repo: "AppTheory",
           ref: "f64c8674",
         });
+      } else if (SPECIAL.opaqueGetAtPage === page) {
+        // No method and no URL anywhere in the call: neither the defaults nor
+        // the arguments classify it, so only the error's resolved request can.
+        await rest({ owner: "theory-cloud", repo: "AppTheory" });
       } else if (SPECIAL.restEndpointGetAtPage === page) {
         // A real Octokit endpoint method: method and URL come from the defaults
         // the method was built with, and the call passes only owner/repo.
@@ -402,6 +417,7 @@ function runLauncher(staged, { failures: plan, pages, ...special }) {
       FAKE_TRANSPORT_PAGES: String(pages ?? 4),
       FAKE_TRANSPORT_SPECIAL: JSON.stringify(special ?? {}),
       FAKE_TRANSPORT_BODY_SENTINEL: BODY_SENTINEL,
+      FAKE_TRANSPORT_TOKEN_SENTINEL: TOKEN_SENTINEL,
       FAKE_TRANSPORT_REPORT: reportPath,
       GH_TOKEN: undefined,
       GITHUB_TOKEN: undefined,
@@ -512,6 +528,35 @@ function main() {
   check(endpointWrite.status !== 0, "endpoint POST: launcher exited 0 for a failed write");
   check(endpointWrite.report.attempts === 1, `endpoint POST: a write was retried (${endpointWrite.report.attempts} attempts)`);
   check(!/release-please-pr: retrying/.test(endpointWrite.output), `endpoint POST: a write was retried\n${endpointWrite.output}`);
+
+  // 7b. When no default and no argument names the method, the error's resolved
+  //     request still proves the wire method: a GET is replayable, a POST is not.
+  //     The sentinels in that request's headers and body must never reach the log.
+  const opaqueRead = runLauncher(staged, {
+    failures: [
+      null,
+      { status: 504, resolvedRequest: { method: "GET", url: "https://api.github.com/repos/theory-cloud/AppTheory" } },
+    ],
+    pages: 3,
+    opaqueGetAtPage: 2,
+  });
+  check(opaqueRead.status === 0, `opaque GET retry: launcher exited ${opaqueRead.status}\n${opaqueRead.output}`);
+  check(opaqueRead.report.attempts === 4, `opaque GET retry: expected 4 transport attempts (3 pages + 1 retry), saw ${opaqueRead.report.attempts}`);
+  check(
+    /release-please-pr: retrying GET \/repos\/theory-cloud\/AppTheory after status 504 \(attempt 1\/5\)/.test(opaqueRead.output),
+    `opaque GET retry: the resolved request did not label the retry\n${opaqueRead.output}`,
+  );
+  requireSilentTransport(opaqueRead, "opaque GET retry");
+
+  const opaqueWrite = runLauncher(staged, {
+    failures: [{ status: 504, resolvedRequest: { method: "POST", url: "https://api.github.com/repos/theory-cloud/AppTheory/pulls" } }],
+    pages: 1,
+    opaqueGetAtPage: 1,
+  });
+  check(opaqueWrite.status !== 0, "opaque POST: launcher exited 0 for a failed write");
+  check(opaqueWrite.report.attempts === 1, `opaque POST: a write was replayed (${opaqueWrite.report.attempts} attempts)`);
+  check(!/release-please-pr: retrying/.test(opaqueWrite.output), `opaque POST: a write was retried\n${opaqueWrite.output}`);
+  requireSilentTransport(opaqueWrite, "opaque POST");
 
   // 8. The per-page wire budget is the documented one. release-please retries a
   //    GraphQL 502 itself, six attempts per document, halving the page as it

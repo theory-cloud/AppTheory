@@ -164,7 +164,10 @@ narrow:
   their method and URL with `octokit.request.defaults({method, url})` and the call carries only the route
   parameters, which is the shape release-please's own `GitHubApi.defaultBranch` uses (`octokit.repos.get({owner,
   repo})`). A 504 on that read used to abort the lane before the first history page; it now retries like any
-  other read, while an endpoint-method write stays single-attempt.
+  other read, while an endpoint-method write stays single-attempt. For a binding shape neither the defaults nor
+  the arguments expose, a transport error's own resolved request supplies the method and path — only those two
+  fields, never its headers or body — so an unclassifiable `GET`/`HEAD` is still replayable and an
+  unclassifiable write is still single-attempt.
 - Never retried: any `4xx`, a GraphQL response error (a real answer, not a transport failure), and any write —
   GraphQL mutations and non-`GET` REST calls. A `5xx` that did reach GitHub still fails the lane instead of being
   applied twice.
