@@ -218,8 +218,16 @@ export interface AppTheoryWebFunctionProps {
  *
  * A superseded revision is kept: a code or configuration change replaces the revision resource, and
  * a replaced revision the endpoint still routes weight to cannot be deleted, so the construct
- * retains it instead of scheduling its deletion. Deleting the function removes its revisions with
- * it, which is the removal path. `revisionId` documents the split and rollback workflow.
+ * retains it instead of scheduling its deletion. `Retain` means CloudFormation stops managing the
+ * revision — it is not deleted, and it stays available for a weighted split or a rollback — so a
+ * superseded revision is not a stack-managed resource afterwards. Deleting the function is this
+ * construct's removal path, and the service removes all of its revisions with it.
+ *
+ * Retaining revisions retains the managed code bucket with them: with
+ * `WebFunctionCode.fromAssetToManagedBucket()` the bucket, its bucket policy and the code of every
+ * retained revision carry `DeletionPolicy: Retain`, so `cdk destroy` leaves them in place and
+ * emptying and deleting them is yours to do. `aws-cdk-lib` warns about it at synthesis.
+ * `revisionId` documents the split and rollback workflow.
  *
  * @example
  * // A Node.js application: a page and a streamed response, on an IAM-authorized endpoint
@@ -261,21 +269,28 @@ export declare class AppTheoryWebFunction extends Construct {
      * This is the revision the endpoint sends all of its traffic to. The value is resolved by
      * CloudFormation at deploy time, so a weighted split or a later rollback addresses a revision by
      * the ID an earlier deploy produced. Publish this one as an output and read it back after the
-     * deploy:
+     * deploy, naming the output after the function because a stack with more than one Web Function
+     * has more than one revision ID:
      *
      * ```ts
-     * new CfnOutput(this, 'RevisionId', { value: web.revisionId });
+     * new CfnOutput(this, 'PrivateRevisionId', { value: privateFunction.revisionId });
+     * new CfnOutput(this, 'PublicRevisionId', { value: publicFunction.revisionId });
      * ```
      *
-     * `examples/cdk/web-function` does exactly that (`PrivateRevisionId`), and the deployed value is
-     * what `endpoint.resource.revisionWeights` takes as the prior revision's ID. To shift traffic,
-     * set that L1 property: the `WebFunctionTraffic` helper only expresses `single(revisionId)`, so a
-     * weighted split is the documented L1 escape hatch.
+     * `examples/cdk/web-function` does exactly that (`PrivateRevisionId`, `PublicRevisionId`), and the
+     * deployed value is what `endpoint.resource.revisionWeights` takes as the prior revision's ID. To
+     * shift traffic, set that L1 property: the `WebFunctionTraffic` helper only expresses
+     * `single(revisionId)`, so a weighted split is the documented L1 escape hatch.
+     *
+     * Record the ID before the next deploy, not after it: the deploy that supersedes a revision writes
+     * the new revision's ID into the output, so the ID it replaced is afterwards in no output at all.
      *
      * A revision this construct supersedes is kept rather than deleted, because the endpoint may
      * still route weight to it: the revision resource is retained when a code or configuration change
      * replaces it, so a split or rollback target stays alive through the deploy that superseded it.
-     * Deleting the function is how its revisions are removed — the service removes them with it.
+     * Retained means CloudFormation no longer manages it — the revision is not deleted, but it is not
+     * a stack-managed resource either. Deleting the function is this construct's removal path, and the
+     * service removes all of its revisions with it.
      */
     readonly revisionId: string;
     constructor(scope: Construct, id: string, props: AppTheoryWebFunctionProps);

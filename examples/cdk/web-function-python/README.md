@@ -117,8 +117,13 @@ npm ci
 npx cdk synth
 ```
 
-Both compositions keep the default `IamAuth` endpoint, so synthesis warns nothing. The entry point each revision
-carries is in the template, and it is the whole Python configuration:
+Both compositions keep the default `IamAuth` endpoint, so neither emits the public-endpoint warning. Both do stage
+their code with `fromAssetToManagedBucket()`, and a retained revision keeps the bucket that holds its code, so
+synthesis prints one `@aws-cdk/aws-lambda:webFunctionManagedBucketRetained` warning per revision — two here. After
+`cdk destroy` that bucket, its policy and the code object of every revision are left behind for you to remove:
+[the managed code bucket](../../../docs/features/web-functions.md#the-managed-code-bucket-outlives-the-stack).
+
+The entry point each revision carries is in the template, and it is the whole Python configuration:
 
 ```text
 AsgiFunctionRevision…  Runtime python3.15  AWS_LAMBDA_PYTHON_ENTRYPOINT asgi:main:app
