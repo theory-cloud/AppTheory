@@ -6,14 +6,14 @@
         "scripts/verify-ts-dist-drift.sh"
       ],
       "durationSeconds": 0.533,
-      "executed": true,
+      "executed": false,
       "exitCode": 0,
       "finishedAt": "2026-11-29T01:11:18Z",
       "id": "ts-dist-drift",
       "inputsDigest": "sha256:6426e2051ce7632fda95f4da9334444774f7f1132b820226babfd3ae3b6c38a4",
       "logDigest": "sha256:d33b8a577901db8d45de914111f2926b226917a5d49a70472b1d96f16d5d2814",
       "logRef": "gov-infra/evidence/proportionate/local/ts-ts-dist-drift-20261129T011117Z-65857.log",
-      "reused": false,
+      "reused": true,
       "startedAt": "2026-11-29T01:11:17Z"
     },
     {
@@ -22,33 +22,22 @@
         "scripts/verify-ts-pack.sh"
       ],
       "durationSeconds": 0.524,
-      "executed": true,
+      "executed": false,
       "exitCode": 0,
       "finishedAt": "2026-11-29T01:11:18Z",
       "id": "ts-pack",
       "inputsDigest": "sha256:70fac77f32660c15bc1e0f9202e58353f2d28fc7003b7240582ef57157d8f541",
       "logDigest": "sha256:d33b8a577901db8d45de914111f2926b226917a5d49a70472b1d96f16d5d2814",
       "logRef": "gov-infra/evidence/proportionate/local/ts-ts-pack-20261129T011118Z-65857.log",
-      "reused": false,
+      "reused": true,
       "startedAt": "2026-11-29T01:11:18Z"
     }
   ],
-  "consumed": [
-    {
-      "digest": "sha256:2d5f4b03c931e4168de557e56ccdc5fad44d1de2611a2f89468430dcce052eaa",
-      "gate": "deterministic-builds",
-      "recordedAt": "2026-11-29T01:11:17Z"
-    },
-    {
-      "digest": "sha256:2d5f4b03c931e4168de557e56ccdc5fad44d1de2611a2f89468430dcce052eaa",
-      "gate": "deterministic-builds",
-      "recordedAt": "2026-11-29T01:11:17Z"
-    }
-  ],
+  "consumed": [],
   "description": "TypeScript checked-in dist drift and npm pack",
   "environment": {
     "go": "go1.27.4",
-    "node": "v24.21.0",
+    "node": "v24.13.1",
     "platform": {
       "arch": "arm64",
       "os": "darwin"
@@ -63,11 +52,11 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-11-29T01:11:18Z",
+  "recordedAt": "2026-11-29T02:36:12Z",
   "releaseOnly": {
-    "digest": "sha256:d28014d133230a53ce8730038b8c87c31e09dec5023d1281bcfb9898c4f2a1df",
+    "digest": "sha256:37159c801e14047e288efe9d29800c94a5c7bd9740f9587453fbd2c5e8c1ea84",
     "fileCount": 562,
-    "normalizedDigest": "sha256:d10841e29799dba252984a661a8ea996526a99ee35d35d4fba2b41e8b6fbaf15",
+    "normalizedDigest": "sha256:ca6d61ebef1c282906cba18cba76740bc997d8ac8bca81805fc27227d0ac3bb6",
     "version": "7.5.0"
   },
   "reviews": [],
@@ -88,8 +77,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:6f9204b16e86b367f04097dd4c91fa3958621b158344bb272053cba816f604f6",
-    "fileCount": 2881
+    "digest": "sha256:f2c5ab187cdbd7bb973cc74c5dd0ddbcb4c9994d9697e7e79bd27d4c81d2504a",
+    "fileCount": 2883
   },
   "verdict": "PASS"
 }
