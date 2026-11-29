@@ -1200,17 +1200,35 @@ def planted_links(entries: list[tuple[Path, str, Path]]):
                 link.unlink()
 
 
-def run_python_package_staging(example: Path, asset: str | None = None) -> subprocess.CompletedProcess[str]:
+def run_python_package_staging(
+    example: Path,
+    asset: str | None = None,
+    script: Path = PYTHON_PACKAGE_ASSET,
+) -> subprocess.CompletedProcess[str]:
     """Run the shared staging step — the one `cdk synth` runs — and report what it said.
 
     One script builds every Python asset, so a test names the example and, when the example stages
     more than one, the asset; the rule is the same rule the stack runs:
-    `examples/cdk/_shared/python-package-asset.mjs`.
+    `examples/cdk/_shared/python-package-asset.mjs`. ``script`` is the spelling the step is invoked
+    through, because the path an invocation takes is itself something the step has to survive: a
+    link in it changes nothing about which file is running.
     """
-    command = [shutil.which("node") or "node", str(PYTHON_PACKAGE_ASSET), str(example)]
+    command = [shutil.which("node") or "node", str(script), str(example)]
     if asset is not None:
         command.append(asset)
     return subprocess.run(command, cwd=str(example), capture_output=True, text=True, check=False)
+
+
+def run_python_package_staging_arguments(
+    script: Path, *arguments: str
+) -> subprocess.CompletedProcess[str]:
+    """Run the staging step with raw arguments, in one spelling of its own path.
+
+    The entry-point cases pass no example, or an example plus a mode flag, so they cannot go through
+    `run_python_package_staging`, whose first argument is always an example directory.
+    """
+    command = [shutil.which("node") or "node", str(script), *arguments]
+    return subprocess.run(command, capture_output=True, text=True, check=False)
 
 
 def byte_code_module() -> bytes:
@@ -2211,6 +2229,117 @@ class PythonPackageAllowListTests(unittest.TestCase):
         """The refusal line staging printed, or an empty string when it printed none."""
         refused = [line for line in result.stderr.splitlines() if line.startswith("Error: ")]
         return refused[0] if refused else ""
+
+
+class PythonPackageAssetEntryPointTests(unittest.TestCase):
+    """The staging step runs when the invocation resolves to it, however it was spelled.
+
+    Before it calls `main()` the step decides whether it *is* the entry point, and that decision
+    compared `path.resolve(process.argv[1])` with `fileURLToPath(import.meta.url)`: two spellings of
+    the same file. `path.resolve()` makes the caller's path absolute and keeps a link in it, while
+    `import.meta.url` is the real path Node resolved, so any invocation that travelled through a
+    symlink — a linked checkout, a wrapper's link farm, the macOS `/var` -> `/private/var` temporary
+    directory every temp path on this host passes through — compared unequal. `main()` never ran and
+    the process exited 0 having staged nothing: a `make examples-local` or CI run reported success
+    for a package it never built.
+
+    The cases below drive the step through a symlinked path and assert on what it *did*, never on an
+    exit status alone: a silent exit 0 and a completed run are the same number. The probes are the
+    output the step exists to print, the staged directory it exists to build, and — for the bare
+    invocation with no arguments — the usage error that must reach the caller instead of nothing.
+    """
+
+    EXAMPLE = harness.ROOT / "examples" / "cdk" / "hello-world"
+
+    def _symlinked(self, directory: str) -> Path:
+        """The staging step as a wrapper reaches it: a link in a directory of its own."""
+        link = Path(directory) / PYTHON_PACKAGE_ASSET.name
+        link.symlink_to(PYTHON_PACKAGE_ASSET)
+        return link
+
+    def test_a_symlinked_invocation_stages_instead_of_exiting_quietly(self) -> None:
+        """A linked path is the same entry point: it prints, and it builds the package."""
+        stage_parent = self.EXAMPLE / ".cdk-asset-stage"
+        # The staged trees are build scratch this test must not add to: record what the example
+        # already had, and take back exactly what the run below created.
+        preexisting = set(stage_parent.glob("*")) if stage_parent.is_dir() else None
+        try:
+            with tempfile.TemporaryDirectory(prefix="apptheory-stager-link-") as directory:
+                link = self._symlinked(directory)
+                for mode in ("--assets", "--trees"):
+                    with self.subTest(f"linked {mode}"):
+                        direct = run_python_package_staging_arguments(
+                            PYTHON_PACKAGE_ASSET, mode, str(self.EXAMPLE)
+                        )
+                        linked = run_python_package_staging_arguments(
+                            link, mode, str(self.EXAMPLE)
+                        )
+                        self.assertEqual(0, direct.returncode, direct.stderr)
+                        self.assertTrue(
+                            direct.stdout.strip(),
+                            f"{mode} printed nothing even through the real path",
+                        )
+                        self.assertEqual(
+                            "",
+                            linked.stderr,
+                            f"a linked {mode} invocation failed: {linked.stderr.strip()}",
+                        )
+                        self.assertEqual(
+                            direct.stdout,
+                            linked.stdout,
+                            f"a linked {mode} invocation did not run: it printed "
+                            f"{linked.stdout!r} where the real path printed {direct.stdout!r}",
+                        )
+                with self.subTest("linked staging"):
+                    direct = run_python_package_staging_arguments(
+                        PYTHON_PACKAGE_ASSET, str(self.EXAMPLE)
+                    )
+                    self.assertEqual(0, direct.returncode, direct.stderr)
+                    linked = run_python_package_staging_arguments(link, str(self.EXAMPLE))
+                    self.assertEqual(
+                        0,
+                        linked.returncode,
+                        f"a linked staging invocation failed: {linked.stderr.strip()}",
+                    )
+                    self.assertEqual(
+                        direct.stdout,
+                        linked.stdout,
+                        "a linked staging invocation did not run: it printed "
+                        f"{linked.stdout!r} where the real path printed {direct.stdout!r}",
+                    )
+                    staged = Path(linked.stdout.strip())
+                    self.assertTrue(
+                        staged.is_dir(),
+                        f"a linked staging invocation reported {staged} without building it",
+                    )
+                    for relative in ("handler.py", "apptheory/__init__.py"):
+                        self.assertTrue(
+                            (staged / relative).is_file(),
+                            f"a linked staging invocation left {relative} out of {staged}",
+                        )
+        finally:
+            if preexisting is None:
+                shutil.rmtree(stage_parent, ignore_errors=True)
+            else:
+                for staged in set(stage_parent.glob("*")) - preexisting:
+                    shutil.rmtree(staged, ignore_errors=True)
+
+    def test_a_symlinked_invocation_without_arguments_reports_the_usage_error(self) -> None:
+        """The bare linked invocation fails loudly; the old comparison made it exit 0 in silence."""
+        with tempfile.TemporaryDirectory(prefix="apptheory-stager-link-") as directory:
+            link = self._symlinked(directory)
+            result = run_python_package_staging_arguments(link)
+        self.assertNotEqual(
+            0,
+            result.returncode,
+            "the staging step exited 0 with no arguments and no output: "
+            f"stdout {result.stdout!r}, stderr {result.stderr!r}",
+        )
+        self.assertIn(
+            "usage: python-package-asset.mjs",
+            result.stderr,
+            f"the bare invocation did not report its usage: {result.stderr.strip()}",
+        )
 
 
 class WebFunctionPythonDisconnectTests(unittest.TestCase):
