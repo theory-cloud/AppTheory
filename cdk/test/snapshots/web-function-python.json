@@ -134,6 +134,7 @@
       "UpdateReplacePolicy": "Retain"
     },
     "WebFunctionRevision9F640697": {
+      "DeletionPolicy": "Retain",
       "DependsOn": [
         "CodePolicyAA48735C",
         "WebFunction35A184B0"
@@ -175,7 +176,8 @@
           "TimeoutSeconds": 30
         }
       },
-      "Type": "AWS::Lambda::WebFunctionRevision"
+      "Type": "AWS::Lambda::WebFunctionRevision",
+      "UpdateReplacePolicy": "Retain"
     },
     "WebFunctionServiceRoleE901A994": {
       "DependsOn": [

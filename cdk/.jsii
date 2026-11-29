@@ -34858,14 +34858,14 @@
       "base": "constructs.Construct",
       "docs": {
         "example": "// A Python ASGI application (`apptheory.ASGIApp` in main.py), on an IAM-authorized endpoint\nconst pythonApp = new AppTheoryWebFunction(stack, 'PythonWeb', {\n  code: lambda.WebFunctionCode.fromAssetToManagedBucket('app'),\n  runtime: lambda.WebFunctionRuntime.of('python3.15'),\n  pythonApp: { module: 'main', interface: AppTheoryPythonInterface.ASGI },\n});",
-        "remarks": "One composition creates the function, its first revision, and the endpoint it answers on, with\nan endpoint that defaults to `IamAuth` so a function is never public by accident. How the\napplication serves HTTP is decided by its runtime:\n\n- **Node.js** (`nodejs24.x`, `nodejs26.x`) — the application starts its own HTTP server and reads\n  `AWS_LAMBDA_HTTP_ENDPOINT` for the address to listen on. `entryPoint` names the entry file.\n- **Python** (`python3.15`, upstream public preview) — Lambda manages the HTTP server and passes\n  each request to an ASGI or WSGI application. `pythonApp` names the module, the callable and the\n  interface; the construct writes the entry point, and no environment variable decides it.\n\nThere is no adapter and no second entry point either way: `runtime/` serves request/response\nLambda events, and this construct composes the function that serves HTTP directly.",
+        "remarks": "One composition creates the function, its first revision, and the endpoint it answers on, with\nan endpoint that defaults to `IamAuth` so a function is never public by accident. How the\napplication serves HTTP is decided by its runtime:\n\n- **Node.js** (`nodejs24.x`, `nodejs26.x`) — the application starts its own HTTP server and reads\n  `AWS_LAMBDA_HTTP_ENDPOINT` for the address to listen on. `entryPoint` names the entry file.\n- **Python** (`python3.15`, upstream public preview) — Lambda manages the HTTP server and passes\n  each request to an ASGI or WSGI application. `pythonApp` names the module, the callable and the\n  interface; the construct writes the entry point, and no environment variable decides it.\n\nThere is no adapter and no second entry point either way: `runtime/` serves request/response\nLambda events, and this construct composes the function that serves HTTP directly.\n\nA superseded revision is kept: a code or configuration change replaces the revision resource, and\na replaced revision the endpoint still routes weight to cannot be deleted, so the construct\nretains it instead of scheduling its deletion. `Retain` means CloudFormation stops managing the\nrevision — it is not deleted, and it stays available for a weighted split or a rollback — so a\nsuperseded revision is not a stack-managed resource afterwards. Deleting the function is this\nconstruct's removal path, and the service removes all of its revisions with it.\n\nRetaining revisions retains the managed code bucket with them: with\n`WebFunctionCode.fromAssetToManagedBucket()` the bucket, its bucket policy and the code of every\nretained revision carry `DeletionPolicy: Retain`, so `cdk destroy` leaves them in place and\nemptying and deleting them is yours to do. `aws-cdk-lib` warns about it at synthesis.\n`revisionId` documents the split and rollback workflow.",
         "summary": "A Lambda Web Function: a function that serves HTTP through its own endpoint."
       },
       "fqn": "@theory-cloud/apptheory-cdk.AppTheoryWebFunction",
       "initializer": {
         "locationInModule": {
           "filename": "lib/web-function.ts",
-          "line": 356
+          "line": 390
         },
         "parameters": [
           {
@@ -34891,7 +34891,7 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/web-function.ts",
-        "line": 325
+        "line": 338
       },
       "name": "AppTheoryWebFunction",
       "properties": [
@@ -34902,7 +34902,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/web-function.ts",
-            "line": 339
+            "line": 352
           },
           "name": "domainName",
           "type": {
@@ -34916,7 +34916,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/web-function.ts",
-            "line": 334
+            "line": 347
           },
           "name": "endpoint",
           "type": {
@@ -34925,13 +34925,13 @@
         },
         {
           "docs": {
-            "remarks": "This is the revision the endpoint sends all of its traffic to. To shift traffic between\nrevisions, set `endpoint.resource.revisionWeights` on the underlying L1 resource: the\n`WebFunctionTraffic` helper only expresses `single(revisionId)`, so a weighted split is the\ndocumented L1 escape hatch.",
+            "remarks": "This is the revision the endpoint sends all of its traffic to. The value is resolved by\nCloudFormation at deploy time, so a weighted split or a later rollback addresses a revision by\nthe ID an earlier deploy produced. Publish this one as an output and read it back after the\ndeploy, naming the output after the function because a stack with more than one Web Function\nhas more than one revision ID:\n\n```ts\nnew CfnOutput(this, 'PrivateRevisionId', { value: privateFunction.revisionId });\nnew CfnOutput(this, 'PublicRevisionId', { value: publicFunction.revisionId });\n```\n\n`examples/cdk/web-function` does exactly that (`PrivateRevisionId`, `PublicRevisionId`), and the\ndeployed value is what `endpoint.resource.revisionWeights` takes as the prior revision's ID. To\nshift traffic, set that L1 property: the `WebFunctionTraffic` helper only expresses\n`single(revisionId)`, so a weighted split is the documented L1 escape hatch.\n\nRecord the ID before the next deploy, not after it: the deploy that supersedes a revision writes\nthe new revision's ID into the output, so the ID it replaced is afterwards in no output at all.\n\nA revision this construct supersedes is kept rather than deleted, because the endpoint may\nstill route weight to it: the revision resource is retained when a code or configuration change\nreplaces it, so a split or rollback target stays alive through the deploy that superseded it.\nRetained means CloudFormation no longer manages it — the revision is not deleted, but it is not\na stack-managed resource either. Deleting the function is this construct's removal path, and the\nservice removes all of its revisions with it.",
             "summary": "The ID of the revision this construct created."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/web-function.ts",
-            "line": 354
+            "line": 388
           },
           "name": "revisionId",
           "type": {
@@ -34945,7 +34945,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/web-function.ts",
-            "line": 329
+            "line": 342
           },
           "name": "webFunction",
           "type": {
@@ -34959,7 +34959,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/web-function.ts",
-            "line": 344
+            "line": 357
           },
           "name": "webFunctionArn",
           "type": {
@@ -36233,5 +36233,5 @@
     }
   },
   "version": "7.5.0",
-  "fingerprint": "ODlgaxUjkevQWEXjJUl7N2Ffyo9pG2Re+LXTu/xrx+k="
+  "fingerprint": "PgbUfJruxRgP6/AZfxlUcz71rhwWlQou8xEzJMJ7hDk="
 }

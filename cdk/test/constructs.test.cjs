@@ -8609,6 +8609,32 @@ function webFunctionCode(stack) {
   return lambda.WebFunctionCode.fromBucket(bucket, "app.zip");
 }
 
+// One phase of a deploy: the same construct at the same path, over the code object named by
+// `codeKey`. Synthesizing two phases in one process is how a test sees what CloudFormation would
+// do on the second deploy without deploying anything.
+function synthWebFunctionPhase(codeKey, weights) {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+  const bucket = new s3.Bucket(stack, "Code", { versioned: true });
+  const web = new apptheory.AppTheoryWebFunction(stack, "Web", {
+    code: lambda.WebFunctionCode.fromBucket(bucket, codeKey),
+    runtime: lambda.WebFunctionRuntime.NODEJS_24_X,
+    entryPoint: "server.mjs",
+  });
+  if (weights !== undefined) {
+    web.endpoint.resource.revisionWeights = weights(web);
+  }
+  return assertions.Template.fromStack(stack).toJSON();
+}
+
+function webFunctionRevision(template) {
+  const entries = Object.entries(template.Resources ?? {}).filter(
+    ([, resource]) => resource.Type === "AWS::Lambda::WebFunctionRevision",
+  );
+  assert.equal(entries.length, 1, "a composition creates exactly one revision");
+  return entries[0];
+}
+
 function webFunctionResources(template, type) {
   return Object.values(template.Resources ?? {}).filter((resource) => resource.Type === type);
 }
@@ -8726,6 +8752,62 @@ test("AppTheoryWebFunction shifts traffic between revisions through the L1 escap
   assert.equal(weights[0].Weight, 90);
   assert.equal(weights[1].Weight, 10);
   assert.equal(weights[1].RevisionId, "4d0a6f3c-1c66-4d63-9db2-8dbd4a1a9c7e");
+});
+
+test("AppTheoryWebFunction keeps the revision it supersedes, so a code change never deletes it", () => {
+  // Two phases of one deploy, as the lab ran them (factory receipt 2026-11-29, finding AT-W2-F1):
+  // deploy v1, then deploy v2 while the endpoint still routes weight to v1's revision.
+  const v1 = synthWebFunctionPhase("app-v1.zip");
+  const v2 = synthWebFunctionPhase("app-v2.zip");
+
+  const [v1Id, v1Revision] = webFunctionRevision(v1);
+  const [v2Id, v2Revision] = webFunctionRevision(v2);
+
+  // The code change replaces the revision resource in place rather than adding a second one, so
+  // CloudFormation's cleanup after the update is what would delete the prior revision.
+  assert.equal(v2Id, v1Id, "a code change must replace the one revision, not create another resource");
+  assert.notDeepEqual(
+    v2Revision.Properties.BuildConfig.CodeConfig,
+    v1Revision.Properties.BuildConfig.CodeConfig,
+    "the two phases must deploy different code, so the update replaces the revision",
+  );
+
+  // CloudFormation deletes the prior revision on replacement unless the resource says otherwise,
+  // and the deletion fails for any revision the endpoint still routes to. The lab measured that
+  // failure: 822 s of cleanup retries and a revision left serving traffic outside the stack.
+  assert.equal(
+    v2Revision.UpdateReplacePolicy,
+    "Retain",
+    "replacing the revision must retain the prior one, not schedule it for deletion",
+  );
+  assert.equal(v2Revision.DeletionPolicy, "Retain", "the revision is not deleted out from under the endpoint");
+  assert.equal(v2Revision.Condition, undefined, "the retain policy must not be conditional");
+});
+
+test("AppTheoryWebFunction keeps a prior revision that a weighted split still routes to", () => {
+  // The documented split: v2 at 50, the revision v1 deployed at 50, addressed by the literal
+  // revision id an operator reads back from the stack outputs.
+  const priorRevisionId = "rev-mc9yn";
+  const split = synthWebFunctionPhase("app-v2.zip", (web) => [
+    { revisionId: web.revisionId, weight: 50 },
+    { revisionId: priorRevisionId, weight: 50 },
+  ]);
+
+  const [revisionId, revision] = webFunctionRevision(split);
+  const endpoint = webFunctionResources(split, "AWS::Lambda::WebFunctionEndpoint")[0];
+  assert.deepEqual(
+    endpoint.Properties.RevisionWeights.map((entry) => entry.Weight),
+    [50, 50],
+    "the split the lab measured must be expressible through the documented escape hatch",
+  );
+  assert.equal(endpoint.Properties.RevisionWeights[1].RevisionId, priorRevisionId);
+
+  assert.equal(
+    revision.UpdateReplacePolicy,
+    "Retain",
+    `a revision resource (${revisionId}) that serves half the traffic must survive the next code change`,
+  );
+  assert.equal(revision.DeletionPolicy, "Retain");
 });
 
 test("AppTheoryWebFunction accepts nodejs26.x through the runtime escape", () => {

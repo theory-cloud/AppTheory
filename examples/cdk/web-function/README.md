@@ -93,7 +93,9 @@ npm ci
 npx cdk synth
 ```
 
-Synthesis prints the documented public-endpoint warning, because the second composition opts into
+Synthesis prints three warnings, and all three are expected.
+
+The documented public-endpoint warning appears because the second composition opts into
 `ApplicationManaged` on purpose — as a demo, per the note above:
 
 ```text
@@ -102,7 +104,23 @@ authentication; ensure your handler code validates every request. (Construct Ann
    AppTheoryWebFunctionExample/Public/Function/Endpoint
 ```
 
-The first composition, `Private`, keeps the default `IamAuth` endpoint and warns nothing.
+The first composition, `Private`, keeps the default `IamAuth` endpoint and emits no endpoint warning.
+
+Both compositions stage their code with `fromAssetToManagedBucket()`, and a retained revision keeps the bucket that
+holds its code, so each composition also warns once about it — twice per synthesis, here:
+
+```text
+WARNING This revision is retained, so the code bucket AppTheoryWebFunctionExample/AWSCDKWebFunctionAssetBucket and its
+policy are retained too, with the code of every retained revision in it. Deleting the stack leaves them in place, and
+they are yours to clean up. To manage them yourself, stage the code with WebFunctionCode.fromAssetToProvidedBucket()
+into a bucket you own. (Construct Annotations)
+   AppTheoryWebFunctionExample/Private/Function/Revision
+```
+
+That is the price of keeping a superseded revision addressable. After `cdk destroy` the bucket, its policy and the
+code object of every revision are still there, and removing them is yours to do — every version of every object,
+because the bucket is versioned. See
+[the managed code bucket](../../../docs/features/web-functions.md#the-managed-code-bucket-outlives-the-stack).
 
 ## Deploy
 

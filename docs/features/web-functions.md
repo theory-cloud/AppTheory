@@ -97,13 +97,166 @@ all of its traffic to the revision this construct created. For a weighted split,
 
 ```ts
 web.endpoint.resource.revisionWeights = [
-  { revisionId: web.revisionId, weight: 90 },
-  { revisionId: nextRevisionId, weight: 10 },
+  { revisionId: priorRevisionId, weight: 90 },
+  { revisionId: web.revisionId, weight: 10 },
 ];
 ```
 
+### What a revision ID is, and where the prior one comes from
+
+A weight addresses a revision **by ID**, and every ID is produced by a deploy: `web.revisionId` is a value
+CloudFormation resolves, so the ID of the revision a *previous* deploy created is the one that deploy reported.
+Publish it as an output and read it back after the deploy.
+
+Name the output after the function, because a stack that composes more than one Web Function has more than one
+revision ID and a split names the one whose endpoint you are weighting. The worked example composes two, and its two
+outputs are `PrivateRevisionId` and `PublicRevisionId`:
+
+```ts
+new CfnOutput(this, "PrivateRevisionId", { value: privateFunction.revisionId });
+new CfnOutput(this, "PublicRevisionId", { value: publicFunction.revisionId });
+```
+
+```bash
+aws cloudformation describe-stacks --stack-name <stack> \
+  --query "Stacks[0].Outputs[?OutputKey=='PrivateRevisionId'].OutputValue" --output text
+```
+
+Swap in the output for the endpoint you are splitting — `PrivateRevisionId` for the `IamAuth` function,
+`PublicRevisionId` for the `ApplicationManaged` one.
+
+**Record that ID before the next deploy, not after it.** The output is a live value: the deploy that supersedes a
+revision writes the new revision's ID into it, so the ID that deploy replaced is afterwards in no output at all. The
+value you read now is the one a split names later, and it is the whole of a rollback: one entry, that ID, weight 100.
+Nothing recomputes it, so the recorded value is the record to keep.
+
+### A superseded revision is kept
+
+A code or configuration change **replaces** the revision resource, and a revision the endpoint still routes weight to
+**cannot** be deleted: the service refuses with
+`The revision rev-… cannot be deleted because the endpoints […] are using it`. In a lab deploy on 2026-11-29 that
+refusal cost the update about 13 minutes of cleanup retries and left the revision serving 50% of traffic outside the
+stack.
+
+So the revision resource carries a retain policy — `DeletionPolicy: Retain` and `UpdateReplacePolicy: Retain` — and a
+deploy that supersedes a revision leaves it in place: still serving any weight that addresses it, with the update's
+cleanup finishing in one pass.
+
+**`Retain` means CloudFormation stops managing the revision; it does not mean the revision stays in the stack.** A
+superseded revision is not deleted, and it stays available for a weighted split or a rollback, but it is no longer a
+stack-managed resource once the update supersedes it. That is the trade this construct makes: a revision a weight still
+routes to has to outlive the resource that created it.
+
+The synthesis assertions pin those two attributes, so a template that schedules the prior revision for deletion fails
+the build instead of the deploy.
+
+There is deliberately no property to change that policy. A revision a weight can address has to exist, so "delete the
+revision I just replaced" is the failure this retain exists to prevent, not an option — and the construct cannot see
+which revisions an endpoint's weights address, because they are assigned on the L1 after composition.
+
+### How a superseded revision is removed
+
+Deleting the function is this construct's removal path, and the service removes all of the function's revisions with it.
+
+The lab observed that on the staging build that motivated this change — `832a7f07`, which carried **no** retain policy,
+because the policy is what this change adds. On teardown there, `cdk destroy` deleted the function, the service removed
+the stack's revision, and it also removed the prior revision the stack had already stopped managing; a web-function
+listing returned `[]` afterwards. That is a measurement of the function's teardown on a build without retain, and
+nothing more.
+
+It is not a measurement of a retained revision's scope. A revision this construct retains after superseding it is a
+revision CloudFormation no longer manages, so its lifetime is not the stack's to end, and this page does not assert
+when — or by what path — a retained revision is eventually cleaned up. Deleting the function is the construct's removal
+path; that is not a claim that it is the only way a revision can disappear. **The post-fix teardown, with retain in the
+template, is to be re-proved by Factory in a lab deploy.**
+
 The service accepts one entry with weight 100, or two entries summing to 100. AppTheory does not wrap this in a
 second API: the L1 property is the way, and it is what the synthesis assertion covers.
+
+## The managed code bucket outlives the stack
+
+`WebFunctionCode.fromAssetToManagedBucket()` is the construct's documented default and the path both worked examples
+use: `aws-cdk-lib` creates the bucket for you, copies each revision's code into it, and empties and deletes that bucket
+with the stack. A retained revision's code has to stay readable by the service, so `aws-cdk-lib` retains the bucket with
+the revision, and says so on every synthesis:
+
+```text
+WARNING This revision is retained, so the code bucket AppTheoryWebFunctionExample/AWSCDKWebFunctionAssetBucket and its
+policy are retained too, with the code of every retained revision in it. Deleting the stack leaves them in place, and
+they are yours to clean up. To manage them yourself, stage the code with WebFunctionCode.fromAssetToProvidedBucket()
+into a bucket you own. (Construct Annotations)
+   AppTheoryWebFunctionExample/Private/Function/Revision
+   Acknowledge with 'Annotation::@aws-cdk/aws-lambda:webFunctionManagedBucketRetained'
+```
+
+The warning is accurate, and it is one warning per Web Function: the example composes two, so it prints twice. It is a
+consequence of retaining revisions, not a defect in the composition, and acknowledging the annotation silences the
+message without changing what is left behind. This page does not acknowledge it.
+
+**`cdk destroy` leaves the code bucket behind.** The stack deletes the function and its endpoint, and then stops. Left
+in place are the managed bucket, its bucket policy, the code object of every revision the stack created, and the custom
+resources that would otherwise have emptied the bucket and copied into it — all of them carry `DeletionPolicy: Retain`
+in the synthesized template. The usual "CDK empties the asset bucket for you" step does not happen here, precisely
+because the resource that performs it is retained too.
+
+These are yours from then on, and they cost money until you remove them:
+
+- the managed bucket, holding the code archive of every revision the stack ever created;
+- its bucket policy.
+
+Record the bucket's physical name **before** you destroy the stack, because the stack that names it is what you are
+about to delete:
+
+```bash
+STACK=AppTheoryWebFunctionExample
+BUCKET=$(aws cloudformation describe-stack-resources --stack-name "$STACK" \
+  --query "StackResources[?ResourceType=='AWS::S3::Bucket'].PhysicalResourceId" --output text)
+```
+
+Then, after the destroy, empty and delete it. A code bucket has to be versioned — the construct refuses one that is
+not — so emptying it means deleting every object *version* and every delete marker, not just the current objects.
+`delete-objects` takes at most 1,000 keys per call and has no empty form: `--query '{Objects: …}'` writes
+`{"Objects": null}` when the page holds nothing of that kind, and `delete-objects` stops on that before it reaches S3.
+So the loop below counts a page before it deletes one, deletes only a page that came back with keys, and stops when
+the page is empty of both kinds. It runs unchanged in a shell that exits on the first error:
+
+```bash
+while :; do
+  pending=$(aws s3api list-object-versions --bucket "$BUCKET" \
+    --max-keys 1000 --query 'length(Versions || `[]`)' --output text)
+  kind=Versions
+  if [ "$pending" -eq 0 ]; then
+    pending=$(aws s3api list-object-versions --bucket "$BUCKET" \
+      --max-keys 1000 --query 'length(DeleteMarkers || `[]`)' --output text)
+    kind=DeleteMarkers
+  fi
+  if [ "$pending" -eq 0 ]; then
+    break
+  fi
+
+  aws s3api list-object-versions --bucket "$BUCKET" --max-keys 1000 \
+    --query "{Objects: $kind[].{Key: Key, VersionId: VersionId}}" --output json > page.json
+  aws s3api delete-objects --bucket "$BUCKET" --delete file://page.json
+done
+
+aws s3api delete-bucket --bucket "$BUCKET"
+```
+
+One page can hold versions and delete markers at once, so the loop deletes whichever kind the page it just listed has
+rather than draining one kind before looking at the other; it ends when a page holds neither, which is the only state
+in which the bucket is empty and `delete-bucket` can succeed. `page.json` is rewritten on every pass. The bucket
+policy goes with the bucket. If the stack is already gone and you did not record the name, the bucket still carries
+the stack's generated prefix:
+
+```bash
+aws s3api list-buckets \
+  --query "Buckets[?starts_with(Name, 'apptheorywebfunctionexample-awscdkwebfunctionassetbucket')].Name" --output text
+```
+
+If you would rather the bucket follow your own lifecycle, stage the code with
+`WebFunctionCode.fromAssetToProvidedBucket()` into a bucket you own. That is the same `code` prop — who owns the bucket
+is a deployment choice, not a second runtime contract — and the construct then emits no such warning. What it does not
+change is the revision policy: the revision stays retained either way.
 
 ## Runtime support
 
