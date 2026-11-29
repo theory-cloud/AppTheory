@@ -38,6 +38,13 @@ const launcher = path.join(repoRoot, "scripts", "invoke-release-please-pr.mjs");
 const TOKEN_SENTINEL = "ghs_release_please_transient_retry_token";
 const BODY_SENTINEL = "GRAPHQL_BODY_SENTINEL_MUST_NOT_BE_LOGGED";
 
+// The blob SHAs the config read and the manifest read resolve to. Pinned
+// release-please loads both concurrently, they share one route template, and the
+// SHA is the only thing that tells them apart -- which is exactly the page
+// identity the budget has to key on.
+const CONFIG_BLOB_SHA = "1111111111111111111111111111111111111111";
+const MANIFEST_BLOB_SHA = "2222222222222222222222222222222222222222";
+
 const failures = [];
 function check(condition, message) {
   if (!condition) {
@@ -82,6 +89,46 @@ function failurePlan() {
   }
 }
 
+// A route-scoped failure plan, keyed by the call's own identity, for the shapes
+// pinned release-please issues two of at once. A positional plan cannot express
+// that: two concurrent reads do not have a stable order.
+function routeFailurePlan() {
+  try {
+    return JSON.parse(process.env.FAKE_TRANSPORT_ROUTE_FAILURES || "{}");
+  } catch (error) {
+    return {};
+  }
+}
+
+const routeAttempts = {};
+
+function routeKeyOf(options) {
+  if (typeof options.file_sha === "string" && options.file_sha.length > 0) {
+    return "blob:" + options.file_sha;
+  }
+  return "";
+}
+
+function routeFailure(options) {
+  const key = routeKeyOf(options);
+  if (key.length === 0) {
+    return null;
+  }
+  const spec = routeFailurePlan()[key];
+  if (spec === undefined || spec === null || typeof spec.status !== "number") {
+    return null;
+  }
+  const seen = (routeAttempts[key] || 0) + 1;
+  routeAttempts[key] = seen;
+  if (seen > (typeof spec.attempts === "number" ? spec.attempts : 0)) {
+    return null;
+  }
+  const error = new Error("blob backend timeout");
+  error.status = spec.status;
+  error.name = "HttpError";
+  return error;
+}
+
 function normalize(defaults, route, parameters) {
   const merged = Object.assign({}, defaults);
   if (typeof route === "string") {
@@ -115,6 +162,10 @@ function createRequest(defaults) {
 
     const plan = failurePlan();
     const failure = plan[state.attempts - 1];
+    const routeFailureError = routeFailure(options);
+    if (routeFailureError !== null) {
+      throw routeFailureError;
+    }
     if (failure && failure.name) {
       const error = new Error(failure.message || "fixture failure");
       error.name = failure.name;
@@ -221,6 +272,11 @@ const codeSuggester = require("../util/code-suggester");
 
 const PAGES = Number.parseInt(process.env.FAKE_TRANSPORT_PAGES || "4", 10);
 const SPECIAL = JSON.parse(process.env.FAKE_TRANSPORT_SPECIAL || "{}");
+
+// The blob SHAs the config and manifest reads resolve to, injected by the test.
+const CONFIG_BLOB_SHA = process.env.FAKE_TRANSPORT_CONFIG_BLOB || "";
+const MANIFEST_BLOB_SHA = process.env.FAKE_TRANSPORT_MANIFEST_BLOB || "";
+
 const QUERY =
   "query($cursor:String!){ repository(owner:$owner,name:$repo){ ref(qualifiedName:$targetBranch){ target { ... on Commit { history(first:$num, after:$cursor){ nodes { oid } } } } } } } /* " +
   process.env.FAKE_TRANSPORT_BODY_SENTINEL +
@@ -291,6 +347,21 @@ exports.parser = {
           repo: "AppTheory",
           ref: "f64c8674",
         });
+      } else if (SPECIAL.parallelBlobAtPage === page) {
+        // Pinned release-please loads the shipped config and the manifest
+        // concurrently (build/src/manifest.js fromManifest: Promise.all), and each
+        // read fetches its blob through octokit.git.getBlob. An outage of the blob
+        // service therefore answers both reads at once, and they differ only in
+        // the blob SHA inside the shared route template.
+        await Promise.all(
+          [CONFIG_BLOB_SHA, MANIFEST_BLOB_SHA].map((file_sha) =>
+            restEndpoints(rest).git.getBlob({
+              owner: "theory-cloud",
+              repo: "AppTheory",
+              file_sha,
+            }),
+          ),
+        );
       } else if (SPECIAL.opaqueGetAtPage === page) {
         // No method and no URL anywhere in the call: neither the defaults nor
         // the arguments classify it, so only the error's resolved request can.
@@ -360,6 +431,13 @@ exports.endpoints = (requestFn) => ({
   repos: {
     get: endpointMethod(requestFn, { method: "GET", url: "/repos/{owner}/{repo}" }),
   },
+  // Pinned release-please reads the shipped config and the manifest through
+  // octokit.git.getBlob (@google-automations/git-file-utils fetchContents), so
+  // the blob SHA is the only thing that separates those two reads: they share
+  // this one route template.
+  git: {
+    getBlob: endpointMethod(requestFn, { method: "GET", url: "/repos/{owner}/{repo}/git/blobs/{file_sha}" }),
+  },
   issues: {
     addLabels: endpointMethod(requestFn, {
       method: "POST",
@@ -397,7 +475,7 @@ function stageFakePackage() {
   return { root, packageRoot, cliModule };
 }
 
-function runLauncher(staged, { failures: plan, pages, ...special }) {
+function runLauncher(staged, { failures: plan, pages, routeFailures, ...special }) {
   const reportPath = path.join(staged.root, "transport-report.json");
   fs.rmSync(reportPath, { force: true });
 
@@ -414,6 +492,9 @@ function runLauncher(staged, { failures: plan, pages, ...special }) {
       RELEASE_PLEASE_PACKAGE_ROOT: staged.packageRoot,
       RELEASE_PLEASE_CLI_MODULE: staged.cliModule,
       FAKE_TRANSPORT_FAILURES: JSON.stringify(plan ?? []),
+      FAKE_TRANSPORT_ROUTE_FAILURES: JSON.stringify(routeFailures ?? {}),
+      FAKE_TRANSPORT_CONFIG_BLOB: CONFIG_BLOB_SHA,
+      FAKE_TRANSPORT_MANIFEST_BLOB: MANIFEST_BLOB_SHA,
       FAKE_TRANSPORT_PAGES: String(pages ?? 4),
       FAKE_TRANSPORT_SPECIAL: JSON.stringify(special ?? {}),
       FAKE_TRANSPORT_BODY_SENTINEL: BODY_SENTINEL,
@@ -619,6 +700,66 @@ function main() {
     sustained502Rest.report.attempts === 1 + 5,
     `sustained 502 on a REST read: expected 1 page + the 5-attempt budget = 6 wire requests, saw ${sustained502Rest.report.attempts}`,
   );
+
+  // 8b. One budget per logical page, not one per process. Pinned release-please
+  //     loads the shipped config and the manifest concurrently
+  //     (build/src/manifest.js fromManifest: Promise.all) and both reads fetch a
+  //     blob through octokit.git.getBlob, whose endpoint path carries the blob
+  //     SHA. A brief blob-service outage therefore answers both reads at once.
+  //     Charging them to one six suppressed *both* fourth attempts, which failed
+  //     a promotion the looser round-1 accounting recovered: each read keeps its
+  //     own budget.
+  const blobSharedOutage = {
+    [`blob:${CONFIG_BLOB_SHA}`]: { status: 504, attempts: 3 },
+    [`blob:${MANIFEST_BLOB_SHA}`]: { status: 504, attempts: 3 },
+  };
+  const parallelBlob = runLauncher(staged, {
+    failures: [],
+    pages: 4,
+    parallelBlobAtPage: 2,
+    routeFailures: blobSharedOutage,
+  });
+  check(
+    parallelBlob.status === 0,
+    `parallel blob 504: launcher exited ${parallelBlob.status} instead of recovering both concurrent reads\n${parallelBlob.output}`,
+  );
+  check(
+    parallelBlob.report.attempts === 1 + 2 + 4 + 4,
+    `parallel blob 504: expected 3 history pages plus two independent 3-failure + 1-success reads = 11 wire requests, saw ${parallelBlob.report.attempts}`,
+  );
+  check(
+    parallelBlob.output.includes("history walk completed"),
+    `parallel blob 504: the history walk did not complete\n${parallelBlob.output}`,
+  );
+  check(
+    !/page request budget of 6/.test(parallelBlob.output),
+    `parallel blob 504: two distinct concurrent reads were charged to one page budget\n${parallelBlob.output}`,
+  );
+  requireSilentTransport(parallelBlob, "parallel blob 504");
+
+  //     The per-page key is not an escape from the ceiling: one read that never
+  //     answers still fails the lane on its own bounded budget.
+  const parallelBlobExhausted = runLauncher(staged, {
+    failures: [],
+    pages: 4,
+    parallelBlobAtPage: 2,
+    routeFailures: { [`blob:${CONFIG_BLOB_SHA}`]: { status: 504, attempts: 40 } },
+  });
+  check(
+    parallelBlobExhausted.status !== 0,
+    `parallel blob exhaustion: launcher exited 0 while one read never answered\n${parallelBlobExhausted.output}`,
+  );
+  check(
+    parallelBlobExhausted.report.attempts === 1 + 1 + 5,
+    `parallel blob exhaustion: expected 3 history pages + 1 good read + the 5-attempt budget for the failing read = 7 wire requests, saw ${parallelBlobExhausted.report.attempts}`,
+  );
+  check(
+    /release-please-pr: retrying GET \/repos\/\{owner\}\/\{repo\}\/git\/blobs\/\{file_sha\} after status 504 \(attempt 1\/5\)/.test(
+      parallelBlobExhausted.output,
+    ),
+    `parallel blob exhaustion: the blob read was not classified as its own replayable page\n${parallelBlobExhausted.output}`,
+  );
+  requireSilentTransport(parallelBlobExhausted, "parallel blob exhaustion");
 
   // 9. A failure reports the safe part of its message, not only an error class
   //    name. Fail-closed setup errors and GraphqlResponseError's own diagnostic

@@ -1615,13 +1615,33 @@ require_contains(
 )
 require_contains(
     "scripts/invoke-release-please-pr.mjs",
-    "    claimWireAttempt();",
+    "    claimWireAttempt(pageKey);",
     "the page budget must be claimed before every wire attempt, whichever loop is retrying",
 )
 require_contains(
     "scripts/invoke-release-please-pr.mjs",
-    "      wireAttemptsSinceSuccess = 0;",
+    "      releasePageBudget(pageKey);",
     "a successful response must refill the page budget, or a long walk with one bad page fails early",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "const UNCLASSIFIED_PAGE_KEY = \"unclassified request\";",
+    "a call shape nothing classifies must share one fail-closed page budget instead of running untracked",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "function requestPageKey(request, document) {",
+    "the page budget must be keyed to one logical page, or two concurrent reads (release-please loads the config and the manifest with Promise.all) are charged to one six and both fourth attempts are suppressed",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "after-cursor ${request.cursor}",
+    "a GraphQL page must be keyed to its history cursor: release-please halves num while retrying one cursor, and a mixed 502/504 page must still cost a single six",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "function resolvedRoute(request) {",
+    "a REST page key must name the endpoint the wire request reaches, not the shared route template: the config and manifest blob reads differ only in the path parameter",
 )
 require_contains(
     "scripts/invoke-release-please-pr.mjs",

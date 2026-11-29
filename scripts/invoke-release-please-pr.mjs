@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Purpose: invoke release-please with its credential held in memory, never in npm or OS process arguments.
 
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -119,8 +120,37 @@ const RELEASE_PLEASE_OWNED_STATUS = 502;
 // walks one page at a time and awaits each attempt, so that window is the page.
 const PAGE_WIRE_BUDGET = 6;
 
-let wireAttemptsSinceSuccess = 0;
-let lastTransientReason = "";
+// One budget per logical page, not one budget per process.
+//
+// Pinned release-please loads the shipped config and the manifest at startup with
+// `Promise.all` (build/src/manifest.js `fromManifest`), so a brief blob-service
+// outage answers both reads at once. A single process-wide counter charged both
+// to one six, suppressed both fourth attempts, and failed a promotion that the
+// looser round-1 accounting recovered: the two reads are not one page. The page
+// key is therefore the page's own identity.
+//
+//   * A REST read is identified by its *resolved* endpoint. Both blob reads share
+//     the template `GET /repos/{owner}/{repo}/git/blobs/{file_sha}`
+//     (@google-automations/git-file-utils `fetchContents` ->
+//     `octokit.git.getBlob`), so only the filled placeholder — the blob SHA —
+//     separates them, while the config and manifest SHA differ.
+//   * A GraphQL history page is identified by its cursor, not by its document
+//     text and not by `num`. release-please retries a 502 six times while halving
+//     `num` and keeps `after: $cursor` (build/src/github.js `graphqlRequest`), so
+//     the halved retries stay on one page and a mixed 502/504 page still costs a
+//     single six.
+//
+// A call shape that nothing classifies keeps one shared budget under
+// UNCLASSIFIED_PAGE_KEY: it is the defensive fallback, and an untracked page
+// would have no ceiling at all.
+const UNCLASSIFIED_PAGE_KEY = "unclassified request";
+
+// A page entry is dropped the moment that page answers, so this map only ever
+// holds pages that are currently failing. The ceiling is a fail-closed guard
+// against a caller shape nobody anticipated, not the ordinary size.
+const PAGE_KEY_MAX_ENTRIES = 256;
+
+const pageWireBudgets = new Map();
 
 // Carries no status on purpose: release-please retries exactly `err.status ===
 // 502`, and this error must end the page instead of starting a third loop.
@@ -143,15 +173,49 @@ function describeAnswer(error) {
   return code.length > 0 ? `network error ${code}` : "an unclassified failure";
 }
 
-// Claiming is the gate, not a tally: a page that has spent its budget does not
-// issue another request at all.
-function claimWireAttempt() {
-  if (wireAttemptsSinceSuccess >= PAGE_WIRE_BUDGET) {
+function pageBudget(pageKey) {
+  const tracked = pageWireBudgets.get(pageKey);
+  if (tracked !== undefined) {
+    return tracked;
+  }
+  if (pageWireBudgets.size >= PAGE_KEY_MAX_ENTRIES) {
+    // Refusing to track another page is the fail-closed answer: a page with no
+    // budget would have no ceiling at all.
     throw new PageWireBudgetError(
-      `page request budget of ${PAGE_WIRE_BUDGET} wire requests between successful responses is spent; the last answer was ${lastTransientReason || "an unavailable request"}`,
+      `page request budget cannot track more than ${PAGE_KEY_MAX_ENTRIES} distinct pages at once, so this page has no budget left to spend`,
     );
   }
-  wireAttemptsSinceSuccess += 1;
+  const budget = { attempts: 0, lastReason: "" };
+  pageWireBudgets.set(pageKey, budget);
+  return budget;
+}
+
+// Claiming is the gate, not a tally: a page that has spent its budget does not
+// issue another request at all.
+function claimWireAttempt(pageKey) {
+  const budget = pageBudget(pageKey);
+  if (budget.attempts >= PAGE_WIRE_BUDGET) {
+    throw new PageWireBudgetError(
+      `page request budget of ${PAGE_WIRE_BUDGET} wire requests between successful responses is spent; the last answer was ${budget.lastReason || "an unavailable request"}`,
+    );
+  }
+  budget.attempts += 1;
+}
+
+// Keeps the last answer for the page it belongs to, so a spent budget reports the
+// answer *that* page gave rather than whichever page failed most recently.
+function recordPageAnswer(pageKey, answer) {
+  const budget = pageWireBudgets.get(pageKey);
+  if (budget !== undefined) {
+    budget.lastReason = answer;
+  }
+}
+
+// A successful response proves the page answered, which refills its budget — a
+// long walk with one bad page must not fail early — and drops the entry, so the
+// map only tracks pages that are failing.
+function releasePageBudget(pageKey) {
+  pageWireBudgets.delete(pageKey);
 }
 
 // A request that never produced a response at all ("no GraphQL response").
@@ -181,6 +245,8 @@ function sleep(milliseconds) {
 const ENDPOINT_FIELDS = ["method", "url", "query"];
 const NO_ENDPOINT_DEFAULTS = { method: "", url: "", query: "" };
 
+const ROUTE_PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+
 function carryEndpoint(source, request) {
   if (source === null || typeof source !== "object") {
     return;
@@ -189,6 +255,40 @@ function carryEndpoint(source, request) {
     if (typeof source[field] === "string" && source[field].length > 0) {
       request[field] = field === "method" ? source[field].toUpperCase() : source[field];
     }
+  }
+}
+
+// The values that fill a route placeholder, and nothing else: a page key may name
+// the request the way a label does, never a header or a body.
+function carryRouteValues(source, template, request) {
+  if (source === null || typeof source !== "object") {
+    return;
+  }
+  for (const [, name] of template.matchAll(ROUTE_PLACEHOLDER)) {
+    const value = source[name];
+    if (typeof value === "string" || typeof value === "number") {
+      request.routeValues.set(name, String(value));
+    }
+  }
+}
+
+// @octokit/graphql folds every call option that is not one of its
+// NON_VARIABLE_OPTIONS (method, baseUrl, url, headers, request, query, mediaType)
+// into `request.variables` (dist-node/index.js), so the cursor of the history page
+// being walked arrives as `variables.cursor` and nowhere else.
+function carryGraphqlPage(request, source) {
+  if (source === null || typeof source !== "object") {
+    return;
+  }
+  const variables = source.variables;
+  if (variables === null || typeof variables !== "object") {
+    return;
+  }
+  const cursor = variables.cursor;
+  if (typeof cursor === "string") {
+    request.cursor = cursor;
+  } else if (typeof cursor === "number") {
+    request.cursor = String(cursor);
   }
 }
 
@@ -202,7 +302,7 @@ function carryEndpoint(source, request) {
 // parameters (with-defaults.js: `endpoint2.merge(route, parameters)`).
 function classifyRequest(inheritedDefaults, args) {
   const [route, parameters] = args;
-  const request = { method: "", url: "", query: "" };
+  const request = { method: "", url: "", query: "", cursor: "", routeValues: new Map() };
 
   carryEndpoint(inheritedDefaults, request);
 
@@ -220,7 +320,45 @@ function classifyRequest(inheritedDefaults, args) {
 
   carryEndpoint(parameters, request);
 
+  if (request.url.length > 0) {
+    // Defaults, then route, then parameters: @octokit/request's own precedence, so
+    // the page key names the endpoint the wire request actually reaches.
+    carryRouteValues(inheritedDefaults, request.url, request);
+    carryRouteValues(route, request.url, request);
+    carryRouteValues(parameters, request.url, request);
+  }
+
+  carryGraphqlPage(request, inheritedDefaults);
+  carryGraphqlPage(request, route);
+  carryGraphqlPage(request, parameters);
+
   return request;
+}
+
+// The endpoint a request reaches, with its route placeholders filled from route
+// parameters only, so the result is a path and never a credential.
+function resolvedRoute(request) {
+  let resolved = request.url;
+  for (const [name, value] of request.routeValues) {
+    resolved = resolved.split(`{${name}}`).join(value);
+  }
+  return resolved;
+}
+
+// A GraphQL document's identity, hashed: a page key can be reported in a
+// diagnostic, and a document body must never be.
+function documentDigest(document) {
+  return createHash("sha256").update(document).digest("hex").slice(0, 16);
+}
+
+// The page a wire attempt belongs to. `num` is deliberately absent: release-please
+// halves it while retrying the same cursor.
+function requestPageKey(request, document) {
+  const endpoint = `${request.method} ${resolvedRoute(request)}`;
+  if (document === null) {
+    return endpoint;
+  }
+  return `${endpoint} document ${documentDigest(document)} after-cursor ${request.cursor}`;
 }
 
 // A request may be replayed only when replaying it cannot duplicate an effect.
@@ -228,6 +366,10 @@ function classifyRequest(inheritedDefaults, args) {
 // GraphQL read documents and REST reads; its writes (branch refs, pull
 // requests, labels, commits) stay single-attempt so a 5xx that did reach GitHub
 // still fails the lane instead of being applied twice.
+//
+// The same classification names the page each retry belongs to, so two reads that
+// pinned release-please issues at once keep two budgets while a retry of one page
+// stays on one.
 function describeReplayableRequest(inheritedDefaults, args) {
   const request = classifyRequest(inheritedDefaults, args);
 
@@ -236,12 +378,12 @@ function describeReplayableRequest(inheritedDefaults, args) {
     if (GRAPHQL_WRITE.test(document)) {
       return null;
     }
-    return { label: "GraphQL request", graphql: true };
+    return { label: "GraphQL request", graphql: true, pageKey: requestPageKey(request, document) };
   }
 
   if (request.method === "GET" || request.method === "HEAD") {
     const target = request.url.length > 0 ? `${request.method} ${request.url}` : request.method;
-    return { label: target, graphql: false };
+    return { label: target, graphql: false, pageKey: requestPageKey(request, null) };
   }
 
   return null;
@@ -312,23 +454,24 @@ function transientReason(error, target) {
 
 // `targetFor` resolves the request label from the plan (when the call shape
 // already proves what the request is) or, failing that, from the error the
-// transport raised, so the budget still counts the first attempt.
-async function requestWithTransientRetry(originalRequest, args, targetFor) {
+// transport raised, so the budget still counts the first attempt. `pageKey` is
+// the logical page every attempt of this call is charged to.
+async function requestWithTransientRetry(originalRequest, args, targetFor, pageKey) {
   let delay = TRANSPORT_RETRY_BASE_DELAY_MS;
 
   for (let attempt = 1; ; attempt += 1) {
     // Claimed outside the try: a spent page budget ends the request, it is not
     // another failure this loop may retry.
-    claimWireAttempt();
+    claimWireAttempt(pageKey);
     try {
       const response = await originalRequest(...args);
-      wireAttemptsSinceSuccess = 0;
+      releasePageBudget(pageKey);
       return response;
     } catch (error) {
       const target = targetFor(error);
       const reason = target === null ? null : transientReason(error, target);
       if (target !== null) {
-        lastTransientReason = `${describeAnswer(error)} (${target.label})`;
+        recordPageAnswer(pageKey, `${describeAnswer(error)} (${target.label})`);
       }
       if (reason === null || attempt >= TRANSPORT_MAX_ATTEMPTS) {
         throw error;
@@ -349,7 +492,12 @@ async function requestWithTransientRetry(originalRequest, args, targetFor) {
 function wrapRequestTransport(originalRequest, inheritedDefaults) {
   const wrappedRequest = (...args) => {
     const planned = describeReplayableRequest(inheritedDefaults, args);
-    return requestWithTransientRetry(originalRequest, args, (error) => planned ?? describeResolvedFailure(error));
+    return requestWithTransientRetry(
+      originalRequest,
+      args,
+      (error) => planned ?? describeResolvedFailure(error),
+      planned === null ? UNCLASSIFIED_PAGE_KEY : planned.pageKey,
+    );
   };
 
   // release-please reaches this transport through three shapes, so the wrapper
