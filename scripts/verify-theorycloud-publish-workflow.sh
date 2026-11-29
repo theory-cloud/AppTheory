@@ -33,6 +33,22 @@ assert_contains() {
   fi
 }
 
+assert_equals() {
+  local actual="$1"
+  local expected="$2"
+  if [[ "${actual}" != "${expected}" ]]; then
+    fail "expected '${expected}' but got '${actual}'"
+  fi
+}
+
+assert_not_equal() {
+  local left="$1"
+  local right="$2"
+  if [[ "${left}" == "${right}" ]]; then
+    fail "expected two distinct values but both are '${left}'"
+  fi
+}
+
 if [[ ! -f "${WORKFLOW_FILE}" ]]; then
   fail "missing workflow file ${WORKFLOW_FILE}"
 fi
@@ -50,12 +66,12 @@ bash "${REPO_ROOT}/scripts/verify-theorycloud-apptheory-publish-config.sh"
 THEORYCLOUD_STAGE=lab \
 THEORYCLOUD_PUBLISH_REASON='github:theory-cloud/AppTheory:premain' \
 AWS_REGION=us-east-1 \
-AWS_ROLE_ARN='arn:aws:iam::787107040121:role/KnowledgeTheory-TheoryCloud-AppTheory-lab-Publisher' \
+AWS_ROLE_ARN='arn:aws:iam::191637461429:role/knowledge-theory-lab-theorycloud-apptheory-publisher' \
   bash "${REPO_ROOT}/scripts/verify-theorycloud-apptheory-publish-config.sh"
 THEORYCLOUD_STAGE=live \
 THEORYCLOUD_PUBLISH_REASON='github:theory-cloud/AppTheory:main' \
 AWS_REGION=us-east-1 \
-AWS_ROLE_ARN='arn:aws:iam::787107040121:role/KnowledgeTheory-TheoryCloud-AppTheory-live-Publisher' \
+AWS_ROLE_ARN='arn:aws:iam::634809048990:role/knowledge-theory-live-theorycloud-apptheory-publisher' \
   bash "${REPO_ROOT}/scripts/verify-theorycloud-apptheory-publish-config.sh"
 
 assert_file_contains "name: AppTheory TheoryCloud subtree publish"
@@ -65,7 +81,43 @@ assert_file_contains "  id-token: write"
 assert_file_contains "group: apptheory-theorycloud-subtree-publish-\${{ github.ref_name }}"
 assert_file_contains "AWS_REGION: us-east-1"
 assert_file_contains "THEORYCLOUD_STAGE: \${{ github.ref_name == 'premain' && 'lab' || github.ref_name == 'main' && 'live' || '' }}"
-assert_file_contains "AWS_ROLE_ARN: \${{ github.ref_name == 'premain' && 'arn:aws:iam::787107040121:role/KnowledgeTheory-TheoryCloud-AppTheory-lab-Publisher' || github.ref_name == 'main' && 'arn:aws:iam::787107040121:role/KnowledgeTheory-TheoryCloud-AppTheory-live-Publisher' || '' }}"
+assert_file_contains "AWS_ROLE_ARN: \${{ github.ref_name == 'premain' && 'arn:aws:iam::191637461429:role/knowledge-theory-lab-theorycloud-apptheory-publisher' || github.ref_name == 'main' && 'arn:aws:iam::634809048990:role/knowledge-theory-live-theorycloud-apptheory-publisher' || '' }}"
+
+# Account coherence (KnowledgeTheory account migration, 2026-11-29).
+# Each stage lives in exactly one AWS account, and a stage's publish role can
+# only write that stage's source bucket and call that stage's publish API. A
+# half-applied migration pins a role that cannot write the bucket it is handed,
+# and the job then fails at sts:AssumeRoleWithWebIdentity or on the first
+# s3:PutObject. These assertions fail here, before a run ever reaches STS, and
+# they hold the workflow and the env helper to the same account topology
+# instead of trusting each in isolation.
+role_account() {
+  sed -E 's|^arn:aws:iam::([0-9]{12}):role/.+$|\1|' <<<"$1"
+}
+
+bucket_account() {
+  sed -E 's|^s3://[^/]*-([0-9]{12})(-[^/]*)?/.*$|\1|' <<<"$1"
+}
+
+workflow_role_arns="$(grep -oE 'arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9._-]+' "${WORKFLOW_FILE}" | sort -u)"
+assert_equals "$(printf '%s\n' "${workflow_role_arns}" | sed '/^$/d' | wc -l | tr -d ' ')" '2'
+lab_workflow_role_arn="$(printf '%s\n' "${workflow_role_arns}" | grep -E -- '-lab-' || true)"
+live_workflow_role_arn="$(printf '%s\n' "${workflow_role_arns}" | grep -E -- '-live-' || true)"
+assert_contains "${lab_workflow_role_arn}" 'apptheory'
+assert_contains "${live_workflow_role_arn}" 'apptheory'
+
+lab_source_uri="$(bash "${REPO_ROOT}/scripts/theorycloud-apptheory-env.sh" --source-s3-uri --stage lab)"
+live_source_uri="$(bash "${REPO_ROOT}/scripts/theorycloud-apptheory-env.sh" --source-s3-uri --stage live)"
+lab_publish_url="$(bash "${REPO_ROOT}/scripts/theorycloud-apptheory-env.sh" --publish-url --stage lab)"
+live_publish_url="$(bash "${REPO_ROOT}/scripts/theorycloud-apptheory-env.sh" --publish-url --stage live)"
+
+assert_equals "$(role_account "${lab_workflow_role_arn}")" "$(bucket_account "${lab_source_uri}")"
+assert_equals "$(role_account "${live_workflow_role_arn}")" "$(bucket_account "${live_source_uri}")"
+assert_not_equal "${lab_workflow_role_arn}" "${live_workflow_role_arn}"
+assert_not_equal "${lab_source_uri}" "${live_source_uri}"
+assert_not_equal "${lab_publish_url}" "${live_publish_url}"
+assert_contains "${lab_source_uri}" '/theorycloud/apptheory/'
+assert_contains "${live_source_uri}" '/theorycloud/apptheory/'
 assert_file_contains "THEORYCLOUD_PUBLISH_REASON: \${{ format('github:{0}:{1}', github.repository, github.ref_name) }}"
 assert_file_contains "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
 # Pin follows the reviewed github-actions group landing (2026-09-20, wave-2
