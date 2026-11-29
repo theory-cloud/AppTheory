@@ -1288,6 +1288,26 @@ func init() {
 		"@theory-cloud/apptheory-cdk.AppTheoryQueueProps",
 		reflect.TypeOf((*AppTheoryQueueProps)(nil)).Elem(),
 	)
+	_jsii_.RegisterClass(
+		"@theory-cloud/apptheory-cdk.AppTheoryRefusalAlarm",
+		reflect.TypeOf((*AppTheoryRefusalAlarm)(nil)).Elem(),
+		[]_jsii_.Member{
+			_jsii_.MemberProperty{JsiiProperty: "alarm", GoGetter: "Alarm"},
+			_jsii_.MemberProperty{JsiiProperty: "node", GoGetter: "Node"},
+			_jsii_.MemberProperty{JsiiProperty: "refusals", GoGetter: "Refusals"},
+			_jsii_.MemberMethod{JsiiMethod: "toString", GoMethod: "ToString"},
+			_jsii_.MemberMethod{JsiiMethod: "with", GoMethod: "With"},
+		},
+		func() interface{} {
+			j := jsiiProxy_AppTheoryRefusalAlarm{}
+			_jsii_.InitJsiiProxy(&j.Type__constructsConstruct)
+			return &j
+		},
+	)
+	_jsii_.RegisterStruct(
+		"@theory-cloud/apptheory-cdk.AppTheoryRefusalAlarmProps",
+		reflect.TypeOf((*AppTheoryRefusalAlarmProps)(nil)).Elem(),
+	)
 	_jsii_.RegisterStruct(
 		"@theory-cloud/apptheory-cdk.AppTheoryRegionalWafOptions",
 		reflect.TypeOf((*AppTheoryRegionalWafOptions)(nil)).Elem(),

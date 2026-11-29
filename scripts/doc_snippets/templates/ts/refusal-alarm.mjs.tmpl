@@ -1,0 +1,62 @@
+// Renders the guide's `AppTheoryRefusalAlarm` configuration and synthesizes it.
+//
+// The block is the construct configuration a reader copies; the harness supplies
+// the stack, the incident topic, and the construct itself from the built package,
+// then requires the synthesised alarm to be the one the guide describes.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const require = createRequire("@@CDK_PACKAGE@@");
+const cdk = require("aws-cdk-lib");
+const { Template } = require("aws-cdk-lib/assertions");
+const sns = require("aws-cdk-lib/aws-sns");
+const { AppTheoryRefusalAlarm } = require("@@CDK_LIB@@");
+const { Duration } = cdk;
+
+const app = new cdk.App();
+const stack = new cdk.Stack(app, "DocSnippetStack");
+const incidentTopic = new sns.Topic(stack, "Incidents");
+
+@@DOCSNIPPET@@
+
+const resources = Object.values(Template.fromStack(stack).toJSON().Resources ?? {});
+const alarms = resources.filter((resource) => resource.Type === "AWS::CloudWatch::Alarm");
+assert.equal(alarms.length, 1, "the guide's configuration must synthesize exactly one alarm");
+
+const [alarm] = alarms;
+assert.equal(alarm.Properties.Threshold, 1);
+assert.equal(alarm.Properties.ComparisonOperator, "GreaterThanOrEqualToThreshold");
+assert.equal(alarm.Properties.TreatMissingData, "notBreaching");
+
+const queries = (alarm.Properties.Metrics ?? [])
+  .map((metric) => metric.Expression ?? "")
+  .filter((expression) => expression.startsWith("SELECT "));
+assert.ok(queries.length > 0, "the alarm must evaluate a Metrics Insights query");
+for (const query of queries) {
+  assert.match(
+    query,
+    /^SELECT SUM\("RefusalCount"\) FROM SCHEMA\("AppTheory", "service", "operation", "reason"\)/,
+  );
+  assert.doesNotMatch(query, /\bIN\b/, `${query} must not use IN, which Metrics Insights does not support`);
+  assert.doesNotMatch(query, /\bOR\b/, `${query} must not use OR, which Metrics Insights does not support`);
+
+  // Every identifier is double-quoted: `operation` is a CloudWatch Metrics
+  // Insights reserved keyword, so an unquoted one is a query the service does
+  // not accept. The construct quotes all identifiers, so the snippet is held to
+  // the same rule rather than to the two keys that happen to be reserved today.
+  const schema = /FROM SCHEMA\(([^)]*)\)/.exec(query);
+  assert.ok(schema, `${query} must name its schema`);
+  for (const part of schema[1].split(",").map((entry) => entry.trim())) {
+    assert.match(part, /^".*"$/, `${part} in ${query} must be double-quoted`);
+  }
+  const where = /\bWHERE (.*)$/.exec(query);
+  assert.ok(where, `${query} must carry the documented WHERE clause`);
+  for (const predicate of where[1].split(" AND ")) {
+    assert.match(
+      predicate,
+      /^"[^"]+" (?:=|!=) '[^']*'$/,
+      `${predicate} in ${query} must double-quote its label key`,
+    );
+  }
+}
+console.log("docsnippet: ok");

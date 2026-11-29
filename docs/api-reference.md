@@ -637,7 +637,7 @@ they should not be treated as the canonical external root.
 This index is maintained with `scripts/verify-api-docs.sh` so handwritten docs cannot drift from `api-snapshots/go.txt`.
 
 <details>
-<summary>1354 exported top-level symbols</summary>
+<summary>1356 exported top-level symbols</summary>
 
 ```text
 AccountAssertion, AccountAssertionAssumeFailed, AccountAssertionMismatch, AccountAssertionNotConfigured, AccountAssertionState, AccountAssertionUnavailable,
@@ -656,7 +656,7 @@ AuthorizationTokenPathForResourcePath, AuthorizeOptions, AuthPosture, AuthPostur
 AuthPostureKind, AuthPostureOptional, AuthPosturePublic, AuthPrincipal, AWSLambdaMicroVMProvider, AWSLambdaMicroVMProviderID, AWSLambdaMicroVMProviderOption,
 BaseName, BearerTokenClaims, BearerTokenClaimsFromContext, BearerTokenClaimsValidator, BearerTokenFromHeaders, BearerTokenRecord,
 BearerTokenValidationOptions, BearerTokenValidator, BedrockRuntimeAPI, Binary, BindConfig, Body, BodyStream, BootstrapOIDCDiscovery,
-BrokerFamilyStatusActive, BrokerFamilyStatusRevoked, BrokerStatusActive, BrokerStatusExpired, BrokerStatusIssued, BrokerStatusReauthRequired,
+BoundedRefusalLabel, BrokerFamilyStatusActive, BrokerFamilyStatusRevoked, BrokerStatusActive, BrokerStatusExpired, BrokerStatusIssued, BrokerStatusReauthRequired,
 BrokerStatusRefreshing, BrokerStatusRevoked, BuiltInLoggingProfileNames, CacheableResultConfig, CacheControlISR, CacheControlSSG, CacheControlSSR, CacheHint,
 CacheScope, CacheScopePrivate, CacheScopePublic, Call, CallbackPathForConfiguredPath, CallbackPatternKey, CallerIdentityAPI, CallerIdentityFactory,
 CallToolRequest, CanonicalizeIssuerURL, CanonicalResourceURL, Capabilities, CapabilityConfig, CaptureBodyStream, Claims, Class, ClassBearer, ClassFacade,
@@ -768,7 +768,7 @@ ReasonSessionPrincipal, ReasonUnclassified, ReasonUnknownEvent, ReasonUnknownSes
 ReconstructingSessionRegistry, ReconstructSessionRecord, RecordStatus, RecordStatusFailed, RecordStatusPending, RecordStatusProcessing, RecordStatusSkipped,
 RecordStatusSucceeded, RefreshLeaseInput, RefreshRequest, RefreshSemaphoreSlotInput, RefreshStage, RefreshSweepConfig, RefreshSweepDeferred, RefreshSweeper,
 RefreshSweepNoLiveHead, RefreshSweepOutcome, RefreshSweepResult, RefreshSweepRevokedFamily, RefreshSweepRotated, RefreshSweepTerminalVerdict,
-RefreshTokenRecord, RefreshTokenStore, RegisterControllerRoutes, RegisterMCPFacade, RegisterMCPFacadeSecure, RegisterMCPServer,
+RefreshTokenRecord, RefreshTokenStore, RefusalMetricName, RegisterControllerRoutes, RegisterMCPFacade, RegisterMCPFacadeSecure, RegisterMCPServer,
 RegisterMicroVMControllerRoutes, RegistryClient, RegistryClientOption, RelatedTaskMetadata, ReleaseLeaseInput, ReleaseSemaphoreSlotInput,
 ReportKinesisPutRecordsFailures, Request, RequestIDSource, RequestIDSourceDefault, RequestIDSourceServer, RequireAnyScope, RequireAuth,
 RequireBearerTokenGuard, RequireBearerTokenMiddleware, RequireBearerTokenOptions, RequiredForbiddenOperationFields, RequiredOperations,

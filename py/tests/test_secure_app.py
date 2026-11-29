@@ -41,6 +41,7 @@ class SecureAppTests(unittest.TestCase):
             "use",
             "use_events",
             "is_lambda",
+            "record_refusal",
             "sqs",
             "sns",
             "kinesis",

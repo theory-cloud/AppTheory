@@ -5,23 +5,23 @@
         "bash",
         "scripts/verify-unit.sh"
       ],
-      "durationSeconds": 55.428,
+      "durationSeconds": 56.629,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-28T19:58:19Z",
+      "finishedAt": "2026-11-29T01:12:15Z",
       "id": "unit",
-      "inputsDigest": "sha256:397011c23566222ce99fa34444a9ee54fca4d2913b06165067b32bfdf7b1d186",
-      "logDigest": "sha256:fed5639eabc2a4b35bccaada336e27c644843ecfad7c71ea54918c968b101b8a",
-      "logRef": "gov-infra/evidence/proportionate/local/unit-unit-20261128T195724Z-64374.log",
+      "inputsDigest": "sha256:03585eedb9588eaa727f95e62d3c13f3f131d5e9081b5fcb231aed6c5e9d37e4",
+      "logDigest": "sha256:4195b1bf4e68af8a4b5c718b82c3339094250339ee2b1639253c840e2185cc64",
+      "logRef": "gov-infra/evidence/proportionate/local/unit-unit-20261129T011118Z-65857.log",
       "reused": false,
-      "startedAt": "2026-11-28T19:57:24Z"
+      "startedAt": "2026-11-29T01:11:18Z"
     }
   ],
   "consumed": [
     {
-      "digest": "sha256:90826fe6dfa3a6c09af6ffc4fb7ab527b388f2822503156b53dc58e7668df754",
+      "digest": "sha256:e586e098ecc7500f420ce3549fccf27b513daf231b3ef64e17742643ae05790f",
       "gate": "go",
-      "recordedAt": "2026-11-28T17:22:49Z"
+      "recordedAt": "2026-11-29T00:41:57Z"
     }
   ],
   "description": "Cross-language unit tests (Go unit selection, TypeScript tests, Python tests) composed with the Go gate",
@@ -42,18 +42,18 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-11-28T19:58:19Z",
+  "recordedAt": "2026-11-29T01:12:15Z",
   "releaseOnly": {
-    "digest": "sha256:804e749acfdab4d66c5929f3352659c57b788b56161b672dd12b9da6d5646ce4",
-    "fileCount": 549,
-    "normalizedDigest": "sha256:61b495727ef251b66d265d7a811254d48fe9718b8256e4c4fa833c2186775840",
+    "digest": "sha256:d28014d133230a53ce8730038b8c87c31e09dec5023d1281bcfb9898c4f2a1df",
+    "fileCount": 562,
+    "normalizedDigest": "sha256:d10841e29799dba252984a661a8ea996526a99ee35d35d4fba2b41e8b6fbaf15",
     "version": "7.5.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:1f9b23363c9c77bf8ad6fa5afcf84ff050487cab0180e52c004f62a53d18e04c",
-    "fileCount": 1874,
+    "digest": "sha256:43643fc4797ae2a22f3f25efe9ebdeb231b2ec9e2ef295d7ebd6de402bfd7cf4",
+    "fileCount": 1886,
     "paths": [
       "go.mod",
       "go.sum",
@@ -75,8 +75,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:e9ca4e2900d7704a0f43c23c89affea1c29e61d4ec5930e19c8c97789f23789a",
-    "fileCount": 2856
+    "digest": "sha256:6f9204b16e86b367f04097dd4c91fa3958621b158344bb272053cba816f604f6",
+    "fileCount": 2881
   },
   "verdict": "PASS"
 }

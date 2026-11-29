@@ -210,9 +210,16 @@ CloudWatch dashboard plus two default alarms:
 - `requestErrorsAlarm` over `RequestErrors` using `SUM`;
 - `requestDurationAlarm` over `RequestDuration` using `MAX`.
 
-The construct queries the AppTheory EMF schema with Metrics Insights. The expected dimensions are `service`, `method`,
-`path`, `status`, `tenant_id`, and `error_code`, and the default filter is the service dimension. Use `alarmDimensions`
-when an operator needs a narrower method/path/status/tenant/error-code slice.
+The construct queries the AppTheory EMF schema with Metrics Insights, and the schema it names is the tuple the runtime
+actually emits: `service`, `method`, `route`, `status_class`, and `error_code`. Metrics Insights `FROM SCHEMA(...)`
+matches only a metric whose dimension set is exactly the listed set, so a query that names a dimension the runtime does
+not emit returns no data and its alarm can never fire. The default filter is the service dimension; use
+`alarmDimensions` when an operator needs a narrower method/route/status-class/error-code slice.
+
+The emitted tuple is deliberately bounded, and the construct props mirror it: `route` is the matched route template (or
+`unmatched`), `status_class` is the finite class rather than the raw status code, and there is no tenant dimension at
+all, because a caller-supplied tenant hint must never become a CloudWatch dimension. A narrow slice is therefore
+expressed with the same values the runtime records, not with a concrete path or a raw status code.
 
 Minimal pattern:
 
@@ -232,6 +239,15 @@ Operational notes:
   CloudWatch metric emitter in a route handler.
 - Use Lambda/platform alarms such as `AppTheoryFunctionAlarms` for Lambda `Errors` and `Throttles`; use
   `AppTheoryObservability` for AppTheory request/error/duration semantics.
+
+## Alarming with `AppTheoryRefusalAlarm`
+
+Refusal outcomes — an operation refused before doing any work, such as a producer rejected for writing outside its type
+prefix or a consumer rejected for a stale sequence — are correct behavior rather than errors, so they do not move the
+request error rate or the error envelope. `AppTheoryRefusalAlarm` alarms on the `RefusalCount` metric instead, with the
+threshold, period, operation set, and reason set all configured as construct properties and an optional application-
+supplied SNS topic for routing. The construct is what creates the alarm; a deployment that does not construct it has no
+refusal alarm. See [Refusal Outcomes](../features/refusal-outcomes.md) for the recording API and the worked example.
 
 ## Escalation checklist
 

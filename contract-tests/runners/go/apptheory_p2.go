@@ -89,7 +89,7 @@ func runFixtureP2(f Fixture) error {
 	)
 
 	for _, r := range f.Setup.Routes {
-		handler := builtInAppTheoryHandlerP2(r.Handler, clock)
+		handler := builtInAppTheoryHandlerP2(r.Handler, clock, app)
 		if handler == nil {
 			return apptheory.NewAppTheoryError("app.internal", "internal error")
 		}
@@ -202,7 +202,7 @@ func newFixtureEMFMetricSink(
 	)
 }
 
-func builtInAppTheoryHandlerP2(name string, clock *testkit.ManualClock) apptheory.Handler {
+func builtInAppTheoryHandlerP2(name string, clock *testkit.ManualClock, app *apptheory.App) apptheory.Handler {
 	switch strings.TrimSpace(name) {
 	case "advance_clock_25ms":
 		return func(_ *apptheory.Context) (*apptheory.Response, error) {
@@ -213,6 +213,20 @@ func builtInAppTheoryHandlerP2(name string, clock *testkit.ManualClock) apptheor
 		return func(_ *apptheory.Context) (*apptheory.Response, error) {
 			clock.Advance(13 * time.Millisecond)
 			return nil, apptheory.NewAppTheoryError("app.internal", "internal error")
+		}
+	case "record_refusal_event_state_consume":
+		// The worked TheoryMCP-shaped example: a consumer refused because its
+		// cursor is behind the producer's sequence.
+		return func(_ *apptheory.Context) (*apptheory.Response, error) {
+			app.RecordRefusal("event_state_consume", "stale_seq")
+			return apptheory.Text(200, "refused"), nil
+		}
+	case "record_refusal_request_derived_labels":
+		// The same call made with values a handler derived from an inbound
+		// path and namespace instead of declaring them as constants.
+		return func(_ *apptheory.Context) (*apptheory.Response, error) {
+			app.RecordRefusal("events/produce/tenant-3f9a1c", "type_outside_prefix:corp.orders/v2")
+			return apptheory.Text(200, "refused"), nil
 		}
 	default:
 		return builtInAppTheoryHandler(name)

@@ -5,23 +5,23 @@
         "bash",
         "scripts/verify-builds.sh"
       ],
-      "durationSeconds": 61.247,
+      "durationSeconds": 52.317,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-28T19:43:14Z",
+      "finishedAt": "2026-11-29T02:24:09Z",
       "id": "deterministic-builds",
-      "inputsDigest": "sha256:b1afe8713c458ee0f986b17fdf44b7dfe1ec2503607057311fb2229b54218be9",
-      "logDigest": "sha256:5846f235decb00ee09b091925e9fff98dcc6b8840e9471aafaa6d6a3fb608a55",
-      "logRef": "gov-infra/evidence/proportionate/local/deterministic-builds-deterministic-builds-20261128T194213Z-64374.log",
+      "inputsDigest": "sha256:e0540285de75ba57f4f5a67e112ed3534588748076fa70de05023f5fda97dd31",
+      "logDigest": "sha256:f3a6cd522e568fcc898c484b8d01527958c175ecd197464244d1a122f6ae13f0",
+      "logRef": "gov-infra/evidence/proportionate/local/deterministic-builds-deterministic-builds-20261129T022317Z-64621.log",
       "reused": false,
-      "startedAt": "2026-11-28T19:42:13Z"
+      "startedAt": "2026-11-29T02:23:17Z"
     }
   ],
   "consumed": [],
   "description": "Deterministic release artifact builds (built twice and compared) on the approved producing host",
   "environment": {
     "go": "go1.27.4",
-    "node": "v24.21.0",
+    "node": "v24.13.1",
     "platform": {
       "arch": "arm64",
       "os": "darwin"
@@ -36,18 +36,18 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-11-28T19:43:14Z",
+  "recordedAt": "2026-11-29T02:24:09Z",
   "releaseOnly": {
-    "digest": "sha256:804e749acfdab4d66c5929f3352659c57b788b56161b672dd12b9da6d5646ce4",
-    "fileCount": 549,
-    "normalizedDigest": "sha256:61b495727ef251b66d265d7a811254d48fe9718b8256e4c4fa833c2186775840",
+    "digest": "sha256:37159c801e14047e288efe9d29800c94a5c7bd9740f9587453fbd2c5e8c1ea84",
+    "fileCount": 562,
+    "normalizedDigest": "sha256:ca6d61ebef1c282906cba18cba76740bc997d8ac8bca81805fc27227d0ac3bb6",
     "version": "7.5.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:28b9422b39d00ed15f4387d970c23f8bdaa8f359d5746f117a1ecc223ee7af57",
-    "fileCount": 960,
+    "digest": "sha256:3502c90c0dcc6bb7ddeffbf2c1ab3726ca562f3902cb13d9a683e7211507c6eb",
+    "fileCount": 983,
     "paths": [
       "VERSION",
       "ts/",
@@ -69,8 +69,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:e9ca4e2900d7704a0f43c23c89affea1c29e61d4ec5930e19c8c97789f23789a",
-    "fileCount": 2856
+    "digest": "sha256:f2c5ab187cdbd7bb973cc74c5dd0ddbcb4c9994d9697e7e79bd27d4c81d2504a",
+    "fileCount": 2883
   },
   "verdict": "PASS"
 }

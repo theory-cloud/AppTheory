@@ -56,6 +56,31 @@ concepts:
       - TierP1: "Adds request-id, auth hooks, CORS, limits."
       - TierP2: "Adds observability, policy hooks, and rate limiting semantics."
 
+  refusal_outcomes:
+    type: component
+    purpose: "Records an operation's structured refusal (operation + low-cardinality reason) as a bounded metric so deployments can alarm on refusal spikes without inventing one."
+    provides:
+      - "App.RecordRefusal (Go), App.recordRefusal (TypeScript), App.record_refusal (Python) on the existing P2 Metric hook"
+      - "apptheory.refusal metric record dimensioned only on operation and reason"
+      - "RefusalCount EMF envelope with the dimension tuple service, operation, reason"
+      - "CDK AppTheoryRefusalAlarm over RefusalCount with threshold, period, evaluation periods, operation set, and reason set configured as construct properties"
+    configuration:
+      - docs/features/refusal-outcomes.md
+      - pkg/observability/emf.go
+      - ts/src/emf.ts
+      - py/src/apptheory/emf.py
+      - cdk/lib/refusal-alarm.ts
+    use_when:
+      - "An operation is refused before doing any work and a spike in that refusal is an incident (a producer outside its type prefix, an unknown namespace, a stale consumer sequence)."
+      - "You need one deployment-level alarm over refusal outcomes instead of a per-product hand-wired metric emitter."
+    dont_use_when:
+      - "The condition is an error: report it through the error envelope and let RequestErrors carry it."
+      - "The label you want is a tenant, request, event, record, or path identifier: those are not metric dimensions."
+    failure_modes:
+      - "Recording a refusal as a 5xx or through the error envelope makes a correct refusal look like an incident and hides the real error signal."
+      - "A one-off PutMetricData call in a route handler reintroduces the drift this primitive removes."
+      - "Declaring a new refusal reason without adding it to the alarm's reason set means it records and stays visible on the EMF line, but does not page."
+
   contract_tests:
     type: component
     purpose: "Fixture-backed cross-language contract tests for behavior parity."

@@ -17,6 +17,23 @@ or deprecation posture must add or update a section here before the release is p
 
 ### Unreleased
 
+- **The request-metric alarm props mirror the emitted dimension tuple.** `AppTheoryRequestMetricDimensions` renames
+  `path` to `route`, renames `status` to `statusClass`, and removes `tenantId`. `AppTheoryObservability`'s default alarm
+  and dashboard queries named `SCHEMA("AppTheory", service, method, path, status, tenant_id, error_code)`, but the
+  runtime has emitted `service, method, route, status_class, error_code` since the bounded-dimension change. Metrics
+  Insights matches a `FROM SCHEMA(...)` clause only against a metric whose dimension set is exactly the listed set, so
+  both default request alarms were querying a schema that no longer existed: they returned no data, and with
+  `treatMissingData: NOT_BREACHING` they could never fire. The construct now names the emitted tuple, so a deployment
+  that upgrades gets working alarms instead of silent ones.
+
+  Consumer action: if you pass `alarmDimensions` to `AppTheoryObservability`, rename the fields —
+  `{ path: "/orders/{id}" }` becomes `{ route: "/orders/{id}" }`, and `{ status: "5xx" }` becomes
+  `{ statusClass: "5xx" }`. Delete any `tenantId`: the runtime does not dimension on tenant, so the prop could only
+  ever produce a query that returns nothing. The rename is compile-loud in Go, TypeScript, and Python — there is no
+  shim and no deprecated alias, because a silently ignored prop is how the dead query got shipped in the first place.
+  If you do not set `alarmDimensions`, nothing is required of you: the default queries are already over the emitted
+  tuple.
+
 - **Node.js 26 and Python 3.15 are supported; Node.js 22 is deprecated.** Both newest lines are tested by the
   contract corpus, the package builds, the CDK Go bindings and the clean-consumer install proof.
 

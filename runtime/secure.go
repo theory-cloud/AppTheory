@@ -627,3 +627,15 @@ func (a *SecureApp) DynamoDB(tableName string, handler DynamoDBStreamHandler) *S
 	a.requireCore().DynamoDB(tableName, handler)
 	return a
 }
+
+// RecordRefusal records one structured refusal outcome through the observability
+// hooks the secure app was configured with.
+//
+// The facade exists so a closed-by-default application does not have to leave
+// the secure surface to record a refusal: the refusal rides the same P2 metric
+// hook as the request metrics, and the label bounding is the core app's. It
+// delegates rather than reimplementing, so the secure path and the core path
+// cannot disagree about what a refusal record looks like.
+func (a *SecureApp) RecordRefusal(operation, reason string) {
+	a.requireCore().RecordRefusal(operation, reason)
+}

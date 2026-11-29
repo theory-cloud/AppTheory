@@ -1240,6 +1240,8 @@ func WithProfileWriter(io.Writer) ProfileLoggerOption
 
 func (*EMFMetricSink) EncodeMetric(apptheory.MetricRecord) ([]byte, error)
 
+func (*EMFMetricSink) EncodeRefusalMetric(apptheory.MetricRecord) ([]byte, error)
+
 func (*EMFMetricSink) RecordMetric(apptheory.MetricRecord)
 
 func (*LoggingProfileValidationError) Error() string
@@ -2020,6 +2022,8 @@ const PrincipalInternal PrincipalKind = "internal"
 
 const RateLimitDecisionKey = "rate_limit_decision"
 
+const RefusalMetricName = "apptheory.refusal"
+
 const RequestIDSourceDefault RequestIDSource = "default"
 
 const RequestIDSourceServer RequestIDSource = "server"
@@ -2656,6 +2660,8 @@ func BindHandlerContext[Req, Resp any](BindConfig[Req], func(context.Context, Re
 
 func BindRequest[Req any](*Context, BindConfig[Req]) (Req, error)
 
+func BoundedRefusalLabel(string) string
+
 func CacheControlISR(int, int) string
 
 func CacheControlSSG() string
@@ -2842,6 +2848,8 @@ func (*App) Put(string, Handler, ...RouteOption) *App
 
 func (*App) PutStrict(string, Handler, ...RouteOption) (*App, error)
 
+func (*App) RecordRefusal(string, string)
+
 func (*App) SNS(string, SNSHandler) *App
 
 func (*App) SQS(string, SQSHandler) *App
@@ -2973,6 +2981,8 @@ func (*SecureApp) Patch(string, Handler, AuthPosture) *SecureApp
 func (*SecureApp) Post(string, Handler, AuthPosture) *SecureApp
 
 func (*SecureApp) Put(string, Handler, AuthPosture) *SecureApp
+
+func (*SecureApp) RecordRefusal(string, string)
 
 func (*SecureApp) Routes() []SecureRoute
 
