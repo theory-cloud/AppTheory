@@ -183,6 +183,27 @@ if argv[1] == "view":
             index += 1
     if not fields:
         die("pr view requires --json")
+    # The draft-lock read is the one read this test injects failures into: it is a
+    # read-only, idempotent question, so the wrapper is expected to retry it. Reads
+    # are counted by field so a plan names the read it means rather than a position
+    # in the whole run.
+    if fields == ["isDraft"]:
+        reads = state.get("draftReads", 0) + 1
+        state["draftReads"] = reads
+        save(state)
+        if reads in state.get("draftReadPersistentAt", []):
+            sys.stderr.write("fake-gh: HTTP 503: Service Unavailable (https://api.github.com/graphql)\n")
+            raise SystemExit(1)
+        if reads in state.get("draftReadClientErrorAt", []):
+            state["draftReadClientErrorAt"] = [r for r in state["draftReadClientErrorAt"] if r != reads]
+            save(state)
+            sys.stderr.write("fake-gh: HTTP 404: Not Found (https://api.github.com/graphql)\n")
+            raise SystemExit(1)
+        if reads in state.get("draftReadTransientAt", []):
+            state["draftReadTransientAt"] = [r for r in state["draftReadTransientAt"] if r != reads]
+            save(state)
+            sys.stderr.write("fake-gh: HTTP 503: Service Unavailable (https://api.github.com/graphql)\n")
+            raise SystemExit(1)
     for pull in state["prs"]:
         if pull["number"] == number:
             if pull.get("headReadable") is False and "headRefOid" in fields:
@@ -227,6 +248,7 @@ import json
 import sys
 
 state_path, scenario = sys.argv[1], sys.argv[2]
+read_plan = json.loads(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] else {}
 pull = {
     "number": 77,
     "isDraft": True,
@@ -244,17 +266,28 @@ if scenario == "unlistable-pre-run":
 if scenario == "unlistable-pre-run-no-pr":
     state["prs"] = []
     state["listFailures"] = 1
+state["draftReads"] = 0
+state["draftReadTransientAt"] = read_plan.get("draftReadTransientAt", [])
+state["draftReadPersistentAt"] = read_plan.get("draftReadPersistentAt", [])
+state["draftReadClientErrorAt"] = read_plan.get("draftReadClientErrorAt", [])
 with open(state_path, "w") as handle:
     json.dump(state, handle)
 PY
+}
+
+# How many `gh pr view --json isDraft` reads the wrapper made. A retry raises it, a
+# 4xx must not.
+draft_read_count() {
+  python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("draftReads", 0))' "${root}/state.json"
 }
 
 run_case() {
   local scenario="$1"
   local exit_code="$2"
   local write="$3"
+  local read_plan="${4:-}"
 
-  write_state "${root}/state.json" "${scenario}"
+  write_state "${root}/state.json" "${scenario}" "${read_plan}"
   RUN_OUTPUT="$(
     cd "${root}/repo" &&
       PATH="${root}/bin:${PATH}" \
@@ -447,6 +480,72 @@ ${RUN_OUTPUT}"
 fi
 if [[ "${RUN_OUTPUT}" == *"created open draft premain release PR"* ]]; then
   fail "an unreadable pre-run listing was reported as a created release PR
+${RUN_OUTPUT}"
+fi
+
+# --- A transient draft-lock read does not fail the lane --------------------------
+#
+# ADV-ATRP504-R2-01. `draft_lock_release_pr` asks `gh pr view --json isDraft`
+# whether the open release PR is a draft, before release-please runs and again
+# after it finishes. Both reads ran bare under `set -e`, so one transient 5xx on
+# them killed the lane: the pre-run read before release-please ever started, and
+# the post-run read after a fully successful promotion. The read is idempotent and
+# answers one boolean, so it is retried a bounded number of times; everything else
+# about the lane stays fail-closed.
+
+# 17. A transient 5xx on the post-run draft read must not fail a completed run.
+run_case "pr" 0 "none" '{"draftReadTransientAt": [3]}'
+if [[ "${RUN_STATUS}" -ne 0 ]]; then
+  fail "a transient 5xx on the post-run draft-lock read failed a completed lane, saw ${RUN_STATUS}
+${RUN_OUTPUT}"
+fi
+if [[ "${RUN_OUTPUT}" != *"already up to date"* ]]; then
+  fail "the lane must still report what the completed run achieved after a transient read
+${RUN_OUTPUT}"
+fi
+if [[ "$(draft_read_count)" -le 4 ]]; then
+  fail "the transient post-run draft read was not actually retried ($(draft_read_count) reads)"
+fi
+
+# 18. The same on the pre-run draft read, which used to fail the lane before
+#     release-please ran at all.
+run_case "pr" 0 "none" '{"draftReadTransientAt": [1]}'
+if [[ "${RUN_STATUS}" -ne 0 ]]; then
+  fail "a transient 5xx on the pre-run draft-lock read failed the lane before release-please ran, saw ${RUN_STATUS}
+${RUN_OUTPUT}"
+fi
+if [[ "${RUN_OUTPUT}" != *"already up to date"* ]]; then
+  fail "a completed run behind a retried pre-run draft read must still report its outcome
+${RUN_OUTPUT}"
+fi
+
+# 19. A draft state that genuinely cannot be read still fails the lane, and does so
+#     on a bounded number of attempts rather than retrying forever.
+run_case "pr" 0 "none" '{"draftReadPersistentAt": [1, 2, 3, 4]}'
+if [[ "${RUN_STATUS}" -eq 0 ]]; then
+  fail "a lane whose draft state could never be read exited 0
+${RUN_OUTPUT}"
+fi
+if [[ "${RUN_OUTPUT}" != *"could not be read"* ]]; then
+  fail "the lane must say that the open release PR draft state could not be read
+${RUN_OUTPUT}"
+fi
+if [[ "$(draft_read_count)" -ne 3 ]]; then
+  fail "an unreadable draft state must spend exactly the bounded 3 attempts, saw $(draft_read_count) reads"
+fi
+
+# 20. A 4xx is GitHub's real answer and is never retried: one read, then fail
+#     closed.
+run_case "pr" 0 "none" '{"draftReadClientErrorAt": [1]}'
+if [[ "${RUN_STATUS}" -eq 0 ]]; then
+  fail "a lane whose draft state read answered 404 exited 0
+${RUN_OUTPUT}"
+fi
+if [[ "$(draft_read_count)" -ne 1 ]]; then
+  fail "a 404 on the draft-lock read was retried ($(draft_read_count) reads); a client error is a real answer"
+fi
+if [[ "${RUN_OUTPUT}" != *"could not be read"* ]]; then
+  fail "the lane must report the unreadable draft state on a 4xx too
 ${RUN_OUTPUT}"
 fi
 

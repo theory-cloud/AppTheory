@@ -1096,6 +1096,31 @@ require_contains(
     'gh pr ready "${pr_number}" --undo',
     "release-please PR generation must draft-lock valid open release PRs before artifact setup",
 )
+require_contains(
+    "scripts/run-release-please-pr.sh",
+    "GH_READ_MAX_ATTEMPTS=3",
+    "a transient 5xx on a read-only gh read must be retried a bounded number of times, or one bad answer fails the lane before release-please runs and again after a fully successful run",
+)
+require_contains(
+    "scripts/run-release-please-pr.sh",
+    "gh_failure_is_transient() {",
+    "the retry must be decided by one narrow transient predicate instead of retrying whatever failed",
+)
+require_contains(
+    "scripts/run-release-please-pr.sh",
+    '*"HTTP 4"*)',
+    "a 4xx is a real answer from GitHub and must never be retried",
+)
+require_contains(
+    "scripts/run-release-please-pr.sh",
+    "--json isDraft --jq ",
+    "the draft-lock reads must still come from gh pr view, now through the bounded retry",
+)
+require_contains(
+    "scripts/run-release-please-pr.sh",
+    "could not be read for its draft state",
+    "an unreadable draft state must still fail the lane closed instead of being treated as draft-locked",
+)
 for workflow, step_name in (
     (".github/workflows/prerelease-pr.yml", "Release Please (PR only)"),
     (".github/workflows/release-pr.yml", "Release Please (PR only) (aligned)"),

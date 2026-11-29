@@ -129,17 +129,109 @@ detect_open_release_pr() {
   release_pr_list_state="found"
 }
 
+# A read-only `gh` answer, retried a bounded number of times on a transient
+# failure.
+#
+# The draft state of an open release PR is one boolean, read with `gh pr view`.
+# A single transient 5xx there used to kill the lane under `set -e`: before
+# release-please ran, or -- worse -- after a fully successful run, when the whole
+# promotion had already succeeded and only the reporting read was left. The read
+# is idempotent and answers one value, so repeating it is safe, and the same
+# partial GitHub outage that 504s GraphQL pages is what 5xxs these calls.
+#
+# It never repeats a 4xx: an answer GitHub gave on purpose (404, 403) is not a
+# load failure, and repeating it only delays the real diagnostic. When the read
+# genuinely cannot be answered the caller still fails closed.
+GH_READ_MAX_ATTEMPTS=3
+GH_READ_RETRY_BASE_DELAY_SECONDS=1
+GH_READ_RETRY_MAX_DELAY_SECONDS=4
+
+# True only for a failure worth repeating: a server-side answer, or a transport
+# that never produced one.
+gh_failure_is_transient() {
+  local detail="$1"
+
+  case "${detail}" in
+    *"HTTP 4"*)
+      return 1
+      ;;
+    *"HTTP 5"*)
+      return 0
+      ;;
+    *"i/o timeout"* | *"TLS handshake timeout"* | *"connection reset by peer"* | *"unexpected EOF"* | *"temporary failure in name resolution"* | *"context deadline exceeded"* | *"no such host"* | *"connection refused"*)
+      return 0
+      ;;
+  esac
+
+  return 1
+}
+
+# The answer goes to stdout only on success. A terminal failure reports the call's
+# own diagnostic on stderr and returns its status, so a caller under `set -e` still
+# fails closed instead of proceeding with an unread value.
+gh_read_with_retry() {
+  local attempt=1
+  local delay="${GH_READ_RETRY_BASE_DELAY_SECONDS}"
+  local answer=""
+  local detail=""
+  local detail_file=""
+  local status=0
+
+  while :; do
+    detail_file="$(mktemp "${TMPDIR:-/tmp}/apptheory-gh-read.XXXXXX")"
+    # The assignment must sit in an `if` condition: a bare `answer="$(gh ...)"`
+    # inherits the failed substitution's status, and `set -e` would exit here --
+    # which is exactly the defect this helper exists to remove.
+    if answer="$(gh "$@" 2>"${detail_file}")"; then
+      status=0
+    else
+      status=$?
+    fi
+    detail="$(cat "${detail_file}")"
+    rm -f "${detail_file}"
+
+    if [[ "${status}" -eq 0 ]]; then
+      printf '%s' "${answer}"
+      return 0
+    fi
+
+    if [[ "${attempt}" -ge "${GH_READ_MAX_ATTEMPTS}" ]] || ! gh_failure_is_transient "${detail}"; then
+      if [[ -n "${detail}" ]]; then
+        printf '%s\n' "${detail}" >&2
+      fi
+      return "${status}"
+    fi
+
+    # The command name and the attempt count only: the arguments of a `gh` call are
+    # not echoed, and one of them can be a pull request number an operator cares
+    # about while another could carry a credential in a future caller.
+    echo "release-please-pr: retrying a read-only gh call after a transient failure (attempt ${attempt}/${GH_READ_MAX_ATTEMPTS}) in ${delay}s" >&2
+    sleep "${delay}"
+    attempt=$((attempt + 1))
+    delay=$((delay * 2))
+    if [[ "${delay}" -gt "${GH_READ_RETRY_MAX_DELAY_SECONDS}" ]]; then
+      delay="${GH_READ_RETRY_MAX_DELAY_SECONDS}"
+    fi
+  done
+}
+
 draft_lock_release_pr() {
   local pr_number="$1"
   local is_draft
 
-  is_draft="$(gh pr view "${pr_number}" --json isDraft --jq '.isDraft')"
+  if ! is_draft="$(gh_read_with_retry pr view "${pr_number}" --json isDraft --jq '.isDraft')"; then
+    echo "release-please-pr: FAIL (open release PR #${pr_number} could not be read for its draft state)" >&2
+    exit 1
+  fi
   if [[ "${is_draft}" != "true" ]]; then
     echo "release-please-pr: draft-locking open release PR #${pr_number}"
     gh pr ready "${pr_number}" --undo
   fi
 
-  is_draft="$(gh pr view "${pr_number}" --json isDraft --jq '.isDraft')"
+  if ! is_draft="$(gh_read_with_retry pr view "${pr_number}" --json isDraft --jq '.isDraft')"; then
+    echo "release-please-pr: FAIL (open release PR #${pr_number} could not be read for its draft state)" >&2
+    exit 1
+  fi
   if [[ "${is_draft}" != "true" ]]; then
     echo "release-please-pr: FAIL (PR #${pr_number} could not be draft-locked)" >&2
     exit 1
