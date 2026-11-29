@@ -5,16 +5,16 @@
         "make",
         "rubric"
       ],
-      "durationSeconds": 521.418,
+      "durationSeconds": 519.812,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-29T09:15:53Z",
+      "finishedAt": "2026-11-29T09:59:51Z",
       "id": "rubric",
-      "inputsDigest": "sha256:405570eb15294f2befac8a44d2b8d0c8e149dda818b897ae763e2b80f74818d3",
-      "logDigest": "sha256:324237e5b4ca34d862bc2fc296cc40ed1b7adc72a356e8020756688d6222fb59",
-      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261129T090712Z-35489.log",
+      "inputsDigest": "sha256:62f8dff82c358b0bfc848fae15317b68fc7f081d78d8bbebcfc8001240e43873",
+      "logDigest": "sha256:820a332f538e15a74f57dd55dc8aa41f3cbdb2dd72da0b151e0bdb9f2b135b21",
+      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261129T095111Z-94600.log",
       "reused": false,
-      "startedAt": "2026-11-29T09:07:12Z"
+      "startedAt": "2026-11-29T09:51:11Z"
     }
   ],
   "consumed": [
@@ -34,9 +34,9 @@
       "recordedAt": "2026-11-29T08:50:27Z"
     },
     {
-      "digest": "sha256:9b6bd4dcb5147fefdd0ece7b6a196f459102d93c9786efdabca23ff2a8b346cf",
+      "digest": "sha256:163078eec0c530fb40d620132f8afa70b87a9f4fa08a8ee564a45f736fc6c3a8",
       "gate": "go",
-      "recordedAt": "2026-11-29T08:48:41Z"
+      "recordedAt": "2026-11-29T09:37:15Z"
     },
     {
       "digest": "sha256:ea354f615f1af479d6ba6997a76546fd9cbb662a1f45cf931b45f0b6ffc4bdc8",
@@ -62,7 +62,7 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-11-29T09:15:53Z",
+  "recordedAt": "2026-11-29T09:59:51Z",
   "releaseOnly": {
     "digest": "sha256:a86a46285287aa1b39ed7185ff5d1e23647b4049b5dc0c05a996d155c2377d2f",
     "fileCount": 562,
@@ -72,7 +72,7 @@
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:4ad96ea8770835aad789d2ebf152f235283f368ab1dbe90a61bda1f97ad94f66",
+    "digest": "sha256:2278ebce45bb45181a048b38b1a5c58e130997f55fb1fbc994c261d9002acfab",
     "fileCount": 3445,
     "paths": [
       "**"
@@ -80,7 +80,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:6f8cc7ade2bfeeac2e761116dba4967c901c0af00601daa1585dbe73e1eb1b52",
+    "digest": "sha256:301b5b0b867181d2f878e28753d7400a5be3cf5619f6d7818bf307c6634e3c56",
     "fileCount": 2883
   },
   "verdict": "PASS"
