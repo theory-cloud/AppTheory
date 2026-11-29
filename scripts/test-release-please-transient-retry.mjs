@@ -115,6 +115,14 @@ function createRequest(defaults) {
 
     const plan = failurePlan();
     const failure = plan[state.attempts - 1];
+    if (failure && failure.name) {
+      const error = new Error(failure.message || "fixture failure");
+      error.name = failure.name;
+      if (typeof failure.status === "number") {
+        error.status = failure.status;
+      }
+      throw error;
+    }
     if (failure && failure.code) {
       const error = new Error("request to " + options.url + " failed, reason: " + failure.code);
       error.code = failure.code;
@@ -539,6 +547,71 @@ function main() {
   check(
     sustained502Rest.report.attempts === 1 + 5,
     `sustained 502 on a REST read: expected 1 page + the 5-attempt budget = 6 wire requests, saw ${sustained502Rest.report.attempts}`,
+  );
+
+  // 9. A failure reports the safe part of its message, not only an error class
+  //    name. Fail-closed setup errors and GraphqlResponseError's own diagnostic
+  //    are the only places an operator learns why the lane stopped.
+  const graphqlResponseError = runLauncher(staged, {
+    failures: [
+      null,
+      {
+        name: "GraphqlResponseError",
+        message:
+          "Request failed due to following response errors: - Resource not accessible by integration (fixture GraphQL error detail)",
+      },
+    ],
+    pages: 3,
+  });
+  check(graphqlResponseError.status !== 0, "GraphqlResponseError: launcher exited 0");
+  check(
+    graphqlResponseError.output.includes("Resource not accessible by integration"),
+    `GraphqlResponseError: the safe message did not reach the log\n${graphqlResponseError.output}`,
+  );
+  check(
+    /FAIL \(release-please invocation failed \(GraphqlResponseError\): Request failed due to following response errors/.test(
+      graphqlResponseError.output,
+    ),
+    `GraphqlResponseError: the failure line lost its shape\n${graphqlResponseError.output}`,
+  );
+  check(
+    graphqlResponseError.report.attempts === 2,
+    `GraphqlResponseError: a response error was retried (${graphqlResponseError.report.attempts} attempts)`,
+  );
+  requireSilentTransport(graphqlResponseError, "GraphqlResponseError");
+
+  //    Credential- and header-shaped text inside a message is redacted, never
+  //    printed: the message is the one field a server or proxy controls.
+  const credentialedFailure = runLauncher(staged, {
+    failures: [
+      null,
+      {
+        name: "GraphqlResponseError",
+        message: `Request failed: Authorization: token ${TOKEN_SENTINEL} rejected; also ghs_abcdefghijklmnopqrstuvwx was refused`,
+      },
+    ],
+    pages: 3,
+  });
+  check(credentialedFailure.status !== 0, "credential redaction: launcher exited 0");
+  check(!credentialedFailure.output.includes(TOKEN_SENTINEL), `credential redaction: the credential reached the log\n${credentialedFailure.output}`);
+  check(
+    !credentialedFailure.output.includes("ghs_abcdefghijklmnopqrstuvwx"),
+    `credential redaction: a token-shaped string reached the log\n${credentialedFailure.output}`,
+  );
+  check(credentialedFailure.output.includes("<redacted>"), `credential redaction: nothing was redacted\n${credentialedFailure.output}`);
+  requireSilentTransport(credentialedFailure, "credential redaction");
+
+  //    A fail-closed setup error says what is missing instead of only "(Error)".
+  const requestModule = path.join(staged.root, "node_modules", "@octokit", "request", "index.js");
+  const requestModuleDisabled = `${requestModule}.disabled`;
+  fs.renameSync(requestModule, requestModuleDisabled);
+  const failClosed = runLauncher(staged, { failures: [], pages: 1 });
+  fs.renameSync(requestModuleDisabled, requestModule);
+
+  check(failClosed.status !== 0, "fail-closed setup: launcher exited 0 without a request transport");
+  check(
+    failClosed.output.includes("pinned release-please request transport is unavailable"),
+    `fail-closed setup: the setup error did not say what is missing\n${failClosed.output}`,
   );
 
   fs.rmSync(staged.root, { recursive: true, force: true });

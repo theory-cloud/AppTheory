@@ -14,26 +14,61 @@ function fail(message) {
   process.exitCode = 1;
 }
 
-// Only a status number, an error code, and an error class name are ever
-// reported: a transport error's message, headers and request body can carry the
-// credential.
+// A failure is reported with its status or code, its error class name, and the
+// sanitized part of its message. The message is the only place a fail-closed
+// setup error ("pinned release-please request transport is unavailable") or
+// GraphqlResponseError's own diagnostic ("Resource not accessible by
+// integration") can reach a log, and without it the lane reports only an error
+// class. Only `message` is read: a transport error's `request`, `headers` and
+// response bodies are never touched, and anything credential- or header-shaped
+// inside the message is redacted before it is printed.
+const FAILURE_DETAIL_MAX_LENGTH = 300;
+const CREDENTIAL_PATTERNS = [/\bgh[pousr]_[A-Za-z0-9]{16,}\b/g, /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g];
+const HEADER_FRAGMENT = /\b(authorization|cookie|proxy-authorization|x-github-token)\s*[:=]\s*\S+/gi;
+
+function safeFailureDetail(error) {
+  const message = typeof error?.message === "string" ? error.message : "";
+  if (message.length === 0) {
+    return "";
+  }
+
+  let detail = message.replace(/\s+/g, " ").trim();
+  for (const pattern of CREDENTIAL_PATTERNS) {
+    detail = detail.replace(pattern, "<redacted>");
+  }
+  detail = detail.replace(HEADER_FRAGMENT, "$1 <redacted>");
+
+  const credential = process.env.RELEASE_PLEASE_TOKEN ?? "";
+  if (credential.length > 0) {
+    detail = detail.split(credential).join("<redacted>");
+  }
+
+  detail = detail.trim();
+  if (detail.length === 0) {
+    return "";
+  }
+  return detail.length > FAILURE_DETAIL_MAX_LENGTH ? `${detail.slice(0, FAILURE_DETAIL_MAX_LENGTH)}...` : detail;
+}
+
 function failureMessage(error) {
   if (error instanceof SafeInvocationError) {
     return error.message;
   }
 
   const name = typeof error?.name === "string" && SAFE_ERROR_CODE.test(error.name) ? ` (${error.name})` : "";
+  const detail = safeFailureDetail(error);
+  const suffix = detail.length > 0 ? `: ${detail}` : "";
 
   if (typeof error?.status === "number") {
-    return `release-please invocation failed with GitHub status ${error.status}${name}`;
+    return `release-please invocation failed with GitHub status ${error.status}${name}${suffix}`;
   }
 
   const code = typeof error?.code === "string" && SAFE_ERROR_CODE.test(error.code) ? error.code : "";
   if (code.length > 0) {
-    return `release-please invocation failed with transport error ${code}${name}`;
+    return `release-please invocation failed with transport error ${code}${name}${suffix}`;
   }
 
-  return `release-please invocation failed${name}`;
+  return `release-please invocation failed${name}${suffix}`;
 }
 
 // Transient GitHub failures on the release PR walk.

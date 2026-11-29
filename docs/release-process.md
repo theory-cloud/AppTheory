@@ -174,6 +174,11 @@ narrow:
   rethrown, so the lane still fails, with the GitHub status in the message. Each retry logs the request label,
   the status or network code, and the attempt count; the credential, headers and request bodies are never
   logged.
+- A failure line carries the GitHub status or transport code, the error class, and the sanitized part of the
+  error message — release-please's own diagnostic, a `GraphqlResponseError`'s GitHub text, or a fail-closed
+  setup error such as a missing pinned request transport. Without it the lane reported only a class name. Only
+  `message` is read: a transport error's request, headers and response bodies are never touched, and
+  credential- or header-shaped text inside the message is redacted.
 
 The retry is in memory only. No release-please source file is forked or patched on disk, the credential
 transport is unchanged, and both the `premain` (`prerelease-pr.yml`) and `main` (`release-pr.yml`) lanes reach it
