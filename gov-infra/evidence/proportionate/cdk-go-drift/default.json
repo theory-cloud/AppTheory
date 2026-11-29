@@ -5,23 +5,23 @@
         "bash",
         "scripts/verify-cdk-go-drift.sh"
       ],
-      "durationSeconds": 17.712,
+      "durationSeconds": 16.975,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-29T02:22:35Z",
+      "finishedAt": "2026-11-29T07:11:24Z",
       "id": "cdk-go-drift",
-      "inputsDigest": "sha256:3c2cf75819bf0bed8cd8f73929b1ae797c6798299121f33ae463216ad54edc7b",
+      "inputsDigest": "sha256:77a1086a48ad7aa8e08354e8ee97d67dbd0e5f4468fca163bdca9e0b07b8a122",
       "logDigest": "sha256:1b3a08d9e40b7e7aa76dd21e663483f1553fa86fdabd162615075cdd8917511b",
-      "logRef": "gov-infra/evidence/proportionate/local/cdk-go-drift-cdk-go-drift-20261129T022218Z-64621.log",
+      "logRef": "gov-infra/evidence/proportionate/local/cdk-go-drift-cdk-go-drift-20261129T071107Z-68797.log",
       "reused": false,
-      "startedAt": "2026-11-29T02:22:18Z"
+      "startedAt": "2026-11-29T07:11:07Z"
     }
   ],
   "consumed": [],
   "description": "CDK Go bindings regeneration equality",
   "environment": {
     "go": "go1.27.4",
-    "node": "v24.13.1",
+    "node": "v24.21.0",
     "platform": {
       "arch": "arm64",
       "os": "darwin"
@@ -36,17 +36,17 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-11-29T02:22:35Z",
+  "recordedAt": "2026-11-29T07:11:24Z",
   "releaseOnly": {
-    "digest": "sha256:37159c801e14047e288efe9d29800c94a5c7bd9740f9587453fbd2c5e8c1ea84",
+    "digest": "sha256:dc4d908f07ba756dc992b84a0d2933ee80dbea1dc4adb5c7e663e2a13ba5c8de",
     "fileCount": 562,
-    "normalizedDigest": "sha256:ca6d61ebef1c282906cba18cba76740bc997d8ac8bca81805fc27227d0ac3bb6",
+    "normalizedDigest": "sha256:52ec71bb9fbd50fbfb3d1cd4fc2fdbd53d7796299999fe60519cdbf6aa63a075",
     "version": "7.5.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:da22d0ed8141b76fdad417098dcae2d2b781b2f57254007cef00478d9a7ce2b0",
+    "digest": "sha256:fb126d8567d1807531edcef5333b67c0aa36c1dcb8d5f18bdf754284b85ccaf6",
     "fileCount": 684,
     "paths": [
       "cdk/",
@@ -59,7 +59,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:f2c5ab187cdbd7bb973cc74c5dd0ddbcb4c9994d9697e7e79bd27d4c81d2504a",
+    "digest": "sha256:9a6afabfd4c2d852e244a971d11c7b8752598617a1c2a3c8d709abeef3232160",
     "fileCount": 2883
   },
   "verdict": "PASS"
