@@ -1,5 +1,16 @@
 #!/usr/bin/env bash
 # Purpose: define shared environment defaults for TheoryCloud AppTheory subtree publishing scripts.
+#
+# KnowledgeTheory account topology (post-migration, 2026-11-29). Each stage lives
+# in exactly one account, and a stage's publish role can only write that stage's
+# source bucket and call that stage's publish API:
+#
+#   lab  (premain push) -> 191637461429
+#   live (main push)    -> 634809048990
+#
+# The live source bucket keeps its legacy, data-bearing name on purpose: the
+# bucket name carries the account and renaming it would relocate live sources.
+# Every other value here is account-scoped by construction.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,8 +34,8 @@ apptheory_theorycloud_stage_for_branch() {
 apptheory_theorycloud_source_s3_uri_for_stage() {
   local stage="${1:-}"
   case "${stage}" in
-    lab) printf '%s\n' 's3://kt-sources-lab-787107040121/theorycloud/apptheory/' ;;
-    live) printf '%s\n' 's3://kt-sources-live-787107040121/theorycloud/apptheory/' ;;
+    lab) printf '%s\n' 's3://knowledge-theory-lab-sources-191637461429-us-east-1-an/theorycloud/apptheory/' ;;
+    live) printf '%s\n' 's3://kt-sources-live-634809048990/theorycloud/apptheory/' ;;
     *) return 1 ;;
   esac
 }
@@ -32,8 +43,8 @@ apptheory_theorycloud_source_s3_uri_for_stage() {
 apptheory_theorycloud_publish_url_for_stage() {
   local stage="${1:-}"
   case "${stage}" in
-    lab) printf '%s\n' 'https://l0lw87lsp1.execute-api.us-east-1.amazonaws.com/v1/internal/publish/theorycloud' ;;
-    live) printf '%s\n' 'https://at3k47vix3.execute-api.us-east-1.amazonaws.com/v1/internal/publish/theorycloud' ;;
+    lab) printf '%s\n' 'https://605avngua8.execute-api.us-east-1.amazonaws.com/v1/internal/publish/theorycloud' ;;
+    live) printf '%s\n' 'https://6zx3v8djde.execute-api.us-east-1.amazonaws.com/v1/internal/publish/theorycloud' ;;
     *) return 1 ;;
   esac
 }

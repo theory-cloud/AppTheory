@@ -50,12 +50,12 @@ bash "${REPO_ROOT}/scripts/verify-theorycloud-apptheory-publish-config.sh"
 THEORYCLOUD_STAGE=lab \
 THEORYCLOUD_PUBLISH_REASON='github:theory-cloud/AppTheory:premain' \
 AWS_REGION=us-east-1 \
-AWS_ROLE_ARN='arn:aws:iam::787107040121:role/KnowledgeTheory-TheoryCloud-AppTheory-lab-Publisher' \
+AWS_ROLE_ARN='arn:aws:iam::191637461429:role/knowledge-theory-lab-theorycloud-apptheory-publisher' \
   bash "${REPO_ROOT}/scripts/verify-theorycloud-apptheory-publish-config.sh"
 THEORYCLOUD_STAGE=live \
 THEORYCLOUD_PUBLISH_REASON='github:theory-cloud/AppTheory:main' \
 AWS_REGION=us-east-1 \
-AWS_ROLE_ARN='arn:aws:iam::787107040121:role/KnowledgeTheory-TheoryCloud-AppTheory-live-Publisher' \
+AWS_ROLE_ARN='arn:aws:iam::634809048990:role/knowledge-theory-live-theorycloud-apptheory-publisher' \
   bash "${REPO_ROOT}/scripts/verify-theorycloud-apptheory-publish-config.sh"
 
 assert_file_contains "name: AppTheory TheoryCloud subtree publish"
@@ -65,7 +65,7 @@ assert_file_contains "  id-token: write"
 assert_file_contains "group: apptheory-theorycloud-subtree-publish-\${{ github.ref_name }}"
 assert_file_contains "AWS_REGION: us-east-1"
 assert_file_contains "THEORYCLOUD_STAGE: \${{ github.ref_name == 'premain' && 'lab' || github.ref_name == 'main' && 'live' || '' }}"
-assert_file_contains "AWS_ROLE_ARN: \${{ github.ref_name == 'premain' && 'arn:aws:iam::787107040121:role/KnowledgeTheory-TheoryCloud-AppTheory-lab-Publisher' || github.ref_name == 'main' && 'arn:aws:iam::787107040121:role/KnowledgeTheory-TheoryCloud-AppTheory-live-Publisher' || '' }}"
+assert_file_contains "AWS_ROLE_ARN: \${{ github.ref_name == 'premain' && 'arn:aws:iam::191637461429:role/knowledge-theory-lab-theorycloud-apptheory-publisher' || github.ref_name == 'main' && 'arn:aws:iam::634809048990:role/knowledge-theory-live-theorycloud-apptheory-publisher' || '' }}"
 assert_file_contains "THEORYCLOUD_PUBLISH_REASON: \${{ format('github:{0}:{1}', github.repository, github.ref_name) }}"
 assert_file_contains "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
 # Pin follows the reviewed github-actions group landing (2026-09-20, wave-2
