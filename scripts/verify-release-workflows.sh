@@ -1544,9 +1544,9 @@ subprocess.run(["bash", "scripts/verify-release-please-token-safety.sh"], check=
 # 502, so one 503/504 page used to fail the whole lane and no release PR was ever
 # created. The launcher's request-level retry is the only thing standing between
 # a transient GitHub page failure and a dead release lane: its transport test
-# proves a retried page, a bounded budget, no retry of a 4xx, no retry of a
-# write, and that the retry is installed before @octokit/graphql captures the
-# transport it walks history with.
+# proves a retried page, one shared per-page budget for both retry loops, no retry
+# of a 4xx, no retry of a write, and that the retry is installed before
+# @octokit/graphql captures the transport it walks history with.
 subprocess.run(["node", "scripts/test-release-please-transient-retry.mjs"], check=True)
 # A failed release-please run must not borrow an older open release PR: the
 # inherited fallback exited 0 whenever any draft release PR was open, so a
@@ -1607,6 +1607,21 @@ require_contains(
     "scripts/invoke-release-please-pr.mjs",
     "if (error.status === RELEASE_PLEASE_OWNED_STATUS && target.graphql === true) {",
     "a GraphQL 502 belongs to release-please's own six-attempt loop: retrying it in the launcher too multiplies the two budgets into thirty requests for one page",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "const PAGE_WIRE_BUDGET = 6;",
+    "the per-page ceiling must be one shared budget: a mixed 502/504 page restarts each loop in turn, which measured twelve requests on one cursor against a documented six",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "    claimWireAttempt();",
+    "the page budget must be claimed before every wire attempt, whichever loop is retrying",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
+    "      wireAttemptsSinceSuccess = 0;",
+    "a successful response must refill the page budget, or a long walk with one bad page fails early",
 )
 require_contains(
     "scripts/invoke-release-please-pr.mjs",

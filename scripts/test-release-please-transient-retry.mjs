@@ -585,6 +585,32 @@ function main() {
     `sustained 504: expected 1 healthy page + the 5-attempt budget = 6 wire requests, saw ${sustained504.report.attempts}`,
   );
 
+  //    A partial outage does not answer one status per page: it answers a mix. The
+  //    two loops then took turns on the same page — every 502 restarted the
+  //    launcher's budget and every 504 restarted release-please's — which measured
+  //    twelve wire requests on a single cursor, twice the documented ceiling. The
+  //    page budget is now shared by both loops, so a mixed page costs the six
+  //    requests a uniform page costs.
+  const mixedStatuses = [null];
+  for (let index = 0; index < 40; index += 1) {
+    mixedStatuses.push({ status: index % 2 === 0 ? 504 : 502 });
+  }
+  const mixed502And504 = runLauncher(staged, { failures: mixedStatuses, pages: 4 });
+  check(mixed502And504.status !== 0, "mixed 502/504: launcher exited 0 while the page never succeeded");
+  check(
+    mixed502And504.report.attempts === 1 + 6,
+    `mixed 502/504: expected 1 healthy page + the shared 6-request page budget = 7 wire requests, saw ${mixed502And504.report.attempts}`,
+  );
+  check(
+    /page request budget of 6/.test(mixed502And504.output),
+    `mixed 502/504: the lane did not say the shared page budget was spent\n${mixed502And504.output}`,
+  );
+  check(
+    mixed502And504.output.includes("502"),
+    `mixed 502/504: the real status was not surfaced after the budget\n${mixed502And504.output}`,
+  );
+  requireSilentTransport(mixed502And504, "mixed 502/504");
+
   //    A REST read keeps the launcher's 502 retry: release-please has no loop of
   //    its own there, so the five-attempt budget is the only recovery.
   const sustained502Rest = runLauncher(staged, { failures: [null, ...Array.from({ length: 40 }, () => ({ status: 502 }))], pages: 3, restGetAtPage: 2 });

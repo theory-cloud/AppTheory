@@ -171,12 +171,22 @@ narrow:
 - Never retried: any `4xx`, a GraphQL response error (a real answer, not a transport failure), and any write —
   GraphQL mutations and non-`GET` REST calls. A `5xx` that did reach GitHub still fails the lane instead of being
   applied twice.
-- Bounded: at most **six** requests for one page. The launcher allows five attempts with exponential backoff
-  from 500 ms capped at 4 s; release-please's own GraphQL loop also allows six but only for `502`, which the
-  launcher does not touch, so the two budgets never multiply. After either budget the original error is
-  rethrown, so the lane still fails, with the GitHub status in the message. Each retry logs the request label,
-  the status or network code, and the attempt count; the credential, headers and request bodies are never
-  logged.
+- Bounded: at most **six** requests for one page, whatever mix of statuses the page answers. The launcher
+  allows five attempts with exponential backoff from 500 ms capped at 4 s, and release-please's own GraphQL loop
+  allows six but only for `502`. One budget per loop was not a bound: a partial outage answers a mix, and each
+  `504` restarted the launcher's budget inside one of release-please's attempts while each `502` handed the page
+  back to release-please with a fresh six — an alternating `502`/`504` measured twelve wire requests on a single
+  cursor, and four `504`s before each `502` cost thirty. The launcher therefore counts wire attempts between
+  successful responses, whichever loop is retrying, at the one seam every request passes through
+  (`@octokit/request`), and stops the page when the sixth is spent. Because the count is taken at that seam and
+  every request the walk makes passes through it, the ceiling does not depend on which loop retries. Wire counts
+  from the transport gate, whose fake reproduces the pinned loop: a sustained `502` is six, a sustained `504` is
+  five, and a mixed `502`/`504` page is six — each plus its healthy pages.
+- A spent page budget ends the request instead of starting another loop: the launcher raises it without a GitHub
+  status, because release-please retries exactly `err.status === 502` and would otherwise restart its own six. The
+  line names the budget and the last answer, so the lane still fails, with the GitHub status in the message. Each
+  retry logs the request label, the status or network code, and the attempt count; the credential, headers and
+  request bodies are never logged.
 - A failure line carries the GitHub status or transport code, the error class, and the sanitized part of the
   error message — release-please's own diagnostic, a `GraphqlResponseError`'s GitHub text, or a fail-closed
   setup error such as a missing pinned request transport. Without it the lane reported only a class name. Only
@@ -188,7 +198,8 @@ transport is unchanged, and both the `premain` (`prerelease-pr.yml`) and `main` 
 through the same wrapper. `node scripts/test-release-please-transient-retry.mjs` is the regression gate: it runs
 the real launcher against a fake pinned package and proves a retried page, the bounded budget, the mutation and
 `4xx` exemptions, the load-order contract, and the per-page wire counts for a sustained `502` (one healthy page
-plus release-please's own six attempts) and a sustained `504` (one healthy page plus the launcher's five).
+plus release-please's own six attempts), a sustained `504` (one healthy page plus the launcher's five) and a
+mixed `502`/`504` page (one healthy page plus the shared six).
 
 A failed release-please run fails the lane. The wrapper's inherited fallback accepted any open draft release PR,
 so an earlier PR masked a terminal failure — a persistent `5xx` on the history walk, or a `404`/`422`

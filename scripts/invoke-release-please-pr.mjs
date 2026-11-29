@@ -103,9 +103,56 @@ const TRANSIENT_STATUSES = new Set([500, 502, 503, 504]);
 // as well multiplied the two budgets: a sustained 502 cost 6 x 5 = 30 requests
 // for one history page. The launcher therefore leaves a GraphQL 502 to that loop
 // and owns 500/503/504/network itself; REST reads have no such loop, so a REST
-// 502 stays on the launcher's five-attempt budget. The combined ceiling is six
-// requests for one page.
+// 502 stays on the launcher's five-attempt budget.
 const RELEASE_PLEASE_OWNED_STATUS = 502;
+
+// The two loops are bounded by one page budget, not only by their own.
+//
+// Leaving a GraphQL 502 to release-please stopped a *sustained* 502 from being
+// paid for twice, but a partial outage answers a mix: a 504 inside one of
+// release-please's attempts restarts the launcher's budget, and the 502 that
+// follows hands the page back to release-please with a fresh six. An alternating
+// 502/504 measured twelve wire requests on a single cursor, twice the documented
+// ceiling, and a page that answered four 504s before each 502 cost thirty. The
+// launcher therefore counts wire attempts between successful responses — whichever
+// loop is retrying — and stops the page when the budget is spent. release-please
+// walks one page at a time and awaits each attempt, so that window is the page.
+const PAGE_WIRE_BUDGET = 6;
+
+let wireAttemptsSinceSuccess = 0;
+let lastTransientReason = "";
+
+// Carries no status on purpose: release-please retries exactly `err.status ===
+// 502`, and this error must end the page instead of starting a third loop.
+class PageWireBudgetError extends Error {
+  constructor(message) {
+    super(message);
+    // Subclassing Error does not name it, and the failure line reports the name.
+    this.name = "PageWireBudgetError";
+  }
+}
+
+// What GitHub answered, for the message a spent budget reports. The deferred
+// case matters: release-please owns a GraphQL 502, so the launcher never logs it
+// as a retry, but it is still the last answer this page gave.
+function describeAnswer(error) {
+  if (typeof error?.status === "number") {
+    return `status ${error.status}`;
+  }
+  const code = typeof error?.code === "string" && SAFE_ERROR_CODE.test(error.code) ? error.code : "";
+  return code.length > 0 ? `network error ${code}` : "an unclassified failure";
+}
+
+// Claiming is the gate, not a tally: a page that has spent its budget does not
+// issue another request at all.
+function claimWireAttempt() {
+  if (wireAttemptsSinceSuccess >= PAGE_WIRE_BUDGET) {
+    throw new PageWireBudgetError(
+      `page request budget of ${PAGE_WIRE_BUDGET} wire requests between successful responses is spent; the last answer was ${lastTransientReason || "an unavailable request"}`,
+    );
+  }
+  wireAttemptsSinceSuccess += 1;
+}
 
 // A request that never produced a response at all ("no GraphQL response").
 // Retried because the same page succeeds on an immediate retry.
@@ -270,11 +317,19 @@ async function requestWithTransientRetry(originalRequest, args, targetFor) {
   let delay = TRANSPORT_RETRY_BASE_DELAY_MS;
 
   for (let attempt = 1; ; attempt += 1) {
+    // Claimed outside the try: a spent page budget ends the request, it is not
+    // another failure this loop may retry.
+    claimWireAttempt();
     try {
-      return await originalRequest(...args);
+      const response = await originalRequest(...args);
+      wireAttemptsSinceSuccess = 0;
+      return response;
     } catch (error) {
       const target = targetFor(error);
       const reason = target === null ? null : transientReason(error, target);
+      if (target !== null) {
+        lastTransientReason = `${describeAnswer(error)} (${target.label})`;
+      }
       if (reason === null || attempt >= TRANSPORT_MAX_ATTEMPTS) {
         throw error;
       }
