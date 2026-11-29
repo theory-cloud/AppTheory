@@ -1,0 +1,105 @@
+{
+  "id": "p2.observability.refusal_metric_bounded_labels",
+  "tier": "p2",
+  "name": "Request-derived refusal labels are bounded to a finite dimension value instead of minting a series",
+  "setup": {
+    "routes": [
+      {
+        "method": "GET",
+        "path": "/event-state/produce",
+        "handler": "record_refusal_request_derived_labels"
+      }
+    ]
+  },
+  "input": {
+    "request": {
+      "method": "GET",
+      "path": "/event-state/produce",
+      "query": {},
+      "headers": {
+        "x-tenant-id": [
+          "tenant_ref"
+        ]
+      },
+      "body": {
+        "encoding": "utf8",
+        "value": ""
+      },
+      "is_base64": false
+    }
+  },
+  "expect": {
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "x-request-id": [
+          "req_test_123"
+        ]
+      },
+      "cookies": [],
+      "body": {
+        "encoding": "utf8",
+        "value": "refused"
+      },
+      "is_base64": false
+    },
+    "logs": [
+      {
+        "level": "info",
+        "event": "request.completed",
+        "request_id": "req_test_123",
+        "tenant_id": "tenant_ref",
+        "method": "GET",
+        "path": "/event-state/produce",
+        "status": 200,
+        "error_code": "",
+        "duration_ms": 0
+      }
+    ],
+    "metrics": [
+      {
+        "name": "apptheory.refusal",
+        "value": 1,
+        "duration_ms": 0,
+        "tags": {
+          "operation": "invalid",
+          "reason": "invalid"
+        }
+      },
+      {
+        "name": "apptheory.request",
+        "value": 1,
+        "duration_ms": 0,
+        "tags": {
+          "method": "GET",
+          "path": "/event-state/produce",
+          "status": "200",
+          "error_code": "",
+          "tenant_id": "tenant_ref",
+          "route": "/event-state/produce",
+          "status_class": "2xx"
+        }
+      }
+    ],
+    "spans": [
+      {
+        "name": "http GET /event-state/produce",
+        "attributes": {
+          "http.method": "GET",
+          "http.route": "/event-state/produce",
+          "http.status_code": "200",
+          "request.id": "req_test_123",
+          "tenant.id": "tenant_ref",
+          "error.code": ""
+        }
+      }
+    ],
+    "emf_logs": [
+      "{\"_aws\":{\"Timestamp\":0,\"CloudWatchMetrics\":[{\"Namespace\":\"AppTheory\",\"Dimensions\":[[\"service\",\"operation\",\"reason\"]],\"Metrics\":[{\"Name\":\"RefusalCount\",\"Unit\":\"Count\"}]}]},\"service\":\"apptheory\",\"operation\":\"invalid\",\"reason\":\"invalid\",\"RefusalCount\":1}",
+      "{\"_aws\":{\"Timestamp\":0,\"CloudWatchMetrics\":[{\"Namespace\":\"AppTheory\",\"Dimensions\":[[\"service\",\"method\",\"route\",\"status_class\",\"error_code\"]],\"Metrics\":[{\"Name\":\"RequestCount\",\"Unit\":\"Count\"},{\"Name\":\"RequestDuration\",\"Unit\":\"Milliseconds\"},{\"Name\":\"RequestErrors\",\"Unit\":\"Count\"}]}]},\"service\":\"apptheory\",\"method\":\"GET\",\"route\":\"/event-state/produce\",\"status_class\":\"2xx\",\"error_code\":\"\",\"RequestCount\":1,\"RequestDuration\":0,\"RequestErrors\":0}"
+    ]
+  }
+}

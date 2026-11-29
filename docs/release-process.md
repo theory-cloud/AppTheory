@@ -136,6 +136,113 @@ its command arguments, and operating-system process arguments are observable out
 `bash scripts/verify-release-please-token-safety.sh` to exercise the sentinel regression test. The release
 workflow verifier runs that test automatically.
 
+### Transient GitHub failures during release PR generation
+
+Release Please walks the target branch ten commits per GraphQL page, so a large promotion needs tens of clean
+pages: the `7.6.0` release-candidate line had 321 commits on `premain` since the previous RC tag, which is ~33
+pages. GitHub answers a small fraction of those pages with its hard server timeout, so every walk has a real
+chance of meeting a `503` or `504`. Pinned `release-please@17.11.2` retries only `err.status === 502`
+(`build/src/github.js` and `build/src/github-api.js` `graphqlRequest`) and rethrows every other status, which
+fails the entire run — and `scripts/run-release-please-pr.sh` cannot recover by finding an already-open draft
+release PR, because the PR was never created.
+
+`scripts/invoke-release-please-pr.mjs` therefore installs a request-level retry on the pinned package's own
+`@octokit/request` transport before release-please, Octokit, or `@octokit/graphql` load. The order is part of
+the contract: release-please walks history through `@octokit/graphql`'s module-level client, and that client
+captures the request transport when it loads, so a later patch would retry nothing. The policy is deliberately
+narrow:
+
+- Retried: `500`, `502`, `503`, `504`, and a request that produced no response at all (network
+  timeout/reset codes), on GraphQL read documents and on `GET`/`HEAD` REST requests — the branch walk, the pull
+  request sweep and the commit-file paging. One bad page retries that page; the walk is not restarted.
+- A GraphQL `502` is release-please's to retry. Its own `graphqlRequest` loop retries that status, and only that
+  status, six times per document while halving the batch size, so the launcher leaves it alone and owns
+  `500`/`503`/`504`/network; `502` stays on the launcher's budget only for REST reads, where release-please has
+  no loop of its own. Retrying a GraphQL `502` in both places multiplied the two budgets: a sustained `502` cost
+  thirty requests for one history page.
+- A REST read is classified on its merged endpoint, not on its call arguments. Octokit endpoint methods bind
+  their method and URL with `octokit.request.defaults({method, url})` and the call carries only the route
+  parameters, which is the shape release-please's own `GitHubApi.defaultBranch` uses (`octokit.repos.get({owner,
+  repo})`). A 504 on that read used to abort the lane before the first history page; it now retries like any
+  other read, while an endpoint-method write stays single-attempt. For a binding shape neither the defaults nor
+  the arguments expose, a transport error's own resolved request supplies the method and path — only those two
+  fields, never its headers or body — so an unclassifiable `GET`/`HEAD` is still replayable and an
+  unclassifiable write is still single-attempt.
+- Never retried: any `4xx`, a GraphQL response error (a real answer, not a transport failure), and any write —
+  GraphQL mutations and non-`GET` REST calls. A `5xx` that did reach GitHub still fails the lane instead of being
+  applied twice.
+- Bounded: at most **six** requests for one page, whatever mix of statuses the page answers. The launcher
+  allows five attempts with exponential backoff from 500 ms capped at 4 s, and release-please's own GraphQL loop
+  allows six but only for `502`. One budget per loop was not a bound: a partial outage answers a mix, and each
+  `504` restarted the launcher's budget inside one of release-please's attempts while each `502` handed the page
+  back to release-please with a fresh six — an alternating `502`/`504` measured twelve wire requests on a single
+  cursor, and four `504`s before each `502` cost thirty. The launcher therefore counts wire attempts between
+  successful responses, whichever loop is retrying, at the one seam every request passes through
+  (`@octokit/request`), and stops the page when the sixth is spent. Because the count is taken at that seam and
+  every request the walk makes passes through it, the ceiling does not depend on which loop retries. Wire counts
+  from the transport gate, whose fake reproduces the pinned loop: a sustained `502` is six, a sustained `504` is
+  five, and a mixed `502`/`504` page is six — each plus its healthy pages.
+- One budget per **logical page**, not one budget per process. The page's identity is what a retry repeats: for a
+  REST read its resolved endpoint, with route placeholders filled so the pinned config and manifest blob reads
+  differ by blob SHA rather than sharing one `GET /repos/{owner}/{repo}/git/blobs/{file_sha}` template, and for a
+  GraphQL page its history cursor plus a digest of the document, which is stable while release-please halves
+  `num`. A single process-wide counter was not keyed to anything: pinned release-please loads the config and the
+  manifest with `Promise.all`, so one brief blob-service outage answered both concurrent reads, spent the one
+  budget on them, and suppressed both fourth attempts — failing a promotion that the looser earlier accounting
+  recovered, while each read was still inside its own five-attempt allowance. Distinct concurrent reads now keep
+  their own six, and repeated attempts at one cursor still add up to a single six. A call shape nothing
+  classifies keeps one shared, fail-closed budget instead of running untracked, a page's entry is dropped the
+  moment that page answers, and the table refuses to grow past 256 pages rather than leaving one unbounded.
+- A spent page budget ends the request instead of starting another loop: the launcher raises it without a GitHub
+  status, because release-please retries exactly `err.status === 502` and would otherwise restart its own six. The
+  line names the budget and the last answer, so the lane still fails, with the GitHub status in the message. Each
+  retry logs the request label, the status or network code, and the attempt count; the credential, headers and
+  request bodies are never logged.
+- A failure line carries the GitHub status or transport code, the error class, and the sanitized part of the
+  error message — release-please's own diagnostic, a `GraphqlResponseError`'s GitHub text, or a fail-closed
+  setup error such as a missing pinned request transport. Without it the lane reported only a class name. Only
+  `message` is read: a transport error's request, headers and response bodies are never touched, and
+  credential- or header-shaped text inside the message is redacted.
+
+The retry is in memory only. No release-please source file is forked or patched on disk, the credential
+transport is unchanged, and both the `premain` (`prerelease-pr.yml`) and `main` (`release-pr.yml`) lanes reach it
+through the same wrapper. `node scripts/test-release-please-transient-retry.mjs` is the regression gate: it runs
+the real launcher against a fake pinned package and proves a retried page, the bounded budget, the mutation and
+`4xx` exemptions, the load-order contract, and the per-page wire counts for a sustained `502` (one healthy page
+plus release-please's own six attempts), a sustained `504` (one healthy page plus the launcher's five) and a
+mixed `502`/`504` page (one healthy page plus the shared six).
+
+A failed release-please run fails the lane. The wrapper's inherited fallback accepted any open draft release PR,
+so an earlier PR masked a terminal failure — a persistent `5xx` on the history walk, or a `404`/`422`
+configuration error — and the lane went green without refreshing it. The first repair credited a failed run with
+a release PR this run had created or refreshed, and that credit was still unprovable: release-please pushes the
+release branch and *then* creates or rewrites the pull request, so a moved release branch head is half a refresh
+with the title and body possibly stale, and `gh` cannot show that the metadata write landed.
+
+The rule is therefore keyed on the mode, not on what the wrapper can see afterwards: a non-zero release-please
+exit fails the lane, with the failing status propagated and a diagnostic naming the pre-run baseline and the
+present state. Re-run the lane to recover — release-please is idempotent and refreshes the same release PR. A
+successful run passes and reports what it achieved: the release PR created, refreshed, already up to date, or not
+needed.
+
+The pre-run read is three-way, because "there is no open release PR" and "the release PR list could not be read"
+are different facts; the inherited shape swallowed the read failure (`|| true`), so a transient `5xx` on the
+pre-run `gh pr list` looked like an empty baseline. The baseline is now recorded as found, none, or unreadable,
+and an unreadable one credits nothing and prints a warning naming the unreadable read.
+
+The wrapper's own read-only `gh` calls are bounded-retried on a transient failure, because they are asked under
+`set -e` and one `5xx` on them ended the lane: the pre-run draft-state read before release-please ever started,
+and the post-run one after a fully successful run, when only the reporting read was left. That is the same
+partial outage that `504`s GraphQL pages answering these calls. The draft-state read (`gh pr view --json
+isDraft`) spends at most three attempts, 1 s doubling to a 4 s cap. The predicate is narrow — a `5xx` or a
+transport that never produced a response is repeated, a `4xx` never is, because an answer GitHub gave on purpose
+is not a load failure — and when the read genuinely cannot be answered the lane still fails closed, now saying
+"could not be read for its draft state" instead of dying silently. The draft-lock write itself stays
+single-attempt.
+
+`bash scripts/test-release-please-pr-lane.sh` proves all of it against the real wrapper, a stub launcher, and a
+fake `gh`, with no network.
+
 Generated release PR artifact sync commits on both `release-please--branches--premain` and
 `release-please--branches--main` are product release-automation commits. CI is not a signing key holder
 and no workflow-held private signing key exists. The sync workflow draft-locks the release PR, regenerates

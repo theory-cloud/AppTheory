@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	tabletheory "github.com/theory-cloud/tabletheory/v6"
-	tablecore "github.com/theory-cloud/tabletheory/v6/pkg/core"
+	tabletheory "github.com/theory-cloud/tabletheory/v7"
+	tablecore "github.com/theory-cloud/tabletheory/v7/pkg/core"
 
 	"github.com/theory-cloud/apptheory/v7/pkg/jobs"
 	"github.com/theory-cloud/apptheory/v7/pkg/limited"
@@ -14,14 +14,14 @@ import (
 	"github.com/theory-cloud/apptheory/v7/runtime/microvm"
 )
 
-// A TableTheory v6 *LambdaDB must satisfy core.ExtendedDB. In v5 the declared
+// A TableTheory v7 *LambdaDB must satisfy core.ExtendedDB. In v5 the declared
 // WithLambdaTimeout returned *LambdaDB and shadowed the promoted interface
 // method, so the LambdaInit handle consumers hold failed this assertion at
 // Lambda cold start.
 var _ tablecore.ExtendedDB = (*tabletheory.LambdaDB)(nil)
 
 // TestLambdaInitHandleFlowsIntoEveryDynamoSeam is the compile proof for the
-// consumer migration: the v6 handle a consumer gets from tabletheory.LambdaInit
+// consumer migration: the v7 handle a consumer gets from tabletheory.LambdaInit
 // passes unchanged into every DynamoDB-backed AppTheory seam, and it is usable
 // as both the base interface those seams take and the extended interface that
 // carries the transaction and schema methods.

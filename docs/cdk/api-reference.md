@@ -70,6 +70,15 @@ constructs, read `cdk/.jsii`, `cdk/lib/index.ts`, and `cdk/lib/*.d.ts`.
 - `AppTheoryPathRoutedFrontend`
 - `AppTheoryMediaCdn`
 - `AppTheoryWebSocketApi`
+- `AppTheoryWebFunction`: Lambda Web Function — one composition creates the function, its revision, and
+  the endpoint it serves on, `IamAuth` by default. Node.js runtimes start their own server and name an
+  `entryPoint`; `python3.15` (upstream public preview) serves an ASGI or WSGI application named by
+  `pythonApp`, with `AppTheoryPythonInterface` choosing `ASGI` or `WSGI`; `AppTheoryPythonAppProps`
+  carries the module and callable. The revision is retained when a change supersedes it, so a weighted
+  split or a rollback can still address it; `Retain` means CloudFormation stops managing that revision
+  rather than deleting it, and deleting the function removes all of its revisions. Retaining a revision
+  also retains the managed code bucket behind `fromAssetToManagedBucket()`, with its policy and the code
+  of every retained revision, so `cdk destroy` leaves them for you to empty and delete
 
 ## Governed namespace install parameters
 

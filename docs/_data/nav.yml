@@ -25,6 +25,7 @@ groups:
 
   - label: Runtimes
     items:
+      - { id: runtime-support,        title: Support Matrix,          url: /runtimes/support/,           icon: shield-check, tag: ga }
       - { id: runtime-go,             title: Go,                      url: /runtimes/go/,                icon: go-mark,      tag: ga }
       - { id: runtime-ts,             title: TypeScript,              url: /runtimes/typescript/,        icon: ts-mark,      tag: ga }
       - { id: runtime-py,             title: Python,                  url: /runtimes/python/,            icon: py-mark,      tag: ga }
@@ -32,9 +33,12 @@ groups:
   - label: HTTP & Runtime
     items:
       - { id: feature-http,           title: HTTP Runtime (P0–P2),    url: /features/http-runtime/,      icon: layers,       tag: ga }
+      - { id: feature-concurrency,    title: Concurrency & Isolation, url: /features/concurrency/,      icon: activity,     tag: new }
+      - { id: feature-web-functions,  title: Lambda Web Functions,    url: /features/web-functions/,    icon: layers,       tag: new }
       - { id: feature-secure-app,     title: SecureApp Routing,       url: /features/secure-app/,        icon: shield-check, tag: new }
       - { id: feature-source,         title: Source Provenance,       url: /features/source-provenance/, icon: shield-check }
       - { id: feature-observability,  title: Observability Hooks,     url: /features/observability/,     icon: activity }
+      - { id: feature-refusals,       title: Refusal Outcomes,        url: /features/refusal-outcomes/,  icon: activity, tag: new }
       - { id: feature-logging,        title: Logging Profiles,        url: /features/logging-profiles/,  icon: activity }
       - { id: feature-naming,         title: Resource Naming,         url: /features/resource-naming/,   icon: tag }
       - { id: feature-security-hub,   title: Security Hub Defaults,  url: /features/security-hub-defaults/, icon: shield-check, tag: new }
@@ -108,6 +112,7 @@ order:
   - getting-started
   - api-reference
   - core-patterns
+  - runtime-support
   - runtime-go
   - runtime-ts
   - runtime-py
@@ -166,13 +171,17 @@ url_to_id:
   /getting-started/:                            getting-started
   /api-reference/:                              api-reference
   /core-patterns/:                              core-patterns
+  /runtimes/support/:                           runtime-support
   /runtimes/go/:                                runtime-go
   /runtimes/typescript/:                        runtime-ts
   /runtimes/python/:                            runtime-py
   /features/http-runtime/:                      feature-http
+  /features/concurrency/:                       feature-concurrency
+  /features/web-functions/:                     feature-web-functions
   /features/secure-app/:                        feature-secure-app
   /features/source-provenance/:                 feature-source
   /features/observability/:                     feature-observability
+  /features/refusal-outcomes/:                  feature-refusals
   /features/logging-profiles/:                  feature-logging
   /features/resource-naming/:                   feature-naming
   /features/security-hub-defaults/:             feature-security-hub

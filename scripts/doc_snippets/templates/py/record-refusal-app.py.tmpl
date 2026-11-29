@@ -1,0 +1,40 @@
+# Renders the guide's Python recording handler and runs it.
+#
+# The block is the handler and its registration as a reader copies them; the
+# harness supplies the app, the metric sink, and the two guards the block closes
+# over, then serves one request so the block executes.
+import sys
+
+import apptheory
+from apptheory import App, ObservabilityHooks, text
+
+
+# The block annotates its handler with the runtime's own types.
+Context = apptheory.Context
+Response = apptheory.Response
+
+metrics = []
+
+
+def cursor_behind_sequence(_ctx) -> bool:
+    return True
+
+
+def consume_event_state(_ctx):
+    return text(200, "consumed")
+
+
+app = App(observability=ObservabilityHooks(metric=metrics.append))
+
+@@DOCSNIPPET@@
+
+response = app.serve(apptheory.Request(method="POST", path="/event-state/consume"))
+
+if response.status != 409:
+    sys.exit(f"docsnippet: expected the guide's handler to answer 409, got {response.status}")
+refusals = [record for record in metrics if record.name == "apptheory.refusal"]
+if len(refusals) != 1:
+    sys.exit(f"docsnippet: expected one refusal metric, got {len(refusals)}")
+if refusals[0].tags != {"operation": "event_state_consume", "reason": "stale_seq"}:
+    sys.exit(f"docsnippet: unexpected refusal tags {refusals[0].tags}")
+print("docsnippet: ok")

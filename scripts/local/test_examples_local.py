@@ -7,25 +7,35 @@ when an entrypoint is unclassified, when a row names a file that does not
 exist, and when the local profile drifts onto a reserved port.
 
 Every case is pure validation over the real tree or a throwaway tree under the
-system temp directory, except ``DockerImageStoreTests``: it reads the image
-store of a local daemon, skips when none answers, and removes what it builds.
+system temp directory, with two exceptions. ``DockerImageStoreTests`` reads the
+image store of a local daemon, skips when none answers, and removes what it
+builds. ``WebFunctionDeliveryControlTests`` binds two loopback-only streaming
+servers on an ephemeral port, because the web-function row's concurrent-delivery
+claim is only worth what its negative control proves.
 """
 
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import importlib.util
 import io
 import json
 import os
+import py_compile
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import NamedTuple
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
@@ -187,9 +197,11 @@ class RealTreeTests(unittest.TestCase):
         # LOCAL-W3-M1 resource-type rows, the fourteen narrow-IAM rows, the
         # five co-residence/declared-port rows, the two mail-surface rows and
         # the ten LOCAL-W3-X5 MCP refresh rows (three covered helpers, seven
-        # executing), and the two LOCAL-W3-X6 rows with the versioning handler
-        # they cover.
-        self.assertEqual(146, len(classified))
+        # executing), the two LOCAL-W3-X6 rows with the versioning handler
+        # they cover, the three Python Web Function rows: the ASGI entry
+        # point, the WSGI entry point and the local WSGI server that serves it,
+        # and the staging script that builds the package the stack ships.
+        self.assertEqual(153, len(classified))
         by_key = {entry.key: entry for entry in entries}
         expected = {
             "examples/cdk/ssr-site/bin/apptheory-ssr-site.ts": "ssr-site-gateway",
@@ -232,6 +244,8 @@ class RealTreeTests(unittest.TestCase):
             "examples/cdk/local-tls/scripts/cloudfront-origin.sh": "local-tls-cloudfront-origin",
             "examples/cdk/local-tls/scripts/cloudfront-redirect.sh": "local-tls-cloudfront-redirect",
             "examples/cdk/local-tls/scripts/cloudfront-http-only-error.sh": "local-tls-cloudfront-http-only-error",
+            "examples/cdk/web-function-python/app/main.py": "web-function-python",
+            "examples/cdk/web-function-python/app/main_wsgi.py": "web-function-python-wsgi",
         }
         for key, runner in expected.items():
             self.assertEqual(runner, by_key[key].runner, key)
@@ -530,6 +544,1900 @@ class LocalRunnerHelperTests(unittest.TestCase):
         harness._assert_request_id({"request_id": "7f08dd02-7030-4ecc-9c60-0cd609076abf"}, "uuid")
         with self.assertRaises(harness.HarnessFailure):
             harness._assert_request_id({"request_id": ""}, "empty")
+
+
+def _control_handler(serial: bool, shared_tag: bool):
+    """Build a request handler that streams one event per tick, in one of three control modes.
+
+    ``serial`` holds a lock for the whole stream, so the second request gets no response — not even
+    its headers — until the first stream has ended. That is strictly serial delivery: the two client
+    calls still overlap, and nothing in either response is interleaved with the other.
+
+    ``shared_tag`` is the module-level-state mutation the example must avoid: the tag lives in one
+    place outside the request, each request assigns to it, and every tick reads whatever is there
+    when it is written. Two concurrent streams then carry each other's tag.
+    """
+    gate = threading.Lock()
+    module_state = {"tag": ""}
+
+    class Handler(BaseHTTPRequestHandler):
+        # HTTP/1.0 semantics on purpose: the handler returns, the connection closes, and the client
+        # learns the stream ended from EOF. No content-length and no chunked framing take part, which
+        # is the shape the row asserts against.
+        def log_message(self, *_args) -> None:
+            return
+
+        def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler hook
+            parts = urllib.parse.urlsplit(self.path)
+            if parts.path != "/stream":
+                self.send_error(404)
+                return
+            query = urllib.parse.parse_qs(parts.query)
+            tag = (query.get("tag") or ["anonymous"])[0]
+            ticks = int((query.get("ticks") or [str(harness.WEB_FUNCTION_TICKS)])[0])
+            if serial:
+                gate.acquire()
+            try:
+                if shared_tag:
+                    module_state["tag"] = tag
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                for tick in range(1, ticks + 1):
+                    carried = module_state["tag"] if shared_tag else tag
+                    self._event("tick", {"tag": carried, "tick": tick, "ticks": ticks})
+                    time.sleep(harness.WEB_FUNCTION_TICK_SECONDS)
+                carried = module_state["tag"] if shared_tag else tag
+                self._event("done", {"tag": carried, "ticks": ticks})
+            finally:
+                if serial:
+                    gate.release()
+
+        def _event(self, name: str, data: dict) -> None:
+            self.wfile.write(f"event: {name}\ndata: {json.dumps(data)}\n\n".encode("utf-8"))
+            self.wfile.flush()
+
+    return Handler
+
+
+class ControlServer:
+    """A loopback-only streaming server, on an ephemeral port, for one delivery mode."""
+
+    def __init__(self, *, serial: bool = False, shared_tag: bool = False) -> None:
+        self.serial = serial
+        self.shared_tag = shared_tag
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), _control_handler(serial, shared_tag))
+        self.base = f"http://127.0.0.1:{self._server.server_address[1]}"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    def __enter__(self) -> "ControlServer":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=10)
+
+
+class WebFunctionDeliveryControlTests(unittest.TestCase):
+    """Run the web-function row's assertions against three test-only servers.
+
+    The row used to time the two client calls, which includes the wait for a response: a server
+    that delivered the second stream only after the first had finished still reported half a second
+    of "overlap". ``serial`` is that server, and the row must keep failing it. The interleaved
+    control holds the other end honest — the same assertion must pass it, so an assertion that
+    simply failed everything could not pass for proof. ``shared_tag`` is the module-level-state
+    mutation, reproduced at the server rather than mocked.
+    """
+
+    def test_an_interleaved_delivery_passes_the_assertion(self) -> None:
+        with ControlServer() as server:
+            summary = harness._assert_web_function_overlap(server.base)
+        self.assertIn("chunks interleaved before either finished", summary)
+        self.assertIn("each saw only its own tag", summary)
+
+    def test_a_serial_delivery_fails_the_assertion(self) -> None:
+        with ControlServer(serial=True) as server:
+            with self.assertRaises(harness.HarnessFailure) as raised:
+                harness._assert_web_function_overlap(server.base)
+        message = str(raised.exception)
+        self.assertIn("so the two responses were not delivered concurrently", message)
+        print(f"\nserial-delivery control output: {message}")
+
+    def test_a_module_level_request_tag_still_fails_the_assertion(self) -> None:
+        with ControlServer(shared_tag=True) as server:
+            with self.assertRaises(harness.HarnessFailure) as raised:
+                harness._assert_web_function_overlap(server.base)
+        message = str(raised.exception)
+        self.assertIn("so one request read another's state", message)
+        print(f"\nmodule-level-tag control output: {message}")
+
+
+class WebFunctionPythonDeliveryControlTests(unittest.TestCase):
+    """The same three controls, against the Python row's overlap assertion.
+
+    The Python rows assert the same thing the Node.js row does — concurrent delivery, request-scoped
+    state — through the same primitives, so the same servers must produce the same verdicts. Running
+    both directions here is what keeps the Python assertion from degrading into one that simply
+    fails everything (or passes everything).
+    """
+
+    def test_an_interleaved_delivery_passes_the_assertion(self) -> None:
+        with ControlServer() as server:
+            summary = harness._assert_web_function_python_overlap(server.base, "asgi")
+        self.assertIn("chunks interleaved before either finished", summary)
+        self.assertIn("each saw only its own tag", summary)
+
+    def test_a_serial_delivery_fails_the_assertion(self) -> None:
+        with ControlServer(serial=True) as server:
+            with self.assertRaises(harness.HarnessFailure) as raised:
+                harness._assert_web_function_python_overlap(server.base, "asgi")
+        message = str(raised.exception)
+        self.assertIn("so the two responses were not delivered concurrently", message)
+        print(f"\npython serial-delivery control output: {message}")
+
+    def test_a_module_level_request_tag_still_fails_the_assertion(self) -> None:
+        with ControlServer(shared_tag=True) as server:
+            with self.assertRaises(harness.HarnessFailure) as raised:
+                harness._assert_web_function_python_overlap(server.base, "wsgi")
+        message = str(raised.exception)
+        self.assertIn("so one request read another's state", message)
+        print(f"\npython module-level-tag control output: {message}")
+
+
+def clean_python_env(**overrides: str) -> dict[str, str]:
+    """An environment that cannot import AppTheory from anywhere the command does not name.
+
+    The launch commands the example documents are written for an operator's own interpreter, so the
+    only things this removes are what a developer's shell might carry: an inherited `PYTHONPATH`
+    (which would make the example importable from a directory the command never names) and the
+    `AWS_*` surface the rows never use. `PATH` is pinned to the interpreter running these tests
+    first, so `python3` in a documented command is the interpreter the harness dependency set
+    belongs to.
+    """
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key != "PYTHONPATH" and not key.startswith("AWS_")
+    }
+    env["PATH"] = os.pathsep.join([str(Path(sys.executable).parent), env.get("PATH", "")])
+    env["PYTHONNOUSERSITE"] = "1"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env.update(overrides)
+    return env
+
+
+def apptheory_is_importable(env: dict[str, str], cwd: Path) -> bool:
+    """Whether a bare ``import apptheory`` works in this environment."""
+    result = subprocess.run(
+        [sys.executable, "-c", "import apptheory"],
+        cwd=str(cwd),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.returncode == 0
+
+
+def ephemeral_port() -> int:
+    """A port nothing is listening on right now, for a server about to bind it."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+class StartedServer:
+    """A server process started for one test, with the port waited for and its output captured."""
+
+    def __init__(
+        self,
+        command: list[str],
+        *,
+        cwd: Path,
+        env: dict[str, str],
+        port: int,
+        label: str,
+        seconds: int = 120,
+    ) -> None:
+        self.command = command
+        self.cwd = cwd
+        self.env = env
+        self.port = port
+        self.label = label
+        self.seconds = seconds
+        self.process: subprocess.Popen | None = None
+        self._log = tempfile.NamedTemporaryFile(prefix="apptheory-self-test-", suffix=".log", delete=False)
+
+    def __enter__(self) -> "StartedServer":
+        self.process = subprocess.Popen(
+            self.command,
+            cwd=str(self.cwd),
+            env=self.env,
+            stdout=self._log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        try:
+            harness._wait_for_tcp(self.process, self.port, seconds=self.seconds, label=self.label)
+        except BaseException:
+            self.__exit__(None, None, None)
+            raise
+        return self
+
+    def output(self) -> str:
+        self._log.flush()
+        return Path(self._log.name).read_text(encoding="utf-8", errors="replace")
+
+    def __exit__(self, *_exc: object) -> None:
+        if self.process is not None:
+            harness._stop_process(self.process)
+        self._log.close()
+        try:
+            os.unlink(self._log.name)
+        except FileNotFoundError:
+            pass
+
+
+def documented_cd(cwd: Path, command: str) -> Path:
+    """Apply the `cd` steps of a documented shell command and return where it ends up."""
+    target = cwd
+    for directory in re.findall(r"(?:^|&&\s*)cd\s+(\S+)", command):
+        target = (target / directory).resolve()
+    return target
+
+
+ASGI_DISCONNECT_PROBE = '''
+"""A streaming AppTheory application that records how far its producer got."""
+from __future__ import annotations
+
+import os
+
+import time
+
+from apptheory import Response, SSEEvent, SecureApp, public, sse_event_stream
+
+TICKS = 200
+TICK_SECONDS = 0.05
+STATE = os.environ["PROBE_STATE"]
+
+
+def record(line: str) -> None:
+    with open(STATE, "a", encoding="utf-8") as handle:
+        handle.write(line + "\\n")
+
+
+def events():
+    try:
+        for tick in range(1, TICKS + 1):
+            record(f"tick {tick}")
+            yield SSEEvent(event="tick", data={"tick": tick})
+            time.sleep(TICK_SECONDS)
+        record("done")
+    finally:
+        record("closed")
+
+
+def build_app() -> SecureApp:
+    app = SecureApp()
+
+    def stream(_ctx) -> Response:
+        return Response(
+            status=200,
+            headers={"content-type": ["text/event-stream"], "cache-control": ["no-store"]},
+            cookies=[],
+            body=b"",
+            is_base64=False,
+            body_stream=sse_event_stream(events()),
+        )
+
+    app.get("/stream", stream, public())
+    return app
+'''
+
+ASGI_PROBE_MAIN = '''
+from __future__ import annotations
+
+from apptheory import ASGIApp
+
+from probe_stream import build_app
+
+app = ASGIApp(build_app())
+'''
+
+WSGI_PROBE_MAIN = '''
+from __future__ import annotations
+
+from apptheory import WSGIApp
+
+from probe_stream import build_app
+
+application = WSGIApp(build_app())
+'''
+
+# How many of the probe's 200 ticks may be produced after the client goes away. The full stream
+# takes ten seconds; a wrapper that keeps producing after the disconnect reaches 200, and one that
+# stops at the first chunk boundary stays in single digits.
+DISCONNECT_TICK_CEILING = 100
+DISCONNECT_CLOSE_SECONDS = 8.0
+
+
+def producer_state(state: Path) -> list[str]:
+    """The lines the probe's producer has written so far."""
+    if not state.exists():
+        return []
+    return state.read_text(encoding="utf-8").splitlines()
+
+
+def wait_for_producer_close(state: Path, *, seconds: float = DISCONNECT_CLOSE_SECONDS) -> float:
+    """Wait for the producer to report its close, and return how long that took."""
+    started = time.monotonic()
+    deadline = started + seconds
+    while time.monotonic() < deadline:
+        if "closed" in producer_state(state):
+            return time.monotonic() - started
+        time.sleep(0.02)
+    raise harness.HarnessFailure(
+        f"the producer had not closed {seconds:.0f}s after the client went away "
+        f"(it had produced {len(producer_ticks(state))} chunks)"
+    )
+
+
+def producer_ticks(state: Path) -> list[int]:
+    """The ticks the producer emitted, in order."""
+    ticks = []
+    for line in producer_state(state):
+        if line.startswith("tick "):
+            ticks.append(int(line.split()[1]))
+    return ticks
+
+
+class WebFunctionPythonLaunchTests(unittest.TestCase):
+    """The example's launch commands work as written, and the rows reach AppTheory the same way.
+
+    SAN-AT-W1B-01: both documented commands were one directory short of `py/src`, and no row could
+    see it because the harness injected `<repo>/py/src` itself as an absolute path. The README's
+    fenced block is now the single source of truth: these tests read the commands out of the
+    README, hold the row constants to the same relative expression, and run the commands as written
+    in an environment with no ambient AppTheory install.
+    """
+
+    def setUp(self) -> None:
+        self.commands = harness.web_function_python_launch_commands()
+        self.example = harness.WEB_FUNCTION_PYTHON_EXAMPLE
+
+    def test_the_rows_reach_apptheory_by_the_documented_path(self) -> None:
+        """Both sides must land on this checkout's `py/src`, spelled the way their directory needs.
+
+        The rows and the README run from different directories, so comparing the two relative
+        expressions would be comparing the wrong thing. What has to match is where they arrive: a
+        row that injects a path the README never names is exactly the masking this finding was.
+        """
+        expected = (harness.ROOT / "py" / "src").resolve()
+        row_paths = {
+            "asgi": (harness.WEB_FUNCTION_PYTHON_ASGI_APP / harness.WEB_FUNCTION_PYTHON_PYTHONPATH["asgi"]).resolve(),
+            "wsgi": (harness.WEB_FUNCTION_PYTHON_EXAMPLE / harness.WEB_FUNCTION_PYTHON_PYTHONPATH["wsgi"]).resolve(),
+        }
+        for label, command in zip(("asgi", "wsgi"), self.commands, strict=True):
+            documented = documented_cd(self.example, command)
+            resolved = (documented / harness.web_function_python_launch_pythonpath(command)).resolve()
+            self.assertEqual(
+                expected,
+                resolved,
+                f"the documented {label} command puts {resolved} on PYTHONPATH instead of {expected}",
+            )
+            self.assertTrue(
+                (resolved / "apptheory" / "__init__.py").is_file(),
+                f"{command} puts {resolved} on PYTHONPATH, which holds no apptheory package",
+            )
+            self.assertEqual(
+                expected,
+                row_paths[label],
+                f"the {label} row reaches AppTheory by a path the README does not document",
+            )
+
+    def test_the_documented_asgi_command_serves_without_an_apptheory_install(self) -> None:
+        self._run_documented_launch(0, label="asgi")
+
+    def test_the_documented_wsgi_command_serves_without_an_apptheory_install(self) -> None:
+        self._run_documented_launch(1, label="wsgi")
+
+    def _run_documented_launch(self, index: int, *, label: str) -> None:
+        command = self.commands[index]
+        port = 3000  # the port both documented commands name
+        self.assertFalse(
+            harness.port_open("127.0.0.1", port, timeout=0.25),
+            f"something is already listening on 127.0.0.1:{port}, so the documented launch command "
+            f"cannot be run as written: {command}",
+        )
+        env = clean_python_env()
+        self.assertFalse(
+            apptheory_is_importable(env, self.example),
+            "this test needs an environment with no ambient AppTheory install",
+        )
+
+        marker = (
+            f"Uvicorn running on http://127.0.0.1:{port}"
+            if label == "asgi"
+            else f"web-function wsgi listening on 127.0.0.1:{port}"
+        )
+        with StartedServer(
+            ["bash", "-c", command],
+            cwd=self.example,
+            env=env,
+            port=port,
+            label=f"documented {label} launch command",
+        ) as server:
+            page = harness._assert_web_function_python_page(f"http://127.0.0.1:{port}", label)
+            stream = harness._assert_web_function_python_stream(f"http://127.0.0.1:{port}", label)
+            output = server.output()
+        self.assertIn(marker, output, f"the documented {label} command did not report its startup")
+        print(f"\ndocumented {label} command, run as written: {command}\n  {page}; {stream}")
+
+
+class WebFunctionPythonPackageTests(unittest.TestCase):
+    """The package the stack stages is the package that would run.
+
+    SAN-AT-W1B-02: the stack staged `app/` alone, so neither entry point could import `apptheory`
+    from the staged asset, and the README described a build directory nothing staged. The stack now
+    stages what `examples/cdk/_shared/python-package-asset.mjs` builds; these tests build that
+    directory and prove both entry points import and serve from it with no other AppTheory on the
+    path.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.stage = cls._stage()
+
+    @classmethod
+    def _stage(cls) -> Path:
+        result = run_python_package_staging(harness.WEB_FUNCTION_PYTHON_EXAMPLE)
+        if result.returncode != 0:
+            raise harness.HarnessFailure(f"staging the Python package failed: {result.stderr.strip()}")
+        return Path(result.stdout.strip())
+
+    def test_the_staged_package_holds_the_application_and_the_runtime(self) -> None:
+        for name in ("main.py", "main_wsgi.py", "lib/application.py"):
+            self.assertTrue((self.stage / name).is_file(), f"the staged package is missing {name}")
+        self.assertTrue(
+            (self.stage / "apptheory" / "__init__.py").is_file(),
+            "the staged package does not carry the AppTheory runtime",
+        )
+        caches = [path for path in self.stage.rglob("__pycache__")] + list(self.stage.rglob("*.pyc"))
+        self.assertEqual([], [str(path) for path in caches], "a byte-code cache reached the staged package")
+
+    def test_both_entry_points_import_from_the_staged_package_alone(self) -> None:
+        env = clean_python_env(PYTHONPATH=str(self.stage))
+        self.assertFalse(
+            apptheory_is_importable(clean_python_env(), Path(tempfile.gettempdir())),
+            "this test needs an environment with no ambient AppTheory install",
+        )
+        for module in ("main", "main_wsgi"):
+            result = subprocess.run(
+                [sys.executable, "-c", f"import {module}"],
+                cwd=str(self.stage),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(0, result.returncode, f"import {module} from the staged package: {result.stderr}")
+        print(f"\nthe staged package imported both entry points from {self.stage}")
+
+    def test_the_staged_package_serves_the_asgi_entry_point(self) -> None:
+        port = ephemeral_port()
+        # No PYTHONPATH at all: the package root is the import root, which is what Lambda gives it.
+        env = clean_python_env()
+        env.pop("PYTHONPATH", None)
+        with StartedServer(
+            [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                "main:app",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+                "--log-level",
+                "warning",
+            ],
+            cwd=self.stage,
+            env=env,
+            port=port,
+            label="staged package ASGI entry point",
+        ):
+            page = harness._assert_web_function_python_page(f"http://127.0.0.1:{port}", "staged asgi")
+            stream = harness._assert_web_function_python_stream(f"http://127.0.0.1:{port}", "staged asgi")
+        print(f"\nstaged package, ASGI: {page}; {stream}")
+
+    def test_the_staged_package_serves_the_wsgi_entry_point(self) -> None:
+        port = ephemeral_port()
+        # No PYTHONPATH either: `serve-wsgi.py` puts the package it is given on the path and the
+        # entry module imports the runtime from beside itself, which is the deployed layout.
+        env = clean_python_env(PORT=str(port))
+        env.pop("PYTHONPATH", None)
+        with StartedServer(
+            [sys.executable, str(harness.WEB_FUNCTION_PYTHON_EXAMPLE / "scripts" / "serve-wsgi.py"), str(self.stage)],
+            cwd=self.stage,
+            env=env,
+            port=port,
+            label="staged package WSGI entry point",
+        ):
+            page = harness._assert_web_function_python_page(f"http://127.0.0.1:{port}", "staged wsgi")
+        print(f"\nstaged package, WSGI: {page}")
+
+
+WEB_FUNCTION_PYTHON_STACK = "AppTheoryWebFunctionPythonExample"
+
+# One script builds every example's Python deployment package, so there is one rule to test:
+# `examples/cdk/_shared/python-package-asset.mjs`.
+PYTHON_PACKAGE_ASSET = harness.ROOT / "examples" / "cdk" / "_shared" / "python-package-asset.mjs"
+
+class PythonPackageExample(NamedTuple):
+    """One example that stages a Python asset, with the stack the synth gate pins for it.
+
+    `runtime` is what the example declares about the AppTheory runtime it ships: hello-world,
+    multilang and web-function-python handlers import `apptheory`, so their packages carry it under
+    `apptheory/`; lambda-packaging's handler and layer, and the local-iam and local-tls callers,
+    import the standard library or botocore, so their packages carry no runtime. The tests read the
+    declaration from the staging step — the runtime is the last tree `--trees` prints when the
+    package ships it — rather than restating it here.
+    """
+
+    name: str
+    stack: str
+    args: tuple[str, ...]
+    runtime: bool
+
+
+# Every example that stages a Python asset, with the stack the synth gate pins and the context the
+# example needs. The stack name and the pin are the gate's: `scripts/verify-cdk-synth.sh`
+# synthesizes each of these rows and compares the template with the committed snapshot.
+PYTHON_PACKAGE_EXAMPLES: tuple[PythonPackageExample, ...] = (
+    PythonPackageExample("web-function-python", "AppTheoryWebFunctionPythonExample", (), True),
+    PythonPackageExample("hello-world", "AppTheoryHelloWorldPy", ("-c", "lang=py"), True),
+    PythonPackageExample("multilang", "AppTheoryMultilangDemo", (), True),
+    PythonPackageExample("lambda-packaging", "AppTheoryLambdaPackagingExample", (), False),
+    PythonPackageExample("local-iam", "local-iam", (), False),
+    PythonPackageExample("local-tls", "AppTheoryLocalTls", (), False),
+)
+
+# Synthetic local-only files, planted in every packaged tree of every Python example to prove they
+# stay out of the deployment package. None of them is or contains a credential: the values are this
+# test's own strings, and what the plant is about is the file's *presence*, never its contents. They
+# are the shapes a developer leaves behind that Python cannot import — a dotenv, a pytest cache, a
+# dot-file, a note, an editor swap file — which is exactly the residue the allow-list drops in
+# silence. A local *test tree* is not in this set, because a directory of test modules is importable
+# from the archive root and staging refuses it by name (SAN-AT-W1B-05); those cases live in
+# WebFunctionPythonPackageInputTests.test_growth_anywhere_in_either_tree_fails_staging and
+# PythonPackageAllowListTests.
+PYTHON_LOCAL_ONLY_PLANTS: dict[str, str] = {
+    ".env": "APPTHEORY_LOCAL_ONLY_PLANT=this-is-not-a-credential\n",
+    ".pytest_cache/v/cache/lastfailed": "{}\n",
+    ".dotfile-local-only": "a dot-file nobody declared\n",
+    ".main.py.swp": "an editor swap file nobody declared\n",
+    "local-notes.txt": "a note nobody declared\n",
+}
+
+
+def web_function_python_package_trees() -> list[Path]:
+    """The trees the deployment package is built from, as the staging step declares them."""
+    return python_package_trees(harness.WEB_FUNCTION_PYTHON_EXAMPLE)
+
+
+@contextlib.contextmanager
+def planted_local_only_files(trees: list[Path], plants: dict[str, str]):
+    """Place synthetic local-only files in the package trees, and take them back out again.
+
+    They go into the real trees, because the real trees are what synthesis reads: planting in a copy
+    would prove nothing about the asset. Every file this adds is recorded and removed in `finally`,
+    and so is every directory it had to create, so a failed assertion cannot leave residue behind
+    for the next test or the next gate. The content is text for the shapes the interpreter never
+    writes and bytes for the ones it does — a `.pyc` plant is real byte-code, because a stand-in
+    would leave the test silently unable to tell a cache from a sourceless module.
+    """
+    planted: list[Path] = []
+    created: list[Path] = []
+    try:
+        for tree in trees:
+            for relative, content in plants.items():
+                staged = tree / relative
+                if staged.exists():
+                    raise harness.HarnessFailure(f"{staged} already exists; refusing to overwrite it")
+                missing: list[Path] = []
+                parent = staged.parent
+                while parent != tree and not parent.exists():
+                    missing.append(parent)
+                    parent = parent.parent
+                for directory in reversed(missing):
+                    directory.mkdir()
+                    created.append(directory)
+                if isinstance(content, bytes):
+                    staged.write_bytes(content)
+                else:
+                    staged.write_text(content, encoding="utf-8")
+                # Narrow mode on purpose: a plant is nobody's input, and the harness keeps its own
+                # scratch files owner-only (os.chmod(..., 0o600) there too). The plant's *presence* is
+                # what the tests are about, never its mode, so nothing here needs a wider bit.
+                os.chmod(staged, 0o600)
+                planted.append(staged)
+        yield planted
+    finally:
+        for staged in planted:
+            with contextlib.suppress(FileNotFoundError):
+                staged.unlink()
+        for directory in reversed(created):
+            with contextlib.suppress(OSError):
+                directory.rmdir()
+
+
+@contextlib.contextmanager
+def planted_links(entries: list[tuple[Path, str, Path]]):
+    """Point an entry of a package tree at another path, and take the link back out again.
+
+    A symbolic link is the entry shape the staging walk cannot classify: `Dirent.isFile()` and
+    `Dirent.isDirectory()` are both false for it, so an entry that trusts them sees nothing at all.
+    Python sees the opposite — a linked `.py` module and a linked package directory import from the
+    archive root exactly like the file or the directory they stand for — which is why the link has to
+    be planted in the real tree and refused by name (SAN-AT-W1B-05). Every link this adds is recorded
+    and removed in `finally`, so a failed assertion cannot leave one behind for the next test.
+    """
+    planted: list[Path] = []
+    try:
+        for tree, name, target in entries:
+            link = tree / name
+            if link.exists() or link.is_symlink():
+                raise harness.HarnessFailure(f"{link} already exists; refusing to overwrite it")
+            os.symlink(target, link)
+            planted.append(link)
+        yield planted
+    finally:
+        for link in planted:
+            with contextlib.suppress(FileNotFoundError):
+                link.unlink()
+
+
+def run_python_package_staging(
+    example: Path,
+    asset: str | None = None,
+    script: Path = PYTHON_PACKAGE_ASSET,
+) -> subprocess.CompletedProcess[str]:
+    """Run the shared staging step — the one `cdk synth` runs — and report what it said.
+
+    One script builds every Python asset, so a test names the example and, when the example stages
+    more than one, the asset; the rule is the same rule the stack runs:
+    `examples/cdk/_shared/python-package-asset.mjs`. ``script`` is the spelling the step is invoked
+    through, because the path an invocation takes is itself something the step has to survive: a
+    link in it changes nothing about which file is running.
+    """
+    command = [shutil.which("node") or "node", str(script), str(example)]
+    if asset is not None:
+        command.append(asset)
+    return subprocess.run(command, cwd=str(example), capture_output=True, text=True, check=False)
+
+
+def run_python_package_staging_arguments(
+    script: Path, *arguments: str
+) -> subprocess.CompletedProcess[str]:
+    """Run the staging step with raw arguments, in one spelling of its own path.
+
+    The entry-point cases pass no example, or an example plus a mode flag, so they cannot go through
+    `run_python_package_staging`, whose first argument is always an example directory.
+    """
+    command = [shutil.which("node") or "node", str(script), *arguments]
+    return subprocess.run(command, capture_output=True, text=True, check=False)
+
+
+def byte_code_module() -> bytes:
+    """Real byte-code, as the interpreter writes it: what the `.pyc` plants are made of.
+
+    A textual stand-in would be a `.pyc` in name only, and the tests would then be unable to tell a
+    cache the interpreter wrote from a sourceless module an author kept on purpose — the two shapes
+    they are about. This compiles a module in a throwaway directory and reads the file back.
+    """
+    with tempfile.TemporaryDirectory(prefix="apptheory-byte-code-") as directory:
+        source = Path(directory) / "helper_source.py"
+        source.write_text('MESSAGE = "helper"\n\n\ndef greet():\n    return MESSAGE\n', encoding="utf-8")
+        return Path(py_compile.compile(str(source), doraise=True)).read_bytes()
+
+
+def run_web_function_python_staging() -> subprocess.CompletedProcess[str]:
+    """Run the staging step for the Python Web Function example."""
+    return run_python_package_staging(harness.WEB_FUNCTION_PYTHON_EXAMPLE)
+
+
+def python_package_assets(example: Path) -> list[str]:
+    """The names of the Python assets one example stages, as the staging step declares them.
+
+    An example may stage more than one (lambda-packaging stages a function and a layer), and each is
+    staged on its own so two archives never merge into one. The tests read the names back from the
+    script rather than restating them, for the same reason they read the trees back.
+    """
+    result = subprocess.run(
+        [shutil.which("node") or "node", str(PYTHON_PACKAGE_ASSET), "--assets", str(example)],
+        cwd=str(example),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise harness.HarnessFailure(f"reading the staged assets failed: {result.stderr.strip()}")
+    assets = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if not assets:
+        raise harness.HarnessFailure(f"{example} declares no staged assets")
+    return assets
+
+
+def python_package_trees(example: Path, asset: str | None = None) -> list[Path]:
+    """The trees one asset is built from, as the staging step declares them.
+
+    The declaration is the thing the guard holds the trees to, so the tests plant residue in the
+    trees the script names rather than in a second list that could drift from it. A plant in a tree
+    the script does not package would prove nothing about the package.
+    """
+    command = [shutil.which("node") or "node", str(PYTHON_PACKAGE_ASSET), "--trees", str(example)]
+    if asset is not None:
+        command.append(asset)
+    result = subprocess.run(command, cwd=str(example), capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise harness.HarnessFailure(f"reading the packaged trees failed: {result.stderr.strip()}")
+    trees = [Path(line.strip()) for line in result.stdout.splitlines() if line.strip()]
+    if not trees:
+        raise harness.HarnessFailure(f"{example} declares no packaged trees")
+    return trees
+
+
+def python_asset_trees(example: Path) -> list[tuple[str, list[Path]]]:
+    """Every asset one example stages, paired with the trees each is built from."""
+    return [(asset, python_package_trees(example, asset)) for asset in python_package_assets(example)]
+
+
+def ensure_example_cdk_dependencies(example: Path) -> None:
+    """Install an example's CDK dependency tree the way the synth gate does.
+
+    The finding was observed through a real synthesis, so the test runs the real thing rather than
+    a stand-in. `npm ci` is the same prerequisite `scripts/verify-cdk-synth.sh` provisions for every
+    example, and it is skipped when the tree is already installed.
+    """
+    if (example / "node_modules" / "aws-cdk-lib" / "package.json").is_file():
+        return
+    result = subprocess.run(
+        ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+        cwd=str(example),
+        env=clean_python_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=900,
+    )
+    if result.returncode != 0:
+        raise harness.HarnessFailure(
+            f"installing the example's CDK dependencies failed: {result.stderr.strip() or result.stdout.strip()}"
+        )
+
+
+def synthesize_example(example: Path, stack: str, output: Path, *args: str) -> str:
+    """Synthesize an example exactly as the synth gate does, and return the template's sha256.
+
+    The epoch and the environment are the gate's: `SOURCE_DATE_EPOCH` from HEAD, and no
+    `CDK_DEFAULT_*` folded into an environment-agnostic template. That is what makes the committed
+    pin the oracle for the asset hash these tests are about.
+    """
+    ensure_example_cdk_dependencies(example)
+    epoch = subprocess.run(
+        ["git", "show", "-s", "--format=%ct", "HEAD"],
+        cwd=str(harness.ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if epoch.returncode != 0 or not epoch.stdout.strip():
+        raise harness.HarnessFailure(f"reading HEAD's commit time for SOURCE_DATE_EPOCH failed: {epoch.stderr.strip()}")
+    env = clean_python_env(SOURCE_DATE_EPOCH=epoch.stdout.strip())
+    for key in ("CDK_DEFAULT_ACCOUNT", "CDK_DEFAULT_REGION", "CDK_CONTEXT_JSON"):
+        env.pop(key, None)
+    result = subprocess.run(
+        [
+            str(example / "node_modules" / ".bin" / "cdk"),
+            "synth",
+            "--quiet",
+            "--no-notices",
+            "--no-version-reporting",
+            "-o",
+            str(output),
+            *args,
+        ],
+        cwd=str(example),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=900,
+    )
+    if result.returncode != 0:
+        raise harness.HarnessFailure(
+            f"synthesizing {example.name} failed: {result.stderr.strip() or result.stdout.strip()}"
+        )
+    template = output / f"{stack}.template.json"
+    if not template.is_file():
+        raise harness.HarnessFailure(f"the synthesis produced no {template.name}")
+    return hashlib.sha256(template.read_bytes()).hexdigest()
+
+
+def synthesize_web_function_python(output: Path) -> str:
+    """Synthesize the Python Web Function example as the synth gate does."""
+    return synthesize_example(
+        harness.WEB_FUNCTION_PYTHON_EXAMPLE, WEB_FUNCTION_PYTHON_STACK, output
+    )
+
+
+def python_package_asset(output: Path, staged_files: list[str]) -> Path:
+    """The asset directory CDK staged that holds exactly the files the staging step built.
+
+    A stack also emits asset directories for its other code — a Go bootstrap, a Docker build
+    context, a Node bundle — so the Python package is identified by the one thing only it can be:
+    the exact set of files staging put in it. An entry module alone would not do:
+    lambda-packaging's Docker context carries an `app.py` too, and the layer's archive root holds no
+    entry module at all.
+
+    Exactly one directory has to match. Two would mean two assets claim the same package, and the
+    template the tests then compare with the pin would be ambiguous about which one they read.
+    """
+    wanted = sorted(staged_files)
+    matches = [
+        candidate
+        for candidate in sorted(output.glob("asset.*"))
+        if candidate.is_dir() and python_package_files(candidate) == wanted
+    ]
+    if len(matches) != 1:
+        raise harness.HarnessFailure(
+            f"no single asset directory under {output} holds the {len(wanted)} files the staging step built "
+            f"(found {[candidate.name for candidate in matches]}): the synthesized package is not the staged "
+            "package"
+        )
+    return matches[0]
+
+
+# A module named like a test: `test_*.py` or `*_test.py`. The runtime legitimately ships
+# `testkit.py`, so the name is matched as a shape rather than by substring.
+PY_TEST_MODULE_RE = re.compile(r"^(?:test_.*\.py|.*_test\.py)$")
+
+
+def python_package_files(package: Path) -> list[str]:
+    """Every file in a staged package, relative to it."""
+    return sorted(path.relative_to(package).as_posix() for path in package.rglob("*") if path.is_file())
+
+
+class WebFunctionPythonPackageInputTests(unittest.TestCase):
+    """The deployed package is its allow-list, and local-only files cannot join it. (SAN-AT-W1B-04)
+
+    The package used to be every file under `app/` and every file under `py/src/apptheory` minus a
+    list of names to skip. A deny-list cannot promise a stable package: a `.env`, a local test tree
+    or a `.pytest_cache` nobody predicted lands in the CDK asset and moves its hash, so what an
+    operator deploys depends on what the author happened to leave in the tree. Both trees are now
+    bounded by an explicit allow-list of the importable modules and the declared package data, and
+    these tests plant the shapes that used to leak.
+
+    The allow-list is held to the trees recursively (SAN-AT-W1B-05). Every importable unit in either
+    tree has to be named — a `.py` module, a package directory with `__init__.py`, or a namespace
+    package directory that Python imports because it holds modules — at any depth, because staging
+    refuses rather than deploying an archive that is missing code the source tree has. The rule is
+    total, and it decides what happens to local residue: what Python cannot import (a `.env`, a
+    `.pytest_cache`, a swap file, a note) stays out in silence, while a local *Python* test tree is
+    importable from the archive root, so it is refused by name instead of being dropped or shipped.
+
+    The walk reads entry types, so the trees may hold only the two types it reads (ADV-W1B-R3-01): a
+    `.py` module, a package directory and a namespace directory are importable through a symbolic link
+    just as they are directly, but `isFile()`/`isDirectory()` are false for the link, so a linked entry
+    used to pass unchecked and unshipped. Every entry that is not a regular file or a regular directory
+    is now refused by name and not followed, and that is asserted per tree and per shape in
+    test_a_linked_entry_in_either_tree_fails_staging.
+    """
+
+    def test_local_only_files_stay_out_of_the_synthesized_cdk_asset(self) -> None:
+        """Plant residue in both trees, synthesize, and hold the actual asset to the allow-list.
+
+        The plants are the residue Python cannot import, which is the residue staging drops without
+        saying anything: a dotenv, a pytest cache, a dot-file, a swap file, a note. Adding any of
+        them changes neither the asset nor the template hash. Residue that *is* importable — a local
+        test tree — is refused by name instead, and that is asserted in
+        test_growth_anywhere_in_either_tree_fails_staging.
+        """
+        example = harness.WEB_FUNCTION_PYTHON_EXAMPLE
+        trees = web_function_python_package_trees()
+        pinned = (example / "snapshots" / f"{WEB_FUNCTION_PYTHON_STACK}.template.sha256").read_text(encoding="utf-8")
+        pinned = pinned.strip()
+        self.assertEqual(64, len(pinned), f"the committed template pin is not a sha256: {pinned!r}")
+        staged = run_web_function_python_staging()
+        self.assertEqual(0, staged.returncode, f"staging refused the trees as committed: {staged.stderr.strip()}")
+        staged_files = python_package_files(Path(staged.stdout.strip()))
+        with tempfile.TemporaryDirectory(prefix="apptheory-web-function-clean-") as clean_dir:
+            clean = synthesize_web_function_python(Path(clean_dir))
+            asset = python_package_asset(Path(clean_dir), staged_files)
+            self.assertEqual(pinned, clean, "the synthesis of the clean tree does not reproduce the committed pin")
+            print(f"\nclean tree: template {clean[:12]}, package asset {asset.name} with {len(list(asset.rglob('*')))} entries")
+
+            with planted_local_only_files(trees, PYTHON_LOCAL_ONLY_PLANTS) as planted:
+                with tempfile.TemporaryDirectory(prefix="apptheory-web-function-planted-") as planted_dir:
+                    observed = synthesize_web_function_python(Path(planted_dir))
+                    package = python_package_asset(Path(planted_dir), staged_files)
+                    self.assertEqual(
+                        pinned,
+                        observed,
+                        "local-only files in the package trees changed the synthesized template (and its "
+                        f"asset hash): planted {[str(path.relative_to(harness.ROOT)) for path in planted]}",
+                    )
+                    self.assertEqual(
+                        clean,
+                        observed,
+                        "the synthesized template differs between a clean tree and one carrying local-only files",
+                    )
+                    self.assertEqual(
+                        [],
+                        self._undeclared_package_files(package),
+                        "the synthesized asset carries files the package does not declare",
+                    )
+                    self._assert_both_entry_points_import_and_serve(package)
+                    print(
+                        f"planted {len(planted)} local-only files in both trees: template still {observed[:12]}, "
+                        f"package asset {package.name} and both entry points still serve from it alone"
+                    )
+
+    def _undeclared_package_files(self, package: Path) -> list[str]:
+        """Every file in the asset that the package does not declare.
+
+        The declared package is small enough to state as a shape: the application's entry modules,
+        the application module they import, the runtime's importable modules, and the runtime's one
+        package-data file. Anything else is local residue that reached the deployment package.
+        """
+        declared = {"main.py", "main_wsgi.py", "lib/application.py", "apptheory/py.typed"}
+        undeclared: list[str] = []
+        for path in sorted(package.rglob("*")):
+            if not path.is_file():
+                continue
+            relative = path.relative_to(package).as_posix()
+            if relative in declared:
+                continue
+            if relative.startswith("apptheory/") and relative.endswith(".py"):
+                continue
+            undeclared.append(relative)
+        return undeclared
+
+    def _assert_both_entry_points_import_and_serve(self, package: Path) -> None:
+        """The allow-listed package is complete: both entry points import and serve from it alone."""
+        env = clean_python_env()
+        self.assertFalse(
+            apptheory_is_importable(env, Path(tempfile.gettempdir())),
+            "this test needs an environment with no ambient AppTheory install",
+        )
+        for module in ("main", "main_wsgi"):
+            result = subprocess.run(
+                [sys.executable, "-c", f"import {module}"],
+                cwd=str(package),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                0, result.returncode, f"import {module} from the synthesized asset failed: {result.stderr}"
+            )
+
+        asgi_port = ephemeral_port()
+        with StartedServer(
+            [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                "main:app",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(asgi_port),
+                "--log-level",
+                "warning",
+            ],
+            cwd=package,
+            env=env,
+            port=asgi_port,
+            label="synthesized asset ASGI entry point",
+        ):
+            asgi = harness._assert_web_function_python_page(f"http://127.0.0.1:{asgi_port}", "synthesized asgi")
+
+        wsgi_port = ephemeral_port()
+        with StartedServer(
+            [
+                sys.executable,
+                str(harness.WEB_FUNCTION_PYTHON_EXAMPLE / "scripts" / "serve-wsgi.py"),
+                str(package),
+            ],
+            cwd=package,
+            env=clean_python_env(PORT=str(wsgi_port)),
+            port=wsgi_port,
+            label="synthesized asset WSGI entry point",
+        ):
+            wsgi = harness._assert_web_function_python_page(f"http://127.0.0.1:{wsgi_port}", "synthesized wsgi")
+        print(f"\n  {asgi}; {wsgi}")
+
+    def test_a_module_the_allow_list_does_not_name_fails_staging(self) -> None:
+        """Growth is a decision, not a silent omission: an undeclared module must stop the build.
+
+        The allow-list is only safe if it cannot quietly fall behind the runtime. A new module at the
+        runtime's root is importable as `apptheory.<name>`, so it belongs in the package; staging
+        refuses instead of deploying a package that is missing what the source tree has.
+        """
+        tree = harness.ROOT / "py" / "src" / "apptheory"
+        undeclared = tree / "undeclared_growth.py"
+        if undeclared.exists():
+            raise harness.HarnessFailure(f"{undeclared} already exists; refusing to overwrite it")
+        try:
+            undeclared.write_text("VALUE = 1\n", encoding="utf-8")
+            # Owner-only, like the other scratch files this harness writes: the module's presence is
+            # the subject, and a world-readable mode is a finding the scanner reports, not a need.
+            os.chmod(undeclared, 0o600)
+            result = run_web_function_python_staging()
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                undeclared.unlink()
+        self.assertNotEqual(0, result.returncode, "staging accepted a runtime module the allow-list does not name")
+        self.assertIn(
+            "undeclared_growth.py",
+            result.stderr,
+            "the staging failure does not name the module that made the allow-list incomplete",
+        )
+        refused = [line for line in result.stderr.splitlines() if line.startswith("Error: ")]
+        self.assertTrue(refused, f"the staging failure does not report an error: {result.stderr.strip()}")
+        print(f"\nundeclared runtime module: staging refused with {refused[0]}")
+
+    def test_growth_anywhere_in_either_tree_fails_staging(self) -> None:
+        """Depth and shape do not make a unit unimportable. (SAN-AT-W1B-05 / ADV-W1B-R2-01)
+
+        The growth guard used to look only at the directories its allow-list walked: a top-level
+        module was refused, but a subpackage under an existing package, a module two directories
+        down, and a namespace package at the runtime root were all accepted and silently left out of
+        the asset — the build said nothing, the pin did not move, and the deployed function failed at
+        import. Python imports all three shapes, so the walk covers both trees at every depth.
+        """
+        runtime = harness.ROOT / "py" / "src" / "apptheory"
+        application = harness.WEB_FUNCTION_PYTHON_ASGI_APP
+        cases: dict[str, tuple[Path, dict[str, str], tuple[str, str]]] = {
+            "a subpackage under an existing runtime package": (
+                runtime,
+                {
+                    "oauth/newsub/__init__.py": '"""A subpackage the allow-list does not walk."""\n',
+                    "oauth/newsub/client.py": "VALUE = 1\n",
+                },
+                ("oauth/newsub/", "a package the allow-list does not walk"),
+            ),
+            "a module nested two directories down": (
+                runtime,
+                {"oauth/nesteddir/helper.py": "VALUE = 2\n"},
+                ("oauth/nesteddir/", "a namespace package the allow-list does not walk"),
+            ),
+            "a module in a walked directory that the allow-list does not name": (
+                runtime,
+                {"oauth/extra.py": "VALUE = 2\n"},
+                ("oauth/extra.py", "a module the allow-list does not name"),
+            ),
+            "a namespace package at the runtime root": (
+                runtime,
+                {"nsx/mod.py": "VALUE = 3\n"},
+                ("nsx/", "a namespace package the allow-list does not walk"),
+            ),
+            "a namespace directory deep in the application tree": (
+                application,
+                {"lib/deeper/mod.py": "VALUE = 4\n"},
+                ("lib/deeper/", "a namespace package the allow-list does not walk"),
+            ),
+            "a local test tree inside the application tree": (
+                application,
+                {"tests/test_local_only.py": "def test_local_only():\n    assert True\n"},
+                ("tests/", "a namespace package the allow-list does not walk"),
+            ),
+        }
+        for label, (tree, plants, expected) in cases.items():
+            with self.subTest(label):
+                with planted_local_only_files([tree], plants) as planted:
+                    result = run_web_function_python_staging()
+                self.assertNotEqual(
+                    0,
+                    result.returncode,
+                    f"staging accepted {label}, planted as {[str(path.relative_to(harness.ROOT)) for path in planted]}",
+                )
+                refused = [line for line in result.stderr.splitlines() if line.startswith("Error: ")]
+                self.assertTrue(refused, f"the staging failure for {label} does not report an error: {result.stderr.strip()}")
+                for fragment in expected:
+                    self.assertIn(
+                        fragment,
+                        refused[0],
+                        f"the staging refusal for {label} does not name it: {refused[0]}",
+                    )
+                print(f"\n{label}: staging refused with {refused[0]}")
+
+    def test_a_linked_entry_in_either_tree_fails_staging(self) -> None:
+        """A link is a shape the walk cannot classify, so staging refuses it by name. (SAN-AT-W1B-05 / ADV-W1B-R3-01)
+
+        The walk classifies each entry with `Dirent.isFile()` / `isDirectory()`, and both are false
+        for a symbolic link, so a linked `.py` module or a linked package directory was neither
+        checked nor shipped: staging exited 0, the staged package stayed byte-identical, and the
+        entry point imported from the source tree but not from the asset — the same silent omission
+        the recursive walk refuses, arriving through a linked entry. Python imports through a link,
+        so the guard cannot classify it as nothing; the rule is the shape of the whole tree: every
+        entry in `app/` or `py/src/apptheory` is a regular file or a regular directory, and any other
+        entry stops the build by name.
+
+        Both shapes are planted in both trees, because the runtime tree is the one that ships under
+        `apptheory/` and the application tree is the archive root. The committed trees still stage
+        without complaint afterwards, which is the other half of the rule: it refuses links, not the
+        package.
+        """
+        runtime = harness.ROOT / "py" / "src" / "apptheory"
+        application = harness.WEB_FUNCTION_PYTHON_ASGI_APP
+        cases: dict[str, tuple[Path, str, Path, str]] = {
+            "a linked module in the application tree": (
+                application,
+                "aliased_module.py",
+                application / "lib" / "application.py",
+                "aliased_module.py (a symbolic link)",
+            ),
+            "a linked package directory in the application tree": (
+                application,
+                "aliased_pkg",
+                application / "lib",
+                "aliased_pkg (a symbolic link)",
+            ),
+            "a linked module in the runtime tree": (
+                runtime,
+                "aliased_module.py",
+                runtime / "router.py",
+                "aliased_module.py (a symbolic link)",
+            ),
+            "a linked package directory in the runtime tree": (
+                runtime,
+                "aliased_pkg",
+                runtime / "limited",
+                "aliased_pkg (a symbolic link)",
+            ),
+        }
+
+        clean = run_web_function_python_staging()
+        self.assertEqual(0, clean.returncode, f"staging refused the trees as committed: {clean.stderr.strip()}")
+        committed = self._staged_files(clean)
+
+        for label, (tree, name, target, expected) in cases.items():
+            with self.subTest(label):
+                with planted_links([(tree, name, target)]) as planted:
+                    result = run_web_function_python_staging()
+                self.assertNotEqual(
+                    0,
+                    result.returncode,
+                    f"staging accepted {label}, planted as {[str(path.relative_to(harness.ROOT)) for path in planted]}",
+                )
+                refused = [line for line in result.stderr.splitlines() if line.startswith("Error: ")]
+                self.assertTrue(
+                    refused,
+                    f"the staging failure for {label} does not report an error: {result.stderr.strip()}",
+                )
+                self.assertIn(
+                    expected,
+                    refused[0],
+                    f"the staging refusal for {label} does not name the linked entry: {refused[0]}",
+                )
+                self.assertIn(
+                    "not a regular file or a regular directory",
+                    refused[0],
+                    f"the staging refusal for {label} does not state the rule: {refused[0]}",
+                )
+                print(f"\n{label}: staging refused with {refused[0]}")
+
+        after = run_web_function_python_staging()
+        self.assertEqual(
+            0,
+            after.returncode,
+            f"the trees as committed stopped staging after the links were removed: {after.stderr.strip()}",
+        )
+        self.assertEqual(
+            committed,
+            self._staged_files(after),
+            "the trees as committed no longer stage the package they staged before the linked entries were planted",
+        )
+        print(f"\nthe trees as committed still stage {len(committed)} files")
+
+    @staticmethod
+    def _staged_files(result: subprocess.CompletedProcess[str]) -> list[str]:
+        """The files one staging run produced, relative to the staged directory."""
+        staged = Path(result.stdout.strip())
+        return sorted(path.relative_to(staged).as_posix() for path in staged.rglob("*") if path.is_file())
+
+    def test_the_allow_list_walk_matches_the_tree_it_guards(self) -> None:
+        """The trees as they ship pass the guard: the walk names nothing it should not. (SAN-AT-W1B-05)
+
+        A walk that is too shallow is a silent omission; a walk that is too eager refuses the tree
+        that exists. This runs staging on the real trees as committed, so a recursive walk that
+        caught a byte-code cache, a local test tree, or a directory the package legitimately holds
+        as a namespace would fail here rather than at the next author's synth.
+        """
+        result = run_web_function_python_staging()
+        self.assertEqual(0, result.returncode, f"staging refused the trees as committed: {result.stderr.strip()}")
+        staged = Path(result.stdout.strip())
+        files = sorted(path.relative_to(staged).as_posix() for path in staged.rglob("*") if path.is_file())
+        self.assertEqual(
+            [],
+            [name for name in files if "__pycache__" in name or name.endswith(".pyc")],
+            "a byte-code cache reached the deployment package",
+        )
+        print(f"\nthe trees as committed stage {len(files)} files and the recursive walk refuses nothing in them")
+
+
+class PythonPackageAllowListTests(unittest.TestCase):
+    """Every example that stages Python is packaged by its allow-list. (ADV-W1B-R2-02 / ADV-W1C-R0-01)
+
+    The Python Web Function example was brought onto an allow-list first (SAN-AT-W1B-04); the
+    hello-world and multilang examples still vendored the runtime by *copying every file and
+    skipping a list of names*, so a `.env`, a local `tests/` tree or a `.pytest_cache` in either
+    tree reached the synthesized asset and moved its pinned hash — what an operator deploys depended
+    on what the author happened to leave lying in the tree. All three now stage through
+    `examples/cdk/_shared/python-package-asset.mjs`, which is one rule stated once: the files a
+    package contains are the files its trees name, an importable unit the list does not name fails
+    the build by name, an entry that is not a regular file or a regular directory fails it by name,
+    and the residue Python cannot import stays out in silence.
+
+    That claim is only true of *every* Python asset, so the same rule now builds lambda-packaging's
+    function and layer, and the local-iam and local-tls callers (ADV-W1C-R0-01). Those four assets
+    were still `lambda.Code.fromAsset(handlers/python)` with nothing but a list of names to skip,
+    and a planted `.env` reached them; pointing them at their directories is what the rule exists to
+    replace.
+
+    These tests are the examples' own: they plant the shapes in the trees the staging step declares
+    — read back from the script, so a plant cannot land in a tree the package does not read — and
+    then hold both halves of the rule. Residue that Python cannot import changes neither the asset
+    nor the pinned template hash. A local test tree and a symbolic link are refused by name, because
+    Python imports both from the archive root and neither is a thing the guard can call nothing.
+
+    The importable shapes are the whole of what the rule decides, so each is asserted directly
+    (SAN-AT-W1C-01): a `.py` module, a sourceless `<module>.pyc` kept beside its siblings, an
+    extension module (`.so`, `.pyd`), a package directory and a namespace directory. A sourceless
+    module is the one that used to fall through: the walk listed `.py` files, so a `helper.pyc` was
+    neither declared, refused nor copied, staging exited 0, and the asset could not import a module
+    its own source tree could. The same omission had a second door, which round 1 left open: a
+    `<module>.pyc` inside a `__pycache__` is a module of the namespace package `__pycache__`, so
+    residue is now exactly the tagged cache the interpreter writes and every other byte-code file in
+    a `__pycache__` is refused by name like any other unit.
+    """
+
+    @staticmethod
+    def _example(name: str) -> Path:
+        return harness.ROOT / "examples" / "cdk" / name
+
+    @staticmethod
+    def _pinned(example: Path, stack: str) -> str:
+        pin = (example / "snapshots" / f"{stack}.template.sha256").read_text(encoding="utf-8").strip()
+        if len(pin) != 64:
+            raise harness.HarnessFailure(f"{example.name}: the committed template pin is not a sha256: {pin!r}")
+        return pin
+
+    @staticmethod
+    def _staged_files(result: subprocess.CompletedProcess[str]) -> list[str]:
+        """The files one staging run produced, relative to the staged directory."""
+        staged = Path(result.stdout.strip())
+        return sorted(path.relative_to(staged).as_posix() for path in staged.rglob("*") if path.is_file())
+
+    def _stage(self, example: Path, asset: str | None = None) -> list[str]:
+        """Stage one asset as the stack does, and return the package it built."""
+        result = run_python_package_staging(example, asset)
+        self.assertEqual(
+            0,
+            result.returncode,
+            f"{example.name}: staging refused the trees as committed ({asset or 'default asset'}): "
+            f"{result.stderr.strip()}",
+        )
+        return self._staged_files(result)
+
+    def test_local_only_residue_stays_out_of_the_synthesized_asset(self) -> None:
+        """Residue Python cannot import changes neither the asset nor the pinned hash.
+
+        The trees are read from the staging step, so this asserts the rule where it is applied. The
+        clean synthesis must reproduce the committed pin — that is what makes the pin the oracle —
+        and the planted one must reproduce it byte for byte, with no planted name anywhere in the
+        asset and no file in the asset that the staged package does not hold.
+
+        A tagged byte-code cache is among the plants, at the root of every tree and under a nested
+        `__pycache__`, because it is the one shape inside a `__pycache__` the rule drops in silence
+        and the asset is only byte-identical if dropping it changes nothing (SAN-AT-W1C-01).
+        """
+        cache_name = Path(importlib.util.cache_from_source("helper.py")).name
+        cache_plants: dict[str, str | bytes] = {
+            f"__pycache__/{cache_name}": byte_code_module(),
+            f"nested/__pycache__/{cache_name}": byte_code_module(),
+        }
+        plants: dict[str, str | bytes] = {**PYTHON_LOCAL_ONLY_PLANTS, **cache_plants}
+        for example_spec in PYTHON_PACKAGE_EXAMPLES:
+            name, stack = example_spec.name, example_spec.stack
+            with self.subTest(name):
+                example = self._example(name)
+                pinned = self._pinned(example, stack)
+                for asset, trees in python_asset_trees(example):
+                    self.assertEqual(
+                        example_spec.runtime,
+                        trees[-1] == harness.ROOT / "py" / "src" / "apptheory",
+                        f"{name}: the runtime tree is not the last tree of the {asset} package, or it ships "
+                        "a runtime the example does not declare",
+                    )
+                    staged_files = self._stage(example, asset)
+                    with tempfile.TemporaryDirectory(prefix=f"apptheory-{name}-clean-") as clean_dir:
+                        clean = synthesize_example(example, stack, Path(clean_dir), *example_spec.args)
+                        package = python_package_asset(Path(clean_dir), staged_files)
+                        self.assertEqual(
+                            pinned,
+                            clean,
+                            f"{name}: the synthesis of the clean tree does not reproduce the committed pin",
+                        )
+
+                        with planted_local_only_files(trees, plants) as planted:
+                            with tempfile.TemporaryDirectory(prefix=f"apptheory-{name}-planted-") as planted_dir:
+                                observed = synthesize_example(example, stack, Path(planted_dir), *example_spec.args)
+                                self.assertEqual(
+                                    pinned,
+                                    observed,
+                                    f"{name}: local-only files in the packaged trees changed the synthesized "
+                                    f"template (and its asset hash): planted "
+                                    f"{[str(path.relative_to(harness.ROOT)) for path in planted]}",
+                                )
+                                planted_package = python_package_asset(Path(planted_dir), staged_files)
+                                self.assertEqual(
+                                    [],
+                                    self._residue_in(planted_package),
+                                    f"{name}: the synthesized asset carries residue the package does not declare",
+                                )
+                                self.assertEqual(
+                                    [],
+                                    [
+                                        relative
+                                        for relative in python_package_files(planted_package)
+                                        if "__pycache__" in relative or relative.endswith((".pyc", ".pyo"))
+                                    ],
+                                    f"{name}: the synthesized asset carries a byte-code cache, planted as "
+                                    f"{[str(path.relative_to(harness.ROOT)) for path in planted]}",
+                                )
+                                self.assertEqual(
+                                    staged_files,
+                                    python_package_files(planted_package),
+                                    f"{name}: the planted tree and the clean tree staged different packages",
+                                )
+                                print(
+                                    f"\n{name}/{asset}: {len(planted)} local-only files in {len(trees)} trees, "
+                                    f"template still {observed[:12]}, package {planted_package.name} with "
+                                    f"{len(staged_files)} files"
+                                )
+
+    @staticmethod
+    def _residue_in(package: Path) -> list[str]:
+        """Every planted name that reached the asset, at any depth."""
+        names = {"tests"} | {Path(relative).name for relative in PYTHON_LOCAL_ONLY_PLANTS}
+        return sorted(path.relative_to(package).as_posix() for path in package.rglob("*") if path.name in names)
+
+    def test_the_committed_examples_stage_the_package_they_pin(self) -> None:
+        """The trees as committed pass the rule, and each asset is exactly what staging built.
+
+        A guard that refuses the tree that exists is as broken as one that ships a tree it never
+        read. Every asset of every example stages without complaint, the staged directory holds
+        exactly the declared files and no test module or byte-code cache, and the synthesized asset
+        holds exactly the staged files — one package, no second filtering pass that could add or
+        drop a file after staging.
+        """
+        for example_spec in PYTHON_PACKAGE_EXAMPLES:
+            name, stack = example_spec.name, example_spec.stack
+            example = self._example(name)
+            for asset in python_package_assets(example):
+                with self.subTest(f"{name}/{asset}"):
+                    staged_files = self._stage(example, asset)
+                    self.assertEqual(
+                        example_spec.runtime,
+                        "apptheory/__init__.py" in staged_files,
+                        f"{name}: the {asset} package ships the runtime only when the example declares it",
+                    )
+                    self.assertEqual(
+                        [],
+                        [path for path in staged_files if PY_TEST_MODULE_RE.match(Path(path).name)],
+                        f"{name}: the {asset} package ships a test module",
+                    )
+                    self.assertEqual(
+                        [],
+                        [path for path in staged_files if "__pycache__" in path or path.endswith((".pyc", ".pyo"))],
+                        f"{name}: the {asset} package ships a byte-code cache",
+                    )
+            with tempfile.TemporaryDirectory(prefix=f"apptheory-{name}-pin-") as out_dir:
+                synthesized = synthesize_example(example, stack, Path(out_dir), *example_spec.args)
+                self.assertEqual(
+                    self._pinned(example, stack),
+                    synthesized,
+                    f"{name}: the committed template pin is not what the committed trees synthesize",
+                )
+                for asset in python_package_assets(example):
+                    staged_files = self._stage(example, asset)
+                    staged_asset = python_package_asset(Path(out_dir), staged_files)
+                    print(
+                        f"\n{name}/{asset}: {len(staged_files)} files staged, synthesized as pinned, asset "
+                        f"{staged_asset.name} identical"
+                    )
+
+    def test_a_local_test_tree_in_every_tree_is_refused_by_name(self) -> None:
+        """A directory of test modules is importable from the archive root, so it is refused.
+
+        It is not residue: Python imports it exactly like code the package might need, so a guard
+        that dropped it silently would be guessing which unnamed importable unit was meant to ship.
+        The refusal names the directory and the files it would have brought in, in every packaged
+        tree of every example.
+        """
+        for example_spec in PYTHON_PACKAGE_EXAMPLES:
+            name = example_spec.name
+            example = self._example(name)
+            for asset, trees in python_asset_trees(example):
+                for tree in trees:
+                    label = f"{name}: a local test tree in {tree.relative_to(harness.ROOT).as_posix()}"
+                    with self.subTest(label):
+                        plants = {"tests/test_local_only.py": "def test_local_only():\n    assert True\n"}
+                        with planted_local_only_files([tree], plants) as planted:
+                            result = run_python_package_staging(example, asset)
+                        self._assert_refused(result, label, [str(path.relative_to(harness.ROOT)) for path in planted])
+                        self.assertIn("tests/", self._refusal(result), f"{label}: the refusal does not name the tree")
+                        self.assertIn(
+                            "test_local_only.py",
+                            self._refusal(result),
+                            f"{label}: the refusal does not name the files the tree would have brought in",
+                        )
+
+    def test_a_linked_entry_in_every_tree_is_refused_by_name(self) -> None:
+        """A symbolic link is a shape the walk cannot classify, so staging refuses it by name.
+
+        `isFile()` and `isDirectory()` are both false for a link, so a linked module used to be
+        classified as nothing: not checked, not shipped, and staging exited 0 — an import Python
+        would satisfy from the source tree and the asset never could. The rule is the shape of the
+        whole tree, so a link is refused rather than followed, whatever it points at.
+        """
+        for example_spec in PYTHON_PACKAGE_EXAMPLES:
+            name = example_spec.name
+            example = self._example(name)
+            for asset, trees in python_asset_trees(example):
+                # Every declared tree gets both link shapes: a module somewhere in it becomes the
+                # target of a linked module, and its first directory the target of a linked one.
+                for tree in trees:
+                    module = next(iter(sorted(tree.rglob("*.py"))), None)
+                    subdirectory = next((path for path in sorted(tree.iterdir()) if path.is_dir()), None)
+                    cases = []
+                    if module is not None:
+                        cases.append(("a linked module", "linked_local.py", module))
+                    if subdirectory is not None:
+                        cases.append(("a linked directory", "linked_local_dir", subdirectory))
+                    for label, link_name, target in cases:
+                        with self.subTest(f"{name}/{asset}/{tree.name}: {label}"):
+                            with planted_links([(tree, link_name, target)]) as planted:
+                                result = run_python_package_staging(example, asset)
+                            self._assert_refused(
+                                result,
+                                f"{name}: {label} in {tree}",
+                                [str(path.relative_to(harness.ROOT)) for path in planted],
+                            )
+                            self.assertIn(
+                                f"{link_name} (a symbolic link)",
+                                self._refusal(result),
+                                f"{name}: the refusal for {label} does not name the link: {self._refusal(result)}",
+                            )
+                            self.assertIn(
+                                "not a regular file or a regular directory",
+                                self._refusal(result),
+                                f"{name}: the refusal for {label} does not state the rule",
+                            )
+
+    def test_an_undeclared_module_in_every_tree_is_refused_by_name(self) -> None:
+        """Growth is a decision, not a silent omission: an unnamed module stops the build."""
+        for example_spec in PYTHON_PACKAGE_EXAMPLES:
+            name = example_spec.name
+            example = self._example(name)
+            for asset, trees in python_asset_trees(example):
+                for tree in trees:
+                    label = f"{name}: an undeclared module in {tree.relative_to(harness.ROOT).as_posix()}"
+                    with self.subTest(label):
+                        with planted_local_only_files([tree], {"undeclared_growth.py": "VALUE = 1\n"}) as planted:
+                            result = run_python_package_staging(example, asset)
+                        self._assert_refused(result, label, [str(path.relative_to(harness.ROOT)) for path in planted])
+                        self.assertIn(
+                            "undeclared_growth.py",
+                            self._refusal(result),
+                            f"{label}: the refusal does not name the module that made the allow-list incomplete",
+                        )
+
+    def test_a_standalone_byte_code_module_in_every_tree_is_refused_by_name(self) -> None:
+        """A sourceless `<module>.pyc` is importable, so it is shipped or refused, never dropped.
+
+        Python 3 imports a `<module>.pyc` that sits beside its siblings with no `.py` anywhere: it is
+        a module in byte-code form, and the import system loads it exactly like the source it was
+        compiled from. The walk used to list `.py` files only, so a `helper.pyc` in a packaged tree
+        was not declared, not refused and not copied — staging exited 0, the asset shipped without
+        it, and the deployed function failed to import a module its own source tree could
+        (SAN-AT-W1C-01). Every declared tree of every example refuses it by name, which is the only
+        answer that fails closed.
+        """
+        byte_code = byte_code_module()
+        for example_spec in PYTHON_PACKAGE_EXAMPLES:
+            name = example_spec.name
+            example = self._example(name)
+            for asset, trees in python_asset_trees(example):
+                for tree in trees:
+                    label = f"{name}: a sourceless module in {tree.relative_to(harness.ROOT).as_posix()}"
+                    with self.subTest(label):
+                        with planted_local_only_files([tree], {"helper.pyc": byte_code}) as planted:
+                            result = run_python_package_staging(example, asset)
+                        self._assert_refused(result, label, [str(path.relative_to(harness.ROOT)) for path in planted])
+                        self.assertIn(
+                            "helper.pyc",
+                            self._refusal(result),
+                            f"{label}: the refusal does not name the sourceless module it would have dropped",
+                        )
+
+    def test_an_extension_module_in_every_tree_is_refused_by_name(self) -> None:
+        """An extension module is importable from the archive root, so it is named or refused.
+
+        `.so` and `.pyd` are the same module written for the two loader families, and the import
+        system loads either from a directory it has on `sys.path`. A walk that knows only `.py` would
+        leave one behind in silence, so both are planted, and each is refused by name.
+        """
+        for example_spec in PYTHON_PACKAGE_EXAMPLES:
+            name = example_spec.name
+            example = self._example(name)
+            for asset, trees in python_asset_trees(example):
+                for tree in trees:
+                    for planted_name in ("native.so", "native.pyd"):
+                        label = (
+                            f"{name}: an extension module {planted_name} in "
+                            f"{tree.relative_to(harness.ROOT).as_posix()}"
+                        )
+                        with self.subTest(label):
+                            with planted_local_only_files([tree], {planted_name: b"\x7fELF"}) as planted:
+                                result = run_python_package_staging(example, asset)
+                            self._assert_refused(
+                                result, label, [str(path.relative_to(harness.ROOT)) for path in planted]
+                            )
+                            self.assertIn(
+                                planted_name,
+                                self._refusal(result),
+                                f"{label}: the refusal does not name the extension module it would have dropped",
+                            )
+
+    def test_a_byte_code_cache_in_every_tree_stays_out_of_the_package(self) -> None:
+        """A tagged `__pycache__` entry is residue: the interpreter wrote it, and nothing imports it.
+
+        The interpreter writes `<module>.<tag>.pyc` beside the source it compiled, and the import
+        system never loads that name from inside a `__pycache__` — it looks for `<module>.py`,
+        `<module>.pyc` and `<module>.so` in the directory it is importing from. So a tagged cache is
+        dropped in silence, at any depth, in every declared tree of every example, and the package
+        it stages is the one it staged without a cache. The shape is planted as real byte-code:
+        the files are what `py_compile` writes, under the name the running interpreter uses.
+
+        The tag is the whole reason this is residue, so the same directory is not a blanket skip: an
+        untagged `<module>.pyc` there is a namespace-package module and is refused by name, which
+        `test_an_untagged_byte_code_file_in_a_cache_directory_is_refused_by_name` holds.
+        """
+        byte_code = byte_code_module()
+        cache_name = importlib.util.cache_from_source("helper.py")
+        for example_spec in PYTHON_PACKAGE_EXAMPLES:
+            name = example_spec.name
+            example = self._example(name)
+            for asset, trees in python_asset_trees(example):
+                clean = self._stage(example, asset)
+                for tree in trees:
+                    label = f"{name}: a byte-code cache in {tree.relative_to(harness.ROOT).as_posix()}"
+                    with self.subTest(label):
+                        plants = {cache_name: byte_code, f"nested/{cache_name}": byte_code}
+                        with planted_local_only_files([tree], plants) as planted:
+                            result = run_python_package_staging(example, asset)
+                        self.assertEqual(
+                            0,
+                            result.returncode,
+                            f"{label}: staging refused a byte-code cache it should drop in silence: "
+                            f"{result.stderr.strip()}",
+                        )
+                        staged_files = self._staged_files(result)
+                        self.assertEqual(
+                            clean,
+                            staged_files,
+                            f"{label}: the cache changed the package, planted as "
+                            f"{[str(path.relative_to(harness.ROOT)) for path in planted]}",
+                        )
+                        self.assertEqual(
+                            [],
+                            [path for path in staged_files if "__pycache__" in path or path.endswith(".pyc")],
+                            f"{label}: the package ships the cache",
+                        )
+
+    def test_a_source_file_inside_a_cache_directory_is_still_refused(self) -> None:
+        """A cache is residue; a source file that happens to sit in a `__pycache__` is not.
+
+        `__pycache__` is a legal package name, and a `.py` file inside it imports — so a walk that
+        skips the directory wholesale would drop a unit it cannot say is residue. Only byte-code is
+        what the interpreter writes there, so only byte-code is dropped; a source file in the same
+        directory is refused by name like any other undeclared module.
+        """
+        for example_spec in PYTHON_PACKAGE_EXAMPLES:
+            name = example_spec.name
+            example = self._example(name)
+            for asset, trees in python_asset_trees(example):
+                tree = trees[0]
+                label = f"{name}: a source file inside a __pycache__ in {tree.relative_to(harness.ROOT).as_posix()}"
+                with self.subTest(label):
+                    with planted_local_only_files(
+                        [tree], {"__pycache__/smuggled.py": "VALUE = 1\n"}
+                    ) as planted:
+                        result = run_python_package_staging(example, asset)
+                    self._assert_refused(result, label, [str(path.relative_to(harness.ROOT)) for path in planted])
+                    self.assertIn(
+                        "smuggled.py",
+                        self._refusal(result),
+                        f"{label}: the refusal does not name the source file inside the cache directory",
+                    )
+
+    def test_an_untagged_byte_code_file_in_a_cache_directory_is_refused_by_name(self) -> None:
+        """Only the name the interpreter writes is residue; anything else in a `__pycache__` is a unit.
+
+        `__pycache__` is a legal directory name, so `<module>.pyc` inside one is a sourceless module
+        of the namespace package `__pycache__`: Python imports `__pycache__.helper` from it exactly
+        like any other sourceless module. The rule used to drop *every* `.pyc` under a `__pycache__`,
+        so that module was neither declared, refused nor copied — staging exited 0, the synthesized
+        asset omitted it, and the deployed function could not import a module its own tree could
+        (SAN-AT-W1C-01, the half the standalone sourceless case left open). Residue is now exactly
+        the tagged cache form the interpreter writes, `<module>.<implementation>-<version>[.opt-N].pyc`,
+        so an untagged byte-code module is refused by name — at the root of a tree and at depth, in
+        every declared tree of every example — while a tagged cache in the same directory is still
+        dropped in silence.
+        """
+        byte_code = byte_code_module()
+        for example_spec in PYTHON_PACKAGE_EXAMPLES:
+            name = example_spec.name
+            example = self._example(name)
+            for asset, trees in python_asset_trees(example):
+                for tree in trees:
+                    for relative in ("__pycache__/helper.pyc", "nested/__pycache__/helper.pyc"):
+                        label = (
+                            f"{name}: an untagged byte-code module {relative} in "
+                            f"{tree.relative_to(harness.ROOT).as_posix()}"
+                        )
+                        with self.subTest(label):
+                            with planted_local_only_files([tree], {relative: byte_code}) as planted:
+                                result = run_python_package_staging(example, asset)
+                            self._assert_refused(
+                                result, label, [str(path.relative_to(harness.ROOT)) for path in planted]
+                            )
+                            self.assertIn(
+                                "__pycache__/helper.pyc",
+                                self._refusal(result),
+                                f"{label}: the refusal does not name the byte-code module it would have dropped: "
+                                f"{self._refusal(result)}",
+                            )
+
+    def _assert_refused(self, result: subprocess.CompletedProcess[str], label: str, planted: list[str]) -> None:
+        self.assertNotEqual(0, result.returncode, f"staging accepted {label}, planted as {planted}")
+        self.assertTrue(
+            self._refusal(result),
+            f"the staging failure for {label} does not report an error: {result.stderr.strip()}",
+        )
+
+    @staticmethod
+    def _refusal(result: subprocess.CompletedProcess[str]) -> str:
+        """The refusal line staging printed, or an empty string when it printed none."""
+        refused = [line for line in result.stderr.splitlines() if line.startswith("Error: ")]
+        return refused[0] if refused else ""
+
+
+class PythonPackageAssetEntryPointTests(unittest.TestCase):
+    """The staging step runs when the invocation resolves to it, however it was spelled.
+
+    Before it calls `main()` the step decides whether it *is* the entry point, and that decision
+    compared `path.resolve(process.argv[1])` with `fileURLToPath(import.meta.url)`: two spellings of
+    the same file. `path.resolve()` makes the caller's path absolute and keeps a link in it, while
+    `import.meta.url` is the real path Node resolved, so any invocation that travelled through a
+    symlink — a linked checkout, a wrapper's link farm, the macOS `/var` -> `/private/var` temporary
+    directory every temp path on this host passes through — compared unequal. `main()` never ran and
+    the process exited 0 having staged nothing: a `make examples-local` or CI run reported success
+    for a package it never built.
+
+    The cases below drive the step through a symlinked path and assert on what it *did*, never on an
+    exit status alone: a silent exit 0 and a completed run are the same number. The probes are the
+    output the step exists to print, the staged directory it exists to build, and — for the bare
+    invocation with no arguments — the usage error that must reach the caller instead of nothing.
+    """
+
+    EXAMPLE = harness.ROOT / "examples" / "cdk" / "hello-world"
+
+    def _symlinked(self, directory: str) -> Path:
+        """The staging step as a wrapper reaches it: a link in a directory of its own."""
+        link = Path(directory) / PYTHON_PACKAGE_ASSET.name
+        link.symlink_to(PYTHON_PACKAGE_ASSET)
+        return link
+
+    def test_a_symlinked_invocation_stages_instead_of_exiting_quietly(self) -> None:
+        """A linked path is the same entry point: it prints, and it builds the package."""
+        stage_parent = self.EXAMPLE / ".cdk-asset-stage"
+        # The staged trees are build scratch this test must not add to: record what the example
+        # already had, and take back exactly what the run below created.
+        preexisting = set(stage_parent.glob("*")) if stage_parent.is_dir() else None
+        try:
+            with tempfile.TemporaryDirectory(prefix="apptheory-stager-link-") as directory:
+                link = self._symlinked(directory)
+                for mode in ("--assets", "--trees"):
+                    with self.subTest(f"linked {mode}"):
+                        direct = run_python_package_staging_arguments(
+                            PYTHON_PACKAGE_ASSET, mode, str(self.EXAMPLE)
+                        )
+                        linked = run_python_package_staging_arguments(
+                            link, mode, str(self.EXAMPLE)
+                        )
+                        self.assertEqual(0, direct.returncode, direct.stderr)
+                        self.assertTrue(
+                            direct.stdout.strip(),
+                            f"{mode} printed nothing even through the real path",
+                        )
+                        self.assertEqual(
+                            "",
+                            linked.stderr,
+                            f"a linked {mode} invocation failed: {linked.stderr.strip()}",
+                        )
+                        self.assertEqual(
+                            direct.stdout,
+                            linked.stdout,
+                            f"a linked {mode} invocation did not run: it printed "
+                            f"{linked.stdout!r} where the real path printed {direct.stdout!r}",
+                        )
+                with self.subTest("linked staging"):
+                    direct = run_python_package_staging_arguments(
+                        PYTHON_PACKAGE_ASSET, str(self.EXAMPLE)
+                    )
+                    self.assertEqual(0, direct.returncode, direct.stderr)
+                    linked = run_python_package_staging_arguments(link, str(self.EXAMPLE))
+                    self.assertEqual(
+                        0,
+                        linked.returncode,
+                        f"a linked staging invocation failed: {linked.stderr.strip()}",
+                    )
+                    self.assertEqual(
+                        direct.stdout,
+                        linked.stdout,
+                        "a linked staging invocation did not run: it printed "
+                        f"{linked.stdout!r} where the real path printed {direct.stdout!r}",
+                    )
+                    staged = Path(linked.stdout.strip())
+                    self.assertTrue(
+                        staged.is_dir(),
+                        f"a linked staging invocation reported {staged} without building it",
+                    )
+                    for relative in ("handler.py", "apptheory/__init__.py"):
+                        self.assertTrue(
+                            (staged / relative).is_file(),
+                            f"a linked staging invocation left {relative} out of {staged}",
+                        )
+        finally:
+            if preexisting is None:
+                shutil.rmtree(stage_parent, ignore_errors=True)
+            else:
+                for staged in set(stage_parent.glob("*")) - preexisting:
+                    shutil.rmtree(staged, ignore_errors=True)
+
+    def test_a_symlinked_invocation_without_arguments_reports_the_usage_error(self) -> None:
+        """The bare linked invocation fails loudly; the old comparison made it exit 0 in silence."""
+        with tempfile.TemporaryDirectory(prefix="apptheory-stager-link-") as directory:
+            link = self._symlinked(directory)
+            result = run_python_package_staging_arguments(link)
+        self.assertNotEqual(
+            0,
+            result.returncode,
+            "the staging step exited 0 with no arguments and no output: "
+            f"stdout {result.stdout!r}, stderr {result.stderr!r}",
+        )
+        self.assertIn(
+            "usage: python-package-asset.mjs",
+            result.stderr,
+            f"the bare invocation did not report its usage: {result.stderr.strip()}",
+        )
+
+
+class WebFunctionPythonDisconnectTests(unittest.TestCase):
+    """A client that leaves mid-response releases the producer, under real servers.
+
+    SAN-AT-W1B-03 / ADV-W1B-01: uvicorn does not fail a send on a dead transport, so the ASGI wrapper
+    has to watch `receive()` for `http.disconnect`; the WSGI direction already released because the
+    server's write fails and the iterable is closed. Both directions are driven here through the
+    real servers the rows use, against a probe application that records how far its producer got.
+    """
+
+    def test_an_asgi_client_that_goes_away_stops_the_producer(self) -> None:
+        port = ephemeral_port()
+        with self._probe() as (directory, state):
+            env = clean_python_env(
+                PYTHONPATH=str(harness.ROOT / "py" / "src"),
+                PROBE_STATE=str(state),
+            )
+            with StartedServer(
+                [
+                    sys.executable,
+                    "-m",
+                    "uvicorn",
+                    "main:app",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(port),
+                    "--log-level",
+                    "warning",
+                ],
+                cwd=directory,
+                env=env,
+                port=port,
+                label="ASGI disconnect probe server",
+            ):
+                self._read_one_chunk_and_leave(port, "asgi")
+                elapsed = wait_for_producer_close(state)
+        ticks = producer_ticks(state)
+        self.assertLess(
+            len(ticks),
+            DISCONNECT_TICK_CEILING,
+            f"the ASGI producer ran on after the client went away: {len(ticks)} of 200 chunks, "
+            f"released after {elapsed:.2f}s",
+        )
+        self.assertNotIn("done", producer_state(state), "the ASGI producer ran to the end of a response nobody read")
+        print(f"\nasgi disconnect: producer released {elapsed:.2f}s after the client left, at chunk {len(ticks)} of 200")
+
+    def test_a_wsgi_client_that_goes_away_stops_the_producer(self) -> None:
+        port = ephemeral_port()
+        with self._probe() as (directory, state):
+            env = clean_python_env(
+                PYTHONPATH=str(harness.ROOT / "py" / "src"),
+                PROBE_STATE=str(state),
+                PORT=str(port),
+            )
+            with StartedServer(
+                [
+                    sys.executable,
+                    str(harness.WEB_FUNCTION_PYTHON_EXAMPLE / "scripts" / "serve-wsgi.py"),
+                    str(directory),
+                ],
+                cwd=directory,
+                env=env,
+                port=port,
+                label="WSGI disconnect probe server",
+            ):
+                self._read_one_chunk_and_leave(port, "wsgi")
+                elapsed = wait_for_producer_close(state)
+        ticks = producer_ticks(state)
+        self.assertLess(
+            len(ticks),
+            DISCONNECT_TICK_CEILING,
+            f"the WSGI producer ran on after the client went away: {len(ticks)} of 200 chunks, "
+            f"released after {elapsed:.2f}s",
+        )
+        self.assertNotIn("done", producer_state(state), "the WSGI producer ran to the end of a response nobody read")
+        print(f"\nwsgi disconnect: producer released {elapsed:.2f}s after the client left, at chunk {len(ticks)} of 200")
+
+    @contextlib.contextmanager
+    def _probe(self) -> object:
+        """A temporary probe application, with the file its producer records into."""
+        directory = Path(tempfile.mkdtemp(prefix="apptheory-web-function-probe-"))
+        try:
+            write(directory, "probe_stream.py", ASGI_DISCONNECT_PROBE)
+            write(directory, "main.py", ASGI_PROBE_MAIN)
+            write(directory, "main_wsgi.py", WSGI_PROBE_MAIN)
+            yield directory, directory / "producer-state.txt"
+        finally:
+            shutil.rmtree(directory, ignore_errors=True)
+
+    def _read_one_chunk_and_leave(self, port: int, label: str) -> None:
+        """Open the stream, read one chunk, and close the connection: the client is gone."""
+        with socket.create_connection(("127.0.0.1", port), timeout=30) as client:
+            client.sendall(b"GET /stream HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            first = client.recv(4096)
+        if not first:
+            raise harness.HarnessFailure(f"the {label} probe stream sent nothing before the client left")
 
 
 class AwsCLIRequirementTests(unittest.TestCase):

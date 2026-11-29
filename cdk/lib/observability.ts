@@ -2,12 +2,24 @@ import { Duration } from "aws-cdk-lib";
 import * as cloudwatch from "aws-cdk-lib/aws-cloudwatch";
 import { Construct } from "constructs";
 
+import {
+  metricInsightsQuery as sharedMetricInsightsQuery,
+  normalized,
+} from "./internal/metric-insights";
+
 /**
  * Dimensions for AppTheory EMF request metrics.
  *
  * The runtime emits metrics in namespace `AppTheory` with metric names
- * `RequestCount`, `RequestDuration`, and `RequestErrors`. EMF dimensions are:
- * `service`, `method`, `path`, `status`, `tenant_id`, and `error_code`.
+ * `RequestCount`, `RequestDuration`, and `RequestErrors`. The emitted dimension
+ * tuple is exactly `service`, `method`, `route`, `status_class`, and
+ * `error_code`; Metrics Insights `FROM SCHEMA(...)` matches only a metric whose
+ * dimension set is exactly the listed set, so these props mirror the emitted
+ * tuple and nothing else. A narrower filter slices on the bounded values the
+ * runtime actually emits: the matched route template rather than a concrete
+ * path, the status class rather than a raw status code, and no tenant dimension
+ * at all, because an unverified caller-supplied tenant hint must not become a
+ * CloudWatch dimension.
  */
 export interface AppTheoryRequestMetricDimensions {
   /**
@@ -23,22 +35,24 @@ export interface AppTheoryRequestMetricDimensions {
   readonly method?: string;
 
   /**
-   * HTTP route/path dimension.
+   * HTTP route template dimension.
+   *
+   * This is the bounded route label the runtime emits: a registered route
+   * template, or `unmatched` for a request that matched no route. There is no
+   * prop for the concrete request path, because the runtime never dimensions on
+   * one.
    * @default undefined
    */
-  readonly path?: string;
+  readonly route?: string;
 
   /**
-   * HTTP status dimension.
+   * HTTP status class dimension (`1xx` through `5xx`, or `unknown`).
+   *
+   * There is no prop for the raw status code, because the runtime dimensions on
+   * the finite class.
    * @default undefined
    */
-  readonly status?: string;
-
-  /**
-   * Tenant id dimension.
-   * @default undefined
-   */
-  readonly tenantId?: string;
+  readonly statusClass?: string;
 
   /**
    * Error code dimension.
@@ -184,25 +198,41 @@ function metricInsights(
   });
 }
 
+/**
+ * The EMF dimension tuple the runtime emits for a completed request.
+ *
+ * Metrics Insights `FROM SCHEMA(...)` matches only a metric whose dimension set
+ * is exactly the listed set, so this constant has to track the runtime's
+ * envelope exactly. Naming a dimension the runtime does not emit (a raw path, a
+ * raw status, a tenant) makes every query below return no data, and an alarm
+ * over no data never fires.
+ */
+const REQUEST_SCHEMA_DIMENSIONS = [
+  "service",
+  "method",
+  "route",
+  "status_class",
+  "error_code",
+] as const;
+
 function metricInsightsQuery(
   namespace: string,
   dimensions: Record<string, string>,
   metricName: string,
   aggregate: "MAX" | "SUM",
 ): string {
-  const where = Object.entries(dimensions)
-    .map(([key, value]) => `${key} = '${escapeSingleQuoted(value)}'`)
-    .join(" AND ");
-  return [
-    `SELECT ${aggregate}(${metricName})`,
-    `FROM SCHEMA("${escapeDoubleQuoted(namespace)}", service, method, path, status, tenant_id, error_code)`,
-    where ? `WHERE ${where}` : "",
-  ].filter(Boolean).join(" ");
+  return sharedMetricInsightsQuery(
+    namespace,
+    REQUEST_SCHEMA_DIMENSIONS,
+    metricName,
+    aggregate,
+    dimensions,
+  );
 }
 
 function searchMetric(namespace: string, service: string, metricName: string, statistic: string, period: Duration): cloudwatch.MathExpression {
   return new cloudwatch.MathExpression({
-    expression: `SEARCH('{${namespace},service,method,path,status,tenant_id,error_code} MetricName="${metricName}" service="${service}"', '${statistic}', ${period.toSeconds()})`,
+    expression: `SEARCH('{${namespace},${REQUEST_SCHEMA_DIMENSIONS.join(",")}} MetricName="${metricName}" service="${service}"', '${statistic}', ${period.toSeconds()})`,
     label: metricName,
     period,
   });
@@ -211,22 +241,9 @@ function searchMetric(namespace: string, service: string, metricName: string, st
 function dimensionsMap(input: AppTheoryRequestMetricDimensions): Record<string, string> {
   const out: Record<string, string> = { service: normalized(input.service, "apptheory") };
   if (input.method !== undefined) out.method = String(input.method);
-  if (input.path !== undefined) out.path = String(input.path);
-  if (input.status !== undefined) out.status = String(input.status);
-  if (input.tenantId !== undefined) out.tenant_id = String(input.tenantId);
+  if (input.route !== undefined) out.route = String(input.route);
+  if (input.statusClass !== undefined) out.status_class = String(input.statusClass);
   if (input.errorCode !== undefined) out.error_code = String(input.errorCode);
   return out;
 }
 
-function normalized(input: string | undefined, fallback: string): string {
-  const value = String(input ?? "").trim();
-  return value || fallback;
-}
-
-function escapeDoubleQuoted(input: string): string {
-  return String(input).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-}
-
-function escapeSingleQuoted(input: string): string {
-  return String(input).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
-}

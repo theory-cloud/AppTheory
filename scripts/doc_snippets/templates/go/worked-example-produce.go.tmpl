@@ -1,0 +1,87 @@
+// Renders the worked example's produce-refusal `switch` and runs both branches.
+//
+// The block is the switch statement a TheoryMCP producer keeps at its write
+// site; the harness supplies the application's own guards (the type-prefix check,
+// the namespace store) and the two sentinel errors, so the block compiles as
+// written and both branches can be driven.
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	apptheory "github.com/theory-cloud/apptheory/v7/runtime"
+)
+
+type typeGuard struct{}
+
+func (typeGuard) HasPrefix(value, prefix string) bool { return strings.HasPrefix(value, prefix) }
+
+type producerConfig struct{ TypePrefix string }
+
+type namespaceStore map[string]struct{}
+
+func (s namespaceStore) Exists(namespace string) bool {
+	_, ok := s[namespace]
+	return ok
+}
+
+var (
+	types                = typeGuard{}
+	producer             = producerConfig{TypePrefix: "corp.orders"}
+	namespaces           = namespaceStore{"corp.orders.events": {}}
+	ErrTypeOutsidePrefix = errors.New("event type outside the producer's type prefix")
+	ErrNamespaceUnknown  = errors.New("namespace has no registered event state")
+)
+
+var docSnippetMetrics []apptheory.MetricRecord
+
+// app is the app the block records through, exactly as it is in the producer.
+var app = apptheory.New(apptheory.WithObservability(apptheory.ObservabilityHooks{
+	Metric: func(record apptheory.MetricRecord) {
+		docSnippetMetrics = append(docSnippetMetrics, record)
+	},
+}))
+
+func refuseProduce(eventType, namespace string) error {
+	@@DOCSNIPPET@@
+	return nil
+}
+
+func main() {
+	if err := refuseProduce("corp.billing.invoice", "corp.orders.events"); !errors.Is(err, ErrTypeOutsidePrefix) {
+		fmt.Fprintf(os.Stderr, "docsnippet: expected the type-prefix refusal, got %v\n", err)
+		os.Exit(1)
+	}
+	if err := refuseProduce("corp.orders.created", "corp.billing.events"); !errors.Is(err, ErrNamespaceUnknown) {
+		fmt.Fprintf(os.Stderr, "docsnippet: expected the namespace refusal, got %v\n", err)
+		os.Exit(1)
+	}
+	if err := refuseProduce("corp.orders.created", "corp.orders.events"); err != nil {
+		fmt.Fprintf(os.Stderr, "docsnippet: expected an accepted produce, got %v\n", err)
+		os.Exit(1)
+	}
+
+	want := []map[string]string{
+		{"operation": "event_state_produce", "reason": "type_outside_prefix"},
+		{"operation": "event_state_produce", "reason": "namespace_unknown"},
+	}
+	if len(docSnippetMetrics) != len(want) {
+		fmt.Fprintf(os.Stderr, "docsnippet: expected %d refusal metrics, got %d (%v)\n", len(want), len(docSnippetMetrics), docSnippetMetrics)
+		os.Exit(1)
+	}
+	for index, tags := range want {
+		for key, value := range tags {
+			if docSnippetMetrics[index].Tags[key] != value {
+				fmt.Fprintf(os.Stderr, "docsnippet: record %d: expected %s=%q, got %q\n", index, key, value, docSnippetMetrics[index].Tags[key])
+				os.Exit(1)
+			}
+		}
+	}
+	fmt.Println("docsnippet: ok")
+}
+
+// The producer records refusals through `app`, which the block closes over; the
+// harness keeps that shape so the snippet is the code a reader copies.

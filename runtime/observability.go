@@ -52,6 +52,89 @@ type ObservabilityHooks struct {
 	Span   func(SpanRecord)
 }
 
+// RefusalMetricName is the metric name recorded for a structured refusal
+// outcome. It is the metric the CDK AppTheoryRefusalAlarm construct alarms on,
+// through the same EMF sink that emits apptheory.request metrics.
+const RefusalMetricName = "apptheory.refusal"
+
+const (
+	// refusalLabelUnspecified is the bounded label used when a refusal outcome
+	// omits a label. It keeps the dimension tuple finite instead of emitting an
+	// empty dimension value.
+	refusalLabelUnspecified = "unspecified"
+	// refusalLabelInvalid is the bounded label used when a refusal outcome
+	// carries a label that cannot be a low-cardinality dimension.
+	refusalLabelInvalid = "invalid"
+	// refusalLabelMaxLength bounds a refusal label's length. Reason codes and
+	// operation names are declared constants in an application, so the bound is
+	// several times longer than any legitimate value.
+	refusalLabelMaxLength = 64
+)
+
+// RecordRefusal records one structured refusal outcome: the operation that
+// refused and the low-cardinality reason code for the refusal.
+//
+// Together the pair answers "which operation refused, and why" for the failure
+// mode where an operation is refused before it does any work — a producer
+// refused for writing outside its type prefix or into an unknown namespace, a
+// consumer refused for a stale sequence. Such refusals are correct behavior, so
+// they are not errors and do not belong in the error envelope, but a spike in
+// them is an incident. Recording them as one bounded metric is what lets a
+// deployment alarm on the refusal rate without alarming on ordinary 4xx traffic.
+//
+// The signature deliberately accepts no tenant, request, record, or resource
+// identifier: a refusal metric dimensions only on the operation and the reason,
+// so an application cannot mint unbounded CloudWatch metric series (and billing)
+// from per-tenant or per-id labels. Both labels are bounded here as well: an
+// empty label becomes "unspecified", and a label longer than 64 characters or
+// carrying a character outside [a-z0-9_.:-] becomes "invalid" rather than being
+// emitted verbatim. Bounding the label never widens what an alarm sees, because
+// the "invalid" sentinel is itself an alarmable dimension value.
+//
+// Recording is a no-op when no metric hook is configured, which is the same
+// posture as the framework's other observability records: the P2 default wires
+// the hook to the EMF sink, and a lower tier records nothing.
+func (a *App) RecordRefusal(operation, reason string) {
+	if a == nil || a.obs.Metric == nil {
+		return
+	}
+	a.obs.Metric(MetricRecord{
+		Name:  RefusalMetricName,
+		Value: 1,
+		Tags: map[string]string{
+			"operation": BoundedRefusalLabel(operation),
+			"reason":    BoundedRefusalLabel(reason),
+		},
+	})
+}
+
+// BoundedRefusalLabel normalizes one refusal label into a bounded dimension
+// value.
+//
+// It is exported because the first-party EMF sink re-derives the dimension
+// values instead of trusting the tags it is handed, exactly as it already
+// re-derives the request metric's route and status class. A caller that reaches
+// the sink directly therefore still cannot mint unbounded refusal dimensions.
+func BoundedRefusalLabel(value string) string {
+	label := strings.ToLower(strings.TrimSpace(value))
+	if label == "" {
+		return refusalLabelUnspecified
+	}
+	for _, r := range label {
+		switch {
+		case r >= 'a' && r <= 'z':
+		case r >= '0' && r <= '9':
+		case r == '_' || r == '.' || r == ':' || r == '-':
+		default:
+			return refusalLabelInvalid
+		}
+	}
+	if len(label) > refusalLabelMaxLength {
+		return refusalLabelInvalid
+	}
+	return label
+}
+
 // unmatchedRouteTemplate is the bounded route label recorded for a request that
 // did not match a registered route template (an unknown path, a method mismatch,
 // an adapter decode failure). It keeps the metric route dimension finite even

@@ -17,6 +17,7 @@ import base64
 import binascii
 import functools
 import json as jsonlib
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -165,6 +166,27 @@ def new_autheory_provider(options: AutheoryProviderOptions) -> AutheoryProvider:
 class AutheoryProvider:
     """Provider SPI adapter for Autheory (and any RFC 8414 upstream)."""
 
+    def upstream_fetch_timeout_seconds(self) -> float | None:
+        """Reports the ceiling this adapter's transport places on one upstream
+        call (``UpstreamFetchTimeoutReporter``).
+
+        The framework default transport is bounded by ``http_timeout_seconds``,
+        so that bound is known and a caller that wants a longer deadline than it
+        must raise that option: the transport's own bound ends the call first, so
+        a longer budget would never be reached.
+
+        A caller-injected ``http_get`` is caller-owned: the adapter does not
+        re-time it or re-plumb it with the guard (see ``HTTPTransport``), so the
+        bound it enforces is not the adapter's to state and is reported as
+        unknown (``None``). The exception is the one bound that is knowable by
+        construction -- the framework's own bounded transport, injected directly
+        or through a ``functools.partial`` of it, which still carries its
+        ``timeout``. Reporting a bound the call is not actually held to is what
+        issue #1283's gate caught: registration refused a budget the injected
+        transport honoured. An unknown bound states nothing, so registration
+        skips the check and the caller owns the bound."""
+        return _known_transport_timeout(self._transport)
+
     def __init__(self, options: AutheoryProviderOptions) -> None:
         self._options = options
         self._issuer = canonicalize_issuer_url(options.issuer)
@@ -176,13 +198,20 @@ class AutheoryProvider:
         )
         self._metadata: ProviderMetadata | None = None
         self._validators: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
+        # One adapter serves every request, and both members are lazily filled
+        # on the request path: without the lock every overlapping caller misses
+        # the cache and fetches discovery again, and the ordered cache is
+        # mutated while another caller reads it. Reentrant so a future reader
+        # that reaches back into the cache cannot deadlock the adapter.
+        self._lock = threading.RLock()
 
     # -- SPI -----------------------------------------------------------------
 
     def discovery(self) -> ProviderMetadata:
-        if self._metadata is None:
-            self._metadata = self._fetch_metadata()
-        return self._metadata
+        with self._lock:
+            if self._metadata is None:
+                self._metadata = self._fetch_metadata()
+            return self._metadata
 
     def authorization_url(self, req: AuthorizationRequest) -> str:
         """Builds the upstream authorize URL.
@@ -285,10 +314,11 @@ class AutheoryProvider:
             tuple(required_scopes),
             tuple(allowed_parties),
         )
-        validator = self._validators.get(cache_key)
-        if validator is None:
-            validator = self._new_validator(metadata, expected, required_scopes, allowed_parties, op)
-            self._remember_validator(cache_key, validator)
+        with self._lock:
+            validator = self._validators.get(cache_key)
+            if validator is None:
+                validator = self._new_validator(metadata, expected, required_scopes, allowed_parties, op)
+                self._remember_validator(cache_key, validator)
         try:
             claims = validator(_VALIDATION_CONTEXT, token)
         except Exception as exc:
@@ -628,6 +658,24 @@ def _positive_float(value: Any, default: float) -> float:
     except (TypeError, ValueError):
         return default
     return resolved if resolved > 0 else default
+
+
+def _known_transport_timeout(transport: HTTPTransport) -> float | None:
+    """The ceiling one transport is *known* to enforce, or ``None``.
+
+    Only the framework's own bounded transport can be known here: it is bounded
+    by its ``timeout`` keyword, so the transport this adapter builds,
+    ``functools.partial(_default_http_transport, timeout=...)``, and a caller's
+    partial that changes only ``allow_private_hosts`` both answer with the bound
+    the transport applies. Anything else is a caller-owned callable the adapter
+    does not re-time, so it states nothing (``None``) instead of naming a bound
+    the transport does not enforce.
+    """
+    if transport is _default_http_transport:
+        return DEFAULT_HTTP_TIMEOUT_SECONDS
+    if isinstance(transport, functools.partial) and transport.func is _default_http_transport:
+        return _positive_float((transport.keywords or {}).get("timeout"), DEFAULT_HTTP_TIMEOUT_SECONDS)
+    return None
 
 
 __all__ = [

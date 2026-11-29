@@ -86,8 +86,28 @@ fi
 
 module_dir="${prefix}/node_modules/release-please/build/src/bin"
 code_suggester_dir="${prefix}/node_modules/release-please/build/src/util/code-suggester"
+octokit_request_dir="${prefix}/node_modules/@octokit/request"
 mkdir -p "${module_dir}"
 mkdir -p "${code_suggester_dir}"
+mkdir -p "${octokit_request_dir}"
+# The launcher installs its transient-retry policy on the pinned package's own
+# request transport before anything loads, and fails closed when that transport
+# is missing. Mirror the real package's getter-only interop export so a
+# launcher that can only assign a writable property fails this gate too.
+cat > "${octokit_request_dir}/index.js" <<'FAKE_OCTOKIT_REQUEST'
+const failure = async () => {
+  throw new Error("token-safety fixture must not issue a request");
+};
+failure.defaults = () => failure;
+failure.endpoint = { DEFAULTS: { baseUrl: "https://api.github.com" } };
+const transport = {};
+Object.defineProperty(transport, "request", {
+  get: () => failure,
+  enumerable: true,
+  configurable: false,
+});
+module.exports = transport;
+FAKE_OCTOKIT_REQUEST
 cat > "${code_suggester_dir}/index.js" <<'FAKE_CODE_SUGGESTER'
 exports.createPullRequest = async (_octokit, _changes, options) => {
   if (typeof options?.message !== "string" || !options.message.endsWith("\n\n[skip ci]")) {

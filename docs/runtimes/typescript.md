@@ -5,7 +5,7 @@ description: The TypeScript implementation of the AppTheory contract — bundled
 
 # TypeScript Runtime
 
-The TypeScript runtime is an independent implementation of the AppTheory contract — not a port of the Go runtime. It executes the 328 shared runtime fixtures and the 83 resource-naming conformance fixtures in the [427-vector corpus](../reference/contract-fixtures.md), including the SP09 MCP fixture tier for JSON-RPC, registries, sessions, Streamable HTTP, resumable SSE, task stores, the SP12 OAuth tier, and the SP13 objectstore tier. The TypeScript suite also loads the shared MCP route-algebra expectations table and the M2 auth-facade acceptance tables, the security-M1 middleware-order table, and the two M3a provider/store conformance tables (JWKS validator, OIDC discovery bootstrap, route challenge, provider conformance, and store conformance) plus the multi-window limiter cancellation table; the CDK-TS package separately consumes the remaining facade route-inventory, route-model, and transport-posture vectors. <!-- apptheory-fixture-count: 427 -->
+The TypeScript runtime is an independent implementation of the AppTheory contract — not a port of the Go runtime. It executes the 330 shared runtime fixtures and the 116 resource-naming conformance fixtures in the [462-vector corpus](../reference/contract-fixtures.md), including the SP09 MCP fixture tier for JSON-RPC, registries, sessions, Streamable HTTP, resumable SSE, task stores, the SP12 OAuth tier, and the SP13 objectstore tier. The TypeScript suite also loads the shared MCP route-algebra expectations table and the M2 auth-facade acceptance tables, the security-M1 middleware-order table, and the two M3a provider/store conformance tables (JWKS validator, OIDC discovery bootstrap, route challenge, provider conformance, and store conformance) plus the multi-window limiter cancellation table; the CDK-TS package separately consumes the remaining facade route-inventory, route-model, and transport-posture vectors. <!-- apptheory-fixture-count: 462 -->
 
 ## Install
 
@@ -24,10 +24,13 @@ grep " theory-cloud-apptheory-${VERSION}.tgz$" SHA256SUMS.txt | sha256sum -c -
 npm install "./theory-cloud-apptheory-${VERSION}.tgz"
 ```
 
-The package is ESM and ships TypeScript declarations. Node.js 22+ is required. The floor is pinned by
-`ts/package.json`, `ts/package-lock.json`, the pinned TableTheory GitHub Release tarball metadata, and CI. Do not
-document a different Node.js runtime floor unless `scripts/verify-runtime-floor-claims.sh` passes with a CI matrix that
-includes both the floor and Node.js 24.
+The package is ESM and ships TypeScript declarations. Node.js 22+ is required; the floor is pinned by
+`ts/package.json`, `ts/package-lock.json`, the pinned TableTheory GitHub Release tarball metadata, and CI.
+
+Which Node.js lines are tested, which is the floor, and which line is being retired are stated once in
+[Runtime Support](support.md). Do not restate a support statement on this page or in a guide: link here, so the answer
+cannot drift. Do not document a different Node.js runtime floor unless `scripts/verify-runtime-floor-claims.sh` passes
+with a CI matrix that covers both the floor and the newest supported line.
 
 ## Module layout
 
@@ -150,11 +153,12 @@ See [CDK Getting Started](../cdk/getting-started.md).
 
 ## What's verified
 
-The TypeScript runtime passes all 328 shared runtime fixtures and the 83 resource-naming conformance fixtures in the 427-vector corpus on every commit. <!-- apptheory-fixture-count: 427 --> The runner includes the SP09 MCP, SP12 OAuth, and SP13 objectstore tiers; the TypeScript suite also loads the shared MCP route-algebra expectations table and the M2 auth-facade acceptance tables, the security-M1 middleware-order table, and the two M3a provider/store conformance tables and the multi-window limiter cancellation table, while CDK-TS tests load the facade route-inventory, route-model, and transport-posture tables directly. The `ts/dist/` build output is checked in and gated by `make rubric`.
+The TypeScript runtime passes all 330 shared runtime fixtures and the 116 resource-naming conformance fixtures in the 462-vector corpus on every commit. <!-- apptheory-fixture-count: 462 --> The runner includes the SP09 MCP, SP12 OAuth, and SP13 objectstore tiers; the TypeScript suite also loads the shared MCP route-algebra expectations table and the M2 auth-facade acceptance tables, the security-M1 middleware-order table, and the two M3a provider/store conformance tables and the multi-window limiter cancellation table, while CDK-TS tests load the facade route-inventory, route-model, and transport-posture tables directly. The `ts/dist/` build output is checked in and gated by `make rubric`.
 
 ## Next reads
 
 - [API Reference](../api-reference.md)
 - [HTTP Runtime tiers](../features/http-runtime.md)
 - [MCP Method Surface](../integrations/mcp.md) — transport and JSON-RPC method contract
+- [Concurrency and Request Isolation](../features/concurrency.md) — what one request owns and what the process shares
 - [Contract Fixtures](../reference/contract-fixtures.md)

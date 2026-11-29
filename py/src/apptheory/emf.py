@@ -6,10 +6,14 @@ import sys
 from collections.abc import Callable
 from typing import Any, TextIO
 
+from apptheory._refusal import REFUSAL_METRIC_NAME, bounded_refusal_label
 from apptheory.app import MetricRecord, ObservabilityHooks
 
 _DEFAULT_EMF_NAMESPACE = "AppTheory"
 _DEFAULT_EMF_SERVICE = "apptheory"
+
+# _REQUEST_METRIC_NAME is the runtime metric the request envelope encodes.
+_REQUEST_METRIC_NAME = "apptheory.request"
 
 # _EMF_UNMATCHED_ROUTE is the bounded route dimension value used when a metric
 # carries no matched route template.
@@ -33,9 +37,51 @@ class EMFMetricSink:
         self.clock = clock or (lambda: dt.datetime.now(tz=dt.UTC))
 
     def record_metric(self, record: MetricRecord) -> None:
-        if str(record.name or "").strip() != "apptheory.request":
+        """Record one AppTheory metric as one EMF JSON log line.
+
+        The sink encodes the two metric families the runtime emits: the
+        per-request ``apptheory.request`` record and the per-refusal
+        ``apptheory.refusal`` record. Any other name is not an AppTheory metric
+        and is dropped, so a caller cannot mint an AppTheory dimension tuple the
+        framework does not own.
+        """
+        name = str(record.name or "").strip()
+        if name == REFUSAL_METRIC_NAME:
+            self.writer.write(self.encode_refusal_metric(record) + "\n")
+            return
+        if name != _REQUEST_METRIC_NAME:
             return
         self.writer.write(self.encode_metric(record) + "\n")
+
+    def encode_refusal_metric(self, record: MetricRecord) -> str:
+        """Return the exact JSON log line for one structured refusal outcome.
+
+        The dimension tuple is bounded to the service, the refusing operation,
+        and the reason code, and nothing else: no tenant, request, record, or
+        resource identifier can reach it, so a busy tenant or a per-id label
+        cannot mint an unbounded number of CloudWatch series. The sink re-derives
+        both labels through the runtime's bounding rule rather than trusting the
+        tags it is handed, so the guarantee holds even for a caller that reaches
+        the sink directly.
+        """
+        tags = dict(record.tags or {})
+        envelope = {
+            "_aws": {
+                "Timestamp": _unix_millis(self.clock()),
+                "CloudWatchMetrics": [
+                    {
+                        "Namespace": self.namespace,
+                        "Dimensions": [["service", "operation", "reason"]],
+                        "Metrics": [{"Name": "RefusalCount", "Unit": "Count"}],
+                    }
+                ],
+            },
+            "service": self.service,
+            "operation": bounded_refusal_label(tags.get("operation")),
+            "reason": bounded_refusal_label(tags.get("reason")),
+            "RefusalCount": max(0, int(record.value or 0)),
+        }
+        return json.dumps(envelope, separators=(",", ":"), ensure_ascii=False)
 
     def encode_metric(self, record: MetricRecord) -> str:
         tags = dict(record.tags or {})

@@ -117,6 +117,35 @@ decisions:
           choice: "Use TierP2 + fail-closed policy"
           reason: "Prefer strict enforcement when limits are a security boundary."
 
+  choose_refusal_signal:
+    question: "How should a correct refusal (an operation turned away before doing work) be signalled?"
+    decision_tree:
+      - condition: "The operation was refused because of a contract or configuration violation, and the caller gets a deterministic refusal response."
+        check: "Would counting it as an error make the request error rate lie about the service?"
+        if_yes:
+          choice: "Record a refusal outcome and alarm on RefusalCount"
+          reason: "A refusal is correct behavior: it does not belong in the error envelope, it should not move RequestErrors, and it still needs an alarm because a spike means a producer is misconfigured, a namespace vanished, or a consumer lost its place."
+          example: |
+            app.RecordRefusal("event_state_consume", "stale_seq")
+            // TS: app.recordRefusal("event_state_consume", "stale_seq")
+            // Py: app.record_refusal("event_state_consume", "stale_seq")
+        if_no:
+          choice: "Report an error through the error envelope"
+          reason: "If the condition is genuinely a failure of the operation, the error envelope and RequestErrors are the right signal; do not double-report it as a refusal."
+      - condition: "You need to alarm on a new refusal reason."
+        check: "Is the reason a low-cardinality code rather than a tenant, request, event, record, or path identifier?"
+        if_yes:
+          choice: "Declare the reason and add it to AppTheoryRefusalAlarm's reason set"
+          reason: "The runtime bounds a label's shape, so a reason outside the alphabet or over 64 characters becomes the invalid sentinel; the alarm's reason set is where the application's semantic cardinality is declared and reviewed."
+          example: |
+            new AppTheoryRefusalAlarm(stack, "RefusalAlarm", {
+              reasons: ["type_outside_prefix", "namespace_unknown", "stale_seq"],
+              alarmTopic: incidentTopic,
+            });
+        if_no:
+          choice: "Keep the identifier on the request log, not in a metric dimension"
+          reason: "The refusal record carries operation and reason only. A per-tenant or per-id label would let traffic mint unbounded CloudWatch series and billing."
+
   choose_microvm_surface:
     question: "How should I wire AWS Lambda MicroVM support?"
     decision_tree:

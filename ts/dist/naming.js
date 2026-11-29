@@ -57,6 +57,8 @@ export const RESOURCE_NAMING_CONTRACT = "theorycloud_resource_naming.v0.1";
 export const LOG_SOURCE_PREFIX = "theorycloud";
 /** The aggregate inline role policy quota, in characters. */
 export const ROLE_POLICY_MAX = 10240;
+/** The longest hosted namespace label, in characters (contract section 1, r5 rev1). */
+export const HOSTED_NAMESPACE_MAX = 12;
 const SEGMENT_PATTERN = "[a-z0-9]+(?:-[a-z0-9]+)*";
 const LOGICAL_RE = new RegExp(`^${SEGMENT_PATTERN}(?:/${SEGMENT_PATTERN})*$`);
 const APP_RE = new RegExp(`^${SEGMENT_PATTERN}$`);
@@ -105,6 +107,17 @@ export const RESOURCE_NAME_RULES = {
     log_group: { kind: "log", max: 512, charset: "[A-Za-z0-9_-]" },
 };
 /**
+ * The rules of one contract type, or `undefined` when the contract states none
+ * (contract section 2). The lookup is an own-property check, so an inherited
+ * name such as `constructor`, `toString`, `__proto__` or `hasOwnProperty` is an
+ * unknown type, never a type with rules.
+ */
+function namingRule(resourceType) {
+    if (!Object.hasOwn(RESOURCE_NAME_RULES, resourceType))
+        return undefined;
+    return RESOURCE_NAME_RULES[resourceType];
+}
+/**
  * API name types. The CDK defaults an API Name today, so a name for one is
  * explicit and takes a pin, never a generated entry (r3, ADV-1312-3).
  */
@@ -118,6 +131,14 @@ export const KEEPER_ACTIONS_STREAM = ["logs:GetLogEvents"];
 function fail(message) {
     throw new Error(message);
 }
+/**
+ * The refusal contract sections 1 and 4 state for the two live-compatibility
+ * naming tools on a namespaced context: a deployment whose names carry the
+ * tenant namespace takes neither the legacy profile nor a generated entry,
+ * because either would produce a name with no namespace and collide across
+ * tenants in a pooled account.
+ */
+const HOSTED_PROFILE_FAILURE = "a hosted deployment takes no legacy profile or generated entries";
 /** Enforce the bound-context grammar. */
 export function validateNamingContext(context) {
     if (!APP_RE.test(context.app))
@@ -128,8 +149,92 @@ export function validateNamingContext(context) {
         fail("account");
     if (!REGION_RE.test(context.region))
         fail("region");
-    if (!NAMESPACE_RE.test(context.namespace ?? LOG_SOURCE_PREFIX))
+    // r5 rev1: a hosted deployment always supplies its namespace; it never
+    // defaults to the platform form.
+    if (context.hosted === true && !context.namespace) {
+        fail("a hosted deployment must supply its namespace");
+    }
+    const namespace = context.namespace ?? LOG_SOURCE_PREFIX;
+    if (!NAMESPACE_RE.test(namespace))
         fail("namespace");
+    // r5 rev1: `theorycloud` is reserved for first-party platform apps. A hosted
+    // deployment may never use it, because its names would then collide with the
+    // platform app's in a pooled account.
+    if (context.hosted === true && namespace === LOG_SOURCE_PREFIX) {
+        fail(`namespace ${LOG_SOURCE_PREFIX} is reserved for first-party platform apps`);
+    }
+    validateHostedNamespace(namespace);
+    // r5 section 4: the naming profile and the context's own generated entries are
+    // properties of the context, so a forbidden one is refused here — when the
+    // context is validated — and not only as a side effect of composing a physical
+    // name. A hosted context that names nothing yet would otherwise stand as a
+    // valid context whose every future name could carry no namespace
+    // (SAN-AT-N5-01).
+    if (namespacedContext(context)) {
+        const legacy = (context.naming_profile ?? "derived") === "legacy";
+        if (legacy || (context.generated ?? []).length > 0) {
+            fail(HOSTED_PROFILE_FAILURE);
+        }
+    }
+}
+/**
+ * Apply the hosted namespace label rule (contract section 1, r5 rev1): a
+ * namespace other than the reserved platform one is at most
+ * `HOSTED_NAMESPACE_MAX` characters and never starts with `aws` or `ssm`. Those
+ * two prefixes are reserved by AWS, so a name carrying them cannot be created.
+ */
+export function validateHostedNamespace(namespace) {
+    if (namespace === LOG_SOURCE_PREFIX)
+        return;
+    if (namespace.length > HOSTED_NAMESPACE_MAX) {
+        fail("hosted namespace longer than 12 characters");
+    }
+    if (namespace.startsWith("aws") || namespace.startsWith("ssm")) {
+        fail("hosted namespace must not start with aws or ssm");
+    }
+}
+/**
+ * Whether every derived name carries the namespace (contract section 2, r5):
+ * true for a hosted deployment and for any namespace other than the reserved
+ * platform one. The platform namespace keeps the compatibility form byte for
+ * byte, so the live hard gate (contract section 4) is unchanged.
+ */
+export function namespacedContext(context) {
+    return (context.hosted === true ||
+        (context.namespace ?? LOG_SOURCE_PREFIX) !== LOG_SOURCE_PREFIX);
+}
+/**
+ * The `{namespace}-{app}-{stage}-{logical}` stem of a `dash` name or an S3
+ * account-regional prefix, with `/` in the logical name replaced by `-`.
+ */
+export function dashStem(context, logical) {
+    const parts = [context.app, context.stage, logical.replace(/\//g, "-")];
+    if (namespacedContext(context))
+        parts.unshift(context.namespace);
+    return parts.join("-");
+}
+/**
+ * The `{namespace}/{app}/{stage}/{logical}` stem of a `path` name.
+ */
+export function pathStem(context, logical) {
+    const parts = [context.app, context.stage, logical];
+    if (namespacedContext(context))
+        parts.unshift(context.namespace);
+    return parts.join("/");
+}
+/**
+ * The leading namespace component a hosted pin must carry, exactly where the
+ * derived form puts it (contract section 4, r5 rev1, rev2). Containing the
+ * namespace elsewhere is not enough: `shop-lab-events` is not a pin for
+ * namespace `hop`.
+ */
+export function hostedPinLead(context, rule) {
+    const namespace = context.namespace;
+    if (rule.kind === "path")
+        return `${rule.lead ?? ""}${namespace}/`;
+    if (rule.kind === "log")
+        return `${LOG_SOURCE_PREFIX}_${namespace}_`;
+    return `${namespace}-`;
 }
 function sha256Hex(text) {
     return createHash("sha256").update(text, "utf8").digest("hex");
@@ -168,21 +273,43 @@ export function s3AccountRegionalSuffix(context) {
 export function logSourcePrefix(context) {
     return `${[LOG_SOURCE_PREFIX, context.namespace ?? LOG_SOURCE_PREFIX, context.app, context.stage].join("_")}_`;
 }
-/** Map a logical log source to its physical log-group name. */
+/**
+ * Map a logical log source to its physical log-group name.
+ *
+ * The context is validated first, so a context that breaks a rule is refused
+ * here as well: resolving one log-source name is enough to establish the
+ * context's naming, and a forbidden naming profile must not survive on the
+ * log-only path (SAN-AT-N5-01).
+ */
 export function logGroupName(context, logical) {
+    validateNamingContext(context);
     if (!logical.startsWith("logs/"))
         fail("log logical must start with logs/");
     return logSourcePrefix(context) + logical.replace(/\//g, "_");
 }
-/** Compose the physical name of one resource. Pins are returned verbatim. */
+/**
+ * Compose the physical name of one resource. Pins are returned verbatim.
+ *
+ * A hosted deployment (`hosted: true`, or any namespace other than the platform
+ * one) carries the namespace as the first component of every derived name, its
+ * S3 prefix included, and takes no pin whose name does not start with that
+ * namespace component (contract sections 2 and 4, r5).
+ */
 export function physicalResourceName(context, resourceType, logical, pins = {}, generated = []) {
     validateNamingContext(context);
     if (!LOGICAL_RE.test(logical))
         fail("logical");
-    const rule = RESOURCE_NAME_RULES[resourceType];
+    const rule = namingRule(resourceType);
     if (!rule)
         fail(`resource type ${resourceType}`);
     const legacy = (context.naming_profile ?? "derived") === "legacy";
+    // r5 rev2: the legacy profile and generated entries are first-party
+    // live-compatibility tools only. A hosted deployment takes neither, because a
+    // pinned or CloudFormation-generated name carries no namespace and would
+    // collide across tenants in a pooled account.
+    if (namespacedContext(context) && (legacy || generated.length > 0)) {
+        fail(HOSTED_PROFILE_FAILURE);
+    }
     if (generated.length > 0 && !legacy) {
         fail("generated entries are only valid under the legacy naming profile");
     }
@@ -197,8 +324,16 @@ export function physicalResourceName(context, resourceType, logical, pins = {}, 
     if (pin !== undefined && keepGenerated) {
         fail("a resource has both a pin and a generated entry");
     }
-    if (pin !== undefined)
+    if (pin !== undefined) {
+        // r5 rev2: a hosted pin starts with its namespace component, as the derived
+        // form does. A namespace that merely appears somewhere in the name is not
+        // the namespace component.
+        if (namespacedContext(context) &&
+            !pin.startsWith(hostedPinLead(context, rule))) {
+            fail("a hosted pin must start with the namespace component");
+        }
         return { name: pin, pinned: true };
+    }
     if (keepGenerated)
         return { generated: true };
     if (legacy) {
@@ -208,7 +343,7 @@ export function physicalResourceName(context, resourceType, logical, pins = {}, 
     if (rule.kind === "s3ar") {
         const suffix = s3AccountRegionalSuffix(context);
         const budget = rule.max - suffix.length;
-        const prefix = shortenResourceName(`${context.app}-${context.stage}-${logical.replace(/\//g, "-")}`, budget);
+        const prefix = shortenResourceName(dashStem(context, logical), budget);
         out = {
             name: prefix + suffix,
             bucket_name_prefix: prefix,
@@ -216,12 +351,10 @@ export function physicalResourceName(context, resourceType, logical, pins = {}, 
         };
     }
     else if (rule.kind === "dash") {
-        out = {
-            name: shortenResourceName(`${context.app}-${context.stage}-${logical.replace(/\//g, "-")}`, rule.max),
-        };
+        out = { name: shortenResourceName(dashStem(context, logical), rule.max) };
     }
     else if (rule.kind === "path") {
-        const full = `${rule.lead ?? ""}${context.app}/${context.stage}/${logical}`;
+        const full = `${rule.lead ?? ""}${pathStem(context, logical)}`;
         if (resourceType === "secret" && SECRET_TAIL_RE.test(full)) {
             fail("secret name must not end with a hyphen and six characters");
         }
@@ -378,5 +511,62 @@ export function keeperDecision(rules, logical, awsResult) {
     if (awsResult === "empty" || awsResult === "not_found")
         return "allowed_no_events";
     return "not_shared";
+}
+/** The types AWS keeps unique across Regions. */
+const ACCOUNT_GLOBAL_TYPES = new Set([
+    "iam_role",
+    "iam_managed_policy",
+    "dashboard",
+]);
+/** The API display names AWS does not keep unique, so nothing is reserved. */
+const NOT_UNIQUE_TYPES = new Set(["api_rest", "api_http", "api_websocket"]);
+/**
+ * The scope in which AWS requires a type's names to be unique (contract section
+ * 11.1). A type the contract states no scope for is refused: it cannot be
+ * reserved, so it cannot be deployed through the reservation index until a
+ * revision states its scope.
+ */
+export function namingScope(resourceType) {
+    if (namingRule(resourceType) === undefined) {
+        throw new Error("a type with no stated naming scope cannot be reserved");
+    }
+    if (NOT_UNIQUE_TYPES.has(resourceType))
+        return "not_unique";
+    if (ACCOUNT_GLOBAL_TYPES.has(resourceType))
+        return "account";
+    return "account_region";
+}
+/**
+ * Refuse two different logical resources in one naming context that derive the
+ * same name in the same naming scope, and return the derived-name artifact
+ * (contract section 11.4). A Lambda function and its IAM role may share a name
+ * because their scopes differ, and two APIs may share one because AWS does not
+ * keep API names unique. Rows keep the order of the entries.
+ */
+export function synthCheck(entries) {
+    const seen = new Map();
+    const artifact = [];
+    for (const entry of entries) {
+        const scope = namingScope(entry.type);
+        const row = {
+            ...(entry.name !== undefined && !entry.generated
+                ? { name: entry.name }
+                : {}),
+            type: entry.type,
+            scope,
+            logical_id: entry.logical_id,
+            ...(entry.generated ? { generated: true } : {}),
+        };
+        artifact.push(row);
+        if (scope === "not_unique" || entry.generated)
+            continue;
+        const key = `${scope}\u0000${entry.type}\u0000${entry.name ?? ""}`;
+        const held = seen.get(key);
+        if (held !== undefined && held !== entry.logical_id) {
+            throw new Error(`${held} and ${entry.logical_id} derive ${entry.name ?? ""} in scope ${scope}`);
+        }
+        seen.set(key, entry.logical_id);
+    }
+    return artifact;
 }
 //# sourceMappingURL=naming.js.map

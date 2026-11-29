@@ -1,0 +1,41 @@
+// Renders the guide's "bounding the labels" statement and runs it.
+//
+// The block is one refusal recorded with values a handler derived from an inbound
+// path and a namespace. The guide says the two labels land on `invalid`; the
+// harness runs that recording and requires the emitted metric to say so.
+package main
+
+import (
+	"fmt"
+	"os"
+
+	apptheory "github.com/theory-cloud/apptheory/v7/runtime"
+)
+
+var docSnippetMetrics []apptheory.MetricRecord
+
+var app = apptheory.New(
+	apptheory.WithTier(apptheory.TierP2),
+	apptheory.WithObservability(apptheory.ObservabilityHooks{
+		Metric: func(record apptheory.MetricRecord) {
+			docSnippetMetrics = append(docSnippetMetrics, record)
+		},
+	}),
+)
+
+func init() {
+	@@DOCSNIPPET@@
+}
+
+func main() {
+	if len(docSnippetMetrics) != 1 {
+		fmt.Fprintf(os.Stderr, "docsnippet: expected one refusal metric, got %d\n", len(docSnippetMetrics))
+		os.Exit(1)
+	}
+	tags := docSnippetMetrics[0].Tags
+	if tags["operation"] != "invalid" || tags["reason"] != "invalid" {
+		fmt.Fprintf(os.Stderr, "docsnippet: expected operation=invalid reason=invalid, got %v\n", tags)
+		os.Exit(1)
+	}
+	fmt.Println("docsnippet: ok")
+}

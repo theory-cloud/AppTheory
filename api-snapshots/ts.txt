@@ -98,6 +98,7 @@ DefaultEmbeddingDimensions	const
 DefaultQueryTopK	const
 DefaultTitanEmbedTextModelId	const
 DeleteVectorsInput	interface
+DerivedName	interface
 DynamicClientRegistrationPolicy	interface
 DynamicClientRegistrationRequest	interface
 DynamicClientRegistrationResponse	interface
@@ -165,6 +166,7 @@ FixedWindowStrategy	class
 FrontDoorSecretReader	type
 FrontDoorVerification	interface
 GetVectorsInput	interface
+HOSTED_NAMESPACE_MAX	const
 HTTPErrorFormat	type
 HTTP_ERROR_FORMAT_FLAT_LEGACY	const
 HTTP_ERROR_FORMAT_NESTED	const
@@ -478,9 +480,11 @@ MicroVMTokenIssuanceContract	interface
 Middleware	type
 MultiWindowStrategy	class
 NAMESPACE_MCP_PATTERN	const
+NameEntry	interface
 NamingContext	interface
 NamingPins	type
 NamingProfile	type
+NamingScope	type
 OAuthBearerError	class
 OAuthDiscoveryTemplate	interface
 OAuthFacadeTemplate	interface
@@ -699,6 +703,7 @@ TypedHandler	type
 URL_MODE_PUBLIC_BASE_URL	const
 URL_MODE_REQUEST_HOST	const
 UpsertRecordStatusInput	type
+UpstreamFetchTimeoutReporter	interface
 UrlMode	type
 UsageStats	interface
 UsageWindow	interface
@@ -804,6 +809,7 @@ createS3ObjectStore	function
 createS3VectorStore	function
 createTableTheoryMicroVMSessionRegistry	function
 createTestEnv	function
+dashStem	function
 decodeCloudWatchLogsSubscription	function
 decodeLoggingProfileJSON	function
 defaultCapabilities	function
@@ -838,6 +844,7 @@ hashKey	function
 hooksFromEMFMetricSink	function
 hooksFromLogger	function
 hooksFromProfileLogger	function
+hostedPinLead	function
 html	function
 htmlStream	function
 insufficientScopeWWWAuthenticate	function
@@ -878,6 +885,8 @@ microVMSessionRegistryTableName	function
 microVMSessionTokenMetadataFromProviderToken	function
 min	const
 minLength	const
+namespacedContext	function
+namingScope	function
 newAutheoryProvider	function
 newAuthorizationServerMetadata	function
 newError	function
@@ -908,6 +917,7 @@ originalURI	function
 parseMcpPath	function
 parseMcpTestSSEFrames	function
 parseObjectRef	function
+pathStem	function
 pattern	const
 paymentXMLPatterns	const
 paymentXMLPatterns	re-export
@@ -968,6 +978,7 @@ supportedIssuerModes	function
 supportedOAuthDiscoveryTemplates	function
 supportedOAuthFacadeTemplates	function
 supportedStageGlobalRoutes	function
+synthCheck	function
 terminalTokenVerdictCodes	function
 text	function
 timeoutMiddleware	function
@@ -976,6 +987,7 @@ unsupportedObjectStoreOperation	function
 validateDimension	function
 validateDynamicClientRegistrationRequest	function
 validateEndpointPath	function
+validateHostedNamespace	function
 validateLoggingProfile	function
 validateMicroVMControllerContract	function
 validateMicroVMControllerRequest	function
