@@ -20,12 +20,47 @@
  * set, and parenthesised grouping: a query using any of those is not accepted by
  * the service, so it returns no data, and an alarm over no data never fires.
  *
+ * It also enforces the documented quotation rule for reserved keywords:
+ *
+ *   "The following are reserved keywords in CloudWatch Metrics Insights. If any
+ *    of these words are in a namespace, metric name, or label key in a query,
+ *    you must enclose them in double quote marks. Reserved keywords are not
+ *    case sensitive."
+ *
+ * The list itself is vendored from
+ * https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-metrics-insights-reserved-keywords.html
+ * into `metric-insights-reserved-keywords.json` next to this file, so the check
+ * is the published list rather than a hand-picked handful: `OPERATION` and
+ * `METHOD` are on it, and so are `PATH`, `TYPE`, `STATE`, `SOURCE`, `ERROR`,
+ * `RESULT`, and `REQUEST`. A keyword outside that list may appear unquoted.
+ *
  * It is a test helper, not shipped code, so it stays in this package's test tree.
  */
+
+const fs = require("node:fs");
+const path = require("node:path");
 
 const AGGREGATE_FUNCTIONS = new Set(["AVG", "COUNT", "MAX", "MIN", "SUM"]);
 const WHERE_OPERATORS = new Set(["=", "!="]);
 const UNQUOTED_IDENTIFIER = /^[A-Za-z0-9_]+$/;
+
+const RESERVED_KEYWORDS_DOCUMENT = JSON.parse(
+  fs.readFileSync(path.join(__dirname, "metric-insights-reserved-keywords.json"), "utf8"),
+);
+const RESERVED_KEYWORDS = new Set(
+  RESERVED_KEYWORDS_DOCUMENT.keywords.map((keyword) => String(keyword).toUpperCase()),
+);
+
+/** The URL the vendored reserved keyword list was taken from. */
+const RESERVED_KEYWORDS_SOURCE = RESERVED_KEYWORDS_DOCUMENT.source;
+
+/** The date the vendored reserved keyword list was retrieved. */
+const RESERVED_KEYWORDS_RETRIEVED = RESERVED_KEYWORDS_DOCUMENT.retrieved;
+
+/** True when the word is a reserved keyword, case-insensitively. */
+function isReservedKeyword(word) {
+  return RESERVED_KEYWORDS.has(String(word).toUpperCase());
+}
 
 class MetricsInsightsSyntaxError extends Error {}
 
@@ -139,17 +174,26 @@ function parseMetricsInsightsQuery(query) {
 
   // A metric name, namespace, or label key is either double-quoted or a bare
   // run of ASCII letters, digits, and underscores. Everything else has to be
-  // quoted, because those are the documented quotation rules.
+  // quoted, because those are the documented quotation rules. A bare word that
+  // happens to be a reserved keyword has to be quoted as well, which is the
+  // rule this helper is most often asked to check.
   const parseIdentifier = (what) => {
     const token = next();
-    const unquoted =
-      token.kind === "word" && UNQUOTED_IDENTIFIER.test(token.value);
-    if (token.kind !== "identifier" && !unquoted) {
+    if (token.kind === "identifier") {
+      return { value: token.value, quoted: true };
+    }
+    const unquoted = token.kind === "word" && UNQUOTED_IDENTIFIER.test(token.value);
+    if (!unquoted) {
       throw new MetricsInsightsSyntaxError(
         `expected ${what} identifier, found ${token.kind === "eof" ? "end of query" : JSON.stringify(token.value)}`,
       );
     }
-    return token.value;
+    if (isReservedKeyword(token.value)) {
+      throw new MetricsInsightsSyntaxError(
+        `reserved keyword ${JSON.stringify(token.value)} must be double-quoted when used as a ${what}`,
+      );
+    }
+    return { value: token.value, quoted: false };
   };
 
   const parseAggregateFunction = (what) => {
@@ -166,27 +210,32 @@ function parseMetricsInsightsQuery(query) {
   expectKeyword("SELECT");
   const aggregate = parseAggregateFunction("SELECT");
   expectPunctuation("(");
-  const metricName = parseIdentifier("metric");
+  const metric = parseIdentifier("metric name");
   expectPunctuation(")");
 
   // FROM namespace | SCHEMA("namespace" [, labelKey ...])
   expectKeyword("FROM");
   let source;
-  let schemaDimensions = [];
-  const sourceToken = peek();
-  if (sourceToken.kind === "word" && sourceToken.value.toUpperCase() === "SCHEMA") {
+  if (peek().kind === "word" && peek().value.toUpperCase() === "SCHEMA") {
     position += 1;
     expectPunctuation("(");
     const namespace = parseIdentifier("schema namespace");
-    schemaDimensions = [];
+    const dimensionIdentifiers = [];
     while (peek().kind === ",") {
       position += 1;
-      schemaDimensions.push(parseIdentifier("schema label key"));
+      dimensionIdentifiers.push(parseIdentifier("schema label key"));
     }
     expectPunctuation(")");
-    source = { kind: "schema", namespace, dimensions: schemaDimensions };
+    source = {
+      kind: "schema",
+      namespace: namespace.value,
+      namespaceQuoted: namespace.quoted,
+      dimensions: dimensionIdentifiers.map((identifier) => identifier.value),
+      dimensionIdentifiers,
+    };
   } else {
-    source = { kind: "namespace", namespace: parseIdentifier("namespace") };
+    const namespace = parseIdentifier("namespace");
+    source = { kind: "namespace", namespace: namespace.value, namespaceQuoted: namespace.quoted };
   }
 
   const whereClause = [];
@@ -208,10 +257,15 @@ function parseMetricsInsightsQuery(query) {
       const value = next();
       if (value.kind !== "literal") {
         throw new MetricsInsightsSyntaxError(
-          `label values must be single-quoted; found ${JSON.stringify(value.value)} after ${key} ${operator.value}`,
+          `label values must be single-quoted; found ${JSON.stringify(value.value)} after ${key.value} ${operator.value}`,
         );
       }
-      whereClause.push({ key, operator: operator.value, value: value.value });
+      whereClause.push({
+        key: key.value,
+        keyQuoted: key.quoted,
+        operator: operator.value,
+        value: value.value,
+      });
       const joiner = peek();
       if (joiner.kind === "word" && joiner.value.toUpperCase() === "AND") {
         position += 1;
@@ -226,12 +280,12 @@ function parseMetricsInsightsQuery(query) {
     }
   }
 
-  const groupBy = [];
+  const groupByIdentifiers = [];
   if (peek().kind === "word" && peek().value.toUpperCase() === "GROUP") {
     position += 1;
     expectKeyword("BY");
     for (;;) {
-      groupBy.push(parseIdentifier("GROUP BY label key"));
+      groupByIdentifiers.push(parseIdentifier("GROUP BY label key"));
       if (peek().kind !== ",") break;
       position += 1;
     }
@@ -283,10 +337,12 @@ function parseMetricsInsightsQuery(query) {
 
   return {
     aggregate,
-    metricName,
+    metricName: metric.value,
+    metricNameQuoted: metric.quoted,
     source,
     where: whereClause,
-    groupBy,
+    groupBy: groupByIdentifiers.map((identifier) => identifier.value),
+    groupByIdentifiers,
     orderBy,
     limit,
   };
@@ -297,10 +353,40 @@ function assertMetricsInsightsQuery(query) {
   return parseMetricsInsightsQuery(query);
 }
 
+/**
+ * Every identifier in a parsed query that is not double-quoted, as
+ * `[where-it-appeared, identifier]` pairs. Empty for a fully quoted query.
+ *
+ * Quoting everything is the only shape that cannot drift: an AppTheory construct
+ * cannot know which label values its user will configure, so it cannot know
+ * which keys will be reserved, and quoting all of them is one rule instead of a
+ * list to keep in step with a documentation page.
+ */
+function unquotedIdentifiers(parsed) {
+  const unquoted = [];
+  if (!parsed.metricNameQuoted) unquoted.push(["metric name", parsed.metricName]);
+  if (!parsed.source.namespaceQuoted) unquoted.push(["namespace", parsed.source.namespace]);
+  for (const identifier of parsed.source.dimensionIdentifiers ?? []) {
+    if (!identifier.quoted) unquoted.push(["schema label key", identifier.value]);
+  }
+  for (const predicate of parsed.where) {
+    if (!predicate.keyQuoted) unquoted.push(["WHERE label key", predicate.key]);
+  }
+  for (const identifier of parsed.groupByIdentifiers ?? []) {
+    if (!identifier.quoted) unquoted.push(["GROUP BY label key", identifier.value]);
+  }
+  return unquoted;
+}
+
 module.exports = {
   AGGREGATE_FUNCTIONS,
   MetricsInsightsSyntaxError,
+  RESERVED_KEYWORDS,
+  RESERVED_KEYWORDS_RETRIEVED,
+  RESERVED_KEYWORDS_SOURCE,
   WHERE_OPERATORS,
   assertMetricsInsightsQuery,
+  isReservedKeyword,
   parseMetricsInsightsQuery,
+  unquotedIdentifiers,
 };

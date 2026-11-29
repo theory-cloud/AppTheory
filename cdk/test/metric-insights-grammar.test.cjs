@@ -15,27 +15,59 @@ const {
 // real check and not a rubber stamp: each red control is a query that the
 // documented language does not accept, and each is a shape this package used to
 // emit or could plausibly emit.
+//
+// The validator also enforces the published quotation rule for reserved
+// keywords, using the vendored list in `test/lib/metric-insights-reserved-keywords.json`
+// rather than a hand-picked subset. `operation` and `method` are reserved
+// keywords and both appear in AppTheory's own schemas, which is why the query
+// builder quotes every identifier it emits.
 
 test("the grammar accepts the documented query shapes", () => {
   const accepted = [
-    "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) WHERE service = 'apptheory'",
-    "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) WHERE service = 'theorymcp-events' AND reason = 'stale_seq'",
-    "SELECT SUM(RequestCount) FROM SCHEMA(\"AppTheory\", service, method, route, status_class, error_code) WHERE service = 'orders' AND status_class = '5xx' AND error_code != ''",
+    "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") WHERE \"service\" = 'apptheory'",
+    "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") WHERE \"service\" = 'theorymcp-events' AND \"reason\" = 'stale_seq'",
+    "SELECT SUM(\"RequestCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"method\", \"route\", \"status_class\", \"error_code\") WHERE \"service\" = 'orders' AND \"status_class\" = '5xx' AND \"error_code\" != ''",
     "SELECT MAX(CPUUtilization) FROM \"AWS/EC2\" WHERE InstanceType = 'c3.4xlarge'",
-    "SELECT AVG(Duration) FROM SCHEMA(\"AppTheory\", service) GROUP BY service ORDER BY AVG() DESC LIMIT 10",
-    "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\")",
+    "SELECT AVG(\"Duration\") FROM SCHEMA(\"AppTheory\", \"service\") GROUP BY service ORDER BY AVG() DESC LIMIT 10",
+    "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\")",
+    // Quoting is required for a reserved keyword, not for an ordinary
+    // identifier, so the bare spelling of an ordinary key stays accepted. The
+    // rejected shapes below are the ones the published rule forbids.
+    "SELECT AVG(RequestCount) FROM SCHEMA(\"AppTheory\", service, reason) WHERE reason != ''",
   ];
   for (const query of accepted) {
     assert.doesNotThrow(() => assertMetricsInsightsQuery(query), query);
   }
 });
 
+test("the grammar rejects a reserved keyword that is not double-quoted", () => {
+  // The rule is the published one: "If any of these words are in a namespace,
+  // metric name, or label key in a query, you must enclose them in double quote
+  // marks." `operation` and `method` are both on the list, and both appear in
+  // AppTheory's own schemas.
+  assert.throws(
+    () =>
+      assertMetricsInsightsQuery(
+        "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", operation, \"reason\")",
+      ),
+    /reserved keyword "operation" must be double-quoted when used as a schema label key/,
+  );
+  assert.throws(
+    () =>
+      assertMetricsInsightsQuery(
+        "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"reason\") " +
+          "WHERE \"service\" = 'theorymcp-events' AND method = 'GET'",
+      ),
+    /reserved keyword "method" must be double-quoted when used as a WHERE label key/,
+  );
+});
+
 test("the grammar rejects IN, which the documented language does not have", () => {
   assert.throws(
     () =>
       assertMetricsInsightsQuery(
-        "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
-          "WHERE service = 'theorymcp-events' AND reason IN ('type_outside_prefix', 'stale_seq')",
+        "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") " +
+          "WHERE \"service\" = 'theorymcp-events' AND reason IN ('type_outside_prefix', 'stale_seq')",
       ),
     /label values must be single-quoted|expected a WHERE operator/,
   );
@@ -45,23 +77,23 @@ test("the grammar rejects OR, parentheses, and undocumented comparison operators
   assert.throws(
     () =>
       assertMetricsInsightsQuery(
-        "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
-          "WHERE service = 'a' OR service = 'b'",
+        "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") " +
+          "WHERE \"service\" = 'a' OR \"service\" = 'b'",
       ),
     /OR is not in the documented WHERE operator set/,
   );
   assert.throws(
     () =>
       assertMetricsInsightsQuery(
-        "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
-          "WHERE (service = 'a')",
+        "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") " +
+          "WHERE (\"service\" = 'a')",
       ),
     /expected WHERE label key identifier/,
   );
   assert.throws(
     () =>
       assertMetricsInsightsQuery(
-        "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
+        "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") " +
           "WHERE reason > 'm'",
       ),
     /operator ">" is not in the documented WHERE operator set/,
@@ -72,14 +104,14 @@ test("the grammar rejects unquoted label values and unknown aggregates", () => {
   assert.throws(
     () =>
       assertMetricsInsightsQuery(
-        "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service) WHERE service = theorymcp",
+        "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\") WHERE service = theorymcp",
       ),
     /label values must be single-quoted/,
   );
   assert.throws(
     () =>
       assertMetricsInsightsQuery(
-        "SELECT TOTAL(RefusalCount) FROM SCHEMA(\"AppTheory\", service)",
+        "SELECT TOTAL(RefusalCount) FROM SCHEMA(\"AppTheory\", \"service\")",
       ),
     /expected an aggregate function in SELECT/,
   );
@@ -117,8 +149,8 @@ test("a single configured reason synthesizes one query the grammar accepts", () 
   const [alarm] = alarms;
   const expressions = metricsInsightsExpressions(alarm);
   assert.deepEqual(expressions, [
-    "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
-      "WHERE service = 'theorymcp-events' AND reason = 'stale_seq'",
+    "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") " +
+      "WHERE \"service\" = 'theorymcp-events' AND \"reason\" = 'stale_seq'",
   ]);
   for (const expression of expressions) {
     assertMetricsInsightsQuery(expression);
@@ -231,7 +263,7 @@ test("the parser reports the offending clause instead of accepting it", () => {
   assert.throws(
     () =>
       assertMetricsInsightsQuery(
-        "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service) WHERE service = 'a' LIMIT 501",
+        "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\") WHERE \"service\" = 'a' LIMIT 501",
       ),
     (error) => error instanceof MetricsInsightsSyntaxError && /LIMIT must be between/.test(error.message),
   );

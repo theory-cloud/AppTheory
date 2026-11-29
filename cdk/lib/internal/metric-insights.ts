@@ -17,6 +17,20 @@
  * which the caller combines into one metric with a math expression. A query the
  * service cannot parse returns no data, and an alarm over no data never fires,
  * so generating only the documented shape is what keeps these alarms alive.
+ *
+ * The same is true of quoting, and it is the reason every identifier below is
+ * double-quoted rather than written bare. CloudWatch publishes a long reserved
+ * keyword list; "if any of these words are in a namespace, metric name, or label
+ * key in a query, you must enclose them in double quote marks. Reserved keywords
+ * are not case sensitive."
+ * (https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-metrics-insights-reserved-keywords.html)
+ *
+ * AppTheory's own schemas are not exempt: `operation` is a reserved keyword and
+ * so is `method`, and those are the two label keys the refusal schema and the
+ * request schema name. A builder that quotes only the keys it happens to know
+ * about has to be revisited every time a schema grows or the published list
+ * moves. Quoting every identifier is one rule, it is always legal (a quoted
+ * identifier is an identifier), and it cannot drift.
  */
 
 /** A filter over one label key: one value, or the set of values to match. */
@@ -44,6 +58,23 @@ export function escapeSingleQuoted(input: string): string {
 }
 
 /**
+ * Renders an identifier — a namespace, a metric name, or a label key — as a
+ * double-quoted Metrics Insights identifier.
+ *
+ * Every identifier this module emits goes through here. That is deliberate: the
+ * reserved keyword list is long and case insensitive, the schemas AppTheory
+ * queries name reserved words (`operation`, `method`), and quoting only the
+ * reserved ones would mean shipping a copy of a documentation page that has to
+ * stay in step with AWS. Quoting all of them is the only shape that cannot
+ * silently become an unparseable query.
+ *
+ * The same function is what any future `GROUP BY` clause must use.
+ */
+export function quotedIdentifier(input: string): string {
+  return `"${escapeDoubleQuoted(input)}"`;
+}
+
+/**
  * Builds one Metrics Insights aggregate query over one AppTheory EMF metric.
  *
  * `dimensions` are the schema dimensions the runtime emits for that metric, in
@@ -63,11 +94,14 @@ export function metricInsightsQuery(
   filters: Readonly<Record<string, string>>,
 ): string {
   const where = Object.entries(filters)
-    .map(([key, value]) => `${key} ${METRIC_INSIGHTS_EQUALITY} '${escapeSingleQuoted(value)}'`)
+    .map(
+      ([key, value]) =>
+        `${quotedIdentifier(key)} ${METRIC_INSIGHTS_EQUALITY} '${escapeSingleQuoted(value)}'`,
+    )
     .join(" AND ");
   return [
-    `SELECT ${aggregate}(${metricName})`,
-    `FROM SCHEMA("${escapeDoubleQuoted(namespace)}", ${dimensions.join(", ")})`,
+    `SELECT ${aggregate}(${quotedIdentifier(metricName)})`,
+    `FROM SCHEMA(${quotedIdentifier(namespace)}, ${dimensions.map(quotedIdentifier).join(", ")})`,
     where ? `WHERE ${where}` : "",
   ]
     .filter(Boolean)

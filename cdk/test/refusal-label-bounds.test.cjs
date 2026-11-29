@@ -191,8 +191,8 @@ test("a mixed-case constant with the same value is one series and one query", ()
     reasons: ["stale_seq", "Stale_Seq", "  STALE_SEQ  "],
   });
   assert.deepEqual(queries, [
-    "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
-      "WHERE service = 'theorymcp-events' AND reason = 'stale_seq'",
+    "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") " +
+      "WHERE \"service\" = 'theorymcp-events' AND \"reason\" = 'stale_seq'",
   ]);
 });
 
@@ -205,15 +205,15 @@ test("a blank configured value names the unspecified series instead of widening 
     reasons: ["   "],
   });
   assert.deepEqual(queries, [
-    "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
-      "WHERE service = 'theorymcp-events' AND reason = 'unspecified'",
+    "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") " +
+      "WHERE \"service\" = 'theorymcp-events' AND \"reason\" = 'unspecified'",
   ]);
 
   // An unset prop is still the only shape that means "every value".
   const unfiltered = refusalAlarmExpressions({ serviceName: "theorymcp-events" });
   assert.deepEqual(unfiltered.queries, [
-    "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
-      "WHERE service = 'theorymcp-events'",
+    "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") " +
+      "WHERE \"service\" = 'theorymcp-events'",
   ]);
 });
 
@@ -224,8 +224,8 @@ test("literals that bound to invalid are queried as the invalid series", () => {
     reasons: ["type_outside_prefix:corp.orders/v2"],
   });
   assert.deepEqual(queries, [
-    "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
-      "WHERE service = 'theorymcp-events' AND operation = 'invalid' AND reason = 'invalid'",
+    "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") " +
+      "WHERE \"service\" = 'theorymcp-events' AND \"operation\" = 'invalid' AND \"reason\" = 'invalid'",
   ]);
 });
 

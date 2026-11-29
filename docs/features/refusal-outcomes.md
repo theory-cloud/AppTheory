@@ -156,26 +156,34 @@ The construct evaluates CloudWatch Metrics Insights queries over the emitted tup
 parenthesised grouping — so "one of these reasons" is one query per value:
 
 ```
-SELECT SUM(RefusalCount)
-FROM SCHEMA("AppTheory", service, operation, reason)
-WHERE service = 'theorymcp-events' AND reason = 'type_outside_prefix'
+SELECT SUM("RefusalCount")
+FROM SCHEMA("AppTheory", "service", "operation", "reason")
+WHERE "service" = 'theorymcp-events' AND "reason" = 'type_outside_prefix'
 ```
 
 ```
-SELECT SUM(RefusalCount)
-FROM SCHEMA("AppTheory", service, operation, reason)
-WHERE service = 'theorymcp-events' AND reason = 'namespace_unknown'
+SELECT SUM("RefusalCount")
+FROM SCHEMA("AppTheory", "service", "operation", "reason")
+WHERE "service" = 'theorymcp-events' AND "reason" = 'namespace_unknown'
 ```
 
 ```
-SELECT SUM(RefusalCount)
-FROM SCHEMA("AppTheory", service, operation, reason)
-WHERE service = 'theorymcp-events' AND reason = 'stale_seq'
+SELECT SUM("RefusalCount")
+FROM SCHEMA("AppTheory", "service", "operation", "reason")
+WHERE "service" = 'theorymcp-events' AND "reason" = 'stale_seq'
 ```
 
 and the alarm's metric is their sum, `refusal1 + refusal2 + refusal3`. Summing is exact rather than approximate here:
 a refusal series carries exactly one operation and one reason, so each matching series is named by exactly one query and
 counted once. A single configured reason is a single query with the alarm evaluating it directly, with no sum.
+
+Every identifier in those queries is double-quoted — the metric name, the namespace, and each label key, in `SCHEMA(...)`
+and in `WHERE`. CloudWatch publishes a long [reserved keyword
+list](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-metrics-insights-reserved-keywords.html)
+and requires those words to be double-quoted wherever they appear as a namespace, metric name, or label key. `operation`
+is on that list, and so are `path`, `type`, `state`, `source`, `error`, `result`, and `request`; `method` on the request
+schema is on it too. The construct quotes all of them instead of the reserved ones, so a schema change or a new AWS
+release cannot turn a working alarm query into one the service rejects.
 
 CloudWatch caps an alarm's metric-math graph at ten metrics, and each query is one metric, so a configured operation set
 and reason set whose product exceeds ten queries fails at synthesis with the count and the limit instead of deploying an

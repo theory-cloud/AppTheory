@@ -4059,8 +4059,8 @@ test("AppTheoryObservability synthesizes dashboard and alarms for AppTheory runt
     assert.ok(alarm.Properties?.Metrics, "Default alarms should use Metrics Insights queries");
   }
   assert.deepEqual(alarmExpressions, [
-    "SELECT MAX(RequestDuration) FROM SCHEMA(\"AppTheory\", service, method, route, status_class, error_code) WHERE service = 'orders' AND method = 'GET' AND route = '/orders' AND status_class = '5xx' AND error_code = 'app.internal'",
-    "SELECT SUM(RequestErrors) FROM SCHEMA(\"AppTheory\", service, method, route, status_class, error_code) WHERE service = 'orders' AND method = 'GET' AND route = '/orders' AND status_class = '5xx' AND error_code = 'app.internal'",
+    "SELECT MAX(\"RequestDuration\") FROM SCHEMA(\"AppTheory\", \"service\", \"method\", \"route\", \"status_class\", \"error_code\") WHERE \"service\" = 'orders' AND \"method\" = 'GET' AND \"route\" = '/orders' AND \"status_class\" = '5xx' AND \"error_code\" = 'app.internal'",
+    "SELECT SUM(\"RequestErrors\") FROM SCHEMA(\"AppTheory\", \"service\", \"method\", \"route\", \"status_class\", \"error_code\") WHERE \"service\" = 'orders' AND \"method\" = 'GET' AND \"route\" = '/orders' AND \"status_class\" = '5xx' AND \"error_code\" = 'app.internal'",
   ]);
   assert.ok(dashboardBody.includes("RequestCount"));
   assert.ok(dashboardBody.includes("RequestDuration"));
@@ -4086,8 +4086,8 @@ test("AppTheoryObservability default alarms query the emitted full EMF schema", 
   assert.equal(alarms.length, 2);
   assert.equal(alarmJson.includes("\"Dimensions\":[{\"Name\":\"service\",\"Value\":\"orders\"}]"), false);
   assert.deepEqual(alarmExpressions, [
-    "SELECT MAX(RequestDuration) FROM SCHEMA(\"AppTheory\", service, method, route, status_class, error_code) WHERE service = 'orders'",
-    "SELECT SUM(RequestErrors) FROM SCHEMA(\"AppTheory\", service, method, route, status_class, error_code) WHERE service = 'orders'",
+    "SELECT MAX(\"RequestDuration\") FROM SCHEMA(\"AppTheory\", \"service\", \"method\", \"route\", \"status_class\", \"error_code\") WHERE \"service\" = 'orders'",
+    "SELECT SUM(\"RequestErrors\") FROM SCHEMA(\"AppTheory\", \"service\", \"method\", \"route\", \"status_class\", \"error_code\") WHERE \"service\" = 'orders'",
   ]);
   assert.ok(!alarmJson.includes("SEARCH("), "CloudWatch alarms must not use SEARCH expressions");
 });
@@ -8987,12 +8987,12 @@ test("AppTheoryRefusalAlarm synthesizes the alarm at the configured threshold", 
       .filter((metric) => metric.ReturnData !== true)
       .map((metric) => metric.Expression),
     [
-      "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
-        "WHERE service = 'theorymcp-events' AND reason = 'type_outside_prefix'",
-      "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
-        "WHERE service = 'theorymcp-events' AND reason = 'namespace_unknown'",
-      "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
-        "WHERE service = 'theorymcp-events' AND reason = 'stale_seq'",
+      "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") " +
+        "WHERE \"service\" = 'theorymcp-events' AND \"reason\" = 'type_outside_prefix'",
+      "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") " +
+        "WHERE \"service\" = 'theorymcp-events' AND \"reason\" = 'namespace_unknown'",
+      "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") " +
+        "WHERE \"service\" = 'theorymcp-events' AND \"reason\" = 'stale_seq'",
     ],
   );
 });
@@ -9012,7 +9012,7 @@ test("AppTheoryRefusalAlarm alarms on every operation and reason by default", ()
   assert.equal(alarm.Properties.EvaluationPeriods, 1);
   assert.equal(
     alarm.Properties.Metrics.find((metric) => metric.ReturnData === true).Expression,
-    "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) WHERE service = 'apptheory'",
+    "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") WHERE \"service\" = 'apptheory'",
   );
 });
 
@@ -9034,10 +9034,10 @@ test("AppTheoryRefusalAlarm scopes the query to configured operations", () => {
       .filter((metric) => metric.ReturnData !== true)
       .map((metric) => metric.Expression),
     [
-      "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
-        "WHERE service = 'theorymcp-events' AND operation = 'event_state_produce' AND reason = 'stale_seq'",
-      "SELECT SUM(RefusalCount) FROM SCHEMA(\"AppTheory\", service, operation, reason) " +
-        "WHERE service = 'theorymcp-events' AND operation = 'event_state_consume' AND reason = 'stale_seq'",
+      "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") " +
+        "WHERE \"service\" = 'theorymcp-events' AND \"operation\" = 'event_state_produce' AND \"reason\" = 'stale_seq'",
+      "SELECT SUM(\"RefusalCount\") FROM SCHEMA(\"AppTheory\", \"service\", \"operation\", \"reason\") " +
+        "WHERE \"service\" = 'theorymcp-events' AND \"operation\" = 'event_state_consume' AND \"reason\" = 'stale_seq'",
     ],
   );
 });
@@ -9130,7 +9130,12 @@ function emittedEmfDimensions(fixtureRelPath) {
 function schemaDimensionsIn(expression) {
   const match = /FROM SCHEMA\("AppTheory", ([^)]+)\)/.exec(String(expression));
   assert.ok(match, `expected a SCHEMA clause in ${expression}`);
-  return match[1].split(",").map((dimension) => dimension.trim());
+  // The builder double-quotes every label key, because a keyword the published
+  // reserved list names must be quoted and `method` and `operation` are on it.
+  // Unwrap the quotes to compare against the emitted dimension names.
+  return match[1]
+    .split(",")
+    .map((dimension) => dimension.trim().replace(/^"(.*)"$/, "$1"));
 }
 
 test("AppTheoryObservability alarms name the request EMF dimension tuple the runtime emits", () => {

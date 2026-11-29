@@ -33,8 +33,30 @@ const queries = (alarm.Properties.Metrics ?? [])
   .filter((expression) => expression.startsWith("SELECT "));
 assert.ok(queries.length > 0, "the alarm must evaluate a Metrics Insights query");
 for (const query of queries) {
-  assert.match(query, /^SELECT SUM\(RefusalCount\) FROM SCHEMA\("AppTheory", service, operation, reason\)/);
+  assert.match(
+    query,
+    /^SELECT SUM\("RefusalCount"\) FROM SCHEMA\("AppTheory", "service", "operation", "reason"\)/,
+  );
   assert.doesNotMatch(query, /\bIN\b/, `${query} must not use IN, which Metrics Insights does not support`);
   assert.doesNotMatch(query, /\bOR\b/, `${query} must not use OR, which Metrics Insights does not support`);
+
+  // Every identifier is double-quoted: `operation` is a CloudWatch Metrics
+  // Insights reserved keyword, so an unquoted one is a query the service does
+  // not accept. The construct quotes all identifiers, so the snippet is held to
+  // the same rule rather than to the two keys that happen to be reserved today.
+  const schema = /FROM SCHEMA\(([^)]*)\)/.exec(query);
+  assert.ok(schema, `${query} must name its schema`);
+  for (const part of schema[1].split(",").map((entry) => entry.trim())) {
+    assert.match(part, /^".*"$/, `${part} in ${query} must be double-quoted`);
+  }
+  const where = /\bWHERE (.*)$/.exec(query);
+  assert.ok(where, `${query} must carry the documented WHERE clause`);
+  for (const predicate of where[1].split(" AND ")) {
+    assert.match(
+      predicate,
+      /^"[^"]+" (?:=|!=) '[^']*'$/,
+      `${predicate} in ${query} must double-quote its label key`,
+    );
+  }
 }
 console.log("docsnippet: ok");
