@@ -93,7 +93,7 @@ npm ci
 npx cdk synth
 ```
 
-Synthesis prints two warnings, and both are expected.
+Synthesis prints three warnings, and all three are expected.
 
 The documented public-endpoint warning appears because the second composition opts into
 `ApplicationManaged` on purpose — as a demo, per the note above:

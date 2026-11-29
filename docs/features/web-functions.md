@@ -214,23 +214,39 @@ BUCKET=$(aws cloudformation describe-stack-resources --stack-name "$STACK" \
 ```
 
 Then, after the destroy, empty and delete it. A code bucket has to be versioned — the construct refuses one that is
-not — so emptying it means deleting every object *version* and every delete marker, not just the current objects:
+not — so emptying it means deleting every object *version* and every delete marker, not just the current objects.
+`delete-objects` takes at most 1,000 keys per call and has no empty form: `--query '{Objects: …}'` writes
+`{"Objects": null}` when the page holds nothing of that kind, and `delete-objects` stops on that before it reaches S3.
+So the loop below counts a page before it deletes one, deletes only a page that came back with keys, and stops when
+the page is empty of both kinds. It runs unchanged in a shell that exits on the first error:
 
 ```bash
-aws s3api list-object-versions --bucket "$BUCKET" \
-  --query '{Objects: Versions[].{Key: Key, VersionId: VersionId}}' --output json > versions.json
-aws s3api delete-objects --bucket "$BUCKET" --delete file://versions.json
+while :; do
+  pending=$(aws s3api list-object-versions --bucket "$BUCKET" \
+    --max-keys 1000 --query 'length(Versions || `[]`)' --output text)
+  kind=Versions
+  if [ "$pending" -eq 0 ]; then
+    pending=$(aws s3api list-object-versions --bucket "$BUCKET" \
+      --max-keys 1000 --query 'length(DeleteMarkers || `[]`)' --output text)
+    kind=DeleteMarkers
+  fi
+  if [ "$pending" -eq 0 ]; then
+    break
+  fi
 
-aws s3api list-object-versions --bucket "$BUCKET" \
-  --query '{Objects: DeleteMarkers[].{Key: Key, VersionId: VersionId}}' --output json > markers.json
-aws s3api delete-objects --bucket "$BUCKET" --delete file://markers.json
+  aws s3api list-object-versions --bucket "$BUCKET" --max-keys 1000 \
+    --query "{Objects: $kind[].{Key: Key, VersionId: VersionId}}" --output json > page.json
+  aws s3api delete-objects --bucket "$BUCKET" --delete file://page.json
+done
 
 aws s3api delete-bucket --bucket "$BUCKET"
 ```
 
-`delete-objects` accepts at most 1,000 keys per call, so repeat each listing and its deletion until both come back
-empty. The bucket policy goes with the bucket. If the stack is already gone and you did not record the name, the bucket
-still carries the stack's generated prefix:
+One page can hold versions and delete markers at once, so the loop deletes whichever kind the page it just listed has
+rather than draining one kind before looking at the other; it ends when a page holds neither, which is the only state
+in which the bucket is empty and `delete-bucket` can succeed. `page.json` is rewritten on every pass. The bucket
+policy goes with the bucket. If the stack is already gone and you did not record the name, the bucket still carries
+the stack's generated prefix:
 
 ```bash
 aws s3api list-buckets \
