@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	tablecore "github.com/theory-cloud/tabletheory/v6/pkg/core"
-	tableerrors "github.com/theory-cloud/tabletheory/v6/pkg/errors"
+	tablecore "github.com/theory-cloud/tabletheory/v7/pkg/core"
+	tableerrors "github.com/theory-cloud/tabletheory/v7/pkg/errors"
 )
 
 const (
@@ -40,7 +40,7 @@ type dynamoTaskRecord struct {
 	ToolName           string          `theorydb:"attr:toolName,omitempty" json:"toolName,omitempty"`
 	Status             TaskStatus      `theorydb:"attr:status" json:"status"`
 	StatusMessage      string          `theorydb:"attr:statusMessage,omitempty" json:"statusMessage,omitempty"`
-	CreatedAt          time.Time       `theorydb:"attr:createdAt" json:"createdAt"`
+	CreatedAt          time.Time       `theorydb:"created_at,attr:createdAt" json:"createdAt"`
 	LastUpdatedAt      time.Time       `theorydb:"attr:lastUpdatedAt" json:"lastUpdatedAt"`
 	ExpiresAt          int64           `theorydb:"ttl,attr:expiresAt" json:"expiresAt"`
 	TTLMillis          int64           `theorydb:"attr:ttl,omitempty" json:"ttl,omitempty"`

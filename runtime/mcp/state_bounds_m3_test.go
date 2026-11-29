@@ -12,7 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	tablecore "github.com/theory-cloud/tabletheory/v6/pkg/core"
+	tablecore "github.com/theory-cloud/tabletheory/v7/pkg/core"
 )
 
 const m3StateBoundsFixture = "../../contract-tests/conformance/state-bounds-conformance.v1.json"
