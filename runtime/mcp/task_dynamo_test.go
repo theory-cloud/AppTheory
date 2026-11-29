@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
-	tableerrors "github.com/theory-cloud/tabletheory/v6/pkg/errors"
-	tablemocks "github.com/theory-cloud/tabletheory/v6/pkg/mocks"
+	tableerrors "github.com/theory-cloud/tabletheory/v7/pkg/errors"
+	tablemocks "github.com/theory-cloud/tabletheory/v7/pkg/mocks"
 )
 
 func TestDynamoTaskRecord_TableName(t *testing.T) {
@@ -33,7 +33,7 @@ func TestDynamoTaskRecord_TheoryDBTagsMatchCanonicalTaskTableSchema(t *testing.T
 	assertTheoryDBTag(t, tp, "ToolName", "attr:toolName,omitempty")
 	assertTheoryDBTag(t, tp, "Status", "attr:status")
 	assertTheoryDBTag(t, tp, "StatusMessage", "attr:statusMessage,omitempty")
-	assertTheoryDBTag(t, tp, "CreatedAt", "attr:createdAt")
+	assertTheoryDBTag(t, tp, "CreatedAt", "created_at,attr:createdAt")
 	assertTheoryDBTag(t, tp, "LastUpdatedAt", "attr:lastUpdatedAt")
 	assertTheoryDBTag(t, tp, "ExpiresAt", "ttl,attr:expiresAt")
 	assertTheoryDBTag(t, tp, "TTLMillis", "attr:ttl,omitempty")

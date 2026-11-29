@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	tablecore "github.com/theory-cloud/tabletheory/v6/pkg/core"
-	tableerrors "github.com/theory-cloud/tabletheory/v6/pkg/errors"
+	tablecore "github.com/theory-cloud/tabletheory/v7/pkg/core"
+	tableerrors "github.com/theory-cloud/tabletheory/v7/pkg/errors"
 
 	"github.com/theory-cloud/apptheory/v7/pkg/objectstore"
 	apptheory "github.com/theory-cloud/apptheory/v7/runtime"
@@ -43,7 +43,7 @@ type dynamoStreamRecord struct {
 	EventID          string          `theorydb:"sk,attr:eventId" json:"eventId"`
 	StreamID         string          `theorydb:"attr:streamId" json:"streamId"`
 	Kind             string          `theorydb:"attr:kind" json:"kind"`
-	CreatedAt        time.Time       `theorydb:"attr:createdAt" json:"createdAt"`
+	CreatedAt        time.Time       `theorydb:"created_at,attr:createdAt" json:"createdAt"`
 	ExpiresAt        int64           `theorydb:"ttl,attr:expiresAt" json:"expiresAt"`
 	DataBytes        int64           `theorydb:"attr:dataBytes,omitempty" json:"dataBytes,omitempty"`
 	DataSHA256       string          `theorydb:"attr:dataSha256,omitempty" json:"dataSha256,omitempty"`

@@ -68,8 +68,8 @@ type JobMeta struct {
 	TenantID string    `json:"tenant_id" theorydb:"index:tenant-created-index,pk"`
 	Status   JobStatus `json:"status" theorydb:"index:status-created-index,pk"`
 
-	CreatedAt time.Time `json:"created_at" theorydb:"index:tenant-created-index,sk,index:status-created-index,sk"`
-	UpdatedAt time.Time `json:"updated_at"`
+	CreatedAt time.Time `json:"created_at" theorydb:"created_at,index:tenant-created-index,sk,index:status-created-index,sk"`
+	UpdatedAt time.Time `json:"updated_at" theorydb:"updated_at"`
 
 	Version int64 `json:"version" theorydb:"version"`
 
@@ -100,8 +100,8 @@ type JobRecord struct {
 
 	Error *ErrorEnvelope `json:"error,omitempty" theorydb:"omitempty"`
 
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	CreatedAt time.Time `json:"created_at" theorydb:"created_at"`
+	UpdatedAt time.Time `json:"updated_at" theorydb:"updated_at"`
 
 	TTL int64 `json:"ttl,omitempty" theorydb:"ttl,omitempty"`
 }
@@ -129,8 +129,8 @@ type JobLock struct {
 	LeaseOwner     string `json:"lease_owner"`
 	LeaseExpiresAt int64  `json:"lease_expires_at"`
 
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	CreatedAt time.Time `json:"created_at" theorydb:"created_at"`
+	UpdatedAt time.Time `json:"updated_at" theorydb:"updated_at"`
 
 	TTL int64 `json:"ttl,omitempty" theorydb:"ttl,omitempty"`
 }
@@ -160,8 +160,8 @@ type JobRequest struct {
 	Result map[string]any `json:"result,omitempty" theorydb:"omitempty"`
 	Error  *ErrorEnvelope `json:"error,omitempty" theorydb:"omitempty"`
 
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	CreatedAt   time.Time `json:"created_at" theorydb:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at" theorydb:"updated_at"`
 	CompletedAt time.Time `json:"completed_at,omitempty" theorydb:"omitempty"`
 
 	TTL int64 `json:"ttl,omitempty" theorydb:"ttl,omitempty"`
@@ -199,8 +199,8 @@ type SemaphoreLease struct {
 	LeaseOwner     string `json:"lease_owner"`
 	LeaseExpiresAt int64  `json:"lease_expires_at"`
 
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	CreatedAt time.Time `json:"created_at" theorydb:"created_at"`
+	UpdatedAt time.Time `json:"updated_at" theorydb:"updated_at"`
 
 	TTL int64 `json:"ttl,omitempty" theorydb:"ttl,omitempty"`
 }

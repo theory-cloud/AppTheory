@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	tablecore "github.com/theory-cloud/tabletheory/v6/pkg/core"
-	tableerrors "github.com/theory-cloud/tabletheory/v6/pkg/errors"
+	tablecore "github.com/theory-cloud/tabletheory/v7/pkg/core"
+	tableerrors "github.com/theory-cloud/tabletheory/v7/pkg/errors"
 )
 
 const (
@@ -45,8 +45,8 @@ type SessionRegistryRecord struct {
 	IngressNetworkConnectorRefs []string               `theorydb:"attr:ingress_network_connector_refs,omitempty" json:"ingress_network_connector_refs,omitempty"`
 	EgressNetworkConnectorRefs  []string               `theorydb:"attr:egress_network_connector_refs,omitempty" json:"egress_network_connector_refs,omitempty"`
 	ControllerID                string                 `theorydb:"attr:controller_id" json:"controller_id"`
-	CreatedAt                   time.Time              `theorydb:"attr:created_at" json:"created_at"`
-	UpdatedAt                   time.Time              `theorydb:"attr:updated_at" json:"updated_at"`
+	CreatedAt                   time.Time              `theorydb:"created_at,attr:created_at" json:"created_at"`
+	UpdatedAt                   time.Time              `theorydb:"updated_at,attr:updated_at" json:"updated_at"`
 	LastObservedAt              time.Time              `theorydb:"attr:last_observed_at" json:"last_observed_at"`
 	ProviderStartedAt           time.Time              `theorydb:"attr:provider_started_at,omitempty" json:"provider_started_at,omitempty"`
 	ProviderTerminatedAt        time.Time              `theorydb:"attr:provider_terminated_at,omitempty" json:"provider_terminated_at,omitempty"`
