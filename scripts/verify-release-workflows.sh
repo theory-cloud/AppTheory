@@ -1595,6 +1595,11 @@ require_contains(
 )
 require_contains(
     "scripts/invoke-release-please-pr.mjs",
+    "if (error.status === RELEASE_PLEASE_OWNED_STATUS && target.graphql === true) {",
+    "a GraphQL 502 belongs to release-please's own six-attempt loop: retrying it in the launcher too multiplies the two budgets into thirty requests for one page",
+)
+require_contains(
+    "scripts/invoke-release-please-pr.mjs",
     "cachedModule.exports = wrappedExports;",
     "the retry must replace the cached module exports object, the only seam @octokit's getter-only interop export leaves",
 )

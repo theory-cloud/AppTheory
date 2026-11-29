@@ -155,6 +155,11 @@ narrow:
 - Retried: `500`, `502`, `503`, `504`, and a request that produced no response at all (network
   timeout/reset codes), on GraphQL read documents and on `GET`/`HEAD` REST requests — the branch walk, the pull
   request sweep and the commit-file paging. One bad page retries that page; the walk is not restarted.
+- A GraphQL `502` is release-please's to retry. Its own `graphqlRequest` loop retries that status, and only that
+  status, six times per document while halving the batch size, so the launcher leaves it alone and owns
+  `500`/`503`/`504`/network; `502` stays on the launcher's budget only for REST reads, where release-please has
+  no loop of its own. Retrying a GraphQL `502` in both places multiplied the two budgets: a sustained `502` cost
+  thirty requests for one history page.
 - A REST read is classified on its merged endpoint, not on its call arguments. Octokit endpoint methods bind
   their method and URL with `octokit.request.defaults({method, url})` and the call carries only the route
   parameters, which is the shape release-please's own `GitHubApi.defaultBranch` uses (`octokit.repos.get({owner,
@@ -163,7 +168,9 @@ narrow:
 - Never retried: any `4xx`, a GraphQL response error (a real answer, not a transport failure), and any write —
   GraphQL mutations and non-`GET` REST calls. A `5xx` that did reach GitHub still fails the lane instead of being
   applied twice.
-- Bounded: five attempts, exponential backoff from 500 ms capped at 4 s. After the budget the original error is
+- Bounded: at most **six** requests for one page. The launcher allows five attempts with exponential backoff
+  from 500 ms capped at 4 s; release-please's own GraphQL loop also allows six but only for `502`, which the
+  launcher does not touch, so the two budgets never multiply. After either budget the original error is
   rethrown, so the lane still fails, with the GitHub status in the message. Each retry logs the request label,
   the status or network code, and the attempt count; the credential, headers and request bodies are never
   logged.
@@ -172,7 +179,8 @@ The retry is in memory only. No release-please source file is forked or patched 
 transport is unchanged, and both the `premain` (`prerelease-pr.yml`) and `main` (`release-pr.yml`) lanes reach it
 through the same wrapper. `node scripts/test-release-please-transient-retry.mjs` is the regression gate: it runs
 the real launcher against a fake pinned package and proves a retried page, the bounded budget, the mutation and
-`4xx` exemptions, and the load-order contract.
+`4xx` exemptions, the load-order contract, and the per-page wire counts for a sustained `502` (one healthy page
+plus release-please's own six attempts) and a sustained `504` (one healthy page plus the launcher's five).
 
 A failed release-please run fails the lane even when an older release PR is open. The wrapper's inherited
 fallback accepted any open draft release PR, so an earlier PR masked a terminal failure — a persistent `5xx` on

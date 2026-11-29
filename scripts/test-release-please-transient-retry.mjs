@@ -211,6 +211,40 @@ const MUTATION =
   process.env.FAKE_TRANSPORT_BODY_SENTINEL +
   " */";
 
+// release-please's own GraphQL retry loop (build/src/github.js:62-99,
+// build/src/github-api.js:32-70): six attempts, 502 only, halving the batch
+// size on the way, then rethrow. The fake models it so the test can count the
+// COMBINED wire budget for a sustained 502, which is what the lane actually
+// pays: a launcher that also retries 502 multiplies the two budgets.
+async function graphqlRequest(call, options) {
+  let maxRetries = 5;
+  let variables = { ...options };
+  for (;;) {
+    try {
+      return await call(variables);
+    } catch (error) {
+      if (error.status !== 502) {
+        throw error;
+      }
+      if (maxRetries === 0) {
+        throw error;
+      }
+      if (typeof variables.num === "number") {
+        if (maxRetries === 1) {
+          variables.num = 1;
+        } else {
+          const nextNum = Math.floor(variables.num / 2);
+          if (nextNum >= 1) {
+            variables.num = nextNum;
+          }
+        }
+      }
+      maxRetries -= 1;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+  }
+}
+
 exports.parser = {
   parseAsync: async (args) => {
     const tokenIndex = args.indexOf("--token");
@@ -256,13 +290,16 @@ exports.parser = {
           title: "fix(premain): release 7.6.0-rc",
         });
       } else {
-        await api(QUERY, {
-          cursor,
-          num: 10,
-          owner: "theory-cloud",
-          repo: "AppTheory",
-          targetBranch: process.env.RELEASE_PLEASE_TARGET_BRANCH || "premain",
-        });
+        await graphqlRequest(
+          (variables) => api(QUERY, variables),
+          {
+            cursor,
+            num: 10,
+            owner: "theory-cloud",
+            repo: "AppTheory",
+            targetBranch: process.env.RELEASE_PLEASE_TARGET_BRANCH || "premain",
+          },
+        );
       }
       cursor = "cursor-" + page;
     }
@@ -467,6 +504,42 @@ function main() {
   check(endpointWrite.status !== 0, "endpoint POST: launcher exited 0 for a failed write");
   check(endpointWrite.report.attempts === 1, `endpoint POST: a write was retried (${endpointWrite.report.attempts} attempts)`);
   check(!/release-please-pr: retrying/.test(endpointWrite.output), `endpoint POST: a write was retried\n${endpointWrite.output}`);
+
+  // 8. The per-page wire budget is the documented one. release-please retries a
+  //    GraphQL 502 itself, six attempts per document, halving the page as it
+  //    goes; a launcher that retried 502 as well made that 6 x 5 = 30 requests
+  //    for a single history page. The launcher now owns 500/503/504/network and
+  //    leaves a GraphQL 502 alone, so the ceiling for one page is six requests.
+  const sustained502 = runLauncher(staged, { failures: [null, ...Array.from({ length: 40 }, () => ({ status: 502 }))], pages: 4 });
+  check(sustained502.status !== 0, "sustained 502: launcher exited 0 while the page never succeeded");
+  check(
+    sustained502.report.attempts === 1 + 6,
+    `sustained 502: expected 1 healthy page + release-please's own 6 GraphQL attempts = 7 wire requests, saw ${sustained502.report.attempts}`,
+  );
+  check(
+    !/retrying GraphQL request after status 502/.test(sustained502.output),
+    `sustained 502: the launcher retried a GraphQL 502 on top of release-please's own loop\n${sustained502.output}`,
+  );
+  check(
+    sustained502.output.includes("502"),
+    `sustained 502: the real status was not surfaced after the budget\n${sustained502.output}`,
+  );
+
+  const sustained504 = runLauncher(staged, { failures: [null, ...Array.from({ length: 40 }, () => ({ status: 504 }))], pages: 4 });
+  check(sustained504.status !== 0, "sustained 504: launcher exited 0 while the page never succeeded");
+  check(
+    sustained504.report.attempts === 1 + 5,
+    `sustained 504: expected 1 healthy page + the 5-attempt budget = 6 wire requests, saw ${sustained504.report.attempts}`,
+  );
+
+  //    A REST read keeps the launcher's 502 retry: release-please has no loop of
+  //    its own there, so the five-attempt budget is the only recovery.
+  const sustained502Rest = runLauncher(staged, { failures: [null, ...Array.from({ length: 40 }, () => ({ status: 502 }))], pages: 3, restGetAtPage: 2 });
+  check(sustained502Rest.status !== 0, "sustained 502 on a REST read: launcher exited 0 while the read never succeeded");
+  check(
+    sustained502Rest.report.attempts === 1 + 5,
+    `sustained 502 on a REST read: expected 1 page + the 5-attempt budget = 6 wire requests, saw ${sustained502Rest.report.attempts}`,
+  );
 
   fs.rmSync(staged.root, { recursive: true, force: true });
 

@@ -62,6 +62,16 @@ const TRANSPORT_RETRY_MARKER = Symbol.for("apptheory.releasePlease.transientRequ
 // real failure.
 const TRANSIENT_STATUSES = new Set([500, 502, 503, 504]);
 
+// A GraphQL 502 belongs to release-please, which retries that status — and only
+// that status — six times per document while halving the page size
+// (build/src/github.js:62-99 and build/src/github-api.js:32-70). Retrying it here
+// as well multiplied the two budgets: a sustained 502 cost 6 x 5 = 30 requests
+// for one history page. The launcher therefore leaves a GraphQL 502 to that loop
+// and owns 500/503/504/network itself; REST reads have no such loop, so a REST
+// 502 stays on the launcher's five-attempt budget. The combined ceiling is six
+// requests for one page.
+const RELEASE_PLEASE_OWNED_STATUS = 502;
+
 // A request that never produced a response at all ("no GraphQL response").
 // Retried because the same page succeeds on an immediate retry.
 const TRANSIENT_NETWORK_CODES = new Set([
@@ -144,12 +154,12 @@ function describeReplayableRequest(inheritedDefaults, args) {
     if (GRAPHQL_WRITE.test(document)) {
       return null;
     }
-    return { label: "GraphQL request" };
+    return { label: "GraphQL request", graphql: true };
   }
 
   if (request.method === "GET" || request.method === "HEAD") {
     const target = request.url.length > 0 ? `${request.method} ${request.url}` : request.method;
-    return { label: target };
+    return { label: target, graphql: false };
   }
 
   return null;
@@ -184,15 +194,18 @@ function describeResolvedFailure(error) {
   }
 
   const pathname = resolvedUrlPath(resolved.url);
-  return { label: pathname.length > 0 ? `${method} ${pathname}` : method };
+  return { label: pathname.length > 0 ? `${method} ${pathname}` : method, graphql: false };
 }
 
-function transientReason(error) {
+function transientReason(error, target) {
   if (error === null || typeof error !== "object") {
     return null;
   }
 
   if (typeof error.status === "number") {
+    if (error.status === RELEASE_PLEASE_OWNED_STATUS && target.graphql === true) {
+      return null;
+    }
     return TRANSIENT_STATUSES.has(error.status) ? `status ${error.status}` : null;
   }
 
@@ -226,7 +239,7 @@ async function requestWithTransientRetry(originalRequest, args, targetFor) {
       return await originalRequest(...args);
     } catch (error) {
       const target = targetFor(error);
-      const reason = target === null ? null : transientReason(error);
+      const reason = target === null ? null : transientReason(error, target);
       if (reason === null || attempt >= TRANSPORT_MAX_ATTEMPTS) {
         throw error;
       }
