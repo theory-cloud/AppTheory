@@ -76,8 +76,13 @@ Public stable release line:
 
 Breaking changes:
 
-- Prefer semver major bumps for contract-breaking changes.
-- If contract changes, the contract fixtures must change in the same release.
+- A `!` marker is breaking intent, not a version decision. The release line is declared in
+  `.github/release-lane.json` (`releaseLines.<premain|main>.maxBump`), and the generated release candidates are
+  computed from it by `scripts/compute-release-line-version.sh`, so a marker never moves the major by itself and
+  no `Release-As:` footer is required to hold the 7.x line.
+- If the contract changes, the contract fixtures must change in the same release.
+- A deliberate major is a declared change to `maxBump` on both lanes, documented with its consumer action; see
+  the "Release line versioning" section of `docs/release-process.md`.
 
 ## Release assets (required)
 
