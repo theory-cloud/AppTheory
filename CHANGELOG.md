@@ -1,5 +1,31 @@
 # Changelog
 
+## [7.7.0](https://github.com/theory-cloud/AppTheory/compare/v7.6.0...v7.7.0) (2026-11-30)
+
+
+### Features
+
+* **ci:** bind each publish stage's role and bucket to one account ([7ebab37](https://github.com/theory-cloud/AppTheory/commit/7ebab37343bb384dca2d5572ecc0d2b7b48d35e4))
+* **release:** promote premain to main for the 7.7.0 stable release ([9b6039b](https://github.com/theory-cloud/AppTheory/commit/9b6039b8a25fac949d01909b7d33ed69db7ca4e2))
+* **release:** promote the subtree-publish pins and TableTheory 7.0.1 to premain ([5e0470c](https://github.com/theory-cloud/AppTheory/commit/5e0470c6828125777fcc535a7fe5329fbdf72114))
+
+
+### Bug Fixes
+
+* **cdk:** repin the six synth snapshots the 7.0.1 move reaches ([2f902aa](https://github.com/theory-cloud/AppTheory/commit/2f902aa7d06f1c86280b47bd39f63c4391d3966a))
+* **ci:** pin subtree publish to migrated KnowledgeTheory accounts ([72eb4fd](https://github.com/theory-cloud/AppTheory/commit/72eb4fdd30f61244fb2d7532702165e37b9d5476))
+* **ci:** pin subtree publish to migrated KnowledgeTheory accounts ([f0bf113](https://github.com/theory-cloud/AppTheory/commit/f0bf113bed745a70006997ede58d7d691a7b0acc))
+* **deps:** move to TableTheory 7.0.1 ([46d8a21](https://github.com/theory-cloud/AppTheory/commit/46d8a21db88a6cf88207d3feb6086cb741d1eb65))
+* **deps:** move to TableTheory 7.0.1 ([2ccd99c](https://github.com/theory-cloud/AppTheory/commit/2ccd99c63b86ba03ad3ac73a73388fbdb108f0ce))
+* **evidence:** re-collect every default-profile gate the pin move reaches ([4f03562](https://github.com/theory-cloud/AppTheory/commit/4f03562507f3005053edbfb08fde0dbb715d9c79))
+* **evidence:** record the rubric gate for the migrated publish pins ([d2f0966](https://github.com/theory-cloud/AppTheory/commit/d2f09666f9f68ceeb88080337263f30354f61217))
+* **evidence:** record the rubric gate on the clean tree ([383be55](https://github.com/theory-cloud/AppTheory/commit/383be55ebe07d00151b1507957934604658ed893))
+* **evidence:** record the runtime-line profiles the pin move reaches ([997590b](https://github.com/theory-cloud/AppTheory/commit/997590b6a7c14f5e4e8712ed3d4da7481fc69bac))
+* **premain:** release 7.7.0-rc ([c0fa308](https://github.com/theory-cloud/AppTheory/commit/c0fa30826ad9b996557f5fda0cb42c38df14ae3f))
+* **premain:** release 7.7.0-rc ([e11076b](https://github.com/theory-cloud/AppTheory/commit/e11076b95fab97bbb6e6d3df4a780585b05b30c0))
+* **release:** back-merge published 7.6.0 into staging ([87556fd](https://github.com/theory-cloud/AppTheory/commit/87556fdb3134aedbd6e861ab60980eadcfba3b23))
+* **release:** sync generated release artifacts ([95de5de](https://github.com/theory-cloud/AppTheory/commit/95de5de975ccc572488a096ee601e16341184404))
+
 ## [7.7.0-rc](https://github.com/theory-cloud/AppTheory/compare/v7.6.0...v7.7.0-rc) (2026-11-30)
 
 
