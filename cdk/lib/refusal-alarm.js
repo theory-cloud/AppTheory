@@ -77,7 +77,7 @@ const REFUSAL_METRIC_NAME = "RefusalCount";
  * });
  */
 class AppTheoryRefusalAlarm extends constructs_1.Construct {
-    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryRefusalAlarm", version: "7.6.0" };
+    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryRefusalAlarm", version: "7.7.0-rc" };
     /** The metric the alarm evaluates. */
     refusals;
     /** The refusal alarm. */

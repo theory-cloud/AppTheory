@@ -44,7 +44,7 @@ const function_1 = require("./function");
 const http_api_1 = require("./http-api");
 const secure_defaults_1 = require("./private/secure-defaults");
 class AppTheoryApp extends constructs_1.Construct {
-    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryApp", version: "7.6.0" };
+    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryApp", version: "7.7.0-rc" };
     api;
     fn;
     databaseTable;
