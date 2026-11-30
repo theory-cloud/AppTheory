@@ -257,7 +257,11 @@ if [[ -f ".github/workflows/release-pr.yml" ]]; then
   fi
 
   # Ensure stable releases can promote the RC baseline on premain (e.g., 0.5.0-rc.1 -> 0.5.0),
-  # so the stable line never lags behind the prerelease line on promotion.
+  # so the stable line never lags behind the prerelease line on promotion. The
+  # promotion is computed once, by the declared release line, which reads the
+  # lane declaration (including the premain manifest) and the lane's own
+  # release-please config; the workflow only hands its result to release-please.
+  # An inline second computation is what the line declaration removed.
   grep -Fq "release-as:" ".github/workflows/release-pr.yml" || {
     echo "branch-release: release-pr workflow must set release-as to promote the premain RC baseline"
     failures=$((failures + 1))
@@ -266,8 +270,16 @@ if [[ -f ".github/workflows/release-pr.yml" ]]; then
     echo "branch-release: release-pr workflow must pass release-as from computed premain RC baseline"
     failures=$((failures + 1))
   }
-  grep -Fq ".release-please-manifest.premain.json" ".github/workflows/release-pr.yml" || {
-    echo "branch-release: release-pr workflow must read .release-please-manifest.premain.json to align versions"
+  grep -Fq 'scripts/compute-release-line-version.sh --channel main' ".github/workflows/release-pr.yml" || {
+    echo "branch-release: release-pr workflow must compute its version from the declared release line"
+    failures=$((failures + 1))
+  }
+  grep -Fq 'promote_prerelease_baseline' "scripts/compute-release-line-version.sh" || {
+    echo "branch-release: the declared release line must promote the premain RC baseline"
+    failures=$((failures + 1))
+  }
+  grep -Fq '.release-please-manifest.premain.json' ".github/release-lane.json" || {
+    echo "branch-release: the declared release line must read .release-please-manifest.premain.json to align versions"
     failures=$((failures + 1))
   }
   grep -Fq "Check recorded stable release" ".github/workflows/release-pr.yml" || {
