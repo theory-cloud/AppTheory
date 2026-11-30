@@ -18,8 +18,8 @@ or deprecation posture must add or update a section here before the release is p
 ### Unreleased
 
 - **TableTheory v7: the Go module path moves to `/v7`, and managed lifecycle timestamps become opt-in.** AppTheory
-  now builds on `github.com/theory-cloud/tabletheory/v7 v7.0.0` in Go, `theory-cloud-tabletheory-ts-7.0.0.tgz` in
-  TypeScript and `tabletheory_py-7.0.0-py3-none-any.whl` in Python. Nothing about routing, the error envelope, event
+  now builds on `github.com/theory-cloud/tabletheory/v7 v7.0.1` in Go, `theory-cloud-tabletheory-ts-7.0.1.tgz` in
+  TypeScript and `tabletheory_py-7.0.1-py3-none-any.whl` in Python. Nothing about routing, the error envelope, event
   normalization, middleware order or any contract fixture changes: the 328 contract fixtures and 83 resource-naming
   fixtures pass unchanged in all three runtimes, and no CDK construct, template, resource name or synthesized
   property moves.
@@ -40,7 +40,7 @@ or deprecation posture must add or update a section here before the release is p
   | `NewTableTheorySessionRegistry(db tablecore.DB) (*TableTheorySessionRegistry, error)` | `runtime/microvm` |
 
   Their names and shapes are unchanged; only the TableTheory major behind their `core.DB` parameter moves. Before
-  upgrading, `go get github.com/theory-cloud/tabletheory/v7@v7.0.0`, then rewrite every TableTheory `/v6` import to
+  upgrading, `go get github.com/theory-cloud/tabletheory/v7@v7.0.1`, then rewrite every TableTheory `/v6` import to
   `/v7` and pass a v7 handle. Do not keep both TableTheory majors in one application — their otherwise similar
   interfaces are distinct types, and mixing them fails at compile time.
 
@@ -77,6 +77,14 @@ or deprecation posture must add or update a section here before the release is p
   `created_at` over an existing item is treated as a creation, so read the item first when you mean to update it. Use
   the conditional create (`Create()` in Go, `ifNotExists` in TypeScript) when you need write-once to be enforced
   rather than observed.
+
+  **The pinned patch, TableTheory 7.0.1, fixes what v7.0.0 wrote and read.** Managed `created_at` and `updated_at` are
+  now always written in UTC, so a clock that returns a local-zone instant can no longer put an offset in a stored
+  timestamp. A transaction's creation-time pre-reads are now one `BatchGetItem` per 100 keys inside the execute
+  context (the Go `ctx`, the TypeScript abort signal), matched by canonical key value with duplicate keys asked once,
+  instead of one read per key outside it. Both are fixes with no API consequence: no exported name, signature, tag,
+  attribute name or stored byte assignment moves in any runtime, and the 328 contract fixtures and 83 resource-naming
+  fixtures pass unchanged. Consumer action: **none**.
 
 - **The request-metric alarm props mirror the emitted dimension tuple.** `AppTheoryRequestMetricDimensions` renames
   `path` to `route`, renames `status` to `statusClass`, and removes `tenantId`. `AppTheoryObservability`'s default alarm
