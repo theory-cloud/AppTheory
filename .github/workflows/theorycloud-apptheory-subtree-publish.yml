@@ -45,7 +45,7 @@ jobs:
     env:
       AWS_REGION: us-east-1
       THEORYCLOUD_STAGE: ${{ github.ref_name == 'premain' && 'lab' || github.ref_name == 'main' && 'live' || '' }}
-      AWS_ROLE_ARN: ${{ github.ref_name == 'premain' && 'arn:aws:iam::787107040121:role/KnowledgeTheory-TheoryCloud-AppTheory-lab-Publisher' || github.ref_name == 'main' && 'arn:aws:iam::787107040121:role/KnowledgeTheory-TheoryCloud-AppTheory-live-Publisher' || '' }}
+      AWS_ROLE_ARN: ${{ github.ref_name == 'premain' && 'arn:aws:iam::191637461429:role/knowledge-theory-lab-theorycloud-apptheory-publisher' || github.ref_name == 'main' && 'arn:aws:iam::634809048990:role/knowledge-theory-live-theorycloud-apptheory-publisher' || '' }}
       THEORYCLOUD_PUBLISH_REASON: ${{ format('github:{0}:{1}', github.repository, github.ref_name) }}
     steps:
       - name: Checkout protected branch head

@@ -5,16 +5,16 @@
         "bash",
         "scripts/verify-go.sh"
       ],
-      "durationSeconds": 26.102,
+      "durationSeconds": 11.453,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-29T09:37:15Z",
+      "finishedAt": "2026-11-30T00:21:40Z",
       "id": "go-test-vet",
-      "inputsDigest": "sha256:664d5ef689f9aad7c0be2ee9e336d01a9db7776a78d98548243a7c30539ca1a7",
-      "logDigest": "sha256:d60f48a854b6933be6288194cf50f53dbe65e2afcc185c5fc2185c127199278e",
-      "logRef": "gov-infra/evidence/proportionate/local/go-go-test-vet-20261129T093649Z-65934.log",
+      "inputsDigest": "sha256:3d6f39a3554ef88d4213a8da800a52e95e3b727d99a42d2ba982ea84009e1f04",
+      "logDigest": "sha256:4661cc2ee22bb9caa6313ac43042501da6d9f7b19368fd16278217a4e66aec43",
+      "logRef": "gov-infra/evidence/proportionate/local/go-go-test-vet-20261130T002128Z-8062.log",
       "reused": false,
-      "startedAt": "2026-11-29T09:36:49Z"
+      "startedAt": "2026-11-30T00:21:28Z"
     }
   ],
   "consumed": [],
@@ -36,17 +36,17 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-11-29T09:37:15Z",
+  "recordedAt": "2026-11-30T00:21:40Z",
   "releaseOnly": {
-    "digest": "sha256:a86a46285287aa1b39ed7185ff5d1e23647b4049b5dc0c05a996d155c2377d2f",
+    "digest": "sha256:ce55aefec2802bc5051fb9e3f1d3d12a515deaeef8745f40fb260bcf11e4eaa8",
     "fileCount": 562,
-    "normalizedDigest": "sha256:b737b460b1fe799eeca5909c5c2634c08e7afd39fbaa878537f0d8091305d136",
-    "version": "7.5.0"
+    "normalizedDigest": "sha256:b2fc561ce33f0923135230be9aee56d308670cc659386c6aa4e061770d1e799c",
+    "version": "7.6.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:163078eec0c530fb40d620132f8afa70b87a9f4fa08a8ee564a45f736fc6c3a8",
+    "digest": "sha256:9e4ae2a6a5d4624a3aa1044c7e5e556ed4bffbf25cc1b5491bb16f22f597c5c5",
     "fileCount": 1696,
     "paths": [
       "go.mod",
@@ -64,8 +64,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:301b5b0b867181d2f878e28753d7400a5be3cf5619f6d7818bf307c6634e3c56",
-    "fileCount": 2883
+    "digest": "sha256:339102839f121b6122caeec6701d0ff517d392aa34d2c12ba2821167cd893443",
+    "fileCount": 2885
   },
   "verdict": "PASS"
 }
