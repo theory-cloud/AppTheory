@@ -1,6 +1,6 @@
 {
   "name": "@theory-cloud/apptheory",
-  "version": "7.6.0-rc",
+  "version": "7.6.0",
   "description": "AppTheory — multi-language serverless application framework (TypeScript package)",
   "type": "module",
   "license": "Apache-2.0",
@@ -28,7 +28,7 @@
     "@aws-sdk/client-s3vectors": "^3.1177.0",
     "@aws-sdk/client-ssm": "^3.1177.0",
     "@aws-sdk/s3-request-presigner": "^3.1177.0",
-    "@theory-cloud/tabletheory-ts": "https://github.com/theory-cloud/TableTheory/releases/download/v7.0.0/theory-cloud-tabletheory-ts-7.0.0.tgz#sha512-0gjZPfhDQ1SSA7Wvam6yucCLJos/XAGB5khyXE74bbrAW4arxSMU+Q3r5mD2FlccnBXvTe1BBhoaQG5yMLu2lw=="
+    "@theory-cloud/tabletheory-ts": "https://github.com/theory-cloud/TableTheory/releases/download/v7.0.1/theory-cloud-tabletheory-ts-7.0.1.tgz#sha512-ZsYOK5k8L9h4prLMRsznpkLPbGt3lnUj1t2V4wtMgMUPOLafHv0sx6k6z1++8fbq5OzBg2SOApNj3H4JayLJSw=="
   },
   "files": [
     "dist",
