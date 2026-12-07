@@ -51,9 +51,13 @@ cdk_runtime_deps_manifest() {
     return 0
   fi
 
+  # `${hasher_args[@]}` under `set -u` is an unbound variable on bash 3.2 when
+  # the array is empty, which is the macOS state wherever `sha256sum` exists
+  # (it needs no flags there, so the array stays empty). The `[@]+` guard
+  # expands to nothing instead, and is identical on bash 4/5.
   cdk_runtime_deps_manifest_files "${1:-cdk/node_modules}" |
     LC_ALL=C sort -z |
-    xargs -0 "${hasher}" "${hasher_args[@]}"
+    xargs -0 "${hasher}" ${hasher_args[@]+"${hasher_args[@]}"}
 }
 
 ensure_cdk_runtime_deps_installed() {
