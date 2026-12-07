@@ -196,12 +196,15 @@ class RealTreeTests(unittest.TestCase):
         # LOCAL-W2-TLS-GAPS rows, the origin-redirect row, the six
         # LOCAL-W3-M1 resource-type rows, the fourteen narrow-IAM rows, the
         # five co-residence/declared-port rows, the two mail-surface rows and
-        # the ten LOCAL-W3-X5 MCP refresh rows (three covered helpers, seven
-        # executing), the two LOCAL-W3-X6 rows with the versioning handler
-        # they cover, the three Python Web Function rows: the ASGI entry
-        # point, the WSGI entry point and the local WSGI server that serves it,
-        # and the staging script that builds the package the stack ships.
-        self.assertEqual(153, len(classified))
+        # the eleven LOCAL-W3-X5 MCP refresh rows (three covered helpers, eight
+        # executing, including the seam-refusals row that proves the example's
+        # /_state test seam is gated), the two LOCAL-W3-X6 rows with the
+        # versioning handler they cover, the three Python Web Function rows: the
+        # ASGI entry point, the WSGI entry point and the local WSGI server that
+        # serves it, the staging script that builds the package the stack ships,
+        # and the two node --test journeys the restv1-inventory and web-function
+        # rows execute (handlers/inventory.test.mjs and app/server.test.mjs).
+        self.assertEqual(156, len(classified))
         by_key = {entry.key: entry for entry in entries}
         expected = {
             "examples/cdk/ssr-site/bin/apptheory-ssr-site.ts": "ssr-site-gateway",
