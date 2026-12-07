@@ -1,6 +1,7 @@
 package localrunner
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -87,29 +88,64 @@ func resolveAllowingMissing(path string) (string, error) {
 	}
 }
 
+// requireAbsoluteCleanupPath refuses an empty or relative cleanup path before
+// anything resolves, widens or deletes it. The messages name which end of the
+// pair was bad, because the operator has to know which value to correct.
+func requireAbsoluteCleanupPath(what, value string) error {
+	if strings.TrimSpace(value) == "" {
+		if what == "root" {
+			return errors.New("the cleanup root is empty, so there is nothing the target can be owned by")
+		}
+		return errors.New("the cleanup target is empty")
+	}
+	if !filepath.IsAbs(value) {
+		return fmt.Errorf("the cleanup %s %q is relative; a cleanup path must be absolute", what, value)
+	}
+	return nil
+}
+
+// refuseUnownedRoot refuses a root that names the filesystem root, the operator
+// home or the working directory: no runner owns those, so nothing beneath them
+// can be proved owned either.
+func refuseUnownedRoot(rootPath string) error {
+	for _, protected := range protectedCleanupPaths() {
+		if rootPath == protected.path {
+			return fmt.Errorf("the cleanup root %s is %s, which no runner owns", rootPath, protected.name)
+		}
+	}
+	return nil
+}
+
+// refuseProtectedTarget refuses a target that is a protected path or that
+// contains one, so a delete can never take the home directory, the root or a
+// checkout with it.
+func refuseProtectedTarget(targetPath string) error {
+	for _, protected := range protectedCleanupPaths() {
+		if targetPath == protected.path {
+			return fmt.Errorf("the cleanup target %s is %s", targetPath, protected.name)
+		}
+		if isPathAncestor(targetPath, protected.path) {
+			return fmt.Errorf("the cleanup target %s contains %s %s", targetPath, protected.name, protected.path)
+		}
+	}
+	return nil
+}
+
 // ownedTreePath proves target sits strictly inside root and returns the resolved
 // target. Both values must be absolute; a symlinked target is refused.
 func ownedTreePath(root, target string) (string, error) {
-	if strings.TrimSpace(root) == "" {
-		return "", fmt.Errorf("the cleanup root is empty, so there is nothing the target can be owned by")
+	if err := requireAbsoluteCleanupPath("root", root); err != nil {
+		return "", err
 	}
-	if strings.TrimSpace(target) == "" {
-		return "", fmt.Errorf("the cleanup target is empty")
-	}
-	if !filepath.IsAbs(root) {
-		return "", fmt.Errorf("the cleanup root %q is relative; a cleanup path must be absolute", root)
-	}
-	if !filepath.IsAbs(target) {
-		return "", fmt.Errorf("the cleanup target %q is relative; a cleanup path must be absolute", target)
+	if err := requireAbsoluteCleanupPath("target", target); err != nil {
+		return "", err
 	}
 	rootPath, err := resolveAllowingMissing(root)
 	if err != nil {
 		return "", fmt.Errorf("resolve the cleanup root %q: %w", root, err)
 	}
-	for _, protected := range protectedCleanupPaths() {
-		if rootPath == protected.path {
-			return "", fmt.Errorf("the cleanup root %s is %s, which no runner owns", rootPath, protected.name)
-		}
+	if rootErr := refuseUnownedRoot(rootPath); rootErr != nil {
+		return "", rootErr
 	}
 	if info, statErr := os.Lstat(target); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
 		return "", fmt.Errorf("the cleanup target %s is a symlink; a link is never followed or deleted", target)
@@ -121,13 +157,8 @@ func ownedTreePath(root, target string) (string, error) {
 	if targetPath == rootPath {
 		return "", fmt.Errorf("the cleanup target %s is the owned root itself, not a descendant of it", targetPath)
 	}
-	for _, protected := range protectedCleanupPaths() {
-		if targetPath == protected.path {
-			return "", fmt.Errorf("the cleanup target %s is %s", targetPath, protected.name)
-		}
-		if isPathAncestor(targetPath, protected.path) {
-			return "", fmt.Errorf("the cleanup target %s contains %s %s", targetPath, protected.name, protected.path)
-		}
+	if protectedErr := refuseProtectedTarget(targetPath); protectedErr != nil {
+		return "", protectedErr
 	}
 	if _, gitErr := os.Lstat(filepath.Join(targetPath, ".git")); gitErr == nil {
 		return "", fmt.Errorf("the cleanup target %s is a git checkout; its history is not cleanup state", targetPath)

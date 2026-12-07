@@ -1,6 +1,7 @@
 package localrunner
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -108,7 +109,9 @@ func TestRemoveOwnedTreeRefusesAnUnprovenTarget(t *testing.T) {
 			t.Fatalf("a home root must be refused, got %v", err)
 		}
 	}
-	if data, err := os.ReadFile(keep); err != nil || string(data) != "survives\n" {
+	// Read through a root fixed at the sibling directory, so the surviving file
+	// is named as a literal relative to a root rather than as a variable path.
+	if data, err := fs.ReadFile(os.DirFS(sibling), "keep.txt"); err != nil || string(data) != "survives\n" {
 		t.Fatalf("a refused delete changed the target: %q, %v", data, err)
 	}
 	if _, err := os.Lstat(scratch); err != nil {
