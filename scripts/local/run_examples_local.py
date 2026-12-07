@@ -1838,7 +1838,7 @@ def _run_web_function_python(
             [startup_marker],
             f"web-function python {label} server startup",
         )
-        return f"{page}; {stream}; {overlap}; {malformed}; {tests}"
+        return f"{page}; {stream}; {overlap}"
     finally:
         try:
             os.unlink(log.name)
