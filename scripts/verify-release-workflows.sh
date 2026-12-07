@@ -542,6 +542,36 @@ require_not_contains(
     "make rubric",
     "release asset publisher must not run the full rubric",
 )
+# The publisher builds the immutable source in a hosted runner's disposable
+# workspace. It must never reset or clean a checkout, because a checkout that
+# survives the job is operator state (Factory docs/162): a registered clone would
+# lose uncommitted and untracked work to `git reset --hard` or `git clean`, which
+# is the incident class this guard exists to keep out.
+require_contains(
+    "scripts/publish-release-assets.sh",
+    "assert_disposable_build_workspace",
+    "release asset publisher must prove its workspace is disposable before building",
+)
+for destructive in (
+    "git reset --hard",
+    "git clean",
+    "git checkout --force",
+    "git checkout -f",
+    "git restore --worktree",
+    "git stash drop",
+    "git stash clear",
+    "submodule --force",
+):
+    require_not_contains(
+        "scripts/publish-release-assets.sh",
+        destructive,
+        "release asset publisher must never rewrite the checkout it builds in",
+    )
+require_contains(
+    "scripts/publish-release-assets.sh",
+    "cleanup_safety_rm_rf",
+    "release asset publisher must clear build output through the owned-root guard",
+)
 require_order(
     "scripts/publish-release-assets.sh",
     "make build",

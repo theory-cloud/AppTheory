@@ -85,6 +85,8 @@ if [[ "${1:-}" == "--self-test" ]]; then
 fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+# shellcheck source=scripts/lib/cleanup-safety.sh
+source "scripts/lib/cleanup-safety.sh"
 
 tag="${1:-}"
 if [[ -z "${tag}" ]]; then
@@ -297,9 +299,47 @@ fi
 
 source_commit="$(git rev-parse "${source_ref}^{commit}")"
 
-# Start the asset build from a clean tree for the resolved immutable release source.
-git reset --hard HEAD
-git clean -ffdx
+# assert_disposable_build_workspace proves the checkout this publisher builds in
+# cannot carry work it would destroy.
+#
+# Every blessed invocation is a hosted runner's per-job workspace: the runner
+# allocates it, actions/checkout cleans it, and nothing in it survives the job.
+# Anything else - a developer's registered clone, a persisted CI volume - holds
+# operator state, so the publisher refuses it instead of resetting or cleaning
+# it (Factory docs/162: a recursive cleanup of a checkout was not this tool's to
+# destroy). The tree must also already equal its HEAD, because the asset build
+# must see the immutable source and nothing else: a modified or untracked file
+# would change what gets published.
+assert_disposable_build_workspace() {
+  local workspace_real=""
+  local dirty=""
+
+  workspace_real="$(pwd -P)"
+  if [[ "${GITHUB_ACTIONS:-}" != "true" ]]; then
+    echo "release-assets: FAIL (${workspace_real} is not a hosted runner workspace; this publisher removes the owned build output and detaches HEAD, so it never touches a checkout that may persist. Publish from the release workflow, or export the immutable source with 'git archive' into a throwaway directory and build there.)" >&2
+    exit 1
+  fi
+  if [[ -n "${GITHUB_WORKSPACE:-}" ]] &&
+    [[ "$(cd "${GITHUB_WORKSPACE}" 2>/dev/null && pwd -P)" != "${workspace_real}" ]]; then
+    echo "release-assets: FAIL (${workspace_real} is not the runner's own workspace ${GITHUB_WORKSPACE})" >&2
+    exit 1
+  fi
+  dirty="$(git status --porcelain=v1 --untracked-files=normal)"
+  if [[ -n "${dirty}" ]]; then
+    echo "release-assets: FAIL (the workspace carries modified or untracked files this publisher must not delete: $(printf '%s' "${dirty}" | head -n 5))" >&2
+    exit 1
+  fi
+}
+
+# Start the asset build from a clean tree for the resolved immutable release
+# source. The only thing removed is dist/, the build output this publisher owns;
+# a stale artifact left by an earlier attempt must not reach the checksums.
+assert_disposable_build_workspace
+build_root="$(pwd -P)"
+if ! cleanup_safety_rm_rf "${build_root}" "${build_root}/dist" "release build output"; then
+  echo "release-assets: FAIL (refusing to clear ${build_root}/dist: see cleanup-safety above)" >&2
+  exit 1
+fi
 git switch --detach "${source_commit}"
 
 if [[ "${allow_untagged_draft}" == "true" ]]; then
