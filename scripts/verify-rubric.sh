@@ -48,6 +48,12 @@ bash ./scripts/test-evidence-execution-capture.sh
 # The composed CDK packaging step must build each package exactly once per
 # rubric invocation; its nested-call and force-mode controls run here.
 bash ./scripts/test-verify-cdk-packaging.sh
+# Every recursive delete in this repository proves its target is a strict
+# descendant of an owned root before it runs. The gate re-homes the cases it
+# executes and keeps a sentinel outside every intended deletion root, so a guard
+# that stops failing closed on $HOME, the filesystem root, the working directory,
+# the checkout, a symlink or an unowned override fails here (Factory docs/162).
+bash ./scripts/test-cleanup-safety.sh
 python3 ./scripts/evidence/check-policy.py
 bash ./scripts/verify-ci-evidence-wiring.sh
 # The release-lane guard proves the generated release pull request's required
