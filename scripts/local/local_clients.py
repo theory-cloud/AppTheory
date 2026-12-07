@@ -48,7 +48,6 @@ import os
 import pty
 import re
 import select
-import shutil
 import ssl
 import struct
 import subprocess
@@ -58,6 +57,8 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+from cleanup_safety import UnsafeCleanup, remove_tree  # noqa: E402  (a script sibling next to this file)
 
 ROOT = Path(__file__).resolve().parents[2]
 LOCAL_RUNNER = Path.home() / ".cache" / "apptheory-examples-local" / "bin" / "apptheory-local"
@@ -279,18 +280,16 @@ def run_prompt_pty(
     return subprocess.CompletedProcess(command, process.returncode, text, "")
 
 
-def remove_scratch(path: Path) -> None:
-    """Delete a scratch tree even when a client left read-only directories.
+def remove_scratch(path: Path, root: Path) -> None:
+    """Delete one run's scratch tree, which must sit inside `root`.
 
-    Vibe's plugin cache unpacks package directories mode 0555; unlinking their
-    contents then needs the directory writable again.
+    Vibe's plugin cache unpacks package directories mode 0555; the guard widens
+    them before unlinking, because unlinking their contents needs the directory
+    writable again. The target is proved to be a strict descendant of the
+    scratch root the harness owns before anything is removed, and a refusal is
+    raised rather than swallowed (Factory docs/162).
     """
-    for root, _dirs, _files in os.walk(path):
-        try:
-            os.chmod(root, 0o700)
-        except OSError:
-            pass
-    shutil.rmtree(path, ignore_errors=True)
+    remove_tree(path, root, label="local-clients scratch")
 
 
 def _seconds_from_ttl(value: str) -> int:
@@ -1473,7 +1472,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.keep:
             log(f"scratch kept at {scratch}")
         else:
-            remove_scratch(scratch)
+            remove_scratch(scratch, SCRATCH)
 
     log("")
     log("local MCP client profiles")

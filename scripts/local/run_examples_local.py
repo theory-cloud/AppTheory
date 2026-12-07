@@ -59,6 +59,13 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urlencode, urlsplit
 
+# The one path this harness takes to delete a directory. Every scratch root it
+# creates is a strict descendant of STATE_DIR, and the guard proves that
+# containment before the delete instead of trusting a caller-controlled value
+# (Factory docs/162). `sys.path` already holds this directory because the
+# harness runs as a script and its tests insert it.
+from cleanup_safety import make_scratch, remove_tree  # noqa: E402
+
 try:  # The field-level encryption row decrypts with the real AWS Encryption SDK.
     import aws_encryption_sdk
     from aws_encryption_sdk.identifiers import CommitmentPolicy, EncryptionKeyType, WrappingAlgorithm
@@ -2380,12 +2387,17 @@ def run_dev_loop_watch_two_edit(harness: Harness) -> str:
 
 
 def _data_dir(harness: Harness, name: str) -> str:
-    """Create a data directory under $HOME so Docker can bind-mount it."""
-    return tempfile.mkdtemp(prefix=f"apptheory-local-data-{name}-", dir=str(Path.home()))
+    """Create a data directory under the harness state root so Docker can bind-mount it.
+
+    STATE_DIR is `$HOME/.cache/apptheory-examples-local`, which the Docker VM
+    shares and this harness owns; a directory made directly in $HOME would put a
+    recursive delete one level under the operator's home for no benefit.
+    """
+    return str(make_scratch(STATE_DIR, f"apptheory-local-data-{name}-"))
 
 
 def _remove_data_dir(path: str) -> None:
-    shutil.rmtree(path, ignore_errors=True)
+    remove_tree(path, STATE_DIR, label="examples-local data directory")
 
 
 def run_data_dir_dynamodb(harness: Harness) -> str:
@@ -5795,8 +5807,7 @@ def local_app_distribution(run: LocalAppRun, prefix: str) -> tuple[str, str]:
 
 
 def _cloudfront_scratch(name: str) -> Path:
-    directory = Path(tempfile.mkdtemp(prefix=f"cloudfront-{name}-", dir=str(STATE_DIR)))
-    return directory
+    return make_scratch(STATE_DIR, f"cloudfront-{name}-")
 
 
 def generate_rsa_keypair(directory: Path) -> tuple[Path, Path]:
@@ -8145,7 +8156,7 @@ def run_media_cdn_gateway(harness: Harness) -> str:
         finally:
             stop_local_session(harness, session)
     finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+        remove_tree(scratch, STATE_DIR, label="examples-local scratch")
 
 
 
@@ -8455,11 +8466,11 @@ def run_edge_gateway(harness: Harness) -> str:
     finally:
         origin_server.shutdown()
         origin_server.server_close()
-        shutil.rmtree(scratch, ignore_errors=True)
+        remove_tree(scratch, STATE_DIR, label="examples-local scratch")
 
 
 def run_ssr_assets_manifest(harness: Harness) -> str:
-    staging = Path(tempfile.mkdtemp(prefix="a5b-manifest-", dir=str(STATE_DIR)))
+    staging = make_scratch(STATE_DIR, "a5b-manifest-")
     try:
         manifest_path = staging / "manifest.json"
         result = harness.run(
@@ -8493,12 +8504,12 @@ def run_ssr_assets_manifest(harness: Harness) -> str:
         finally:
             stop_local_app(harness, run)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        remove_tree(staging, STATE_DIR, label="examples-local staging")
 
 
 def run_ssr_assets_upload(harness: Harness) -> str:
     require_aws_cli()
-    staging = Path(tempfile.mkdtemp(prefix="a5b-upload-", dir=str(STATE_DIR)))
+    staging = make_scratch(STATE_DIR, "a5b-upload-")
     try:
         assets = staging / "assets"
         shutil.copytree(ROOT / "examples/cdk/ssr-site/assets", assets)
@@ -8574,7 +8585,7 @@ def run_ssr_assets_upload(harness: Harness) -> str:
         finally:
             stop_local_session(harness, session)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        remove_tree(staging, STATE_DIR, label="examples-local staging")
 
 
 def one_http_v2_url(spec: dict, run: LocalAppRun) -> str:
@@ -10832,7 +10843,7 @@ def run_local_iam_shared_plane(harness: Harness) -> str:
             stop_local_session(harness, session)
     finally:
         stop_local_session(harness, peer)
-        shutil.rmtree(shared, ignore_errors=True)
+        remove_tree(shared, STATE_DIR, label="examples-local shared scratch")
 
 
 def _session_credentials(session: LocalSession, caller: str, role_arn: str) -> dict:
@@ -10907,10 +10918,14 @@ def _session_api(session: LocalSession, logical_id: str) -> dict:
     raise HarnessFailure(f"the session serves no surface {logical_id}")
 
 
-def _home_scratch(prefix: str) -> str:
-    """A scratch directory under $HOME, which Docker can bind-mount and which
-    the row deletes."""
-    return tempfile.mkdtemp(prefix=prefix, dir=str(Path.home()))
+def _shared_scratch(prefix: str) -> str:
+    """A scratch directory under the harness state root, which Docker can bind-mount.
+
+    It lives under STATE_DIR - `$HOME/.cache/apptheory-examples-local` - so the
+    row deletes a strict descendant of a root the harness owns rather than a
+    directory made beside the operator's home.
+    """
+    return str(make_scratch(STATE_DIR, prefix))
 
 
 def _down_shared_network(harness: Harness, app: str, network: str) -> None:
@@ -11024,7 +11039,7 @@ def run_local_port_refusals(harness: Harness) -> str:
 
 
 def run_local_co_residence_ca(harness: Harness) -> str:
-    shared = _home_scratch("a4-w3m1-ca-")
+    shared = _shared_scratch("a4-w3m1-ca-")
     base = harness.port_base
     peer_plan = plan_local_app(harness, LOCAL_IAM_PEER_APP)
     peer_rest_id = _plan_api_id(peer_plan, "restv1")
@@ -11080,13 +11095,13 @@ def run_local_co_residence_ca(harness: Harness) -> str:
             stop_local_session(harness, auth)
     finally:
         stop_local_session(harness, peer)
-        shutil.rmtree(shared, ignore_errors=True)
+        remove_tree(shared, STATE_DIR, label="examples-local shared scratch")
 
 
 def run_local_co_residence_iam(harness: Harness) -> str:
     base = harness.port_base
     peer_base = base + 40
-    shared = _home_scratch("a4-w3m1-co-residence-")
+    shared = _shared_scratch("a4-w3m1-co-residence-")
     network = f"a4-w3m1-x3-{os.getpid()}-{int(time.time() * 1000)}"
     peer_plan = plan_local_app(harness, LOCAL_IAM_PEER_APP)
     peer_rest_id = _plan_api_id(peer_plan, "restv1")
@@ -11162,7 +11177,7 @@ def run_local_co_residence_iam(harness: Harness) -> str:
     finally:
         stop_local_session(harness, peer)
         _down_shared_network(harness, LOCAL_IAM_PEER_APP, network)
-        shutil.rmtree(shared, ignore_errors=True)
+        remove_tree(shared, STATE_DIR, label="examples-local shared scratch")
 
 
 # --- LOCAL-W3-X6: S3 versioning and shared-network backend scoping --------
