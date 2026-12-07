@@ -1427,6 +1427,10 @@ def run_web_function(harness: Harness) -> str:
             page = _assert_web_function_page(base)
             stream = _assert_web_function_stream(base)
             overlap = _assert_web_function_overlap(base)
+            malformed = _assert_web_function_malformed_target(base, port)
+            tests = run_example_node_tests(
+                "examples/cdk/web-function", "app/server.test.mjs", "web-function app/server.test.mjs"
+            )
         finally:
             _stop_process(process)
             log.close()
@@ -1437,7 +1441,7 @@ def run_web_function(harness: Harness) -> str:
             [f"web-function listening on 127.0.0.1:{port}"],
             "web-function server startup",
         )
-        return f"{page}; {stream}; {overlap}"
+        return f"{page}; {stream}; {overlap}; {malformed}; {tests}"
     finally:
         try:
             os.unlink(log.name)
@@ -1466,6 +1470,65 @@ def run_example_node_tests(example_dir: str, test_file: str, label: str) -> str:
         )
     passes = completed.stdout.count("\u2714 ")
     return f"{label} passed its node --test journey ({passes} cases)"
+
+
+def _raw_http_target(port: int, target: str, timeout: float = 10) -> str:
+    """Send one raw request target over a socket and return the raw response.
+
+    A well-behaved HTTP client cannot construct `//`, so the only way to prove the
+    server survives it is to write the request line by hand.
+    """
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as sock:
+        sock.sendall(
+            f"GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode()
+        )
+        chunks: list[bytes] = []
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    return b"".join(chunks).decode("latin-1")
+
+
+def _assert_web_function_malformed_target(base: str, port: int) -> str:
+    """One unauthenticated request must not take the environment down.
+
+    The example serves many requests from one process. `//` used to reach an
+    unguarded `new URL(rawTarget, base)`, which throws ERR_INVALID_URL inside the
+    request listener; an uncaught throw there ends the process. So the row sends
+    the malformed targets a client would never build, requires a deliberate 4xx
+    for each, and then requires the same process to answer its page, its health
+    route and its 404 afterwards.
+    """
+    refused: list[str] = []
+    for target in ("//", "//health", "///", "/a//b"):
+        raw = _raw_http_target(port, target)
+        if not raw:
+            raise HarnessFailure(f"web-function GET {target!r}: the server closed the connection")
+        status_line = raw.split("\r\n", 1)[0]
+        if not re.match(r"^HTTP/1\.1 4\d\d ", status_line):
+            raise HarnessFailure(
+                f"web-function GET {target!r}: want a deliberate 4xx, got {status_line!r}"
+            )
+        refused.append(target)
+
+    status, body, headers = http_request("GET", f"{base}/health")
+    if status != 200 or body != "ok":
+        raise HarnessFailure(
+            f"web-function health after a malformed target answered {status} {body!r} "
+            "(the process did not survive the request)"
+        )
+    status, body, _ = http_request("GET", f"{base}/")
+    if status != 200 or "AppTheory Web Function" not in body:
+        raise HarnessFailure(f"web-function page after a malformed target answered {status}")
+    status, _, _ = http_request("GET", f"{base}/missing")
+    if status != 404:
+        raise HarnessFailure(f"web-function unknown route after a malformed target answered {status}")
+    return (
+        f"malformed targets {', '.join(repr(t) for t in refused)} refused with 4xx and the process "
+        "still served the page, health and a 404 afterwards"
+    )
 
 
 def _assert_web_function_page(base: str) -> str:
@@ -1775,7 +1838,7 @@ def _run_web_function_python(
             [startup_marker],
             f"web-function python {label} server startup",
         )
-        return f"{page}; {stream}; {overlap}"
+        return f"{page}; {stream}; {overlap}; {malformed}; {tests}"
     finally:
         try:
             os.unlink(log.name)
