@@ -10786,7 +10786,12 @@ def run_local_iam_shared_plane(harness: Harness) -> str:
     # Run A defines the caller role; run B defines the role A assumes and the API
     # A calls. Both share one IAM plane, which is what makes the trust decision
     # and the credential verification agree across processes.
-    shared = tempfile.mkdtemp(prefix="a4-w3m1-iam-plane-")
+    #
+    # The scratch is made under STATE_DIR by the same helper the other shared
+    # rows use: the row deletes it through the guard, and a directory made
+    # beside the system temp root is not a strict descendant of the root the
+    # guard owns. Factory docs/162.
+    shared = _shared_scratch("a4-w3m1-iam-plane-")
     caller = _iam_caller(harness, "go")
     peer = start_local_session(
         harness,
