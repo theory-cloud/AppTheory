@@ -23,14 +23,7 @@ import (
 const testBaseURL = "https://mcp.example.test"
 
 func TestFacadeExampleRotationAndRefreshDance(t *testing.T) {
-	cfg := exampleConfig{
-		publicBaseURL:  testBaseURL,
-		upstreamClient: "example-upstream-client",
-		subject:        "person-1",
-		handleTTL:      time.Hour,
-		graceWindow:    time.Second,
-		accessTTL:      time.Minute,
-	}
+	cfg := testExampleConfig(t, nil)
 	app, err := buildApp(cfg)
 	if err != nil {
 		t.Fatalf("build app: %v", err)
@@ -89,14 +82,9 @@ func TestFacadeExampleRotationAndRefreshDance(t *testing.T) {
 }
 
 func TestFacadeExampleStalePredecessorIsServed(t *testing.T) {
-	cfg := exampleConfig{
-		publicBaseURL:  testBaseURL,
-		upstreamClient: "example-upstream-client",
-		subject:        "person-1",
-		handleTTL:      time.Hour,
-		graceWindow:    50 * time.Millisecond,
-		accessTTL:      time.Minute,
-	}
+	cfg := testExampleConfig(t, func(cfg *exampleConfig) {
+		cfg.graceWindow = 50 * time.Millisecond
+	})
 	app, err := buildApp(cfg)
 	if err != nil {
 		t.Fatalf("build app: %v", err)
@@ -215,7 +203,7 @@ func exchange(t *testing.T, env *testkit.Env, app *apptheory.App, form url.Value
 
 func stateDocument(t *testing.T, env *testkit.Env, app *apptheory.App) map[string]any {
 	t.Helper()
-	response := invoke(t, env, app, "GET", testBaseURL+"/_state", nil, nil)
+	response := invoke(t, env, app, "GET", testBaseURL+"/_state", adminHeaders(), nil)
 	if response.StatusCode != 200 {
 		t.Fatalf("state: %d %s", response.StatusCode, response.Body)
 	}
@@ -275,14 +263,7 @@ func pkceChallenge(verifier string) string {
 // request with the same rotation the route token endpoint performs, and must
 // refuse everything else with the uniform invalid_grant.
 func TestRootTokenAliasServesTheRefreshGrantAtTheOrigin(t *testing.T) {
-	cfg := exampleConfig{
-		publicBaseURL:  testBaseURL,
-		upstreamClient: "example-upstream-client",
-		subject:        "person-1",
-		handleTTL:      time.Hour,
-		graceWindow:    time.Second,
-		accessTTL:      time.Minute,
-	}
+	cfg := testExampleConfig(t, nil)
 	app, err := buildApp(cfg)
 	if err != nil {
 		t.Fatalf("build app: %v", err)

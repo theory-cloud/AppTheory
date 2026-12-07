@@ -38,6 +38,7 @@ import http.server
 import json
 import os
 import re
+import secrets
 import select
 import shutil
 import smtplib
@@ -9548,6 +9549,7 @@ APP_RUNNERS: dict[str, tuple[str, ...]] = {
         "mcp-facade-retry-storm",
         "mcp-facade-genuine-replay",
         "mcp-facade-legacy-continuity",
+        "mcp-facade-seam-refusals",
     ),
     "local-resources": (
         "local-resources-custom",
@@ -11472,13 +11474,27 @@ MCP_FACADE_SEQUENCES = {
     "mcp-facade-retry-storm": "retry-storm",
     "mcp-facade-genuine-replay": "genuine-replay",
     "mcp-facade-legacy-continuity": "legacy-continuity",
+    "mcp-facade-seam-refusals": "seam-refusals",
 }
+
+
+def mcp_facade_admin_token() -> str:
+    """A fresh seam credential per row.
+
+    The example's ``/_state*`` surface is a test seam: the run mounts it only when
+    the context asks for it and every seam route requires this credential. A value
+    generated per row means no replay can rely on a credential that is written
+    down anywhere, and the example's own Go tests prove an anonymous or
+    miscredentialed caller is refused.
+    """
+    return secrets.token_urlsafe(24)
 
 
 def run_mcp_facade_sequence(harness: Harness, sequence: str) -> str:
     """Start one isolated run of the example and replay one sequence on it."""
     base = harness.port_base
     base_url = f"https://{MCP_FACADE_TLS_HOST}:{base}"
+    admin_token = mcp_facade_admin_token()
     session = start_local_session(
         harness,
         MCP_FACADE_APP,
@@ -11486,7 +11502,7 @@ def run_mcp_facade_sequence(harness: Harness, sequence: str) -> str:
         tls=True,
         tls_host=MCP_FACADE_TLS_HOST,
         port_base=base,
-        context={"publicBaseUrl": base_url},
+        context={"publicBaseUrl": base_url, "testSeams": "1", "adminToken": admin_token},
     )
     try:
         api = next(
@@ -11509,6 +11525,8 @@ def run_mcp_facade_sequence(harness: Harness, sequence: str) -> str:
                 base_url,
                 "--ca",
                 ca_file,
+                "--admin-token",
+                admin_token,
             ],
             cwd=str(ROOT),
             env=harness.env,
@@ -11561,6 +11579,7 @@ RUNNERS.update(
         "mcp-facade-retry-storm": lambda harness: run_mcp_facade_sequence(harness, "retry-storm"),
         "mcp-facade-genuine-replay": lambda harness: run_mcp_facade_sequence(harness, "genuine-replay"),
         "mcp-facade-legacy-continuity": lambda harness: run_mcp_facade_sequence(harness, "legacy-continuity"),
+        "mcp-facade-seam-refusals": lambda harness: run_mcp_facade_sequence(harness, "seam-refusals"),
     }
 )
 

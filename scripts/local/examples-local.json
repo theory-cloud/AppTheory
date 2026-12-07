@@ -1009,7 +1009,7 @@
    "class": "L2",
    "coveredBy": "examples/cdk/local-mcp-auth-facade/scripts/rotation-chain.py",
    "gap": "The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); TMS proves the Autheory path. Each row runs one container on this host, not a deployment.",
-   "description": "The Go facade app the refresh rows run: the framework MCP auth facade with its brokered route refresh, a runtime-bearer MCP tool surface, and a real local authorization server as the upstream."
+   "description": "The Go facade app the refresh rows run: the framework MCP auth facade with its brokered route refresh, a runtime-bearer MCP tool surface, and a real local authorization server as the upstream. Its /_state* inspection surface is a test seam: not mounted unless the run asks for it, and never reachable without the run's admin credential (see scripts/seam-refusals.py)."
   },
   "examples/cdk/local-mcp-auth-facade/scripts/replay_lib.py": {
    "class": "L2",
@@ -1021,6 +1021,12 @@
    "class": "L2",
    "gap": "The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); TMS proves the Autheory path. Each row runs one container on this host, not a deployment.",
    "description": "rotation chain: four generations of one family over real HTTP with one upstream rotation per refresh."
+  },
+  "examples/cdk/local-mcp-auth-facade/scripts/seam-refusals.py": {
+   "run": "mcp-facade-seam-refusals",
+   "class": "L2",
+   "gap": "The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); TMS proves the Autheory path. Each row runs one container on this host, not a deployment.",
+   "description": "the example-only /_state* test seam is gated: four anonymous calls and one wrong-credential call over real HTTP are refused with 401 and disclose no state document or credential, the admin read returns the document, and the same client then completes the authorization-code + PKCE exchange and one refresh."
   },
   "examples/cdk/local-mcp-auth-facade/scripts/stale-predecessor.py": {
    "run": "mcp-facade-stale-predecessor",

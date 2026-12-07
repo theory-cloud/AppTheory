@@ -26,6 +26,18 @@ export interface LocalMcpAuthFacadeStackProps extends StackProps {
   readonly handleTTL?: string;
   readonly graceWindow?: string;
   readonly accessTTL?: string;
+  /**
+   * Mount the example-only `/_state*` inspection and seeding surface. Set to
+   * `"1"` by the local run (through CDK context); unset in every other synthesis,
+   * so the surface is not part of the deployment this stack describes.
+   */
+  readonly testSeams?: string;
+  /**
+   * The admin credential every mounted `/_state*` route requires. Required when
+   * `testSeams` is `"1"`; the app refuses to start without it. Local runs only:
+   * the examples harness generates one per row and hands it to the replay.
+   */
+  readonly adminToken?: string;
 }
 
 const defaultPublicBaseUrl = "https://mcp.localhost:8240";
@@ -40,6 +52,29 @@ export class LocalMcpAuthFacadeStack extends Stack {
     const handlerDir = path.join(__dirname, "..", "handlers", "go");
     const publicBaseUrl = String(props.publicBaseUrl ?? defaultPublicBaseUrl).replace(/\/+$/, "");
 
+    // The test seam is off unless the run asks for it, and it is never mounted
+    // without a credential. Both values arrive as CDK context from the local
+    // run; a plain `cdk synth` (and therefore the pinned template) carries
+    // neither, which is what keeps the seam out of the example's deployment
+    // surface.
+    const environment: Record<string, string> = {
+      MCP_EXAMPLE_PUBLIC_BASE_URL: publicBaseUrl,
+      MCP_EXAMPLE_UPSTREAM_CLIENT_ID: "apptheory-local-facade",
+      MCP_EXAMPLE_SUBJECT: "example-person",
+      MCP_EXAMPLE_HANDLE_TTL: String(props.handleTTL ?? "24h"),
+      MCP_EXAMPLE_GRACE_WINDOW: String(props.graceWindow ?? "1s"),
+      MCP_EXAMPLE_ACCESS_TTL: String(props.accessTTL ?? "900s"),
+    };
+    const testSeams = String(props.testSeams ?? "").trim();
+    const adminToken = String(props.adminToken ?? "").trim();
+    if (testSeams !== "") {
+      if (adminToken === "") {
+        throw new Error("local-mcp-auth-facade: testSeams requires an adminToken");
+      }
+      environment.MCP_EXAMPLE_TEST_SEAMS = testSeams;
+      environment.MCP_EXAMPLE_ADMIN_TOKEN = adminToken;
+    }
+
     this.function = new lambda.Function(this, "FacadeHandler", {
       runtime: lambda.Runtime.PROVIDED_AL2023,
       architecture: lambda.Architecture.ARM_64,
@@ -47,14 +82,7 @@ export class LocalMcpAuthFacadeStack extends Stack {
       timeout: cdk.Duration.seconds(30),
       memorySize: 512,
       description: "MCP auth facade with brokered route refresh, on the local runner",
-      environment: {
-        MCP_EXAMPLE_PUBLIC_BASE_URL: publicBaseUrl,
-        MCP_EXAMPLE_UPSTREAM_CLIENT_ID: "apptheory-local-facade",
-        MCP_EXAMPLE_SUBJECT: "example-person",
-        MCP_EXAMPLE_HANDLE_TTL: String(props.handleTTL ?? "24h"),
-        MCP_EXAMPLE_GRACE_WINDOW: String(props.graceWindow ?? "1s"),
-        MCP_EXAMPLE_ACCESS_TTL: String(props.accessTTL ?? "900s"),
-      },
+      environment,
       code: lambda.Code.fromAsset(handlerDir, {
         // The asset hash covers the handler and the runtime sources it builds,
         // so a runtime change moves the asset (and the pinned template) even

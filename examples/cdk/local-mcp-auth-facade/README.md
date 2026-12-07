@@ -77,6 +77,21 @@ The sequences are `rotation-chain`, `stale-predecessor`, `concurrent-refresh`,
 
 ## The state document
 
+The surface below is a **test seam**, and it is treated like one: it is mounted
+only when the run sets `MCP_EXAMPLE_TEST_SEAMS=1`, and every route on it answers
+`401` to a request that does not carry the run's `MCP_EXAMPLE_ADMIN_TOKEN`. The
+flag keeps the surface out of the deployment this stack describes — a plain
+`cdk synth` carries neither value, so the pinned template has no seam — and the
+credential keeps it out of the hands of anyone who can reach the port while a row
+is running. `scripts/seam-refusals.py` drives that gate over real HTTP, and
+`handlers/go/seams_test.go` pins it in process, including the refusal to start
+with the seams enabled and no credential.
+
+**Curriculum hazard, stated plainly:** the seams exist so a row can *see* the
+broker's family state. A deployment must not copy them. If your own service needs
+an operator inspection surface, gate it with your real authorization model — not
+with a shared secret in an environment variable — and never mount it by default.
+
 `GET /_state` returns the example-only inspection surface the rows read:
 
 - `families`: every broker record grouped by family, with its handle hash, chain
@@ -110,6 +125,8 @@ variable of its own.
 | `MCP_EXAMPLE_ACCESS_TTL` | the upstream access-token lifetime (default `900s`; `make local-clients` uses `30s`) |
 | `MCP_EXAMPLE_UPSTREAM_CLIENT_ID` | the facade's own registration at the upstream |
 | `MCP_EXAMPLE_SUBJECT` | the person the local upstream authenticates |
+| `MCP_EXAMPLE_TEST_SEAMS` | `1` mounts the example-only `/_state*` surface; unset means the routes do not exist |
+| `MCP_EXAMPLE_ADMIN_TOKEN` | the admin credential every mounted seam route requires (at least 16 characters); the app refuses to start when the seams are enabled without it |
 
 The reference stores are in-memory and do not encrypt: this is a local example,
 not a deployment. A durable deployment supplies encrypting stores.
@@ -119,3 +136,17 @@ not a deployment. A durable deployment supplies encrypting stores.
 `handlers/go/main_test.go` runs the whole authorization-code + PKCE + refresh
 dance against the composed app in process, so a wiring mistake fails `go test`
 before any container starts.
+
+`handlers/go/seams_test.go` pins the test seam's own contract: an anonymous
+`GET /_state`, an anonymous `POST /_state/legacy` (which would otherwise mint a
+refresh handle bound to live upstream material) and the anonymous revocations are
+all refused with `401`; a wrong credential is refused exactly like no credential;
+a run that does not ask for the seams has no seam route at all; and asking for
+them without an admin credential fails when the configuration is read. The last
+test is the guard in the other direction: with the credential presented, the real
+authorization-code + PKCE + refresh journey and the state document both still
+work, so the gate closes the seam and nothing else.
+
+The local harness supplies both values through CDK context and gives each row its
+own generated credential, which also means the seven original refresh rows now
+prove the legitimate path *with* the gate in place.
