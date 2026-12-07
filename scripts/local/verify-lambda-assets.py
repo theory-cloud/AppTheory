@@ -30,7 +30,6 @@ import argparse
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -39,8 +38,26 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+from cleanup_safety import UnsafeCleanup, owned_root, owned_work_root, remove_tree  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_WORK = Path.home() / ".cache" / "apptheory-lambda-assets"
+# The work root the run resolved from --work-dir. `synthesize` runs inside a
+# loop, so the proven root is carried here instead of being re-derived from an
+# unproven value.
+WORK_ROOT: list[Path] = [DEFAULT_WORK]
+
+
+def resolve_work_root(raw: Path) -> Path:
+    """Prove `--work-dir` is a directory this script owns before using it.
+
+    The default (`$HOME/.cache/apptheory-lambda-assets`) is the documented owned
+    root; an override is held to the same proof a delete needs, and the checkout
+    is protected because synthesized assets must never land in it.
+    """
+    return owned_work_root(raw, label="work directory", protect=(ROOT,))
+
+
 SYNTH_TIMEOUT = 900
 INVOKE_TIMEOUT = 120
 READY_TIMEOUT = 120
@@ -235,7 +252,7 @@ def ensure_example_dependencies(example_dir: Path) -> None:
 def synthesize(case: AssetCase, out_dir: Path) -> Path:
     example_dir = ROOT / case.example
     ensure_example_dependencies(example_dir)
-    shutil.rmtree(out_dir, ignore_errors=True)
+    remove_tree(out_dir, WORK_ROOT[0], label=f"{case.name} synthesis output")
     out_dir.mkdir(parents=True, exist_ok=True)
     result = run(
         [
@@ -392,7 +409,7 @@ def run_case(case: AssetCase, work_dir: Path, checkout: str, keep: bool) -> str:
     finally:
         remove_container(name)
         if not keep:
-            shutil.rmtree(work_dir / case.name, ignore_errors=True)
+            remove_tree(work_dir / case.name, work_dir, label=f"{case.name} built asset")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -400,6 +417,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--work-dir", type=Path, default=DEFAULT_WORK)
     parser.add_argument("--keep", action="store_true", help="keep the synthesized assets for inspection")
     args = parser.parse_args(argv)
+
+    # The work root is created, filled with synthesized assets and cleared again.
+    # It comes from a flag, so it is proved to be a directory this script owns
+    # before anything is written or removed beneath it: an empty, relative,
+    # symlinked, $HOME, root, working-directory or checkout value is refused
+    # (Factory docs/162).
+    try:
+        work_root = resolve_work_root(args.work_dir)
+    except UnsafeCleanup as refusal:
+        print(f"lambda-assets: FAIL (refusing --work-dir: {refusal})", file=sys.stderr)
+        return 1
+    WORK_ROOT[0] = work_root
+    args.work_dir = work_root
 
     if subprocess.run(["docker", "info"], capture_output=True, text=True, check=False).returncode != 0:
         print("lambda-assets: FAIL (Docker is unavailable; start Colima/Docker first)", file=sys.stderr)
@@ -442,8 +472,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  PASS  {detail}")
 
     if not args.keep:
+        # The work root is the one directory this script owns, so removing it is
+        # allowed only while it is still that same proven directory and is empty.
+        work_root_path = owned_root(WORK_ROOT[0])
+        if work_root_path == Path(work_root_path.anchor).resolve():
+            raise UnsafeCleanup(f"refusing to remove the filesystem root {work_root_path}")
         try:
-            args.work_dir.rmdir()
+            work_root_path.rmdir()
         except OSError:
             pass
     print("lambda-assets: PASS")
