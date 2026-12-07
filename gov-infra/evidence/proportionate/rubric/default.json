@@ -5,16 +5,16 @@
         "make",
         "rubric"
       ],
-      "durationSeconds": 325.558,
+      "durationSeconds": 617.318,
       "executed": true,
-      "exitCode": 2,
-      "finishedAt": "2026-12-07T21:41:45Z",
+      "exitCode": 0,
+      "finishedAt": "2026-12-07T22:23:18Z",
       "id": "rubric",
-      "inputsDigest": "sha256:9e242bfb24dd62efe000e566376580a922c911b20be4b2ff96d4cb36092ef21a",
-      "logDigest": "sha256:e61805ac4fec6dc93372ba94cb35615bc0ab4daf3eea1769179a8088dc14e94c",
-      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261207T213619Z-96290.log",
+      "inputsDigest": "sha256:9fdcd57a3835a758c4a888dfb7cd8eaeb7daef208415da1b35257060ceb464a7",
+      "logDigest": "sha256:5e712e4c9452f59e0ba0e563243289a1748bba72b79f58642d490e3fb28c2315",
+      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261207T221301Z-3370.log",
       "reused": false,
-      "startedAt": "2026-12-07T21:36:19Z"
+      "startedAt": "2026-12-07T22:13:01Z"
     }
   ],
   "consumed": [
@@ -22,6 +22,26 @@
       "digest": "sha256:9f2096c9779be6e8a6ccd28cf3d96e705d7440feed31ee0365b8e2aec90dc150",
       "gate": "cdk-go-drift",
       "recordedAt": "2026-12-07T20:25:44Z"
+    },
+    {
+      "digest": "sha256:2f55ddb040652dab7d293e46999fe859e96528516b6542e72f23f9849ddf574c",
+      "gate": "contract-tests",
+      "recordedAt": "2026-12-07T21:10:52Z"
+    },
+    {
+      "digest": "sha256:9f8bed47ed1c365acca1a70230a01032f87b93485ddaf73eb4b23819b9fef958",
+      "gate": "deterministic-builds",
+      "recordedAt": "2026-12-07T21:14:39Z"
+    },
+    {
+      "digest": "sha256:02a6625aa2e4beb874921b14a80bcbd0f6bb788a2c8f0d2e71cba3f83761fbfc",
+      "gate": "go",
+      "recordedAt": "2026-12-07T21:56:50Z"
+    },
+    {
+      "digest": "sha256:8e76022eeed5c7cd15d2b0716b89f8d2af1b14c310a3c6ec51d8736acb7df45c",
+      "gate": "unit",
+      "recordedAt": "2026-12-07T22:12:10Z"
     }
   ],
   "description": "Full local rubric gate used by the staging required context; composes independently produced product records and executes only rubric-unique checks",
@@ -41,8 +61,8 @@
     "tool": "scripts/evidence/validation_evidence.py"
   },
   "profile": "default",
-  "reason": "command failed: rubric exit=2",
-  "recordedAt": "2026-12-07T21:41:45Z",
+  "reason": "",
+  "recordedAt": "2026-12-07T22:23:18Z",
   "releaseOnly": {
     "digest": "sha256:34bc12f21f159f72cef614da8b9a35b4d52ee6b72a21775fe5d982d76a178bd9",
     "fileCount": 562,
@@ -52,7 +72,7 @@
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:cd464a3b980400493143bea683faa95da8426a7199e2ab13b68fa2159cc27e17",
+    "digest": "sha256:606835d8594766931c40eb148edae93b5460f61758da28e990da10b92789bf3b",
     "fileCount": 3482,
     "paths": [
       "**"
@@ -60,8 +80,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:cdeee515f4baafc21a75a1a38cb47f0e24c1c1dec689a5bd72f6dec367327e3c",
+    "digest": "sha256:0051cfb89c994ccd4c4794159eb76eee9cde9337aed8ea5512f6baa6f4948326",
     "fileCount": 2920
   },
-  "verdict": "FAIL"
+  "verdict": "PASS"
 }
