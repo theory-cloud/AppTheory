@@ -54,15 +54,6 @@
     "node": ">=22"
   },
   "overrides": {
-    "minimatch": "11.0.9",
-    "eslint": {
-      "minimatch": "11.0.9"
-    },
-    "@eslint/config-array": {
-      "minimatch": "11.0.9"
-    },
-    "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.9"
-    }
+    "minimatch": "11.0.10"
   }
 }

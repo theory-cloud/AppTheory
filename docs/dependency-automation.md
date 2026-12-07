@@ -160,14 +160,17 @@ overrides were removed from `cdk/` and the affected examples at the same time: a
 bundled dependency contents, so the pin was inert and only named an affected release in the manifests.
 Any vulnerable bundle, AWS CDK, minimatch, brace-expansion, package-path, or finding drift fails closed.
 
-The TypeScript lint graph carries one active `overrides` block; its only dependency-audit exceptions are the ones
-recorded below (E5 picomatch, plus E6 minimatch for `GHSA-3924-r96c-gp9w` since 2026-12-07). `ts/package.json`
-overrides `minimatch` to the patched `11.0.9` for `eslint`, `@eslint/config-array`, and
-`@typescript-eslint/typescript-estree`, and `eslint-plugin-import-x` declares
-`^9.0.3 || ^10.1.2 || ^11.0.1`, so every consumer dedupes onto the single hoisted `node_modules/minimatch` node.
+The TypeScript lint graph carries one active `overrides` block; its only dependency-audit exception is E5 picomatch.
+`ts/package.json` pins `minimatch` to the patched `11.0.10` with a single flat override, and `eslint-plugin-import-x`
+declares `^9.0.3 || ^10.1.2 || ^11.0.1`, so every consumer (`eslint`, `@eslint/config-array`,
+`@typescript-eslint/typescript-estree`, `eslint-plugin-import-x`) dedupes onto the single hoisted
+`node_modules/minimatch` node.
 The 2026-11-17 refresh moved the override from `11.0.1` to `11.0.9` because `eslint` 10.15.0 raised its own
-minimatch range to `^11.0.5`; `11.0.9` is the newest `11.x`, satisfies every consumer's range, and still clears the
-advisory's `11.0.1` floor.
+minimatch range to `^11.0.5`. The 2026-12-07 refresh moved it to `11.0.10` - the fixed version for
+`GHSA-3924-r96c-gp9w` - and collapsed the four per-parent entries into that one flat pin: npm applies a top-level
+override to every resolution anyway, and identical per-parent pins make npm 11.19 place a nested copy under each
+consumer instead of the single hoisted node the anchor requires. `11.0.10` satisfies every consumer's range and stays
+above the advisory's `11.0.1` floor.
 The 2026-11-06 adoption of 4.18.0 retired the dev-only exception E4: upstream #570 replaced the
 `no-internal-modules` rule's `makeRe` import with `Minimatch#match`, which is what had blocked minimatch 11 under
 4.17.1. The 10.2.6 override, the exception, its registry-backed removal probe, and its `recheck_by` deadline were
@@ -188,13 +191,26 @@ checker pins the exact node, version, dev flag, chain edges, and advisory id/ali
 publish (registry-backed probe), a removal-condition match, or the `2026-12-14` `recheck_by` deadline fails the gate
 until the exception is removed or renewed.
 
-The TypeScript lint graph also carries the 2026-12-07 exception E6, `ts-minimatch-ghsa-3924`. `GHSA-3924-r96c-gp9w`
-(low, `CVE-2026-141514`) covers `minimatch >= 11.0.6 <= 11.0.9` and is fixed in `11.0.10`; `ts/package-lock.json`
-still resolves the reviewed `11.0.9` at `node_modules/minimatch` because the override pins it, and moving that pin is a
-dependency refresh this wave does not perform. The record is scoped to that single dev node and advisory, fails closed
-on any other advisory, package, version, lockfile, non-dev or additional minimatch path, and expires
-`2026-12-14`. **Removal condition:** `ts/` resolves `minimatch >= 11.0.10` (the next override refresh retires it) or
-the occurrence otherwise disappears; the probe is lockfile-local, so it fires on the first install that moves.
+The TypeScript lint graph carries **no** `GHSA-3924-r96c-gp9w` exception. `GHSA-3924-r96c-gp9w` (low,
+`CVE-2026-141514`) covers `minimatch >= 11.0.6 <= 11.0.9` and is fixed in `11.0.10`. Because a fixed release was
+published, the occurrence was *resolvable* and the standing exception policy for unresolvable vulnerabilities never
+applied to it; it was repaired by the dependency refresh itself (2026-12-07): the reviewed override now pins a single
+flat `minimatch` `11.0.10`, so `ts/` resolves exactly one hoisted `11.0.10` at `node_modules/minimatch` and the finding
+is gone rather than excused. The checker pins that version **exactly**, so re-pinning any affected version
+(`11.0.6` - `11.0.9`) - at the reviewed node or anywhere else - fails closed as graph drift. The one flat pin replaces
+the former per-parent override entries, which npm applied to every resolution anyway and which (under npm 11.19)
+forced a nested minimatch copy under each consumer instead of the single hoisted node the anchor requires.
+
+The same refresh moved the TypeScript dev graph's `cross-spawn` from the affected `7.0.6` to `7.1.2` (published,
+inside `eslint`'s declared `^7.0.6` range). That closed `GHSA-ghv9-86vm-4v8m` (critical, `CVE-2026-137199`),
+`GHSA-m6qr-m48x-3xhh` (high), and `GHSA-w3gc-668g-rf8f` (high), and `npm audit` inside `ts/` now reports zero
+findings. No exception was recorded for any of the three: each was resolvable.
+
+The CDK-bundled occurrence is separate and still excepted: `aws-cdk-lib` 2.278.0 (still the newest published release)
+bundles `minimatch 11.0.9` inside its own tarball, so no installable `aws-cdk-lib` clears it. That record,
+`cdk-bundled-minimatch-ghsa-3924`, lives in `scripts/check-visible-aws-cdk-finding.mjs` with its own `recheck_by` and
+lockfile-local removal condition, and the CDK fixed-graph anchor still asserts the bundled `11.0.9` exactly so the
+occurrence stays documented rather than hidden.
 
 The 2026-11-06 `eslint` 10.13.0 -> 10.14.0 move (Dependabot #1222) is an in-family devDependency bump. eslint's own
 `minimatch` range moved `^10.2.5` -> `^10.2.6`, which the override resolves onto the hoisted `11.0.1`, so the

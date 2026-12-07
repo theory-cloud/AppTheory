@@ -198,20 +198,22 @@ Finding `GHSA-3924-r96c-gp9w` (low, `CVE-2026-141514`, `CWE-1321`), advisory ran
   aws-cdk-lib's own bundled minimatch. AWS publishes the bundled copy, `aws-cdk-lib` 2.278.0 is still the newest
   published release, and its tarball still bundles `11.0.9`, so no installable `aws-cdk-lib` resolves the fixed
   version (npm's `fixAvailable` answer is a downgrade to 2.277.0, whose bundle is the older affected 10.x line).
-  Recorded as `cdk-bundled-minimatch-ghsa-3924` in `scripts/check-visible-aws-cdk-finding.mjs`.
-- `ts/package-lock.json`: `minimatch@11.0.9` at `node_modules/minimatch`, the single hoisted node every reviewed
-  lint-tool consumer resolves through the `overrides` map. Recorded as `ts-minimatch-ghsa-3924` in
-  `scripts/check-visible-ts-brace-finding.mjs`. This occurrence IS resolvable upstream: `npm view minimatch version`
-  answers `11.0.10` (checked 2026-12-07), so the next dependency refresh can move the reviewed override and retire
-  the exception.
+  Recorded as `cdk-bundled-minimatch-ghsa-3924` in `scripts/check-visible-aws-cdk-finding.mjs`. **This record stays
+  live**; its removal condition is still unmet.
+- `ts/package-lock.json`: **RETIRED 2026-12-07** - resolved, not excepted. The occurrence WAS resolvable upstream
+  (`npm view minimatch version` answered `11.0.10`), so the standing exception policy for unresolvable
+  vulnerabilities did not apply and no exception is retained. The reviewed override was moved to a single flat
+  `minimatch` `11.0.10`, `ts/` now resolves exactly one hoisted `11.0.10` at `node_modules/minimatch`, and the
+  checker pins that version exactly - re-pinning any affected `11.0.6` - `11.0.9` node fails closed as graph drift.
 
-Both records are `dev: true` / build-and-deploy tooling only; no AppTheory runtime package or Lambda ships either
-node. Operator ruling: 2026-12-07 wave-wide `GHSA-3924-r96c-gp9w` ruling applied under the standing exception policy
-(both quoted above). **Removal condition:** the aws-cdk-lib release this repository pins bundles `minimatch >=
-11.0.10`, `ts/` resolves `minimatch >= 11.0.10`, or the occurrence otherwise disappears - all lockfile-local, so the
-checkers fail with a removal message on the first install that moves. **Hard recheck by 2026-12-14.** The CDK
-fixed-graph anchor is deliberately unchanged by this exception: it still asserts `minimatch 11.0.9` exactly, so the
-occurrence stays documented rather than hidden, and any other advisory on the bundled node still fails closed.
+The surviving record is `dev: true` / build-and-deploy tooling only; no AppTheory runtime package or Lambda ships
+the node. Operator ruling: 2026-12-07 wave-wide `GHSA-3924-r96c-gp9w` ruling applied under the standing exception
+policy (quoted above) - now narrowed to the CDK-bundled occurrence, the only scope that remains unresolvable.
+**Removal condition (CDK):** the aws-cdk-lib release this repository pins bundles `minimatch >= 11.0.10`, or the
+occurrence otherwise disappears - lockfile-local, so the checker fails with a removal message on the first install
+that moves. **Hard recheck by 2026-12-14.** The CDK fixed-graph anchor is deliberately unchanged by this exception: it
+still asserts `minimatch 11.0.9` exactly, so the occurrence stays documented rather than hidden, and any other advisory
+on the bundled node still fails closed.
 
 **E4 (retired 2026-11-06) - minimatch 10.2.6 kept for eslint-plugin-import-x (TypeScript lint tooling, dev-only).**
 Finding `GHSA-g3hv-75wg-m249` (moderate, `CVE-2026-118764`) on `minimatch@10.2.6` at
