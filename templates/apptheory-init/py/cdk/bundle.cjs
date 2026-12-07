@@ -15,6 +15,7 @@
 
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 
 // The paths the CDK mounts the asset input and collects the asset output at
@@ -32,11 +33,72 @@ function interpreter() {
   return process.env.APPTHEORY_PYTHON ?? "python3";
 }
 
+// Resolve a path through the deepest existing ancestor, so a target that does
+// not exist yet (a nested package directory inside a freshly created output) is
+// still resolved and compared, instead of failing to resolve at all.
+function resolveAllowingMissing(target) {
+  const parts = [];
+  let current = path.resolve(target);
+  for (;;) {
+    try {
+      const real = fs.realpathSync(current);
+      return parts.length === 0 ? real : path.join(real, ...parts.reverse());
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return path.resolve(target);
+      }
+      parts.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+// A bundling output directory is emptied before it is refilled, and it arrives
+// from the CDK bundler or from a command line, so it is proved to be a path this
+// bundler may clear before anything is removed. Deleting the wrong directory
+// here would delete an operator's home or project (Factory docs/162).
+function assertClearableOutput(projectRoot, outputDir) {
+  const rootReal = fs.realpathSync(path.resolve(projectRoot));
+  const requested = path.resolve(outputDir);
+  const refuse = (reason) => {
+    throw new Error(`bundling: refusing to clear ${requested}: ${reason}`);
+  };
+  if (fs.existsSync(requested) && fs.lstatSync(requested).isSymbolicLink()) {
+    refuse("it is a symlink");
+  }
+  const resolved = resolveAllowingMissing(requested);
+  const catastrophic = [
+    ["the filesystem root", path.parse(resolved).root],
+    ["the home directory", os.homedir()],
+    ["the project root", rootReal],
+    ["the working directory", process.cwd()],
+  ];
+  for (const [name, candidate] of catastrophic) {
+    let protectedReal;
+    try {
+      protectedReal = fs.realpathSync(candidate);
+    } catch {
+      continue;
+    }
+    if (resolved === protectedReal) {
+      refuse(`it is ${name}`);
+    }
+    if (protectedReal.startsWith(`${resolved}${path.sep}`)) {
+      refuse(`it contains ${name} ${protectedReal}`);
+    }
+  }
+  if (fs.existsSync(path.join(resolved, ".git"))) {
+    refuse("it is a git checkout");
+  }
+  return resolved;
+}
+
 // Install the declared runtime dependencies and the handler sources at the root
 // of the asset, so the handler imports them exactly as it does in the project.
 function stage(projectRoot, outputDir) {
   const root = path.resolve(projectRoot);
-  const output = path.resolve(outputDir);
+  const output = assertClearableOutput(root, outputDir);
   const requirements = path.join(root, REQUIREMENTS);
   if (!fs.existsSync(requirements)) {
     throw new Error(`bundling: ${root} has no ${REQUIREMENTS} to bundle`);
