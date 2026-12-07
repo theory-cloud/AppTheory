@@ -18,7 +18,17 @@
 // picomatch `<= 4.0.7` with NO patched release (checked 2026-11-17: npm's
 // latest picomatch is 4.0.7), so nothing installable clears it. Operator-ruled
 // 2026-11-17 as a scoped, expiring exception. See `E5` below for the exact
-// scope, recheck deadline, removal condition, and justification.
+// scope, recheck deadline, removal condition, and justification. Renewed
+// 2026-12-07 through 2026-12-14 as standard maintenance under the standing
+// exception policy; see `E5.renewal`.
+//
+// E6 (`ts-minimatch-ghsa-3924`): minimatch 11.0.9, the single hoisted node
+// every TypeScript lint-tool consumer resolves through the reviewed `overrides`
+// map, is inside the range of GHSA-3924-r96c-gp9w (low, CVE-2026-141514), whose
+// fixed version is 11.0.10. The 2026-12-07 wave-wide operator ruling for that
+// exact advisory (m3-ghsa-3924-operator-decision.md, applied under the standing
+// exception policy in Factory docs/001-current-decisions.md) is recorded here
+// with its own exact package/node/project scope. See `E6` below.
 //
 // ---------------------------------------------------------------------------
 // Enforcement
@@ -40,7 +50,13 @@
 //     other package, any other advisory, any non-dev or additional picomatch
 //     path, and an expired recheck deadline all fail;
 //   * E5's removal probe reads the npm registry on every invocation, so a
-//     published patched picomatch cannot leave a stale exception in place.
+//     published patched picomatch cannot leave a stale exception in place;
+//   * E6 is exact: the finding's advisory id, alias, package, version, and OSV
+//     source lockfile must all match, and the lockfile must still resolve
+//     exactly one dev minimatch 11.0.9 at the reviewed node. E6 is lockfile
+//     local and self-expiring: it fails when ts/ resolves minimatch >= 11.0.10
+//     (the advisory's fixed version) or when the occurrence disappears, and it
+//     carries its own recheck deadline.
 // ===========================================================================
 import fs from "node:fs";
 import path from "node:path";
@@ -178,14 +194,67 @@ const E5 = {
   ],
   operatorRuling: "2026-11-17",
   owner: "theory-cloud/AppTheory steward (Factory dependency sweeps)",
-  recheckBy: "2026-12-01",
+  recheckBy: "2026-12-14",
+  renewal:
+    "Renewed 2026-12-07 from 2026-12-01 to 2026-12-14 under the standing exception policy (Factory docs/001-current-decisions.md, \"Unresolvable vulnerabilities use the standing exception policy\", operator ruling 2026-12-07); standard maintenance under the existing 2026-11-17 ruling, no new exception grant, no per-occurrence approval required, and the original removal condition below is unchanged. Evidence checked 2026-12-07: `npm view picomatch version` answers 4.0.7 and the registry's full published version list ends at 4.0.7, so no stable picomatch >= 4.0.8 exists and the removal condition is unmet; `ts/package-lock.json` still resolves a single dev picomatch 4.0.7 at node_modules/picomatch through the reviewed @typescript-eslint chain.",
   justification:
     "Operator-ruled 2026-11-17 (Factory docs/058 DEPS-20261117): picomatch <= 4.0.7 is affected by GHSA-fc5q-39xc-vjpf and npm publishes NO patched picomatch (latest is 4.0.7, no fixed event in the advisory), so the TypeScript lint toolchain cannot be upgraded out of it. Lint/build-time only: the node is dev: true, reached only through @typescript-eslint/parser -> typescript-estree -> tinyglobby -> picomatch, and the published package's runtime dependencies never mention picomatch. Self-expiring; see the removal condition.",
   removalCondition:
     "a picomatch release patches GHSA-fc5q-39xc-vjpf (a stable picomatch >= 4.0.8 is published), or ts/ no longer resolves picomatch <= 4.0.7",
 };
 
-const EXCEPTIONS = [E5];
+// ---------------------------------------------------------------------------
+// Reviewed exception E6 - minimatch 11.0.9 against GHSA-3924-r96c-gp9w
+// ---------------------------------------------------------------------------
+
+// Finding: GHSA-3924-r96c-gp9w (low, CVE-2026-141514, CWE-1321) on
+//          minimatch@11.0.9 at node_modules/minimatch - the single hoisted node
+//          every reviewed lint-tool consumer resolves through the `overrides`
+//          map in ts/package.json.
+// Ruling:  2026-12-07 wave-wide operator ruling for exactly this advisory
+//          (m3-ghsa-3924-operator-decision.md: "use this for any cases of this
+//          same vulnerability"; each repository records its own exact
+//          package/node/project scope and evidence), applied under the standing
+//          exception policy (Factory docs/001-current-decisions.md,
+//          "Unresolvable vulnerabilities use the standing exception policy").
+// Evidence: `npm view minimatch version` answers 11.0.10 on 2026-12-07, i.e. a
+//          fixed release exists upstream, but clearing it here means moving the
+//          reviewed `overrides` pin (a dependency refresh, not a scanner
+//          concern). Until that refresh lands, this occurrence is visible to
+//          the OSV gate on every run and must be either fixed or excepted; the
+//          exception is the reviewed, expiring form of that decision.
+// Removal condition: ts/ resolves minimatch >= 11.0.10 (the advisory's fixed
+//          version) - e.g. the next dependency refresh moves the override - or
+//          the occurrence otherwise disappears. Lockfile-local, so it fires as
+//          soon as the graph moves.
+const E6 = {
+  exceptionId: "ts-minimatch-ghsa-3924",
+  kind: "dev-chain",
+  lockfiles: ["ts/package-lock.json"],
+  packageName: "minimatch",
+  packagePath: "node_modules/minimatch",
+  packageVersion: "11.0.9",
+  patchedFloor: "11.0.10",
+  rootDevDependency: "eslint",
+  advisories: [
+    {
+      id: "GHSA-3924-r96c-gp9w",
+      aliases: ["CVE-2026-141514"],
+      url: "https://github.com/advisories/GHSA-3924-r96c-gp9w",
+    },
+  ],
+  operatorRuling: "2026-12-07 (wave-wide GHSA-3924-r96c-gp9w ruling)",
+  standingPolicy:
+    "Factory docs/001-current-decisions.md, \"Unresolvable vulnerabilities use the standing exception policy\" (operator ruling 2026-12-07)",
+  owner: "theory-cloud/AppTheory steward (Factory dependency sweeps)",
+  recheckBy: "2026-12-14",
+  justification:
+    "GHSA-3924-r96c-gp9w affects minimatch >= 11.0.6 <= 11.0.9 and is fixed in 11.0.10. `ts/package-lock.json` resolves one hoisted minimatch 11.0.9 at node_modules/minimatch for every reviewed lint-tool consumer (eslint, @eslint/config-array, @typescript-eslint/typescript-estree, eslint-plugin-import-x) because the reviewed override pins 11.0.9. Lint/build-time only: the node is dev: true, the root package declares no minimatch runtime dependency, and the published package ships no lint toolchain. Operator-ruled 2026-12-07 for exactly this advisory (each occurrence records its own scope) under the standing exception policy; self-expiring, see the removal condition.",
+  removalCondition:
+    "ts/ resolves minimatch >= 11.0.10 (the advisory's fixed version, e.g. after the override is refreshed), or ts/ no longer resolves minimatch in the advisory's affected range",
+};
+
+const EXCEPTIONS = [E5, E6];
 
 function recheckExpired(nowIso, recheckBy) {
   return Date.parse(nowIso) >= Date.parse(`${recheckBy}T00:00:00Z`);
@@ -307,10 +376,54 @@ function picomatchGraphProblems(packages) {
   return problems;
 }
 
-// Returns E5 only when the finding is exactly E5's single advisory, on E5's
-// package and version, from E5's lockfile. Any other finding returns null and
-// therefore fails. Node paths are not in OSV reports; `picomatchGraphProblems`
-// enforces the dev-only, single-path shape.
+// The exact scope and removal proof for E6. An empty list is the only passing
+// state. Pure so the self-test can drive it.
+function minimatchExceptionProblems(packages) {
+  const problems = [];
+  const minimatchPaths = Object.keys(packages).filter(
+    (key) => key === E6.packagePath || key.endsWith(`/${E6.packagePath}`),
+  );
+  const node = packages[E6.packagePath];
+
+  if (!sameStringSet(minimatchPaths, [E6.packagePath]) || node?.dev !== true) {
+    problems.push(
+      `lockfile graph no longer matches the reviewed ${E6.exceptionId} exception (expected exactly one dev ${E6.packageName} at ${E6.packagePath})`,
+    );
+    return problems;
+  }
+
+  const version = node?.version;
+  if (version && compareVersionStrings(version, E6.patchedFloor) >= 0) {
+    problems.push(
+      `reviewed exception ${E6.exceptionId} removal condition met: ts/ now resolves ${E6.packageName} ${version} >= ${E6.patchedFloor}; remove the exception`,
+    );
+  } else if (version !== E6.packageVersion) {
+    problems.push(
+      `lockfile graph no longer matches the reviewed ${E6.exceptionId} exception (expected ${E6.packageName} ${E6.packageVersion})`,
+    );
+  }
+
+  // The root package must never declare minimatch as a runtime dependency, and
+  // the reviewed lint stack's root must stay a devDependency.
+  if (Object.keys(packages[""]?.dependencies ?? {}).includes(E6.packageName)) {
+    problems.push(
+      `lockfile graph no longer matches the reviewed ${E6.exceptionId} exception (${E6.packageName} is declared as a runtime dependency)`,
+    );
+  }
+  if (!Object.keys(packages[""]?.devDependencies ?? {}).includes(E6.rootDevDependency)) {
+    problems.push(
+      `lockfile graph no longer matches the reviewed ${E6.exceptionId} exception (${E6.rootDevDependency} is not a devDependency)`,
+    );
+  }
+  return problems;
+}
+
+// Returns the one reviewed exception that covers this finding, or null. E5
+// matches only its single picomatch advisory on its package, version, and
+// lockfile; E6 matches only GHSA-3924-r96c-gp9w on the reviewed minimatch node.
+// Any other finding returns null and therefore fails. Node paths are not in OSV
+// reports; `picomatchGraphProblems` and `minimatchExceptionProblems` enforce the
+// dev-only, single-path shapes.
 function sourceMatchesLockfile(sourcePath, canonicalLockfile) {
   const normalized = normalizePath(sourcePath);
   if (normalized === "") return false;
@@ -892,9 +1005,14 @@ function runSelfTest() {
     true,
   );
 
-  expect("(E5) recheck_by: the day before is live", recheckExpired("2026-11-30T23:59:59Z", E5.recheckBy), false);
-  expect("(E5) recheck_by: the deadline itself expires", recheckExpired("2026-12-01T00:00:00Z", E5.recheckBy), true);
-  expect("(E5) recheck_by: a past deadline is expired", recheckExpired("2026-12-05T00:00:00Z", E5.recheckBy), true);
+  expect("(E5) recheck_by: the day before is live", recheckExpired("2026-12-13T23:59:59Z", E5.recheckBy), false);
+  expect("(E5) recheck_by: the deadline itself expires", recheckExpired("2026-12-14T00:00:00Z", E5.recheckBy), true);
+  expect("(E5) recheck_by: a past deadline is expired", recheckExpired("2026-12-15T00:00:00Z", E5.recheckBy), true);
+  expect(
+    "(E5) recheck_by: the superseded 2026-12-01 deadline no longer expires",
+    recheckExpired("2026-12-01T00:00:00Z", E5.recheckBy),
+    false,
+  );
   expect(
     "(E5) removal: a patched picomatch is published",
     removalReasons({ publishedStablePatchedPicomatch: ["4.0.8"] }).length > 0,
@@ -912,6 +1030,113 @@ function runSelfTest() {
     true,
   );
 
+  // E6 (GHSA-3924-r96c-gp9w on the hoisted minimatch node): the exact finding
+  // is excused, every deviation fails, and the lockfile-local removal condition
+  // fires as soon as ts/ resolves the advisory's fixed version.
+  const e6Advisory = E6.advisories[0];
+  const e6Entry = (overrides = {}) => {
+    const entry = {
+      result: { source: { path: "ts/package-lock.json" } },
+      pkg: { package: { ecosystem: "npm", name: "minimatch", version: "11.0.9" } },
+      vuln: { id: e6Advisory.id, aliases: e6Advisory.aliases },
+    };
+    if (overrides.pkg) Object.assign(entry.pkg.package, overrides.pkg);
+    if (overrides.vuln) Object.assign(entry.vuln, overrides.vuln);
+    if (overrides.entry) Object.assign(entry, overrides.entry);
+    return entry;
+  };
+  expect(
+    "(E6) the exact review GHSA-3924 finding on this lockfile is excused",
+    matchingException(e6Entry(), "ts/package-lock.json") === E6,
+    true,
+  );
+  expect(
+    "(E6) another advisory on minimatch is not excused",
+    matchingException(e6Entry({ vuln: { id: "GHSA-0000-0000-0000" } }), "ts/package-lock.json") === null,
+    true,
+  );
+  expect(
+    "(E6) a different minimatch version is not excused",
+    matchingException(e6Entry({ pkg: { version: "11.0.10" } }), "ts/package-lock.json") === null,
+    true,
+  );
+  expect(
+    "(E6) a different advisory alias is not excused",
+    matchingException(e6Entry({ vuln: { aliases: ["CVE-0000-0000"] } }), "ts/package-lock.json") === null,
+    true,
+  );
+  expect(
+    "(E6) the same finding on another lockfile is not excused",
+    matchingException(e6Entry(), "examples/cdk/multilang/package-lock.json") === null,
+    true,
+  );
+  expect(
+    "(E6) recheck_by: the day before is live",
+    recheckExpired("2026-12-13T23:59:59Z", E6.recheckBy),
+    false,
+  );
+  expect(
+    "(E6) recheck_by: the deadline itself expires",
+    recheckExpired("2026-12-14T00:00:00Z", E6.recheckBy),
+    true,
+  );
+
+  const validMinimatchExceptionPackages = () => ({
+    "": { devDependencies: { eslint: "^10.15.0" } },
+    "node_modules/minimatch": { version: E6.packageVersion, dev: true },
+  });
+  expect(
+    "(E6) the reviewed minimatch scope itself passes",
+    minimatchExceptionProblems(validMinimatchExceptionPackages()).length,
+    0,
+  );
+  const patchedMinimatch = validMinimatchExceptionPackages();
+  patchedMinimatch["node_modules/minimatch"].version = "11.0.10";
+  expect(
+    "(E6) removal: ts/ resolves the advisory's fixed minimatch 11.0.10",
+    minimatchExceptionProblems(patchedMinimatch).length,
+    1,
+  );
+  const nonDevMinimatch = validMinimatchExceptionPackages();
+  nonDevMinimatch["node_modules/minimatch"].dev = false;
+  expect(
+    "(E6) a non-dev minimatch fails the scope",
+    minimatchExceptionProblems(nonDevMinimatch).length,
+    1,
+  );
+  const nestedMinimatch = validMinimatchExceptionPackages();
+  delete nestedMinimatch["node_modules/minimatch"];
+  nestedMinimatch["node_modules/some-lint-tool/node_modules/minimatch"] = {
+    version: E6.packageVersion,
+    dev: true,
+  };
+  expect(
+    "(E6) a minimatch at a nested path fails the scope",
+    minimatchExceptionProblems(nestedMinimatch).length,
+    1,
+  );
+  const driftedMinimatch = validMinimatchExceptionPackages();
+  driftedMinimatch["node_modules/minimatch"].version = "11.0.8";
+  expect(
+    "(E6) a drifted affected minimatch version fails the scope",
+    minimatchExceptionProblems(driftedMinimatch).length,
+    1,
+  );
+  const runtimeMinimatch = validMinimatchExceptionPackages();
+  runtimeMinimatch[""].dependencies = { minimatch: "^11.0.5" };
+  expect(
+    "(E6) a runtime minimatch dependency fails the scope",
+    minimatchExceptionProblems(runtimeMinimatch).length,
+    1,
+  );
+  const droppedLintDevDependency = validMinimatchExceptionPackages();
+  delete droppedLintDevDependency[""].devDependencies;
+  expect(
+    "(E6) a lint stack root that is not a devDependency fails the scope",
+    minimatchExceptionProblems(droppedLintDevDependency).length,
+    1,
+  );
+
   let failures = 0;
   for (const testCase of cases) {
     if (testCase.actual !== testCase.expected) {
@@ -926,7 +1151,7 @@ function runSelfTest() {
     return 1;
   }
   console.log(
-    `self-test: PASS (${cases.length} cases; reviewed minimatch graph, override map, E5 dev-chain exception, recheck_by, removal condition)`,
+    `self-test: PASS (${cases.length} cases; reviewed minimatch graph, override map, E5 dev-chain exception, E6 minimatch exception, recheck_by, removal condition)`,
   );
   return 0;
 }
@@ -979,13 +1204,15 @@ async function main() {
   }
 
   // Fail-closed integrity anchors: the exact reviewed graph, the reviewed
-  // override map that produces it, and the E5 dev-only picomatch chain.
+  // override map that produces it, the E5 dev-only picomatch chain, and the E6
+  // minimatch scope with its lockfile-local removal condition.
   const packageJsonPath = path.join(path.dirname(lockfilePath), "package.json");
   const packageJson = readJson(packageJsonPath, "package.json");
   const graphProblems = [
     ...lockfileGraphProblems(packages),
     ...overrideProblems(packageJson),
     ...picomatchGraphProblems(packages),
+    ...minimatchExceptionProblems(packages),
   ];
   if (graphProblems.length > 0) {
     for (const problem of graphProblems) {
@@ -1046,7 +1273,7 @@ async function main() {
         removalCondition: exception.removalCondition,
         lockfile: canonicalLockfile,
         package: { name: exception.packageName, path: exception.packagePath, version: exception.packageVersion },
-        devChain: exception.chain.map((link) => link.name),
+        devChain: (exception.chain ?? []).map((link) => link.name),
       })}`,
     );
   }
@@ -1057,7 +1284,7 @@ async function main() {
       checkId: expectation.checkId,
       lockfile: canonicalLockfile,
       justification:
-        "The TypeScript lint stack uses the patched minimatch 11.0.9 for every consumer; the only picomatch finding is the reviewed dev-only E5 exception.",
+        "The TypeScript lint stack resolves the single hoisted minimatch 11.0.9 for every consumer; the visible findings are the reviewed dev-only E5 picomatch exception and the reviewed E6 GHSA-3924-r96c-gp9w minimatch exception, each with its own recheck_by and removal condition.",
       provenance: {
         braceExpansion: {
           path: expectation.braceExpansion.path,
@@ -1073,6 +1300,13 @@ async function main() {
           path: E5.packagePath,
           version: E5.packageVersion,
           devChain: E5.chain.map((link) => link.name),
+        },
+        minimatchException: {
+          exceptionId: E6.exceptionId,
+          path: E6.packagePath,
+          version: E6.packageVersion,
+          advisoryIds: E6.advisories.map((advisory) => advisory.id),
+          recheckBy: E6.recheckBy,
         },
       },
       reviewedExceptions: appliedIds,
