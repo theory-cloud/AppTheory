@@ -44,6 +44,14 @@
 //           exception grant). The registry was checked 2026-11-01: the latest
 //           published braces is still 3.0.3, so no patched release exists and
 //           the removal condition remains unmet.
+// Renewal:  2026-12-07 - recheck_by moved from 2026-12-01 to 2026-12-14 as
+//           standard maintenance under the same 2026-10-04 ruling (no new
+//           exception grant), on operator decision receipt
+//           m3-at-e2-operator-decision.md. The registry was checked 2026-12-07
+//           with `npm view braces version` (3.0.3) and the full published
+//           version list (the highest published braces is 3.0.3; 3.0.4 does
+//           not exist), so no patched release exists and the removal condition
+//           is still unmet.
 //
 // ---------------------------------------------------------------------------
 // E3 (retired 2026-11-21) - minimatch bundled inside aws-cdk-lib
@@ -85,6 +93,14 @@
 //           release above the advisory's last affected 4.0.7). Lockfile-local:
 //           no registry read, because a published 4.0.8 cannot reach the cdk
 //           graph until micromatch changes its picomatch range.
+// Renewal:  2026-12-07 - recheck_by moved from 2026-12-01 to 2026-12-14 as
+//           standard maintenance under the same 2026-11-17 ruling (no new
+//           exception grant), on operator decision receipt
+//           m3-at-e5-operator-decision.md. The registry was checked 2026-12-07
+//           with `npm view picomatch version` (4.0.7) and the full published
+//           version list (the highest published picomatch is 4.0.7; 4.0.8 does
+//           not exist), and the cdk lockfile still resolves picomatch 2.3.2 for
+//           micromatch, so the removal condition is still unmet.
 //
 // ---------------------------------------------------------------------------
 // Retired 2026-10-10 - brace-expansion bundled inside aws-cdk-lib
@@ -110,9 +126,9 @@
 // Each remaining exception is exact: lockfile, package, version, node path /
 // dependency chain, and advisory ids. Each is ALSO self-expiring and fail
 // closed:
-//   * recheck_by - E2 2026-12-01 (renewed 2026-11-01), E5 2026-12-01 - after
-//     that date the exception no longer applies and the checker fails, forcing
-//     a fresh review;
+//   * recheck_by - E2 2026-12-14 (renewed 2026-12-07), E5 2026-12-14 (renewed
+//     2026-12-07) - after that date the exception no longer applies and the
+//     checker fails, forcing a fresh review;
 //   * a removal probe runs on every invocation (never only when a finding
 //     happens to appear), so a stale exception cannot survive by simply never
 //     matching again; when a removal condition is met the checker fails with a
@@ -409,9 +425,9 @@ const E2 = {
   ],
   operatorRuling: "2026-10-04",
   owner: "theory-cloud/AppTheory steward (Factory dependency sweeps)",
-  recheckBy: "2026-12-01",
+  recheckBy: "2026-12-14",
   renewal:
-    "Renewed 2026-11-01 (standard maintenance under the existing 2026-10-04 ruling; no new exception grant). The previous recheck_by was 2026-11-02. Evidence checked 2026-11-01: the npm registry's latest published braces is still 3.0.3, so NO patched braces (> 3.0.3) exists and the removal condition is unmet.",
+    "Renewed 2026-12-07 (standard maintenance under the existing 2026-10-04 ruling; no new exception grant; operator decision receipt m3-at-e2-operator-decision.md). The previous recheck_by was 2026-12-01, before that 2026-11-02 (renewed 2026-11-01). Evidence checked 2026-12-07: `npm view braces version` answers 3.0.3 and the registry's full published version list ends at 3.0.3, so NO patched braces (> 3.0.3) exists and the removal condition is unmet.",
   justification:
     "AWS-published build-toolchain transitive chain with no upstream fix: braces <= 3.0.3 is affected and npm publishes no patched release, so the jsii-pacmak dev toolchain cannot be upgraded out of it. Build-time only; AppTheory ships no runtime package or Lambda with it. Operator-ruled 2026-10-04, same treatment as the retired bundled-dependency exception. Self-expiring; see the removal condition in this file.",
   removalCondition:
@@ -445,7 +461,9 @@ const E5 = {
   ],
   operatorRuling: "2026-11-17",
   owner: "theory-cloud/AppTheory steward (Factory dependency sweeps)",
-  recheckBy: "2026-12-01",
+  recheckBy: "2026-12-14",
+  renewal:
+    "Renewed 2026-12-07 (standard maintenance under the existing 2026-11-17 ruling; no new exception grant; operator decision receipt m3-at-e5-operator-decision.md). The previous recheck_by was 2026-12-01. Evidence checked 2026-12-07: `npm view picomatch version` answers 4.0.7 and the registry's full published version list ends at 4.0.7, so no release above the advisory's last affected 4.0.7 exists, and the cdk lockfile still resolves picomatch 2.3.2 for micromatch, so the removal condition is unmet.",
   justification:
     "Operator-ruled 2026-11-17 (Factory docs/058 DEPS-20261117): picomatch <= 4.0.7 is affected by GHSA-fc5q-39xc-vjpf and npm publishes NO patched picomatch (latest 4.0.7, no fixed event), so the jsii dev toolchain cannot be upgraded out of it. Build-time only; cdk/ declares no runtime dependencies and no AppTheory runtime package or Lambda ships it. Self-expiring; see the removal condition.",
   removalCondition:
@@ -1093,21 +1111,28 @@ function runSelfTest() {
     expected: true,
   });
 
-  // (e) after recheck_by E5 stops applying.
+  // (e) after recheck_by E5 stops applying. E5's deadline was renewed from
+  // 2026-12-01 to 2026-12-14 on 2026-12-07, so the cases below pin the renewed
+  // boundary AND prove the superseded deadline no longer expires.
   cases.push({
     label: "(e) E5 recheck_by boundary: the day before is live",
-    actual: recheckExpired("2026-11-30T23:59:59Z", E5.recheckBy),
+    actual: recheckExpired("2026-12-13T23:59:59Z", E5.recheckBy),
     expected: false,
   });
   cases.push({
     label: "(e) E5 recheck_by boundary: the deadline itself expires",
-    actual: recheckExpired("2026-12-01T00:00:00Z", E5.recheckBy),
+    actual: recheckExpired("2026-12-14T00:00:00Z", E5.recheckBy),
     expected: true,
   });
   cases.push({
     label: "(e) E5 recheck_by boundary: a past deadline is expired",
-    actual: recheckExpired("2026-12-05T00:00:00Z", E5.recheckBy),
+    actual: recheckExpired("2026-12-15T00:00:00Z", E5.recheckBy),
     expected: true,
+  });
+  cases.push({
+    label: "(e) E5 recheck_by boundary: the superseded 2026-12-01 deadline no longer expires",
+    actual: recheckExpired("2026-12-01T00:00:00Z", E5.recheckBy),
+    expected: false,
   });
 
   // (f) the E5 removal condition is detected.
@@ -1369,11 +1394,12 @@ function runSelfTest() {
   });
 
   // (e) after recheck_by an exception stops applying. E2's deadline was renewed
-  // from 2026-11-02 to 2026-12-01 on 2026-11-01, so the cases below pin the
-  // renewed boundary AND prove the superseded date no longer expires.
+  // from 2026-11-02 to 2026-12-01 on 2026-11-01 and from 2026-12-01 to
+  // 2026-12-14 on 2026-12-07, so the cases below pin the renewed boundary AND
+  // prove each superseded date no longer expires.
   cases.push({
     label: "(e) E2 recheck_by boundary: the day before is live",
-    actual: recheckExpired("2026-11-30T23:59:59Z", E2.recheckBy),
+    actual: recheckExpired("2026-12-13T23:59:59Z", E2.recheckBy),
     expected: false,
   });
   cases.push({
@@ -1382,13 +1408,18 @@ function runSelfTest() {
     expected: false,
   });
   cases.push({
-    label: "(e) E2 recheck_by boundary: the deadline itself expires",
+    label: "(e) E2 recheck_by boundary: the superseded 2026-12-01 deadline no longer expires",
     actual: recheckExpired("2026-12-01T00:00:00Z", E2.recheckBy),
+    expected: false,
+  });
+  cases.push({
+    label: "(e) E2 recheck_by boundary: the deadline itself expires",
+    actual: recheckExpired("2026-12-14T00:00:00Z", E2.recheckBy),
     expected: true,
   });
   cases.push({
     label: "(e) E2 recheck_by boundary: after the deadline expires",
-    actual: recheckExpired("2026-12-02T00:00:00Z", E2.recheckBy),
+    actual: recheckExpired("2026-12-15T00:00:00Z", E2.recheckBy),
     expected: true,
   });
 
