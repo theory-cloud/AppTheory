@@ -3,6 +3,7 @@ package localrunner
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,9 +19,18 @@ import (
 //
 // The runner owns one root - the scratch root the run was configured with, or the
 // data root a persistent backend was told to use - and every recursive delete
-// below is confined to it. `removeOwnedTree` refuses `/`, the user's home, the
-// working directory, the checkout, a symlinked target, a target outside the owned
-// root, and a target that is or contains any of those.
+// below is confined to it. `removeOwnedTree` refuses a symlinked target, a target
+// outside the owned root, and a target that is or contains `/`, the user's home,
+// the working directory or the checkout.
+//
+// The root is held to the same list from the other side (Factory docs/162 R3,
+// AT1384-CLN-ROOT-CLAIM): a root that *is* `/`, the home directory, the working
+// directory or the checkout is refused, and so is a root that is an *ancestor* of
+// one, because `RemoveAll` beneath an accepted parent reaches the protected tree
+// below it. A root that is a git checkout, or that carries one anywhere beneath
+// it, is refused too: deleting inside either can take a checkout's history. A
+// strict descendant of an owned temporary or cache root stays legitimate, so
+// ownership is a resolved declaration rather than a guess about names.
 
 type cleanupProtect struct {
 	name string
@@ -104,16 +114,72 @@ func requireAbsoluteCleanupPath(what, value string) error {
 	return nil
 }
 
-// refuseUnownedRoot refuses a root that names the filesystem root, the operator
-// home or the working directory: no runner owns those, so nothing beneath them
-// can be proved owned either.
+// refuseUnownedRoot refuses a root that is a protected path or an ancestor of
+// one, and a root that is or carries a git checkout: no runner owns those, so
+// nothing beneath them can be proved owned either.
 func refuseUnownedRoot(rootPath string) error {
 	for _, protected := range protectedCleanupPaths() {
 		if rootPath == protected.path {
 			return fmt.Errorf("the cleanup root %s is %s, which no runner owns", rootPath, protected.name)
 		}
+		// Containment runs from the root towards the protected path: a root that
+		// is an ancestor of one holds it, so RemoveAll beneath the root reaches
+		// it. The reverse direction - a root inside a protected path - is the
+		// legitimate owned cache root and is not refused here.
+		if isPathAncestor(rootPath, protected.path) {
+			return fmt.Errorf("the cleanup root %s contains %s %s; an owned root is never an ancestor of it",
+				rootPath, protected.name, protected.path)
+		}
+	}
+	info, statErr := os.Stat(rootPath)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			// A root proved before it is created carries no checkout yet; the
+			// protected-path proof above still stands.
+			return nil
+		}
+		return fmt.Errorf("the cleanup root %s cannot be inspected: %w", rootPath, statErr)
+	}
+	if !info.IsDir() {
+		return nil
+	}
+	if _, err := os.Lstat(filepath.Join(rootPath, ".git")); err == nil {
+		return fmt.Errorf("the cleanup root %s is a git checkout; its history is not cleanup state", rootPath)
+	}
+	contained, err := containedCheckout(rootPath)
+	if err != nil {
+		return fmt.Errorf("the cleanup root %s cannot be proved free of a git checkout: %w", rootPath, err)
+	}
+	if contained != "" {
+		return fmt.Errorf("the cleanup root %s contains the git checkout %s; an owned root never carries one",
+			rootPath, contained)
 	}
 	return nil
+}
+
+// containedCheckout returns the first git checkout that sits beneath root, or ""
+// when the tree carries none. The root's own `.git` is a separate refusal, so the
+// walk starts one level down. A tree that cannot be read is an error: an
+// uninspected tree is not a tree proved free of a checkout.
+func containedCheckout(root string) (string, error) {
+	contained := ""
+	walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path == root {
+			return nil
+		}
+		if entry.Name() == ".git" {
+			contained = filepath.Dir(path)
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	if walkErr != nil {
+		return "", walkErr
+	}
+	return contained, nil
 }
 
 // refuseProtectedTarget refuses a target that is a protected path or that

@@ -569,8 +569,15 @@ for destructive in (
     )
 require_contains(
     "scripts/publish-release-assets.sh",
-    "cleanup_safety_rm_rf",
+    "cleanup_safety_clear_root",
     "release asset publisher must clear build output through the owned-root guard",
+)
+# The workspace is a checkout, and an owned root is never one (Factory docs/162,
+# AT1384-CLN-ROOT-CLAIM): the only thing the publisher may clear is dist/.
+require_not_contains(
+    "scripts/publish-release-assets.sh",
+    'cleanup_safety_rm_rf "${build_root}"',
+    "release asset publisher must never name its workspace as an owned root",
 )
 require_order(
     "scripts/publish-release-assets.sh",

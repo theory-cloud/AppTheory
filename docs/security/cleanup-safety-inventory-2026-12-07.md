@@ -61,30 +61,47 @@ is - which is why three of the corrected defects were `mkdtemp`-shaped.
 Three guards, one rule each, in the languages this repo deletes from:
 
 - `scripts/lib/cleanup-safety.sh` - `cleanup_safety_rm_rf`, `cleanup_safety_rm_f`,
-  `cleanup_safety_check`, `cleanup_safety_scratch`.
+  `cleanup_safety_clear_root`, `cleanup_safety_check`, `cleanup_safety_scratch`.
 - `scripts/local/cleanup_safety.py` - `remove_tree`, `remove_file`,
   `make_scratch`, `owned_work_root`, `resolve_owned_target`.
 - `scripts/lib/cleanup-safety.mjs` - `removeOwnedTree`, `removeOwnedFile`,
   `resolveOwnedTarget`, `ownedRoot`.
 - `internal/localrunner/cleanup_ownership.go` - `removeOwnedTree`,
-  `ownedTreePath`, which also backs `--data-dir` validation.
+  `ownedTreePath`, and `refuseUnownedRoot`, which also backs `--data-dir`
+  validation and the `--scratch` deletes the runner makes.
 
 Each one, before deleting: refuses an empty or relative value instead of
 resolving it against the working directory; refuses `~`; refuses a target that is
 a symlink; resolves intermediate symlinks and refuses a target that escapes the
-owned root; refuses `/`, `$HOME`, the working directory, the checkout, and any
-ancestor of those as a target or a root; refuses a git checkout; and reports a
-failed delete instead of swallowing it. The scaffold bundlers keep an inline copy
-of the same rule because `apptheory-init` ships dependency-free CommonJS into a
-consumer project.
+owned root; refuses a failed delete instead of swallowing it; and proves both ends
+of the pair.
+
+* **Target.** `/`, `$HOME`, the working directory and the checkout are refused as
+  targets, together with any target that contains one, and a target that is a git
+  checkout.
+* **Root.** `/`, `$HOME`, the working directory and the checkout are refused as
+  roots, any root that is an *ancestor* of one is refused, and a root that is a
+  git checkout or that carries a checkout anywhere beneath it is refused. A
+  strict descendant of an owned temporary or cache root (`$HOME/.cache/<tool>`)
+  is still a legitimate root, and a root that sits inside the checkout without
+  being one is legitimate too - the publisher proves `dist/`, not its workspace.
+* **Order.** The root is proved first, so a dangerous root is refused before the
+  target is inspected. That makes the target-side checkout rule unreachable in
+  practice: a root may not carry a checkout, so no target beneath it can be one.
+  The rule stays as defence in depth rather than as the only proof.
+
+The scaffold bundlers keep an inline copy of the target side of the rule because
+`apptheory-init` ships dependency-free CommonJS into a consumer project; their
+output is a path inside the project directory, which is the root they already
+know.
 
 ## Corrected defects
 
 | id | path | old behaviour | correction | regression |
 | --- | --- | --- | --- | --- |
-| D1 | `scripts/publish-release-assets.sh` | `git reset --hard HEAD` then `git clean -ffdx` in whatever checkout ran it: a registered clone lost uncommitted and untracked work | proves a hosted runner workspace (`GITHUB_ACTIONS`, `GITHUB_WORKSPACE`), refuses a tree that carries modified or untracked files, clears only the owned `dist/` through the guard, then detaches | `scripts/test-cleanup-safety.sh` (publisher fixture); `scripts/verify-release-workflows.sh` forbids the destructive git verbs |
+| D1 | `scripts/publish-release-assets.sh` | `git reset --hard HEAD` then `git clean -ffdx` in whatever checkout ran it: a registered clone lost uncommitted and untracked work | proves a hosted runner workspace (`GITHUB_ACTIONS`, `GITHUB_WORKSPACE`), refuses a tree that carries modified or untracked files, proves `dist/` as its owned root and clears its contents through `cleanup_safety_clear_root`, then detaches - the workspace itself is never an owned root | `scripts/test-cleanup-safety.sh` (publisher fixture); `scripts/verify-release-workflows.sh` forbids the destructive git verbs |
 | D2 | `scripts/stage-theorycloud-apptheory-subtree.sh` | `rm -rf "${OUTPUT_DIR}"` on a flag or `THEORYCLOUD_APPTHEORY_SUBTREE_OUTPUT_DIR` value: `=$HOME` deleted the home directory | output proved under its own parent, outside `$HOME`/root/cwd/checkout, and deleted only when it still carries this script's `source-manifest.json` | `scripts/test-cleanup-safety.sh` (four staging cases) |
-| D3 | `scripts/verify-cdk-synth-location-independent.sh` | `rm -rf "${scratch}"` on `APPTHEORY_CDK_SYNTH_COPY_DIR`: `=$HOME` deleted the home directory | copy root must resolve inside `$HOME/.cache`, then removed through the guard | `scripts/test-cleanup-safety.sh` (three override cases) |
+| D3 | `scripts/verify-cdk-synth-location-independent.sh` | `rm -rf "${scratch}"` on `APPTHEORY_CDK_SYNTH_COPY_DIR`: `=$HOME` deleted the home directory | copy root must resolve inside the gate's own `$HOME/.cache/apptheory-cdk-synth-location-independent` directory, which is proved as the owned root, then removed through the guard - the shared `$HOME/.cache` is not owned, because other tools keep their trees and checkouts there | `scripts/test-cleanup-safety.sh` (three override cases) |
 | D4 | `scripts/local/local_clients.py` | `remove_scratch(path)` ran `shutil.rmtree(path, ignore_errors=True)` on a caller path | `remove_scratch(path, root)` proves the target is inside the run's `SCRATCH` root | `scripts/local/test_local_clients.py` `ScratchCleanupTests` (3 new) |
 | D5 | `scripts/local/run_examples_local.py` | four scratch families were created directly in `$HOME` and removed with `ignore_errors=True` | created under `STATE_DIR` through `make_scratch`, removed through `remove_tree` | covered by D4's guard tests and the harness self-test |
 | D6 | `scripts/local/verify-lambda-assets.py` | `--work-dir` was unvalidated; subtrees were removed with `ignore_errors=True`, and the root with a bare `rmdir` | root proved through `owned_work_root` before the Docker probe; deletes through `remove_tree` | `scripts/test-cleanup-safety.sh` (two work-dir cases) |
@@ -93,14 +110,21 @@ consumer project.
 | D9 | `internal/localrunner/{runner,watch,s3_versions}.go` | `os.RemoveAll` on run scratch, watch assemblies, the layer reset and a bucket's blobs with no ownership assertion | `removeOwnedTree(r.scratchRoot \| r.scratch, ...)`; a refusal is logged, never silent | `internal/localrunner/cleanup_ownership_test.go` |
 | D10 | `internal/localrunner/data_dir.go` | `--data-dir` was `MkdirAll`+`Chmod 0755` on any value, including `$HOME`, `/` or the checkout | refuses a relative, symlinked, root, home, working-directory, checkout or containing path before creating or widening anything | `TestNormalizeDataDirRefusesAPathTheRunDoesNotOwn` |
 
+| D11 | `scripts/lib/cleanup-safety.sh`, `scripts/local/cleanup_safety.py`, `scripts/lib/cleanup-safety.mjs`, `internal/localrunner/cleanup_ownership.go` | the root was compared to the protected locations by **equality only** (and, in Go, to `/`, `$HOME`, the working directory and the checkout), so an owned root that was an ancestor of `$HOME` or a foreign checkout was accepted and its descendants deleted (Factory finding `AT1384-CLN-ROOT-CLAIM`) | all four surfaces refuse a root that *is* a protected location or an *ancestor* of one, and a root that is a git checkout or carries one anywhere beneath it; the target-side rules are unchanged and the root is proved first | `scripts/test-cleanup-safety.sh` root-admission section (shell, Python, Node) and `TestOwnedRootRefusesAncestorsAndCheckouts` (Go, `--data-dir` included) |
+
 ## Failing-first and old-source proof
 
-The new gate `scripts/test-cleanup-safety.sh` (58 cases, wired into
+The new gate `scripts/test-cleanup-safety.sh` (76 cases, wired into
 `scripts/verify-rubric.sh`) re-homes `HOME`, `TMPDIR` and the XDG directories
 into a per-run case directory, keeps a sentinel beside that home, and asserts
-both refusals and the one deletion it must perform. It never names the real home,
-the real checkout or `/` as a deletion target, and the case directory is removed
-through the guard after the operator's home is restored.
+both refusals and the deletions it must perform. It never names the real home,
+the real checkout or `/` as a deletion target. The case tree lives in a holder
+this gate owns, because the shared temporary directory beside it belongs to other
+tools and holds their checkouts; the holder is cleared through the guard after
+the operator's home is restored, and the empty holder is then removed by the
+fixed path `mktemp` gave this process. The publisher fixture keeps its git
+directory beside its worktree so the disposable case tree carries no checkout and
+stays removable under the same rule.
 
 Old-source runs used Factory's runner, never a bare execution:
 

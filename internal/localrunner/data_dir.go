@@ -83,16 +83,8 @@ func validateDataDirRoot(absolute string) error {
 	if resolvedPath, err := filepath.EvalSymlinks(absolute); err == nil {
 		resolved = resolvedPath
 	}
-	for _, protected := range protectedCleanupPaths() {
-		if resolved == protected.path {
-			return fmt.Errorf("--data-dir %s is %s, which no run owns", absolute, protected.name)
-		}
-		if isPathAncestor(resolved, protected.path) {
-			return fmt.Errorf("--data-dir %s contains %s %s", absolute, protected.name, protected.path)
-		}
-	}
-	if _, err := os.Lstat(filepath.Join(resolved, ".git")); err == nil {
-		return fmt.Errorf("--data-dir %s is a git checkout; persistent backend state belongs in its own directory", absolute)
+	if err := refuseUnownedRoot(resolved); err != nil {
+		return fmt.Errorf("--data-dir %s: %w", absolute, err)
 	}
 	return nil
 }

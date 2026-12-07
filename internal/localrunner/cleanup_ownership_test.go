@@ -142,12 +142,106 @@ func TestRemoveOwnedTreeRefusesACheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The root holds the checkout, so the root proof refuses it before the target
+	// rule can: a target-side checkout refusal is unreachable once the root - an
+	// ancestor of every target - may not carry one. The refusal still names the
+	// checkout, and the target-side rule stays as defence in depth.
 	err := removeOwnedTree(root, checkout)
-	if err == nil || !strings.Contains(err.Error(), "is a git checkout") {
+	if err == nil || !strings.Contains(err.Error(), "contains the git checkout") {
 		t.Fatalf("a checkout must be refused, got %v", err)
 	}
 	if _, statErr := os.Lstat(filepath.Join(checkout, ".git")); statErr != nil {
 		t.Fatalf("the refused checkout must survive: %v", statErr)
+	}
+}
+
+// TestOwnedRootRefusesAncestorsAndCheckouts is the AT1384-CLN-ROOT-CLAIM
+// regression: the root - not only the target - must be held to the protected
+// list and to the checkout rule, because removing anything beneath an accepted
+// parent reaches the protected tree below it.
+//
+// Every case runs on a synthetic tree under the test's own directory with HOME
+// redirected into it, so the real home and the registered checkout are never the
+// subject of a deletion, and the sentinel sits outside every deletion root.
+func TestOwnedRootRefusesAncestorsAndCheckouts(t *testing.T) {
+	caseRoot := t.TempDir()
+	home := filepath.Join(caseRoot, "home")
+	sentinel := filepath.Join(caseRoot, "sentinel")
+	if err := os.MkdirAll(home, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sentinel, []byte("outside every intended deletion root\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+
+	writeKeep := func(path string) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("survives\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	// Control: a strict descendant of an owned cache root is still removable.
+	cacheRoot := filepath.Join(home, ".cache", "apptheory-owned")
+	cacheKeep := filepath.Join(cacheRoot, "deep", "keep.txt")
+	writeKeep(cacheKeep)
+	if err := removeOwnedTree(cacheRoot, filepath.Join(cacheRoot, "deep")); err != nil {
+		t.Fatalf("an owned cache root must keep deleting its descendants: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(cacheRoot, "deep")); !os.IsNotExist(err) {
+		t.Fatalf("the owned descendant survived: %v", err)
+	}
+
+	// An owned root that is an ancestor of HOME reaches the home directory.
+	ancestorKeep := writeKeep(filepath.Join(cacheRoot, "sibling", "keep.txt"))
+	if err := removeOwnedTree(caseRoot, filepath.Join(cacheRoot, "sibling")); err == nil ||
+		!strings.Contains(err.Error(), "is never an ancestor of it") {
+		t.Fatalf("a root that is an ancestor of $HOME must be refused, got %v", err)
+	}
+	if _, err := os.Lstat(ancestorKeep); err != nil {
+		t.Fatalf("the refused delete removed case state beneath the synthetic home: %v", err)
+	}
+
+	// A root that is a foreign checkout would delete inside its history.
+	foreign := filepath.Join(caseRoot, "foreign")
+	if err := os.MkdirAll(filepath.Join(foreign, ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	foreignKeep := writeKeep(filepath.Join(foreign, "src", "keep.go"))
+	if err := removeOwnedTree(foreign, filepath.Join(foreign, "src")); err == nil ||
+		!strings.Contains(err.Error(), "is a git checkout") {
+		t.Fatalf("a root that is a git checkout must be refused, got %v", err)
+	}
+	if _, err := os.Lstat(foreignKeep); err != nil {
+		t.Fatalf("the refused delete removed a foreign checkout's file: %v", err)
+	}
+
+	// A root that carries a checkout reaches it from one level down.
+	share := filepath.Join(caseRoot, "share")
+	if err := os.MkdirAll(filepath.Join(share, "foreign", ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	shareKeep := writeKeep(filepath.Join(share, "plain", "keep.txt"))
+	if err := removeOwnedTree(share, filepath.Join(share, "plain")); err == nil ||
+		!strings.Contains(err.Error(), "contains the git checkout") {
+		t.Fatalf("a root that carries a git checkout must be refused, got %v", err)
+	}
+	if _, err := os.Lstat(shareKeep); err != nil {
+		t.Fatalf("the refused delete removed an unrelated file: %v", err)
+	}
+
+	// The same rule guards --data-dir, which creates and widens its root.
+	if _, err := normalizeDataDir(share); err == nil || !strings.Contains(err.Error(), "contains the git checkout") {
+		t.Fatalf("--data-dir must refuse a root that carries a git checkout, got %v", err)
+	}
+
+	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "outside every intended deletion root\n" {
+		t.Fatalf("the sentinel outside every deletion root did not survive: %q, %v", data, err)
 	}
 }
 

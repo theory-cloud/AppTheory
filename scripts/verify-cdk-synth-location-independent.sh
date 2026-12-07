@@ -31,22 +31,27 @@ fi
 scratch="${APPTHEORY_CDK_SYNTH_COPY_DIR:-${HOME}/.cache/apptheory-cdk-synth-location-independent}"
 copy="${scratch}/repo"
 
-# The copy is scratch the gate owns: it lives under the documented
-# $HOME/.cache root, and it is the only thing this gate deletes. An override
-# that names $HOME, the filesystem root, the working directory or the checkout
-# - or that resolves outside $HOME/.cache - is refused before anything is
-# removed, so a mistyped override cannot reach `rm -rf`. Factory docs/162.
+# The copy is scratch the gate owns: it lives under this gate's own directory
+# beneath $HOME/.cache, and it is the only thing this gate deletes. The gate owns
+# that directory and not the shared cache around it, because an owned root is
+# never an ancestor of a protected location and never carries a checkout - a
+# shared cache holds other tools' trees and can hold a nested repository
+# (Factory docs/162, AT1384-CLN-ROOT-CLAIM). An override that names $HOME, the
+# filesystem root, the working directory or the checkout - or that resolves
+# outside the gate's own directory - is refused before anything is removed, so a
+# mistyped override cannot reach `rm -rf`.
 cache_root="${HOME}/.cache"
-if [[ "${scratch}" != "${cache_root}/"* || "${scratch}" == "${cache_root}/" ]]; then
-  echo "cdk-synth-location-independent: FAIL (APPTHEORY_CDK_SYNTH_COPY_DIR must be a directory inside ${cache_root}; ${scratch} is refused before any delete)" >&2
+state_root="${cache_root}/apptheory-cdk-synth-location-independent"
+if [[ "${scratch}" != "${state_root}/"* || "${scratch}" == "${state_root}/" ]]; then
+  echo "cdk-synth-location-independent: FAIL (APPTHEORY_CDK_SYNTH_COPY_DIR must be a directory inside ${state_root}; ${scratch} is refused before any delete)" >&2
   exit 2
 fi
-mkdir -p -- "${cache_root}"
-if ! cache_root_real="$(cleanup_safety_owned_root "${cache_root}" "synth scratch root")"; then
-  echo "cdk-synth-location-independent: FAIL (${cache_root} is not an owned scratch root)" >&2
+mkdir -p -- "${state_root}"
+if ! state_root_real="$(cleanup_safety_owned_root "${state_root}" "synth scratch root")"; then
+  echo "cdk-synth-location-independent: FAIL (${state_root} is not an owned scratch root)" >&2
   exit 2
 fi
-if ! cleanup_safety_rm_rf "${cache_root_real}" "${scratch}" "synth copy scratch"; then
+if ! cleanup_safety_rm_rf "${state_root_real}" "${scratch}" "synth copy scratch"; then
   echo "cdk-synth-location-independent: FAIL (refusing to clear ${scratch}: see cleanup-safety above)" >&2
   exit 2
 fi
@@ -90,7 +95,7 @@ if ! (cd "${copy}" && bash scripts/verify-cdk-synth.sh); then
 fi
 
 if [[ "${keep}" -eq 0 ]]; then
-  if ! cleanup_safety_rm_rf "${cache_root_real}" "${scratch}" "synth copy scratch"; then
+  if ! cleanup_safety_rm_rf "${state_root_real}" "${scratch}" "synth copy scratch"; then
     echo "cdk-synth-location-independent: FAIL (could not clear ${scratch})" >&2
     exit 2
   fi

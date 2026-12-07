@@ -15,10 +15,21 @@
 #   scratch="$(cleanup_safety_scratch "${state_root}" apptheory-run-)"
 #
 # Refused: an empty value, a relative value, `~`, a target that is a symlink, a
-# target that resolves outside the owned root, a root that is `/` or `$HOME`, and
-# a target that is or contains the filesystem root, `$HOME`, the working
-# directory or the checkout. A refusal is an actionable error on stderr and a
-# nonzero status; it is never swallowed.
+# target that resolves outside the owned root, and a target that is or contains
+# the filesystem root, `$HOME`, the working directory or the checkout.
+#
+# A root is held to the same list from the other side (Factory docs/162 R3,
+# AT1384-CLN-ROOT-CLAIM): it is refused when it *is* one of those protected
+# locations - `/`, `$HOME`, the working directory, the checkout - and when it is
+# an *ancestor* of one, because `-rf` beneath an accepted parent reaches the
+# protected tree below it. A root that is a git checkout, or that carries a
+# checkout anywhere beneath it, is refused too: deleting inside either can take
+# a checkout's history. A strict descendant of an owned temporary or cache root
+# (`$HOME/.cache/<tool>`) stays legitimate, so ownership is a resolved
+# declaration rather than a guess about names.
+#
+# A refusal is an actionable error on stderr and a nonzero status; it is never
+# swallowed.
 
 # cleanup_safety_canonical <path>: echo the physical path, or fail when it does
 # not resolve to an existing directory.
@@ -36,6 +47,38 @@ cleanup_safety_home() {
   if [[ -n "${HOME:-}" ]] && resolved_home="$(cleanup_safety_canonical "${HOME}")"; then
     printf '%s\n' "${resolved_home}"
   fi
+}
+
+# cleanup_safety_protected_locations: echo one "name:path" line per location no
+# cleanup may target or contain, and no owned root may be or hold. A location
+# this process cannot resolve is skipped, so a missing checkout never becomes a
+# default path.
+cleanup_safety_protected_locations() {
+  home_real="$(cleanup_safety_home || true)"
+  cwd_real="$(cleanup_safety_canonical "${PWD}" || true)"
+  if [[ -n "${cwd_real}" ]]; then
+    checkout_real="$(cleanup_safety_checkout "${cwd_real}" || true)"
+  fi
+  printf '%s\n' \
+    "the filesystem root:/" \
+    "\$HOME:${home_real}" \
+    "the working directory:${cwd_real}" \
+    "the checkout:${checkout_real}"
+}
+
+# cleanup_safety_contained_checkout <root-real>: echo the first git checkout that
+# sits beneath the root, or nothing when the tree carries none. The root's own
+# `.git` is checked by the caller, so the traversal starts one level down. A walk
+# that cannot finish is a refusal for the caller: an uninspected tree is not a
+# tree proved free of a checkout.
+cleanup_safety_contained_checkout() {
+  local root_real="$1"
+  local found=""
+  if ! found="$(find "${root_real}" -mindepth 2 -name .git -prune -print -quit 2>/dev/null)"; then
+    return 1
+  fi
+  [[ -n "${found}" ]] || return 0
+  dirname -- "${found}"
 }
 
 # cleanup_safety_owned_root <path>: echo the resolved owned root, or refuse.
@@ -64,14 +107,35 @@ cleanup_safety_owned_root() {
     echo "cleanup-safety: FAIL (${label} ${root} is not an existing directory)" >&2
     return 1
   fi
-  if [[ "${root_real}" == "/" ]]; then
-    echo "cleanup-safety: FAIL (${label} ${root_real} is the filesystem root, which no script owns)" >&2
+  local protected_name="" protected_path="" protected_line=""
+  while IFS= read -r protected_line; do
+    protected_name="${protected_line%%:*}"
+    protected_path="${protected_line#*:}"
+    [[ -n "${protected_path}" ]] || continue
+    if [[ "${root_real}" == "${protected_path}" ]]; then
+      echo "cleanup-safety: FAIL (${label} ${root_real} is ${protected_name}, which no script owns)" >&2
+      return 1
+    fi
+    # Containment runs from the root towards the protected path: a root that is
+    # an ancestor of one holds it, so `rm -rf` beneath the root reaches it. The
+    # reverse direction - a root inside a protected path - is the legitimate
+    # owned cache root and is not refused here.
+    if [[ "${protected_path}" == "${root_real}/"* ]]; then
+      echo "cleanup-safety: FAIL (${label} ${root_real} contains ${protected_name} ${protected_path}; an owned root is never an ancestor of it)" >&2
+      return 1
+    fi
+  done < <(cleanup_safety_protected_locations)
+  if [[ -e "${root_real}/.git" ]]; then
+    echo "cleanup-safety: FAIL (${label} ${root_real} is a git checkout; its history is not cleanup state)" >&2
     return 1
   fi
-  local home_real=""
-  home_real="$(cleanup_safety_home || true)"
-  if [[ -n "${home_real}" && "${root_real}" == "${home_real}" ]]; then
-    echo "cleanup-safety: FAIL (${label} ${root_real} is \$HOME, which no script owns)" >&2
+  local contained_checkout=""
+  if ! contained_checkout="$(cleanup_safety_contained_checkout "${root_real}")"; then
+    echo "cleanup-safety: FAIL (${label} ${root_real} cannot be proved free of a git checkout)" >&2
+    return 1
+  fi
+  if [[ -n "${contained_checkout}" ]]; then
+    echo "cleanup-safety: FAIL (${label} ${root_real} contains the git checkout ${contained_checkout}; an owned root never carries one)" >&2
     return 1
   fi
   printf '%s\n' "${root_real}"
@@ -84,7 +148,6 @@ cleanup_safety_check() {
   local target="${2:-}"
   local label="${3:-cleanup target}"
   local parent="" base="" parent_real="" target_real=""
-  local home_real="" cwd_real="" checkout_real=""
 
   if [[ -z "${target}" ]]; then
     echo "cleanup-safety: FAIL (${label} is empty; an empty cleanup path is never resolved against the working directory)" >&2
@@ -127,20 +190,10 @@ cleanup_safety_check() {
     return 1
   fi
 
-  home_real="$(cleanup_safety_home || true)"
-  cwd_real="$(cleanup_safety_canonical "${PWD}" || true)"
-  checkout_real=""
-  if [[ -n "${cwd_real}" ]]; then
-    checkout_real="$(cleanup_safety_checkout "${cwd_real}" || true)"
-  fi
-  local protected_name="" protected_path="" protected_name_path=""
-  for protected_name_path in \
-    "the filesystem root:/" \
-    "\$HOME:${home_real}" \
-    "the working directory:${cwd_real}" \
-    "the checkout:${checkout_real}"; do
-    protected_name="${protected_name_path%%:*}"
-    protected_path="${protected_name_path#*:}"
+  local protected_name="" protected_path="" protected_line=""
+  while IFS= read -r protected_line; do
+    protected_name="${protected_line%%:*}"
+    protected_path="${protected_line#*:}"
     [[ -n "${protected_path}" ]] || continue
     if [[ "${target_real}" == "${protected_path}" ]]; then
       echo "cleanup-safety: FAIL (${label} ${target_real} is ${protected_name})" >&2
@@ -150,7 +203,7 @@ cleanup_safety_check() {
       echo "cleanup-safety: FAIL (${label} ${target_real} contains ${protected_name} ${protected_path})" >&2
       return 1
     fi
-  done
+  done < <(cleanup_safety_protected_locations)
   if [[ -e "${target_real}/.git" ]]; then
     echo "cleanup-safety: FAIL (${label} ${target_real} is a git checkout; its history is not cleanup state)" >&2
     return 1
@@ -221,6 +274,38 @@ cleanup_safety_rm_f() {
     return 1
   fi
   rm -f -- "${target_real}"
+}
+
+# cleanup_safety_clear_root <owned-root> [label]: remove every entry inside an
+# owned root, and only those entries. A caller that must empty a build directory
+# proves the directory it owns instead of naming the directory's parent - which
+# is a checkout or an ancestor of one - as its root.
+cleanup_safety_clear_root() {
+  local root="${1:-}"
+  local label="${2:-owned root contents}"
+  local root_real="" entry="" entries=()
+  local nullglob_was_set=0 dotglob_was_set=0
+
+  root_real="$(cleanup_safety_owned_root "${root}" "${label}")" || return 1
+  shopt -q nullglob && nullglob_was_set=1
+  shopt -q dotglob && dotglob_was_set=1
+  shopt -s nullglob dotglob
+  for entry in "${root_real}"/*; do
+    entries+=("${entry}")
+  done
+  if ((nullglob_was_set == 0)); then
+    shopt -u nullglob
+  fi
+  if ((dotglob_was_set == 0)); then
+    shopt -u dotglob
+  fi
+  for entry in "${entries[@]+"${entries[@]}"}"; do
+    if [[ -d "${entry}" && ! -L "${entry}" ]]; then
+      cleanup_safety_rm_rf "${root_real}" "${entry}" "${label}" || return 1
+    else
+      cleanup_safety_rm_f "${root_real}" "${entry}" "${label}" || return 1
+    fi
+  done
 }
 
 # cleanup_safety_scratch <owned-root> <prefix>: create one fresh scratch

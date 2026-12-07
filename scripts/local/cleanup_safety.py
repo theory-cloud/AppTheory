@@ -18,8 +18,14 @@ ambiguous:
   owned root;
 * `/`, `$HOME`, the process working directory and the checkout that contains
   them are refused as targets, and so is any ancestor of those;
-* a root that is `/` or `$HOME` is refused, because neither is owned by a
-  script;
+* a root is refused when it *is* one of those protected locations or an
+  *ancestor* of one, because `rmtree` beneath an accepted parent reaches the
+  protected tree below it, and when it is a git checkout or carries one
+  anywhere beneath it, because deleting inside either can take a checkout's
+  history (Factory docs/162 R3, AT1384-CLN-ROOT-CLAIM);
+* a strict descendant of an owned temporary or cache root - the documented
+  `$HOME/.cache/<tool>` default - stays a legitimate root, so ownership is a
+  resolved declaration rather than a guess about names;
 * a delete that fails reports the failure. Nothing here is
   `ignore_errors=True`, so cleanup cannot hide an unsafe target.
 
@@ -91,27 +97,8 @@ def checkout_root(*paths: Path) -> Path | None:
     return None
 
 
-def _refuse_unnamed_root(root_path: Path) -> None:
-    if root_path == Path(root_path.anchor):
-        raise UnsafeCleanup(f"owned root {root_path} is the filesystem root, which no script owns")
-    if home_root() is not None and root_path == home_root():
-        raise UnsafeCleanup(f"owned root {root_path} is $HOME, which no script owns")
-
-
-def owned_root(root: str | os.PathLike[str]) -> Path:
-    """Resolve and validate a root a caller declares it owns."""
-    root_input = _absolute(root, "owned root")
-    if root_input.is_symlink():
-        raise UnsafeCleanup(f"owned root {root_input} is a symlink; an owned root is a real directory")
-    root_path = _canonical(root_input)
-    _refuse_unnamed_root(root_path)
-    if not root_path.is_dir():
-        raise UnsafeCleanup(f"owned root {root_path} is not an existing directory")
-    return root_path
-
-
 def _protected() -> dict[str, Path]:
-    """Paths no deletion may target or contain."""
+    """Paths no deletion may target or contain, and no owned root may be or hold."""
     protected: dict[str, Path] = {"the filesystem root": Path("/")}
     home = home_root()
     if home is not None:
@@ -124,6 +111,65 @@ def _protected() -> dict[str, Path]:
     return protected
 
 
+def contained_checkout(root_path: Path) -> Path | None:
+    """The first git checkout beneath `root_path`, or None when it carries none.
+
+    The root's own `.git` is a separate refusal, so the walk starts one level
+    down. A tree that cannot be read is reported rather than assumed clean: an
+    uninspected tree is not a tree proved free of a checkout.
+    """
+    try:
+        for directory, names, _files in os.walk(root_path):
+            current = Path(directory)
+            if current == root_path:
+                continue
+            if ".git" in names or (current / ".git").is_file():
+                return current
+    except OSError as error:
+        raise UnsafeCleanup(f"owned root {root_path} cannot be read: {error}") from None
+    return None
+
+
+def _refuse_unowned_root(root_path: Path) -> None:
+    """Refuse a root that is protected, holds a protected path, or is a checkout."""
+    for name, path in _protected().items():
+        if name == "the filesystem root":
+            # `Path("/") == Path(root_path.anchor)` also covers platforms whose
+            # anchor is not "/", so the root is refused by its own anchor here.
+            if root_path == Path(root_path.anchor):
+                raise UnsafeCleanup(f"owned root {root_path} is the filesystem root, which no script owns")
+            continue
+        if root_path == path:
+            raise UnsafeCleanup(f"owned root {root_path} is {name}, which no script owns")
+        # Containment runs from the root towards the protected path: a root that
+        # is an ancestor of one holds it, so `rmtree` beneath the root reaches
+        # it. The reverse direction - a root inside a protected path - is the
+        # legitimate owned cache root and is not refused here.
+        if root_path in path.parents:
+            raise UnsafeCleanup(
+                f"owned root {root_path} contains {name} {path}; an owned root is never an ancestor of it"
+            )
+    if (root_path / ".git").exists():
+        raise UnsafeCleanup(f"owned root {root_path} is a git checkout; its history is not cleanup state")
+    contained = contained_checkout(root_path)
+    if contained is not None:
+        raise UnsafeCleanup(
+            f"owned root {root_path} contains the git checkout {contained}; an owned root never carries one"
+        )
+
+
+def owned_root(root: str | os.PathLike[str]) -> Path:
+    """Resolve and validate a root a caller declares it owns."""
+    root_input = _absolute(root, "owned root")
+    if root_input.is_symlink():
+        raise UnsafeCleanup(f"owned root {root_input} is a symlink; an owned root is a real directory")
+    root_path = _canonical(root_input)
+    _refuse_unowned_root(root_path)
+    if not root_path.is_dir():
+        raise UnsafeCleanup(f"owned root {root_path} is not an existing directory")
+    return root_path
+
+
 def resolve_owned_target(
     target: str | os.PathLike[str],
     root: str | os.PathLike[str],
@@ -132,9 +178,11 @@ def resolve_owned_target(
 ) -> Path:
     """Prove `target` is removable inside `root`, and return the resolved target."""
     target_input = _absolute(target, label)
+    # The root is proved first, so a dangerous root is refused before the target
+    # is inspected (AT1384-CLN-ROOT-CLAIM).
+    root_path = owned_root(root)
     if target_input.is_symlink():
         raise UnsafeCleanup(f"{label} {target_input} is a symlink; a link is never followed or deleted")
-    root_path = owned_root(root)
     target_path = _canonical(target_input)
     if target_path == root_path:
         raise UnsafeCleanup(f"{label} {target_path} is the owned root itself, not a descendant of it")
@@ -243,6 +291,11 @@ def owned_work_root(
             raise UnsafeCleanup(f"{resolved} is {name}")
         if resolved in path.parents:
             raise UnsafeCleanup(f"{resolved} contains {name} {path}")
+    if (resolved / ".git").exists():
+        raise UnsafeCleanup(f"{resolved} is a git checkout; its history is not cleanup state")
+    contained = contained_checkout(resolved)
+    if contained is not None:
+        raise UnsafeCleanup(f"{resolved} contains the git checkout {contained}; a work root never carries one")
     if create:
         resolved.mkdir(parents=True, exist_ok=True)
     return owned_root(resolved)

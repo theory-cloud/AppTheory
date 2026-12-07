@@ -332,12 +332,24 @@ assert_disposable_build_workspace() {
 }
 
 # Start the asset build from a clean tree for the resolved immutable release
-# source. The only thing removed is dist/, the build output this publisher owns;
-# a stale artifact left by an earlier attempt must not reach the checksums.
+# source. The only thing removed is the contents of dist/, the build output this
+# publisher owns; a stale artifact left by an earlier attempt must not reach the
+# checksums.
+#
+# dist/ is the owned root, not the workspace: the workspace is a git checkout, and
+# an owned root is never a checkout or an ancestor of one (Factory docs/162,
+# AT1384-CLN-ROOT-CLAIM), so proving the workspace would let this publisher reach
+# tracked source. Every removal below is a strict descendant of dist/.
 assert_disposable_build_workspace
 build_root="$(pwd -P)"
-if ! cleanup_safety_rm_rf "${build_root}" "${build_root}/dist" "release build output"; then
-  echo "release-assets: FAIL (refusing to clear ${build_root}/dist: see cleanup-safety above)" >&2
+release_output="${build_root}/dist"
+mkdir -p -- "${release_output}"
+if ! release_output_real="$(cleanup_safety_owned_root "${release_output}" "release build output")"; then
+  echo "release-assets: FAIL (refusing to clear ${release_output}: see cleanup-safety above)" >&2
+  exit 1
+fi
+if ! cleanup_safety_clear_root "${release_output_real}" "release build output"; then
+  echo "release-assets: FAIL (refusing to clear ${release_output}: see cleanup-safety above)" >&2
   exit 1
 fi
 git switch --detach "${source_commit}"

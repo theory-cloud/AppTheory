@@ -21,13 +21,24 @@ source "scripts/lib/cleanup-safety.sh"
 
 case_parent="${TMPDIR:-/tmp}"
 original_home="${HOME}"
-case_root="$(mktemp -d "${case_parent%/}/apptheory-cleanup-safety.XXXXXX")"
+# The holder is the narrow root this gate owns. The shared temporary directory
+# beside it belongs to everything else on the host - other tools' checkouts live
+# there - so proving the case parent would be refused by the very rule this gate
+# tests, and proving the holder is the honest declaration: its only entry is the
+# case tree this run created.
+case_holder="$(mktemp -d "${case_parent%/}/apptheory-cleanup-safety-holder.XXXXXX")"
+case_root="${case_holder}/case"
+mkdir -p "${case_root}"
 cleanup_case() {
   # The case's own home is restored first: the guard refuses a target that is
   # $HOME, and it refuses a tree that contains $HOME, so the operator's home is
-  # made current again before the disposable case is removed through the guard.
+  # made current again before the disposable case is emptied through the guard.
   export HOME="${original_home}"
-  cleanup_safety_rm_rf "${case_parent%/}" "${case_root}" "cleanup-safety case directory" || true
+  cleanup_safety_clear_root "${case_holder}" "cleanup-safety case holder" || true
+  # The holder is empty once the guard has cleared it, so the fixed path mktemp
+  # gave this process is removed directly - the same owned-safe fixed-path delete
+  # the rest of the repository uses for its own `mktemp -d` roots.
+  rmdir -- "${case_holder}" 2>/dev/null || true
 }
 trap cleanup_case EXIT
 
@@ -138,7 +149,11 @@ expect_refusal "owned root is the filesystem root" "filesystem root" \
 expect_refusal "owned root is \$HOME" "is \$HOME" \
   cleanup_safety_rm_rf "${HOME}" "${HOME}/.cache" "target"
 mkdir -p "${guard_root}/checkout/.git"
-expect_refusal "target is a git checkout" "is a git checkout" \
+# The root holds the checkout, so the root proof refuses it before the target
+# rule can: a target-side refusal is unreachable once the root - an ancestor of
+# every target - may not carry a checkout. The target-side rule stays as defence
+# in depth, and the refusal still names the checkout.
+expect_refusal "a checkout beneath the owned root is refused" "contains the git checkout" \
   cleanup_safety_rm_rf "${guard_root}" "${guard_root}/checkout" "target"
 
 if [[ -f "${guard_root}/sibling/keep.txt" && -f "${sandbox_home}/keep.txt" && -f "${sentinel_dir}/sentinel.txt" ]]; then
@@ -280,6 +295,125 @@ else
   report_fail "node guard deleted case state"
 fi
 
+printf 'cleanup-safety: root admission (AT1384-CLN-ROOT-CLAIM)\n'
+# A root is proved from the protected side too: a root that is an ancestor of
+# $HOME, or that is or carries a git checkout, reaches the protected tree below
+# it, so it is refused before anything beneath it is resolved. Every root below
+# is disposable case state and the sentinel sits outside all of them.
+roots_case="${case_root}/roots"
+mkdir -p "${sandbox_home}/.cache/root-ancestor/deep" \
+  "${sandbox_home}/.cache/apptheory-owned/deep" \
+  "${roots_case}/foreign/.git" "${roots_case}/foreign/src" \
+  "${roots_case}/share/foreign/.git" "${roots_case}/share/plain"
+printf 'survives\n' >"${sandbox_home}/.cache/root-ancestor/deep/keep.txt"
+printf 'survives\n' >"${sandbox_home}/.cache/apptheory-owned/deep/keep.txt"
+printf 'survives\n' >"${roots_case}/foreign/src/keep.go"
+printf 'survives\n' >"${roots_case}/share/plain/keep.txt"
+
+expect_refusal "owned root is an ancestor of \$HOME" "is never an ancestor of it" \
+  cleanup_safety_rm_rf "${case_root}" "${sandbox_home}/.cache/root-ancestor" "target"
+expect_refusal "owned root is a git checkout" "is a git checkout" \
+  cleanup_safety_rm_rf "${roots_case}/foreign" "${roots_case}/foreign/src" "target"
+expect_refusal "owned root carries a git checkout" "contains the git checkout" \
+  cleanup_safety_rm_rf "${roots_case}/share" "${roots_case}/share/plain" "target"
+# The target under the working directory does not exist, so even a guard that
+# stopped refusing could delete nothing: the case proves the refusal, not damage.
+expect_refusal "owned root is the working directory" "is the working directory" \
+  cleanup_safety_rm_rf "${repo_root}" "${repo_root}/.cleanup-safety-cwd-probe" "target"
+# The legitimate control: a strict descendant of an owned cache root still
+# deletes, because ownership is a resolved declaration and not a name guess.
+expect_success "an owned cache root still deletes its descendant" \
+  cleanup_safety_rm_rf "${sandbox_home}/.cache/apptheory-owned" "${sandbox_home}/.cache/apptheory-owned/deep" "owned cache descendant"
+if [[ -e "${sandbox_home}/.cache/apptheory-owned/deep" ]]; then
+  report_fail "an owned cache descendant was not removed"
+fi
+
+python_root_guard() {
+  python3 - "$@" <<'PYROOT'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path("scripts/local").resolve()))
+from cleanup_safety import UnsafeCleanup, owned_work_root, remove_tree  # noqa: E402
+
+kind = sys.argv[1]
+case = Path(sys.argv[2])
+home = Path.home()
+if kind == "work-root":
+    try:
+        owned_work_root(case / "roots" / "share", label="work directory", create=False)
+    except UnsafeCleanup as refusal:
+        print(f"refused: {refusal}")
+        raise SystemExit(3) from None
+    raise SystemExit("work-root was not refused")
+roots = {
+    "ancestor-root": (case, home / ".cache" / "root-ancestor"),
+    "checkout-root": (case / "roots" / "foreign", case / "roots" / "foreign" / "src"),
+    "containing-root": (case / "roots" / "share", case / "roots" / "share" / "plain"),
+    "home-root": (home, home / ".cache" / "apptheory-owned"),
+    "cwd-root": (Path.cwd(), Path.cwd() / ".cleanup-safety-cwd-probe"),
+}
+root, target = roots[kind]
+try:
+    remove_tree(target, root)
+except UnsafeCleanup as refusal:
+    print(f"refused: {refusal}")
+    raise SystemExit(3) from None
+raise SystemExit(f"{kind} was not refused")
+PYROOT
+}
+for kind in ancestor-root checkout-root containing-root home-root cwd-root work-root; do
+  expect_refusal "python refuses a ${kind} root" "refused:" python_root_guard "${kind}" "${case_root}"
+done
+if [[ -f "${sandbox_home}/.cache/root-ancestor/deep/keep.txt" && -f "${roots_case}/foreign/src/keep.go" && -f "${roots_case}/share/plain/keep.txt" ]]; then
+  report_pass "python root refusals left their trees intact"
+else
+  report_fail "python root refusals deleted case state"
+fi
+
+node_root_guard() {
+  node --input-type=module -e '
+import { join } from "node:path";
+import { homedir } from "node:os";
+import { removeOwnedTree, UnsafeCleanup } from "./scripts/lib/cleanup-safety.mjs";
+
+const [kind, caseDir] = process.argv.slice(1);
+const home = homedir();
+const roots = {
+  "ancestor-root": [caseDir, join(home, ".cache", "root-ancestor")],
+  "checkout-root": [join(caseDir, "roots", "foreign"), join(caseDir, "roots", "foreign", "src")],
+  "containing-root": [join(caseDir, "roots", "share"), join(caseDir, "roots", "share", "plain")],
+  "home-root": [home, join(home, ".cache", "apptheory-owned")],
+  "cwd-root": [process.cwd(), join(process.cwd(), ".cleanup-safety-cwd-probe")],
+};
+const [root, target] = roots[kind];
+try {
+  removeOwnedTree(target, root);
+} catch (error) {
+  if (!(error instanceof UnsafeCleanup)) throw error;
+  console.log(`refused: ${error.message}`);
+  process.exit(3);
+}
+throw new Error(`${kind} was not refused`);
+' "${1}" "${2}"
+}
+for kind in ancestor-root checkout-root containing-root home-root cwd-root; do
+  expect_refusal "node refuses a ${kind} root" "refused:" node_root_guard "${kind}" "${case_root}"
+done
+if [[ -f "${sandbox_home}/.cache/root-ancestor/deep/keep.txt" && -f "${roots_case}/foreign/src/keep.go" && -f "${roots_case}/share/plain/keep.txt" && -f "${sentinel_dir}/sentinel.txt" ]]; then
+  report_pass "node root refusals left their trees and the sentinel intact"
+else
+  report_fail "node root refusals deleted case state"
+fi
+
+# The synthetic checkouts are this gate's own empty markers: they are removed by
+# their fixed paths once every case has run, so the disposable case tree carries
+# no checkout when the holder is cleared at exit. A marker that is already gone
+# means a delete that had to refuse went through.
+if ! rmdir -- "${roots_case}/foreign/.git" "${roots_case}/share/foreign/.git" "${guard_root}/checkout/.git"; then
+  report_fail "a synthetic checkout marker did not survive the root refusals"
+fi
+
 printf 'cleanup-safety: corrected cleanup defects\n'
 
 # 1. scripts/stage-theorycloud-apptheory-subtree.sh deletes whatever --output (or
@@ -287,7 +421,9 @@ printf 'cleanup-safety: corrected cleanup defects\n'
 #    the home directory.
 stage_case="${case_root}/stage"
 mkdir -p "${stage_case}"
-expect_refusal "subtree staging refuses \$HOME as its output" "is \$HOME" \
+# $HOME's parent is an ancestor of $HOME, so the output parent is refused as an
+# owned root before the output itself is resolved.
+expect_refusal "subtree staging refuses \$HOME as its output" "is never an ancestor of it" \
   env THEORYCLOUD_APPTHEORY_SUBTREE_OUTPUT_DIR="${HOME}" \
   bash scripts/stage-theorycloud-apptheory-subtree.sh
 expect_refusal "subtree staging refuses the filesystem root" "no ownable parent" \
@@ -397,26 +533,33 @@ printf '0.0.0\n' >"${publisher_repo}/VERSION"
 printf 'survives\n' >"${publisher_repo}/tracked.txt"
 mkdir -p "${publisher_repo}/dist"
 printf 'stale\n' >"${publisher_repo}/dist/stale-artifact.txt"
+# The fixture keeps its git directory outside the worktree, so the disposable
+# case tree carries no checkout and stays removable through the guard: an owned
+# root that carries a checkout is refused (AT1384-CLN-ROOT-CLAIM).
+publisher_gitdir="${case_root}/publisher/gitdir"
 (
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
   export GIT_AUTHOR_NAME=cleanup-safety GIT_AUTHOR_EMAIL=cleanup-safety@example.invalid
   export GIT_COMMITTER_NAME=cleanup-safety GIT_COMMITTER_EMAIL=cleanup-safety@example.invalid
-  git -C "${publisher_repo}" init -q -b main
-  git -C "${publisher_repo}" add -A
-  git -C "${publisher_repo}" commit -q -m "fixture"
-  git -C "${publisher_repo}" branch premain
-  git -C "${publisher_repo}" tag v9.9.9
+  export GIT_DIR="${publisher_gitdir}" GIT_WORK_TREE="${publisher_repo}"
+  git init -q -b main
+  git add -A
+  git commit -q -m "fixture"
+  git branch premain
+  git tag v9.9.9
 )
 publisher_real="$(cd "${publisher_repo}" && pwd -P)"
-publisher_target="$(git -C "${publisher_repo}" rev-parse HEAD)"
+publisher_target="$(GIT_DIR="${publisher_gitdir}" GIT_WORK_TREE="${publisher_repo}" git rev-parse HEAD)"
 printf 'modified by the operator\n' >"${publisher_repo}/tracked.txt"
 printf 'untracked operator work\n' >"${publisher_repo}/untracked.txt"
 
 expect_refusal "the publisher refuses a checkout that is not a hosted workspace" "not a hosted runner workspace" \
-  env -u GITHUB_ACTIONS GIT_REMOTE=. PATH="${publisher_repo}/bin:${PATH}" FIXTURE_TARGET="${publisher_target}" \
+  env -u GITHUB_ACTIONS GIT_REMOTE="${publisher_gitdir}" GIT_DIR="${publisher_gitdir}" GIT_WORK_TREE="${publisher_repo}" \
+  PATH="${publisher_repo}/bin:${PATH}" FIXTURE_TARGET="${publisher_target}" \
   bash "${publisher_repo}/scripts/publish-release-assets.sh" v9.9.9
 expect_refusal "the publisher refuses a workspace carrying surviving work" "carries modified or untracked files" \
-  env GITHUB_ACTIONS=true GITHUB_WORKSPACE="${publisher_real}" GIT_REMOTE=. \
+  env GITHUB_ACTIONS=true GITHUB_WORKSPACE="${publisher_real}" GIT_REMOTE="${publisher_gitdir}" \
+  GIT_DIR="${publisher_gitdir}" GIT_WORK_TREE="${publisher_repo}" \
   PATH="${publisher_repo}/bin:${PATH}" FIXTURE_TARGET="${publisher_target}" \
   bash "${publisher_repo}/scripts/publish-release-assets.sh" v9.9.9
 
@@ -435,17 +578,23 @@ rm -f "${publisher_repo}/untracked.txt"
 (
   cd "${publisher_repo}"
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  export GIT_DIR="${publisher_gitdir}" GIT_WORK_TREE="${publisher_repo}"
   git checkout -q -- tracked.txt
 )
 publisher_status=0
-publisher_output="$(env GITHUB_ACTIONS=true GITHUB_WORKSPACE="${publisher_real}" GIT_REMOTE=. \
+publisher_output="$(env GITHUB_ACTIONS=true GITHUB_WORKSPACE="${publisher_real}" GIT_REMOTE="${publisher_gitdir}" \
+  GIT_DIR="${publisher_gitdir}" GIT_WORK_TREE="${publisher_repo}" \
   PATH="${publisher_repo}/bin:${PATH}" FIXTURE_TARGET="${publisher_target}" \
   bash "${publisher_repo}/scripts/publish-release-assets.sh" v9.9.9 2>&1)" || publisher_status=$?
 if [[ "${publisher_status}" -eq 3 && "${publisher_output}" == *"fixture reached verify-release-branch"* ]]; then
-  if [[ -e "${publisher_repo}/dist" ]]; then
-    report_fail "a clean disposable workspace reached the build, but the owned build output survived"
+  # dist/ is the publisher's owned root, so the stale artifact is gone and the
+  # directory itself may remain: nothing outside dist/ may be touched.
+  if [[ -e "${publisher_repo}/dist/stale-artifact.txt" ]]; then
+    report_fail "a clean disposable workspace reached the build, but the stale artifact inside the owned root survived"
+  elif [[ ! -f "${publisher_repo}/tracked.txt" || ! -f "${publisher_repo}/VERSION" ]]; then
+    report_fail "a clean disposable workspace reached the build, but tracked workspace files did not survive"
   else
-    report_pass "a clean disposable workspace reaches the build after clearing only dist/"
+    report_pass "a clean disposable workspace reaches the build after clearing only the owned dist/ contents"
   fi
 else
   report_fail "a clean disposable workspace did not reach the build: ${publisher_output}"

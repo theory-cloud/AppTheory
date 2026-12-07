@@ -8,12 +8,21 @@
 // override that replaces it is not.
 //
 // Refused: an empty value, a relative value, `~`, a target that is a symlink, a
-// target that resolves outside the owned root, a root that is `/` or the home
-// directory, and a target that is or contains `/`, the home directory, the
-// working directory or the checkout. A refusal throws an Error; nothing here
-// passes `force` over an unproven path to hide a failure.
+// target that resolves outside the owned root, and a target that is or contains
+// `/`, the home directory, the working directory or the checkout.
+//
+// A root is held to the same list from the other side (Factory docs/162 R3,
+// AT1384-CLN-ROOT-CLAIM): it is refused when it *is* one of those protected
+// locations or an *ancestor* of one, because `rmSync({recursive})` beneath an
+// accepted parent reaches the protected tree below it, and when it is a git
+// checkout or carries one anywhere beneath it, because deleting inside either
+// can take a checkout's history. A strict descendant of an owned temporary or
+// cache root (`$HOME/.cache/<tool>`) stays a legitimate root.
+//
+// A refusal throws an Error; nothing here passes `force` over an unproven path
+// to hide a failure.
 
-import { lstatSync, realpathSync, rmSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 
@@ -84,11 +93,73 @@ export function ownedRoot(root) {
   if (resolved === sep) {
     throw new UnsafeCleanup(`owned root ${resolved} is the filesystem root, which no script owns`);
   }
-  if (resolved === canonical(homedir())) {
-    throw new UnsafeCleanup(`owned root ${resolved} is the home directory, which no script owns`);
+  for (const [name, path] of protectedPaths()) {
+    if (resolved === path) {
+      throw new UnsafeCleanup(`owned root ${resolved} is ${name}, which no script owns`);
+    }
+    // Containment runs from the root towards the protected path: a root that is
+    // an ancestor of one holds it, so `rmSync` beneath the root reaches it. The
+    // reverse direction - a root inside a protected path - is the legitimate
+    // owned cache root and is not refused here.
+    if (isInside(resolved, path)) {
+      throw new UnsafeCleanup(
+        `owned root ${resolved} contains ${name} ${path}; an owned root is never an ancestor of it`,
+      );
+    }
+  }
+  if (exists(join(resolved, ".git"))) {
+    throw new UnsafeCleanup(`owned root ${resolved} is a git checkout; its history is not cleanup state`);
+  }
+  const contained = containedCheckout(resolved);
+  if (contained !== null) {
+    throw new UnsafeCleanup(
+      `owned root ${resolved} contains the git checkout ${contained}; an owned root never carries one`,
+    );
   }
   return resolved;
 }
+
+// The first git checkout beneath `root`, or null when the tree carries none. The
+// root's own `.git` is a separate refusal, so the walk starts one level down. A
+// tree that cannot be read is a refusal: an uninspected tree is not a tree
+// proved free of a checkout.
+const containedCheckout = (root) => {
+  let unreadable = null;
+  const walk = (current, depth) => {
+    let names;
+    try {
+      names = readdirSync(current, { withFileTypes: true });
+    } catch (error) {
+      unreadable = error;
+      return null;
+    }
+    if (depth > 0) {
+      for (const entry of names) {
+        if (entry.name === ".git") {
+          return current;
+        }
+      }
+    }
+    for (const entry of names) {
+      if (!entry.isDirectory() || entry.name === ".git") {
+        continue;
+      }
+      const found = walk(join(current, entry.name), depth + 1);
+      if (found !== null) {
+        return found;
+      }
+      if (unreadable !== null) {
+        return null;
+      }
+    }
+    return null;
+  };
+  const found = walk(root, 0);
+  if (unreadable !== null) {
+    throw new UnsafeCleanup(`owned root ${root} cannot be read: ${unreadable.message}`);
+  }
+  return found;
+};
 
 const checkoutRoot = () => {
   let current = canonical(process.cwd());
@@ -124,10 +195,12 @@ const protectedPaths = () => {
  */
 export function resolveOwnedTarget(target, root, label = "cleanup target") {
   const input = absolute(target, label);
+  // The root is proved first, so a dangerous root is refused before the target
+  // is even inspected (AT1384-CLN-ROOT-CLAIM).
+  const rootPath = ownedRoot(root);
   if (lstatSync(input).isSymbolicLink()) {
     throw new UnsafeCleanup(`${label} ${input} is a symlink; a link is never followed or deleted`);
   }
-  const rootPath = ownedRoot(root);
   const targetPath = resolveAllowingMissing(input);
   if (targetPath === rootPath) {
     throw new UnsafeCleanup(`${label} ${targetPath} is the owned root itself, not a descendant of it`);
