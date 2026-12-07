@@ -785,10 +785,15 @@
    "class": "L1",
    "description": "REST v1 router GraphQL handler: POST query handling and GET falling through to the catch-all route."
   },
+  "examples/cdk/restv1-router/handlers/inventory.test.mjs": {
+   "coveredBy": "examples/cdk/restv1-router/handlers/inventory.mjs",
+   "class": "L1",
+   "description": "The inventory handler's own node --test journey, executed inside the restv1-inventory row: the stored identity is the path's, a body naming another record is refused with 400, malformed and non-object JSON are 400 rather than a thrown 502, a refused write changes nothing, and a missing path identity is a client error."
+  },
   "examples/cdk/restv1-router/handlers/inventory.mjs": {
    "run": "restv1-inventory",
    "class": "L1",
-   "description": "REST v1 router inventory handler: GET/PUT/DELETE with path parameters, 404 refusals and the declared CORS preflight."
+   "description": "REST v1 router inventory handler: GET/PUT/DELETE with path parameters, 404 refusals, the declared CORS preflight, and the handler's own node --test journey for path-derived identity and 4xx JSON refusals."
   },
   "examples/cdk/restv1-router/handlers/sse.mjs": {
    "run": "restv1-sse",
@@ -919,7 +924,7 @@
    "run": "web-function",
    "class": "L2",
    "gap": "The application runs as a host process on the lane's port with AWS_LAMBDA_HTTP_ENDPOINT set, not under the Lambda Web Function service: endpoint TLS termination on 443, the lambda-web-request-id correlation header, the 10-second startup bound, the 2 GB environment memory, and the service's enforcement of maxConcurrencyPerEnvironment are not reproduced. Isolation is exercised by two overlapping streams inside one process, which is the unit the runtime contract is written against, not by the service's full fan-out.",
-   "description": "AppTheory Web Function application: the real Node HTTP server starts exactly as a Web Function environment starts it (it reads the address from AWS_LAMBDA_HTTP_ENDPOINT), serves the page with text/html and a no-store cache header, answers health 200 and an unknown route 404, streams a response chunk by chunk with no content-length (the row observes the first event 0.24s before the last), and answers two overlapping streams in one environment where each stream carries only its own tag and its own 1..4 tick sequence."
+   "description": "AppTheory Web Function application: the real Node HTTP server starts exactly as a Web Function environment starts it (it reads the address from AWS_LAMBDA_HTTP_ENDPOINT), serves the page with text/html and a no-store cache header, answers health 200 and an unknown route 404, streams a response chunk by chunk with no content-length (the row observes the first event 0.24s before the last), answers two overlapping streams in one environment where each stream carries only its own tag and its own 1..4 tick sequence,."
   },
   "examples/cdk/web-function/bin/app.ts": {
    "coveredBy": "examples/cdk/hello-world/bin/apptheory-hello-world.ts",

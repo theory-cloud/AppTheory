@@ -1445,6 +1445,29 @@ def run_web_function(harness: Harness) -> str:
             pass
 
 
+def run_example_node_tests(example_dir: str, test_file: str, label: str) -> str:
+    """Run one example's own `node --test` journey as part of its row.
+
+    The example's checked-in test is not a second opinion beside the row: the row
+    executes it, so a test that stops asserting fails the row instead of lingering
+    as a file nobody runs.
+    """
+    completed = subprocess.run(
+        ["node", "--test", test_file],
+        cwd=str(ROOT / example_dir),
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    if completed.returncode != 0:
+        raise HarnessFailure(
+            f"{label}: node --test failed with exit {completed.returncode}",
+            (completed.stdout + completed.stderr).strip(),
+        )
+    passes = completed.stdout.count("\u2714 ")
+    return f"{label} passed its node --test journey ({passes} cases)"
+
+
 def _assert_web_function_page(base: str) -> str:
     """A page, a readiness route, and a real 404 from the application's own router."""
     status, body, headers = http_request("GET", f"{base}/")
@@ -3457,7 +3480,15 @@ def run_restv1(harness: Harness, kind: str) -> str:
             expect_status(status, 200, "restv1 OPTIONS /inventory/item-1", "")
             if headers.get("access-control-allow-origin") != "*":
                 raise HarnessFailure(f"restv1 OPTIONS: declared CORS headers missing: {headers}")
-            return "inventory GET/PUT/DELETE served with path parameters, a 404 refusal and a declared CORS preflight"
+            tests = run_example_node_tests(
+                "examples/cdk/restv1-router",
+                "handlers/inventory.test.mjs",
+                "restv1 handlers/inventory.test.mjs",
+            )
+            return (
+                "inventory GET/PUT/DELETE served with path parameters, a 404 refusal and a declared "
+                f"CORS preflight; {tests}"
+            )
         if kind == "sse":
             status, raw, headers, chunks = http_stream_request("GET", f"{base}/sse", timeout=90)
             text = raw.decode("utf-8", "replace")

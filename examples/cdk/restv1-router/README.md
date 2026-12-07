@@ -9,6 +9,29 @@ This example demonstrates the `AppTheoryRestApiRouter` construct for multi-Lambd
 - **Stage controls**: Access logging, metrics, and throttling
 - **Path-based routing**: GraphQL, SSE, inventory, and catch-all proxy routes
 
+## Authorization posture (read this before copying)
+
+This example demonstrates routing, so `AppTheoryRestApiRouter` is constructed
+**without an authorizer** and every method is deployed with API Gateway's open
+default, `AuthorizationType.NONE`. The inventory routes are therefore anonymous
+`GET`/`PUT`/`DELETE` — including a mutation — and the example's rows probe them
+that way on purpose.
+
+That is a property of the example, not of the pattern. A copy must:
+
+- pass `authorizer` (or `authorizationType`) to `AppTheoryRestApiRouter`, which
+  applies the authorizer to every Lambda integration method (CORS preflight
+  `OPTIONS` stays unauthenticated by design);
+- keep the record's identity server-derived, as `handlers/inventory.mjs` does: it
+  takes the identity from the path, refuses a body that names a different record,
+  and applies the derived id last so no attribute can override it;
+- scope the key to the authenticated principal when records belong to callers.
+
+The two `examples-lint` annotations in `handlers/inventory.mjs` and in this stack
+are what keep the posture explicit rather than accidental: a mutating route
+without an authorization gate has to carry a reviewed annotation with its reason,
+or the gate fails.
+
 ## Structure
 
 ```
@@ -26,6 +49,13 @@ restv1-router/
 ├── package.json
 └── tsconfig.json
 ```
+
+## Request handling the handler insists on
+
+`PUT /inventory/{id}` answers `400` — never `502` — for a body that is not valid
+JSON, is not a JSON object, or names a different record than the path. A client
+supplied `id` is never stored, and a refused write changes nothing.
+`handlers/inventory.test.mjs` runs those cases with `node --test`.
 
 ## Deploy
 

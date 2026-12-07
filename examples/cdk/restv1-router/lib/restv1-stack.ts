@@ -102,7 +102,22 @@ export class RestV1RouterStack extends cdk.Stack {
         router.addLambdaIntegration("/api/graphql", ["POST"], graphqlFn);
 
         // 3. Inventory-driven path (proof of multi-Lambda)
-        router.addLambdaIntegration("/inventory/{id}", ["GET", "PUT", "DELETE"], inventoryFn);
+        //
+        // AUTHORIZATION POSTURE — read before copying. This router is constructed
+        // without an `authorizer`, so every method below is deployed with API
+        // Gateway's open default, `AuthorizationType.NONE`, and the inventory
+        // routes are anonymous GET/PUT/DELETE. That is deliberate here: the
+        // example demonstrates routing, and its rows probe the routes without an
+        // authorizer. It is NOT part of the pattern. A deployment that copies
+        // `/inventory/{id}` must pass `authorizer` (or `authorizationType`) to
+        // `AppTheoryRestApiRouter`, must keep the record's key server-derived
+        // (the handler already refuses a body that names another identity), and
+        // should scope the key to the authenticated principal when records
+        // belong to callers.
+        //
+        // examples-lint: allow unauthenticated-route the example demonstrates routing, not authorization: the router is constructed without an authorizer so the rows can probe the routes anonymously, the README states the authorizer a copy must attach, and the inventory handler derives the record key from the path
+        const inventoryRoutes = ["GET", "PUT", "DELETE"] as const;
+        router.addLambdaIntegration("/inventory/{id}", [...inventoryRoutes], inventoryFn);
 
         // 4. Catch-all proxy (must be last)
         router.addLambdaIntegration("/{proxy+}", ["ANY"], apiFn);
