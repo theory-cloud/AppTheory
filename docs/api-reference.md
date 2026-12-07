@@ -346,6 +346,14 @@ Go runtime note:
   backends:
   - `x-api-key` → `api_key:hmac-sha256:<hex>`
   - `Authorization: Bearer ...` → `bearer:hmac-sha256:<hex>`
+- The default identity order is `x-api-key`, then `Authorization: Bearer ...`, then `AuthIdentity`, then `TenantID`,
+  then the constant `anonymous`. A request with none of those shares the `anonymous` bucket with every other such
+  request, so the default limit is not per-caller on a public route: set `ExtractIdentifier` (or resolve an identity)
+  when it has to be.
+- `pkg/limited/middleware.Middleware(...)` is a separate type and its defaults differ: credential-derived identity is
+  opt-in (`Options.AllowCredentialIdentity`, default false) and forwarded headers are ignored unless
+  `Options.TrustedProxyCIDRs` is set, so its default identity is the direct client address. It does not key on API keys
+  by default.
 - `AuthIdentity`, `TenantID`, and explicit `ExtractIdentifier` overrides are unchanged.
 - This avoids storing raw credentials in rate-limit tables, but it also changes observed key values and resets any
   existing credential-backed buckets on first deploy.
