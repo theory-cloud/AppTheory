@@ -36,11 +36,27 @@ import (
 func normalizeDataDir(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
+		// The documented default: no persistent data directory at all, so the run
+		// stays byte-for-byte ephemeral. An empty value never resolves to the
+		// working directory.
 		return "", nil
+	}
+	if !filepath.IsAbs(trimmed) {
+		return "", fmt.Errorf("--data-dir %q is relative; name an absolute directory", trimmed)
+	}
+	if info, linkErr := os.Lstat(trimmed); linkErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("--data-dir %s is a symlink; a data directory is a real directory", trimmed)
 	}
 	absolute, err := filepath.Abs(trimmed)
 	if err != nil {
 		return "", fmt.Errorf("resolve --data-dir %q: %w", trimmed, err)
+	}
+	// The runner widens this directory and the containers write their stores into
+	// it, so it must own the path: `/`, the home directory, the working directory,
+	// the checkout and any ancestor of those are refused before the directory is
+	// created or its mode is changed (docs/162).
+	if err := validateDataDirRoot(absolute); err != nil {
+		return "", err
 	}
 	if info, statErr := os.Stat(absolute); statErr == nil && !info.IsDir() {
 		return "", fmt.Errorf("--data-dir %s is not a directory", absolute)
@@ -59,6 +75,26 @@ func normalizeDataDir(raw string) (string, error) {
 		return "", fmt.Errorf("--data-dir: %w", err)
 	}
 	return absolute, nil
+}
+
+// validateDataDirRoot refuses a --data-dir the runner does not own.
+func validateDataDirRoot(absolute string) error {
+	resolved := absolute
+	if resolvedPath, err := filepath.EvalSymlinks(absolute); err == nil {
+		resolved = resolvedPath
+	}
+	for _, protected := range protectedCleanupPaths() {
+		if resolved == protected.path {
+			return fmt.Errorf("--data-dir %s is %s, which no run owns", absolute, protected.name)
+		}
+		if isPathAncestor(resolved, protected.path) {
+			return fmt.Errorf("--data-dir %s contains %s %s", absolute, protected.name, protected.path)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(resolved, ".git")); err == nil {
+		return fmt.Errorf("--data-dir %s is a git checkout; persistent backend state belongs in its own directory", absolute)
+	}
+	return nil
 }
 
 // backendDataDir creates and returns one backend's persistent directory. The

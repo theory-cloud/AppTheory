@@ -1,0 +1,193 @@
+package localrunner
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Owned-root deletion for the local runner.
+//
+// Factory docs/162 (the 2026-12-07 incident) makes one rule non-negotiable: a
+// recursive delete resolves its target and proves the target is a strict
+// descendant of an explicitly owned root before deleting. A `MkdirTemp` result is
+// not evidence on its own, because the value that reaches the delete can be a
+// caller-controlled override.
+//
+// The runner owns one root - the scratch root the run was configured with, or the
+// data root a persistent backend was told to use - and every recursive delete
+// below is confined to it. `removeOwnedTree` refuses `/`, the user's home, the
+// working directory, the checkout, a symlinked target, a target outside the owned
+// root, and a target that is or contains any of those.
+
+type cleanupProtect struct {
+	name string
+	path string
+}
+
+// protectedCleanupPaths are the paths no deletion may target or contain.
+func protectedCleanupPaths() []cleanupProtect {
+	protected := []cleanupProtect{{name: "the filesystem root", path: string(filepath.Separator)}}
+	if home, err := os.UserHomeDir(); err == nil {
+		if resolved, resolveErr := filepath.EvalSymlinks(home); resolveErr == nil {
+			protected = append(protected, cleanupProtect{name: "the home directory", path: resolved})
+		}
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		if resolved, resolveErr := filepath.EvalSymlinks(cwd); resolveErr == nil {
+			protected = append(protected, cleanupProtect{name: "the working directory", path: resolved})
+			if checkout := enclosingCheckout(resolved); checkout != "" {
+				protected = append(protected, cleanupProtect{name: "the checkout", path: checkout})
+			}
+		}
+	}
+	return protected
+}
+
+// enclosingCheckout returns the nearest directory at or above start that carries
+// a .git entry, or "" when there is none.
+func enclosingCheckout(start string) string {
+	for current := start; ; {
+		if _, err := os.Lstat(filepath.Join(current, ".git")); err == nil {
+			return current
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return ""
+		}
+		current = parent
+	}
+}
+
+// resolveAllowingMissing resolves path through its deepest existing ancestor, so
+// a target that does not exist yet is still compared instead of failing to
+// resolve at all.
+func resolveAllowingMissing(path string) (string, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	tail := []string{}
+	current := absolute
+	for {
+		resolved, resolveErr := filepath.EvalSymlinks(current)
+		if resolveErr == nil {
+			for index := len(tail) - 1; index >= 0; index-- {
+				resolved = filepath.Join(resolved, tail[index])
+			}
+			return resolved, nil
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return absolute, nil
+		}
+		tail = append(tail, filepath.Base(current))
+		current = parent
+	}
+}
+
+// ownedTreePath proves target sits strictly inside root and returns the resolved
+// target. Both values must be absolute; a symlinked target is refused.
+func ownedTreePath(root, target string) (string, error) {
+	if strings.TrimSpace(root) == "" {
+		return "", fmt.Errorf("the cleanup root is empty, so there is nothing the target can be owned by")
+	}
+	if strings.TrimSpace(target) == "" {
+		return "", fmt.Errorf("the cleanup target is empty")
+	}
+	if !filepath.IsAbs(root) {
+		return "", fmt.Errorf("the cleanup root %q is relative; a cleanup path must be absolute", root)
+	}
+	if !filepath.IsAbs(target) {
+		return "", fmt.Errorf("the cleanup target %q is relative; a cleanup path must be absolute", target)
+	}
+	rootPath, err := resolveAllowingMissing(root)
+	if err != nil {
+		return "", fmt.Errorf("resolve the cleanup root %q: %w", root, err)
+	}
+	for _, protected := range protectedCleanupPaths() {
+		if rootPath == protected.path {
+			return "", fmt.Errorf("the cleanup root %s is %s, which no runner owns", rootPath, protected.name)
+		}
+	}
+	if info, statErr := os.Lstat(target); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("the cleanup target %s is a symlink; a link is never followed or deleted", target)
+	}
+	targetPath, err := resolveAllowingMissing(target)
+	if err != nil {
+		return "", fmt.Errorf("resolve the cleanup target %q: %w", target, err)
+	}
+	if targetPath == rootPath {
+		return "", fmt.Errorf("the cleanup target %s is the owned root itself, not a descendant of it", targetPath)
+	}
+	for _, protected := range protectedCleanupPaths() {
+		if targetPath == protected.path {
+			return "", fmt.Errorf("the cleanup target %s is %s", targetPath, protected.name)
+		}
+		if isPathAncestor(targetPath, protected.path) {
+			return "", fmt.Errorf("the cleanup target %s contains %s %s", targetPath, protected.name, protected.path)
+		}
+	}
+	if _, gitErr := os.Lstat(filepath.Join(targetPath, ".git")); gitErr == nil {
+		return "", fmt.Errorf("the cleanup target %s is a git checkout; its history is not cleanup state", targetPath)
+	}
+	relative, err := filepath.Rel(rootPath, targetPath)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("the cleanup target %s is outside the owned root %s", targetPath, rootPath)
+	}
+	return targetPath, nil
+}
+
+// isPathAncestor reports whether ancestor is a strict ancestor of path.
+func isPathAncestor(ancestor, path string) bool {
+	if ancestor == path {
+		return false
+	}
+	relative, err := filepath.Rel(ancestor, path)
+	if err != nil {
+		return false
+	}
+	return relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) && !filepath.IsAbs(relative)
+}
+
+// removeOwnedTree removes target recursively after proving it sits inside root.
+func removeOwnedTree(root, target string) error {
+	if strings.TrimSpace(target) == "" {
+		return fmt.Errorf("the cleanup target is empty")
+	}
+	if !filepath.IsAbs(target) {
+		return fmt.Errorf("the cleanup target %q is relative; a cleanup path must be absolute", target)
+	}
+	info, statErr := os.Lstat(target)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			return nil
+		}
+		return fmt.Errorf("inspect the cleanup target %s: %w", target, statErr)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("the cleanup target %s is a symlink; a link is never followed or deleted", target)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("the cleanup target %s is not a directory; a recursive delete needs a directory target", target)
+	}
+	targetPath, err := ownedTreePath(root, target)
+	if err != nil {
+		return err
+	}
+	if err := os.RemoveAll(targetPath); err != nil {
+		return fmt.Errorf("remove the owned tree %s: %w", targetPath, err)
+	}
+	return nil
+}
+
+// removeOwnedScratchTree removes one assembly directory inside the run scratch
+// and logs why a removal was attempted. Watch re-synthesis is best effort: the
+// previous assembly keeps serving, so a refusal to delete is reported and the
+// run continues with the directory in place.
+func (r *Runner) removeOwnedScratchTree(target, reason string) {
+	if err := removeOwnedTree(r.scratch, target); err != nil {
+		r.logf("watch: keeping %s: %v (%s)", target, err, reason)
+	}
+}

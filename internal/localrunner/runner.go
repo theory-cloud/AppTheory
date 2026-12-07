@@ -183,7 +183,10 @@ type Runner struct {
 	appHash    string
 	namePrefix string
 	scratch    string
-	images     map[string]string
+	// scratchRoot is the owned root the run scratch is created under. Every
+	// recursive delete of run state is proved to sit inside it (docs/162).
+	scratchRoot string
+	images      map[string]string
 	// imageEnvs caches the environment each runtime image declares, so layer
 	// paths can be prepended to the image's own PATH and LD_LIBRARY_PATH.
 	imageEnvs map[string]map[string]string
@@ -387,6 +390,7 @@ func NewRunner(options Options) (*Runner, error) {
 	} else {
 		runner.network = runner.namePrefix + "-net"
 	}
+	runner.scratchRoot = options.ScratchDir
 	runner.scratch = filepath.Join(options.ScratchDir, "runs", runner.appHash+"-"+runner.runID)
 	if err := ensureSharedPath(runner.scratch); err != nil {
 		return nil, err
@@ -740,8 +744,13 @@ func (r *Runner) Scratch() string {
 
 // CleanScratch removes the run's scratch directory. It is safe to call more than
 // once and never touches containers or the network.
+//
+// The delete is proved to sit inside the configured scratch root before it runs,
+// so an unsafe target is reported instead of removed (docs/162).
 func (r *Runner) CleanScratch() {
-	_ = os.RemoveAll(r.scratch) //nolint:errcheck // scratch cleanup is best effort
+	if err := removeOwnedTree(r.scratchRoot, r.scratch); err != nil {
+		r.logf("clean the run scratch directory: %v", err)
+	}
 }
 
 // Plan synthesizes the app (unless an assembly was supplied) and derives the
@@ -1096,7 +1105,9 @@ func (r *Runner) cleanupFunc() func() {
 			cancel()
 		}
 		r.stopIAMPlane()
-		_ = os.RemoveAll(r.scratch) //nolint:errcheck // scratch cleanup is best effort
+		if err := removeOwnedTree(r.scratchRoot, r.scratch); err != nil {
+			r.logf("clean the run scratch directory: %v", err)
+		}
 	}
 }
 
@@ -1276,7 +1287,7 @@ func (r *Runner) prepareScratch(spec *Spec) error {
 			continue
 		}
 		optDir := filepath.Join(r.scratch, "layers", sanitizeName(function.LogicalID))
-		if err := os.RemoveAll(optDir); err != nil {
+		if err := removeOwnedTree(r.scratch, optDir); err != nil {
 			return fmt.Errorf("reset the layer directory for %s: %w", function.LogicalID, err)
 		}
 		if err := os.MkdirAll(optDir, 0o750); err != nil {
