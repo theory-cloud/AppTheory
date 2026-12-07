@@ -232,25 +232,28 @@ reported no minimatch, and the published package ships only `dist`, `LICENSE`, `
 **That condition was met:** on 2026-11-06 the operator adopted `eslint-plugin-import-x` 4.18.0, whose
 published minimatch range is `^9.0.3 || ^10.1.2 || ^11.0.1` and whose `no-internal-modules` rule no longer
 imports `makeRe` (upstream #570). The dev-only override, the exception, its registry-backed removal probe,
-and its recheck deadline were removed; `ts/package-lock.json` now resolves a single `minimatch@11.0.9` for
-every consumer (moved from `11.0.1` on 2026-11-17 when `eslint` 10.15.0 raised its own range to `^11.0.5`). Operator ruling: 2026-11-01 (the dev-only exception quoted above).
+and its recheck deadline were removed; `ts/package-lock.json` now resolves a single `minimatch@11.0.10` for
+every consumer (moved from `11.0.1` on 2026-11-17 when `eslint` 10.15.0 raised its own range to `^11.0.5`, and to
+`11.0.10` on 2026-12-07, the fixed version for `GHSA-3924-r96c-gp9w`, as one flat pin). Operator ruling: 2026-11-01 (the dev-only exception quoted above).
 
-The remaining exceptions (E2 and E5's `cdk/` shape) live in the ONE shared list in `scripts/check-visible-aws-cdk-finding.mjs`; the npm and OSV scanner paths match findings against that same list,
+The remaining exceptions (E2, E5's `cdk/` shape, and E6) live in the ONE shared list in `scripts/check-visible-aws-cdk-finding.mjs`; the npm and OSV scanner paths match findings against that same list,
 `scripts/verify-cdk-audit.sh` and `gov-verify-rubric.sh`'s `osv_scan_lockfile` accept a non-zero scanner exit only
 when the checker emits the `exception-applied:` machine marker, and the checker's `--self-test` battery proves the
 negative cases (a different advisory id, version, node path, or lockfile, a non-dev copy, an expired `recheck_by`, or
 a met removal condition) still fail closed.
 
-The TypeScript lockfile keeps the patched minimatch graph and adds E5's `ts/` shape.
+The TypeScript lockfile keeps the patched minimatch graph (the reviewed override pins `11.0.10`, so the retired
+`GHSA-3924-r96c-gp9w` occurrence is gone from `ts/` rather than excused) and carries E5's `ts/` shape.
 `scripts/check-visible-ts-brace-finding.mjs`, which the same `osv_scan_lockfile` routes `ts/package-lock.json` to,
-enforces exactly one minimatch node (`11.0.9` at `node_modules/minimatch`), any minimatch below `11.0.1` at any node
+enforces exactly one minimatch node (`11.0.10` at `node_modules/minimatch`), any minimatch below `11.0.1` at any node
 path failing closed, the exact brace-expansion and runner nodes, the exact minimatch parent set, the exact override
 map, and E5's single dev `picomatch@4.0.7` with its exact chain. Its `--self-test` battery proves that a vulnerable
 copy reintroduced at the old `eslint-plugin-import-x` path, any other minimatch path, version, parent, override map,
 or lockfile, any finding outside E5, the same GHSA on another package, another advisory on picomatch, a non-dev or
-additional picomatch path, a drifted chain, an expired `recheck_by`, and a met removal condition all fail (48 offline
-cases). The gate now requires the `exception-applied:` marker for the TypeScript lockfile too, so a status-1 scan
-without E5's marker fails closed.
+additional picomatch path, a drifted chain, an expired `recheck_by`, and a met removal condition all fail (56 offline
+cases). It also carries the positive controls for the current graph: the reviewed `11.0.10` pin, the single flat
+override map, and the absence of any `GHSA-3924-r96c-gp9w` record in `ts/`. The gate now requires the
+`exception-applied:` marker for the TypeScript lockfile too, so a status-1 scan without E5's marker fails closed.
 
 This section previously recorded that SEC-2 carried **no** exception. The pattern reused here is the one
 SEC-2's earlier exception established: advisory `GHSA-528h-pc64-c93x` / `CVE-2026-71429` for
