@@ -33,7 +33,7 @@ line (or on the same line) in the form
     examples-lint: allow <rule-id> <reason>
 
 or, when a whole file is deliberately shaped that way — a routing stack whose
-every route is probed anonymously — 
+every route is probed anonymously —
 
     examples-lint: allow-file <rule-id> <reason>
 
