@@ -41,6 +41,7 @@ def create_tools_only_app(options: dict[str, Any] | None = None):
     handler = create_tools_only_mcp_server(
         dict(resolved.get("server_options") or {})
     ).handler()
+    # examples-lint: allow unauthenticated-route this example demonstrates the MCP tool surface over the transport; authorization is the auth-facade example's subject, and the row drives the transport over loopback
     app.post("/mcp", handler)
     app.get("/mcp", handler)
     app.delete("/mcp", handler)

@@ -148,6 +148,7 @@ app.get("/eventbridge-records", () => json(200, { records: eventBridgeRecords.sl
 // SDK call carries a fractional Time and the rule delivers it back. The Lambda
 // Node.js runtime ships the AWS SDK v3 on NODE_PATH; the lazy import keeps the
 // host-side handler test free of the package.
+// examples-lint: allow unauthenticated-route the row publishes one EventBridge event through the handler; the demo exposes no caller data, and the row drives it over loopback
 app.post("/event-time/{seconds}/{nanos}", async (ctx) => {
   const { EventBridgeClient, PutEventsCommand } = await import("@aws-sdk/client-eventbridge");
   const seconds = Number(ctx.param("seconds"));

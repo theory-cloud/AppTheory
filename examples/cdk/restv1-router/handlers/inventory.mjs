@@ -19,7 +19,10 @@
  * anyone, and must derive the record's key from the authenticated principal as
  * well as the path when records belong to callers.
  *
- * examples-lint: allow unauthenticated-route the example demonstrates routing, not authorization: every route is deployed with AuthorizationType.NONE so the rows can probe it anonymously, the README states the authorizer a copy must attach, and the handler never trusts a client-supplied key
+ * The route that mounts this handler carries the examples-lint exemption, because
+ * that is where the deployment's authorization posture is declared
+ * (`lib/restv1-stack.ts`). This handler's own part of the contract is the key:
+ * it is derived from the path and never from the body.
  */
 
 // In-memory inventory store (for demo purposes). A deployment reads and writes a

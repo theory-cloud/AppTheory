@@ -27,10 +27,10 @@ That is a property of the example, not of the pattern. A copy must:
   and applies the derived id last so no attribute can override it;
 - scope the key to the authenticated principal when records belong to callers.
 
-The two `examples-lint` annotations in `handlers/inventory.mjs` and in this stack
-are what keep the posture explicit rather than accidental: a mutating route
-without an authorization gate has to carry a reviewed annotation with its reason,
-or the gate fails.
+The `examples-lint` annotation on the route declaration in `lib/restv1-stack.ts`
+is what keeps the posture explicit rather than accidental: a mutating route
+without an authorization guard has to carry a reviewed annotation with its
+reason, or `make examples-lint` fails.
 
 ## Structure
 

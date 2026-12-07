@@ -101,6 +101,8 @@ export class RestV1RouterStack extends cdk.Stack {
         // 2. GraphQL endpoint
         router.addLambdaIntegration("/api/graphql", ["POST"], graphqlFn);
 
+        // examples-lint: allow-file unauthenticated-route every route in this stack is deliberately anonymous: the example demonstrates routing, the rows probe the routes without an authorizer, the README states the authorizer a copy must attach, and the inventory handler derives the record key from the path
+        //
         // 3. Inventory-driven path (proof of multi-Lambda)
         //
         // AUTHORIZATION POSTURE — read before copying. This router is constructed
@@ -115,9 +117,7 @@ export class RestV1RouterStack extends cdk.Stack {
         // should scope the key to the authenticated principal when records
         // belong to callers.
         //
-        // examples-lint: allow unauthenticated-route the example demonstrates routing, not authorization: the router is constructed without an authorizer so the rows can probe the routes anonymously, the README states the authorizer a copy must attach, and the inventory handler derives the record key from the path
-        const inventoryRoutes = ["GET", "PUT", "DELETE"] as const;
-        router.addLambdaIntegration("/inventory/{id}", [...inventoryRoutes], inventoryFn);
+        router.addLambdaIntegration("/inventory/{id}", ["GET", "PUT", "DELETE"], inventoryFn);
 
         // 4. Catch-all proxy (must be last)
         router.addLambdaIntegration("/{proxy+}", ["ANY"], apiFn);

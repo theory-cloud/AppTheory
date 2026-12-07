@@ -14,6 +14,12 @@ bash ./scripts/verify-invocation-scope.sh
 bash ./scripts/verify-cdk-readme-inventory.sh
 bash ./scripts/verify-cdk-go-drift.sh
 bash ./scripts/verify-api-docs.sh
+# The reference-curriculum invariants are shared with FaceTheory and TableTheory:
+# no unauthorized mutation route, no unconditionally mounted test seam, no
+# middleware-skipping route, no hardcoded "authorized" guard. Run the gate's
+# negative controls first, so a gate that stops failing closed fails here.
+bash ./scripts/verify-examples-lint.sh --self-test
+bash ./scripts/verify-examples-lint.sh
 # A documentation snippet is a promise that the code works, and prose review
 # cannot hold it: the language blocks in the verified guides are spliced into
 # real harnesses and executed. Run the gate's self-test first so a snippet gate
