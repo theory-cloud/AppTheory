@@ -455,14 +455,37 @@ than a staged rollout. The release is stable (`v7.0.2`, eight assets, published 
 - **Checksum discipline, and what actually enforces it.** Both assets were downloaded from the release and verified
   against the release's published `tabletheory-SHA256SUMS.txt` (`shasum -a 256 -c`: both `OK`) before any pin was
   written, and both digests agree with what GitHub reports for the asset. Enforcement was then proved by negative
-  control rather than assumed, and the two package managers do *not* behave the same way:
-  `pip install` against the pinned URL with a wrong fragment refuses with `THESE PACKAGES DO NOT MATCH THE HASHES`
-  and prints the true `9784338b…`; `npm ci` with a tampered `integrity` **in the lockfile alone** still succeeds,
-  because npm verifies against the `package.json` dependency spec, not the lock's `integrity` field. Tampering the
-  spec too fails with `EINTEGRITY` and prints the true
-  `sha512-aiWZqvRUrPHu510HdaVviG+gbh1P/5h9kQSoAwz3eohrxu520DFkpZLBoB1MWcMmSkm2Ec39uyyEvM7dVSdUQA==`.
-  So the tarball pin is genuinely verified on install, but the *spec* is the enforcing copy — a lock-only edit is
-  not a tamper surface and must never be treated as one.
+  control rather than assumed, and the two package managers attach the digest to different places. `pip` enforces
+  the `#sha256=` fragment directly: `pip install` against the pinned URL with a wrong fragment refuses with
+  `THESE PACKAGES DO NOT MATCH THE HASHES` and prints the true `9784338b…` (re-checked on Python 3.14.7 / pip 26.3,
+  where the same URL with the correct fragment installs). `npm ci` enforces the **lockfile's `integrity` field**
+  against the bytes it fetches, and reports `EINTEGRITY` with the true
+  `sha512-aiWZqvRUrPHu510HdaVviG+gbh1P/5h9kQSoAwz3eohrxu520DFkpZLBoB1MWcMmSkm2Ec39uyyEvM7dVSdUQA==` when they
+  disagree. The `sha512` fragment in the `package.json` dependency URL is **resolution metadata**, never an
+  independent install-time check: npm compares it with the lock entry's recorded `resolved` URL to decide whether
+  the resolution is still current, and when the two differ it re-resolves the dependency and re-derives the digest
+  from the fetched bytes. A spec-fragment edit that leaves the lock untouched therefore still installs — not
+  because the spec takes precedence, but because that path never reaches verification. This corrects the first
+  revision of this register entry, which had the mechanism inverted; the correction is a prose fix only and both
+  pins are unchanged. Recorded on the declared default toolchain (node `v24.21.0`, npm `11.19.0`), every row a cold
+  `npm ci` against a fresh cache over an unmodified copy of `ts/package.json` + `ts/package-lock.json`, tampering
+  only the `@theory-cloud/tabletheory-ts` entry with a well-formed but wrong `sha512`:
+
+  | `package.json` fragment | lock `integrity` | lock `resolved` fragment | `npm ci` |
+  | --- | --- | --- | --- |
+  | true | true | true | exit 0, 191 packages |
+  | true | **wrong** | true | **exit 1 `EINTEGRITY`** — wanted wrong, got true |
+  | true | true | **wrong** | exit 0 — re-resolved from the spec URL |
+  | true | **wrong** | **wrong** | exit 0 — re-resolved from the spec URL |
+  | **wrong** | true | true | exit 0 — re-resolved from the spec URL |
+  | **wrong** | **wrong** | true | exit 0 — re-resolved from the spec URL |
+  | **wrong** | **wrong** | **wrong** | **exit 1 `EINTEGRITY`** — wanted wrong, got true |
+  | **wrong** | **wrong** | **wrong**, plus the lock's root-dependency copy | **exit 1 `EINTEGRITY`** |
+
+  The deciding comparison is the spec fragment against the lock's `resolved` fragment: when they agree the lock is
+  authoritative and `integrity` is enforced against the fetched bytes, and when they disagree npm treats the
+  dependency as changed and re-resolves it. The tarball pin is genuinely verified on install, and the **lock is the
+  enforcing copy** — a tampered lock `integrity` is the edit `npm ci` actually reports.
 - **What 7.0.2 changes, and why AppTheory needed no adaptation.** The release body is a bare stable promotion of
   `v7.0.2-rc`, so the change set was read from `compare/v7.0.1...v7.0.2` (58 commits). Two classes matter:
   most of it hardens TableTheory's own `multi-tenant` example and testimony; the one runtime consequence is
