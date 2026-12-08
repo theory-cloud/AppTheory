@@ -5,23 +5,23 @@
         "bash",
         "scripts/verify-unit.sh"
       ],
-      "durationSeconds": 57.884,
+      "durationSeconds": 53.54,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-07T23:43:46Z",
+      "finishedAt": "2026-12-08T00:46:56Z",
       "id": "unit",
-      "inputsDigest": "sha256:4b3e37f5eb29ddfc7e688dc6d7ab6f465b8dbaef8d7b33a33cd12e1fc1cbf4e7",
-      "logDigest": "sha256:0ccee3de0890c1f99904860036ee741cdcb061dadb570aea533541ca07b5eb50",
-      "logRef": "gov-infra/evidence/proportionate/local/unit-unit-20261207T234248Z-70235.log",
+      "inputsDigest": "sha256:2306be63ad149aa01ce2f8f9a2b74880d8a00e19fe55de13da70bb05055fff15",
+      "logDigest": "sha256:6d71dee53e7d712ced4bc2204cfc1f05599a6045bd23d6a2011563ae30141311",
+      "logRef": "gov-infra/evidence/proportionate/local/unit-unit-20261208T004602Z-85706.log",
       "reused": false,
-      "startedAt": "2026-12-07T23:42:48Z"
+      "startedAt": "2026-12-08T00:46:02Z"
     }
   ],
   "consumed": [
     {
-      "digest": "sha256:033e3769608ccacf1dea124ba89eb5db3ec4ee0b5bc4ab6770dfb5c137f61a41",
+      "digest": "sha256:4c8a90f8e6fb4131375ee36321e80fd39553d4ee99d09c0243213d13eb791ca7",
       "gate": "go",
-      "recordedAt": "2026-12-07T23:42:47Z"
+      "recordedAt": "2026-12-08T00:46:02Z"
     }
   ],
   "description": "Cross-language unit tests (Go unit selection, TypeScript tests, Python tests) composed with the Go gate",
@@ -42,7 +42,7 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-07T23:43:46Z",
+  "recordedAt": "2026-12-08T00:46:56Z",
   "releaseOnly": {
     "digest": "sha256:34bc12f21f159f72cef614da8b9a35b4d52ee6b72a21775fe5d982d76a178bd9",
     "fileCount": 562,
@@ -52,7 +52,7 @@
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:8cdf23f9dc2fa9a3ceea79116761587656c33555b19174964513cca60b7140ee",
+    "digest": "sha256:687f0ad86c778a3d2d60c1c9afbfa2ff81a6185d39d847d4743aee1b33de1ee4",
     "fileCount": 1890,
     "paths": [
       "go.mod",
@@ -75,7 +75,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:ee10768eaed2a847ada4e00d8b8f3f45d7cf33ccb5b27b4093182828649ad439",
+    "digest": "sha256:3fb8856a816c02525dc7f3c29e07b1dc993d501e9163fb88c52106909ee57e09",
     "fileCount": 2920
   },
   "verdict": "PASS"
