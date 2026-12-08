@@ -300,8 +300,20 @@ func sigV4AuthorizationFields(authorization string) (map[string]string, error) {
 	return fields, nil
 }
 
-// sigV4CanonicalURI is the request path as the signer encoded it: each segment
-// URI-encoded once, with no normalization.
+// sigV4CanonicalURI renders the canonical URI.
+//
+// SigV4 double-escapes the path for every service this verifier serves: the
+// client signs the already-escaped request path escaped once more, so a Lambda
+// function named by ARN is signed as `arn%253Aaws%253Alambda…` and not as
+// `arn%3Aaws%3Alambda…`. The shapes this front serves are the REST-JSON paths
+// whose final segment is a name or an ARN, and the AWS SDKs URI-encode that
+// segment before signing, so single-escaping it here would refuse every
+// ARN-named call with a signature mismatch.
+//
+// A path with nothing to escape is unchanged, which is why a plain name path
+// verifies identically before and after. S3 is the documented exception to
+// double-escaping and keeps its own verifier (`s3Front.verifySigV4`), which does
+// not reach this function.
 //
 // https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-create-signed-request.html
 func sigV4CanonicalURI(parsed *url.URL) string {
@@ -309,7 +321,11 @@ func sigV4CanonicalURI(parsed *url.URL) string {
 	if path == "" {
 		return "/"
 	}
-	return path
+	segments := strings.Split(path, "/")
+	for index, segment := range segments {
+		segments[index] = sigV4Escape(segment)
+	}
+	return strings.Join(segments, "/")
 }
 
 // sigV4CanonicalQuery sorts the query parameters by name and value and encodes

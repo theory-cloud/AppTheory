@@ -29,7 +29,18 @@ import (
 // and execute-api surfaces use, and refuses a credential this run did not
 // issue, before anything is resolved or dispatched.
 //
+// The front also serves the read half of the same resource, because the
+// documented invocation path is not the only API a caller a run dispatches to
+// reaches. The CDK provider framework's outbound handler calls
+// `Lambda.GetFunction` and waits for `Configuration.State` to read `Active`
+// before it invokes the user function (`waitUntilFunctionActiveV2`), so a front
+// that answered only `POST .../invocations` made every provider-framework
+// custom resource time the waiter out. A real Lambda answers both, with the
+// same credential, so both are served here behind the same verification and the
+// same run scoping.
+//
 // https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html
+// https://docs.aws.amazon.com/lambda/latest/api/API_GetFunction.html
 // https://docs.aws.amazon.com/sdkref/latest/guide/feature-ss-endpoints.html
 
 const (
@@ -37,6 +48,8 @@ const (
 	lambdaInvokePathPrefix = "/2015-03-31/functions/"
 	// lambdaInvokePathSuffix ends the path.
 	lambdaInvokePathSuffix = "/invocations"
+	// lambdaConfigurationPathSuffix is the GetFunctionConfiguration path.
+	lambdaConfigurationPathSuffix = "/configuration"
 	// lambdaEndpointEnv is the SDK endpoint variable the run injects. Every AWS
 	// SDK resolves a service-specific endpoint variable of this form before the
 	// global one:
@@ -159,15 +172,25 @@ func (f *lambdaInvokeFront) authorize(request *http.Request, body []byte) error 
 	return nil
 }
 
-// ServeHTTP dispatches one invocation.
+// ServeHTTP dispatches one invocation or one function-configuration read.
 //
 // https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html
+// https://docs.aws.amazon.com/lambda/latest/api/API_GetFunction.html
 func (f *lambdaInvokeFront) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
-	if request.Method != http.MethodPost {
+	switch request.Method {
+	case http.MethodPost:
+		f.serveInvocation(writer, request)
+	case http.MethodGet:
+		f.serveFunctionConfiguration(writer, request)
+	default:
 		writeLambdaError(writer, http.StatusMethodNotAllowed, "InvalidParameterValueException",
-			"the local Lambda endpoint accepts POST "+lambdaInvokePathPrefix+"<function>/invocations")
-		return
+			"the local Lambda endpoint accepts POST "+lambdaInvokePathPrefix+"<function>/invocations "+
+				"and GET "+lambdaInvokePathPrefix+"<function>[/configuration]")
 	}
+}
+
+// serveInvocation dispatches one POST invocation.
+func (f *lambdaInvokeFront) serveInvocation(writer http.ResponseWriter, request *http.Request) {
 	// The payload is read once: the signature covers exactly these bytes, and a
 	// refused caller reaches neither the function lookup nor the invoker.
 	var payload []byte
@@ -241,6 +264,121 @@ func (f *lambdaInvokeFront) ServeHTTP(writer http.ResponseWriter, request *http.
 }
 
 // lambdaInvokeFunctionPath extracts the function name or ARN from a path.
+// serveFunctionConfiguration serves the read half of a function resource:
+// `GetFunction` at `<function>` and `GetFunctionConfiguration` at
+// `<function>/configuration`.
+//
+// The call is authorized exactly as an invocation is, and for the same reason:
+// this endpoint is reachable from every co-resident run's containers under
+// `--shared-network`. A caller this run did not credential is refused before
+// any function is named, so the read path cannot become a cheaper way to
+// enumerate another run's functions.
+//
+// The answer reports the two fields the documented waiters read. `State` is
+// `Active` for a function this run has running, because that is the fact a
+// waiter asks for and a container the runner could not reach is not an active
+// function. `LastUpdateStatus` is `Successful` for the same reason: a local
+// function is never mid-update.
+func (f *lambdaInvokeFront) serveFunctionConfiguration(writer http.ResponseWriter, request *http.Request) {
+	if err := f.authorize(request, nil); err != nil {
+		var refusal *lambdaControlRefusal
+		if errors.As(err, &refusal) {
+			writeLambdaError(writer, refusal.status, refusal.kind, refusal.message)
+			return
+		}
+		writeLambdaError(writer, http.StatusForbidden, lambdaAccessDenied, err.Error())
+		return
+	}
+	name, ok := lambdaFunctionPath(request.URL.Path)
+	if !ok {
+		writeLambdaError(writer, http.StatusNotFound, "ResourceNotFoundException",
+			"the local Lambda endpoint serves GET "+lambdaInvokePathPrefix+"<function name or ARN>[/configuration]")
+		return
+	}
+	functionID, ok := f.runner.functionByInvokeName(name)
+	if !ok {
+		writeLambdaError(writer, http.StatusNotFound, "ResourceNotFoundException",
+			fmt.Sprintf("function not found: %s", name))
+		return
+	}
+	if _, ok := f.invoker(functionID); !ok {
+		writeLambdaError(writer, http.StatusServiceUnavailable, "ServiceException",
+			fmt.Sprintf("function %s is not running", functionID))
+		return
+	}
+	configuration, err := f.functionConfiguration(functionID, name)
+	if err != nil {
+		writeLambdaError(writer, http.StatusServiceUnavailable, "ServiceException", err.Error())
+		return
+	}
+	encoded, err := json.Marshal(map[string]any{"Configuration": configuration})
+	if err != nil {
+		writeLambdaError(writer, http.StatusInternalServerError, "ServiceException", err.Error())
+		return
+	}
+	writeLambdaBody(writer, http.StatusOK, encoded)
+}
+
+// functionConfiguration builds the documented FunctionConfiguration fields a
+// readiness waiter reads, from the run's own spec. It never invents a name: an
+// unresolvable function is an error, not a synthesised record.
+func (f *lambdaInvokeFront) functionConfiguration(functionID, requested string) (map[string]any, error) {
+	spec := f.runner.CurrentSpec()
+	if spec == nil {
+		return nil, fmt.Errorf("the run has no assembled spec")
+	}
+	for _, function := range spec.Functions {
+		if function.LogicalID != functionID {
+			continue
+		}
+		deployed := requested
+		if resource, ok := spec.resource(function.Stack, baseLogicalID(function)); ok {
+			if name, err := resourceName(resource); err == nil && name != "" {
+				deployed = name
+			}
+		}
+		configuration := map[string]any{
+			"FunctionName":     deployed,
+			"State":            "Active",
+			"LastUpdateStatus": "Successful",
+		}
+		if function.Runtime != "" {
+			configuration["Runtime"] = function.Runtime
+		}
+		if function.MemoryMB > 0 {
+			configuration["MemorySize"] = function.MemoryMB
+		}
+		if function.Timeout > 0 {
+			configuration["Timeout"] = function.Timeout
+		}
+		configuration["FunctionArn"] = "arn:aws:lambda:" + LocalRegion + ":" + LocalAccountID + ":function:" + deployed
+		return configuration, nil
+	}
+	return nil, fmt.Errorf("function %s is not in the run's spec", functionID)
+}
+
+// lambdaFunctionPath resolves the function name or ARN a GetFunction or
+// GetFunctionConfiguration call names. It accepts only the two documented
+// shapes, so a sub-resource this front does not serve is a 404 rather than a
+// silently different function.
+func lambdaFunctionPath(path string) (string, bool) {
+	trimmed := strings.TrimPrefix(path, lambdaInvokePathPrefix)
+	if trimmed == path || trimmed == "" {
+		return "", false
+	}
+	trimmed = strings.TrimSuffix(trimmed, lambdaConfigurationPathSuffix)
+	if trimmed == "" || strings.Contains(trimmed, "/") {
+		return "", false
+	}
+	decoded, err := url.PathUnescape(trimmed)
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSpace(decoded), true
+}
+
+// lambdaInvokeFunctionPath resolves the function name or ARN an invocation
+// names.
 func lambdaInvokeFunctionPath(path string) (string, bool) {
 	trimmed := strings.TrimPrefix(path, lambdaInvokePathPrefix)
 	if trimmed == path || !strings.HasSuffix(trimmed, lambdaInvokePathSuffix) {

@@ -404,9 +404,17 @@ func TestLambdaInvokeFrontDispatchesToTheContainer(t *testing.T) {
 	if badPath.Code != http.StatusNotFound {
 		t.Fatalf("an unknown path must be 404, got %d", badPath.Code)
 	}
+	// The read half of the same resource is served (GetFunction), so an
+	// unsigned read is refused by the signature check, not by its method, and an
+	// unsupported method is still a named 405.
 	get := httptest.NewRecorder()
-	front.ServeHTTP(get, httptest.NewRequestWithContext(context.Background(), http.MethodGet, lambdaInvokePathPrefix+"worker"+lambdaInvokePathSuffix, nil))
-	if get.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("a GET must be refused, got %d", get.Code)
+	front.ServeHTTP(get, httptest.NewRequestWithContext(context.Background(), http.MethodGet, lambdaInvokePathPrefix+"worker", nil))
+	if get.Code != http.StatusForbidden {
+		t.Fatalf("an unsigned configuration read must be refused, got %d", get.Code)
+	}
+	unsupported := httptest.NewRecorder()
+	front.ServeHTTP(unsupported, httptest.NewRequestWithContext(context.Background(), http.MethodDelete, lambdaInvokePathPrefix+"worker"+lambdaInvokePathSuffix, nil))
+	if unsupported.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("an unsupported method must be refused, got %d", unsupported.Code)
 	}
 }

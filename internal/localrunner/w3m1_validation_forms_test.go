@@ -248,8 +248,9 @@ func TestLambdaInvokeFrontServeHTTP(t *testing.T) {
 	front := &lambdaInvokeFront{runner: runner, invokerFor: func(string) (Invoker, bool) { return invoker, true }}
 	// The front verifies the caller's signature and its run (row 22), so every
 	// POST is signed with a credential this run issued, exactly as a function
-	// container's SDK client signs one. The GET case stays unsigned: the method
-	// is refused before the signature is read.
+	// container's SDK client signs one. A GET is the documented read half of the
+	// same resource (GetFunction / GetFunctionConfiguration), so it is signed too
+	// and is refused by the same verification rather than by its method.
 	credential := at22Credential(t, runner)
 	invoke := func(method, path, body, invocationType string) *httptest.ResponseRecorder {
 		target := "http://127.0.0.1" + lambdaInvokePathPrefix + path + lambdaInvokePathSuffix
@@ -257,16 +258,27 @@ func TestLambdaInvokeFrontServeHTTP(t *testing.T) {
 		if invocationType != "" {
 			request.Header.Set(lambdaInvocationTypeHeader, invocationType)
 		}
-		if method == http.MethodPost {
+		if method == http.MethodPost || method == http.MethodGet {
 			at22Sign(t, request, credential, "lambda", body)
 		}
 		recorder := httptest.NewRecorder()
 		front.ServeHTTP(recorder, request)
 		return recorder
 	}
+	read := func(path string) *httptest.ResponseRecorder {
+		request := httptest.NewRequestWithContext(context.Background(), http.MethodGet,
+			"http://127.0.0.1"+lambdaInvokePathPrefix+path, nil)
+		at22Sign(t, request, credential, "lambda", "")
+		recorder := httptest.NewRecorder()
+		front.ServeHTTP(recorder, request)
+		return recorder
+	}
 
-	if got := invoke(http.MethodGet, "api", "", ""); got.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("a GET must be 405, got %d", got.Code)
+	if got := read("api"); got.Code != http.StatusOK {
+		t.Fatalf("a signed GetFunction must answer the configuration, got %d", got.Code)
+	}
+	if got := invoke(http.MethodDelete, "api", "", ""); got.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("an unsupported method must be 405, got %d", got.Code)
 	}
 	if got := invoke(http.MethodPost, "", "", ""); got.Code != http.StatusNotFound {
 		t.Fatalf("a path with no function must be 404, got %d", got.Code)

@@ -243,3 +243,149 @@ func TestControl_AT22_TheRunsOwnStaticCredentialInvokes(t *testing.T) {
 		t.Fatalf("an unsigned invocation with the static pair's access key = %d, want 403", recorder.Code)
 	}
 }
+
+// Newly discovered (ATNI6): the front served only `POST .../invocations`, so the
+// documented read half of the same resource was a 405. The CDK provider
+// framework's outbound handler calls `Lambda.GetFunction` and waits for
+// `Configuration.State` to read `Active` before it invokes the user function
+// (`waitUntilFunctionActiveV2`), so every provider-framework custom resource
+// timed out after the waiter's budget and the run exited 1. These cases pin the
+// read half behind the same signature verification and run scoping the invoke
+// half already carries.
+
+// atni6Get builds one configuration read, signed by the same canonical rules an
+// SDK client uses when the credential is non-nil.
+func atni6Get(t *testing.T, path string, credential *iamCredentialRecord) *http.Request {
+	t.Helper()
+	target := "http://127.0.0.1" + lambdaInvokePathPrefix + path
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+	if credential != nil {
+		at22Sign(t, request, *credential, lambdaInvokeService, "")
+	}
+	return request
+}
+
+// TestRepro_ATNI6_AnUnsignedConfigurationReadIsForbidden is the proving
+// sentence for the read half: with no signature the front must answer 403 and
+// must not disclose that the function is active.
+func TestRepro_ATNI6_AnUnsignedConfigurationReadIsForbidden(t *testing.T) {
+	runner := at22Runner(t)
+	front, _ := at22Front(t, runner)
+
+	recorder := httptest.NewRecorder()
+	front.ServeHTTP(recorder, atni6Get(t, "worker", nil))
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("an unsigned configuration read = %d %s, want 403", recorder.Code, recorder.Body.String())
+	}
+	if strings.Contains(recorder.Body.String(), "Active") {
+		t.Fatalf("an unsigned configuration read disclosed the function state: %s", recorder.Body.String())
+	}
+}
+
+// TestRepro_ATNI6_AnotherRunsCredentialCannotReadConfiguration proves the read
+// half is run-scoped too: a co-resident run's real credential is refused.
+func TestRepro_ATNI6_AnotherRunsCredentialCannotReadConfiguration(t *testing.T) {
+	runner := at22Runner(t)
+	front, _ := at22Front(t, runner)
+	foreign := at22ForeignCredential(t, runner)
+
+	recorder := httptest.NewRecorder()
+	front.ServeHTTP(recorder, atni6Get(t, "worker", &foreign))
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("a co-resident run's configuration read = %d %s, want 403", recorder.Code, recorder.Body.String())
+	}
+}
+
+// TestRepro_ATNI6_TheProviderReadinessWaiterSeesAnActiveFunction is the row's
+// observed failure: the waiter reads `Configuration.State` and re-polls while it
+// reads anything else, so the front must answer the documented GetFunction and
+// GetFunctionConfiguration shapes with `Active`.
+func TestRepro_ATNI6_TheProviderReadinessWaiterSeesAnActiveFunction(t *testing.T) {
+	runner := at22Runner(t)
+	front, _ := at22Front(t, runner)
+	credential := at22Credential(t, runner)
+
+	// The ARN shape is the one the provider framework actually sends: the SDK
+	// URI-encodes the function name into the path, so this also pins the
+	// canonical-URI escaping the signature is computed over.
+	arn := "arn%3Aaws%3Alambda%3A" + LocalRegion + "%3A" + LocalAccountID + "%3Afunction%3Aworker"
+	for _, path := range []string{"worker", "worker" + lambdaConfigurationPathSuffix,
+		arn, arn + lambdaConfigurationPathSuffix} {
+		recorder := httptest.NewRecorder()
+		front.ServeHTTP(recorder, atni6Get(t, path, &credential))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d %s, want 200", path, recorder.Code, recorder.Body.String())
+		}
+		var body struct {
+			Configuration struct {
+				FunctionName     string `json:"FunctionName"`
+				FunctionArn      string `json:"FunctionArn"`
+				State            string `json:"State"`
+				LastUpdateStatus string `json:"LastUpdateStatus"`
+			} `json:"Configuration"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+			t.Fatalf("GET %s answered unparseable JSON: %v (%s)", path, err, recorder.Body.String())
+		}
+		if body.Configuration.State != "Active" {
+			t.Fatalf("GET %s answered state %q, want \"Active\"", path, body.Configuration.State)
+		}
+		if body.Configuration.LastUpdateStatus != "Successful" {
+			t.Fatalf("GET %s answered last-update status %q, want \"Successful\"",
+				path, body.Configuration.LastUpdateStatus)
+		}
+		if body.Configuration.FunctionName != "worker" {
+			t.Fatalf("GET %s named function %q, want \"worker\"", path, body.Configuration.FunctionName)
+		}
+		if !strings.HasPrefix(body.Configuration.FunctionArn, "arn:") {
+			t.Fatalf("GET %s answered function ARN %q", path, body.Configuration.FunctionArn)
+		}
+	}
+}
+
+// TestControl_ATNI6_AnUnknownFunctionIsStillNotFound and a revision the front
+// does not serve are refused by name, so serving the read half cannot become a
+// generic lookup.
+func TestControl_ATNI6_AnUnknownFunctionIsStillNotFound(t *testing.T) {
+	runner := at22Runner(t)
+	front, _ := at22Front(t, runner)
+	credential := at22Credential(t, runner)
+
+	for _, path := range []string{"no-such-function", "worker/aliases"} {
+		recorder := httptest.NewRecorder()
+		front.ServeHTTP(recorder, atni6Get(t, path, &credential))
+		if recorder.Code != http.StatusNotFound {
+			t.Fatalf("GET %s = %d %s, want 404", path, recorder.Code, recorder.Body.String())
+		}
+	}
+}
+
+// TestControl_ATNI6_TheInvocationHalfStillAnswers is the authorized-success
+// control for the refactor: splitting the dispatcher must not move the invoke
+// behaviour, and the documented method refusal still names both shapes.
+func TestControl_ATNI6_TheInvocationHalfStillAnswers(t *testing.T) {
+	runner := at22Runner(t)
+	front, invoker := at22Front(t, runner)
+	credential := at22Credential(t, runner)
+
+	recorder := httptest.NewRecorder()
+	front.ServeHTTP(recorder, at22Invoke(t, "worker", `{"hello":"world"}`, &credential))
+	if recorder.Code != http.StatusOK || recorder.Body.String() != `{"ok":true}` {
+		t.Fatalf("this run's invocation = %d %s, want 200 with the handler payload", recorder.Code, recorder.Body.String())
+	}
+	if reached := invoker.calls.Load(); reached != 1 {
+		t.Fatalf("this run's invocation reached the invoker %d time(s), want 1", reached)
+	}
+
+	recorder = httptest.NewRecorder()
+	refused := httptest.NewRequestWithContext(t.Context(), http.MethodDelete,
+		"http://127.0.0.1"+lambdaInvokePathPrefix+"worker"+lambdaInvokePathSuffix, nil)
+	front.ServeHTTP(recorder, refused)
+	if recorder.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("an unsupported method = %d %s, want 405", recorder.Code, recorder.Body.String())
+	}
+	if !strings.Contains(recorder.Body.String(), lambdaInvokePathSuffix) ||
+		!strings.Contains(recorder.Body.String(), "GET") {
+		t.Fatalf("the method refusal does not name the served shapes: %s", recorder.Body.String())
+	}
+}

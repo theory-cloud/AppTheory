@@ -435,6 +435,43 @@ the rename the mandate forbids. Each carries the observation instead.
 | a consumed gate's profile was resolved from the current selection, not its own record | `f3b67e228` | `test_a_dependency_proof_under_its_own_profile_is_honored`, `test_a_matching_selection_still_plans_as_expected` |
 | `--down` stopped only the slot the current lease named, and the harness could bind a slot by probe-then-bind | `7218cd71d`, `5015a7bf` | `test_repro_ATNI4_teardown_stops_every_owned_project_not_only_the_recorded_lease`, `…_refuses_a_live_producer`, `…_refuses_another_checkouts_project`, `test_repro_AT65_*`, and — for the project a killed run leaves with no lease and no claim — `test_repro_ATNI4_teardown_stops_a_project_no_lease_or_claim_names` with `…_never_addresses_a_foreign_daemon_project` as its refusal control |
 | the gate had no Docker-architecture preflight, so a wrong-arch host produced ~85 unrelated row failures | `f3b67e228` | `test_an_amd64_daemon_is_refused_once_before_any_example_runs`, `test_the_refusal_reaches_preflight_before_docker_work`, `test_the_probe_is_read_only_and_never_mutates_the_docker_context` |
+| the local Lambda control front served only `POST /2015-03-31/functions/<fn>/invocations`, so the documented read half of the same resource was a 405 and every CDK provider-framework custom resource timed out in `waitUntilFunctionActiveV2` (measured: 7 `local-resources` rows at 84-326 s each, `observedResponses: {"405: …": 10}`, run exit 1) | recovery commit `fix(localrunner): serve the control front's documented read half` | `TestRepro_ATNI6_AnUnsignedConfigurationReadIsForbidden`, `TestRepro_ATNI6_AnotherRunsCredentialCannotReadConfiguration`, `TestRepro_ATNI6_TheProviderReadinessWaiterSeesAnActiveFunction` — all four fail with the pre-fix dispatcher (`405 … want 403`/`want 200`) — with `TestControl_ATNI6_AnUnknownFunctionIsStillNotFound` and `TestControl_ATNI6_TheInvocationHalfStillAnswers` (which also pins the method refusal naming both shapes) as the controls; `w3m1_validation_forms_test.go` and `resource_types_test.go` updated in the same change because they pinned the old 405 |
+| the shared SigV4 verifier single-escaped the canonical URI, so no request whose path segment was URI-encoded could authenticate: every ARN-named `Invoke` and every `GetFunction`/`GetFunctionConfiguration` was a `403 InvalidSignatureException` (measured on the live row: `WARN @smithy/util-waiter … 403 status code encountered during waiter polling`, then a timeout) | same recovery commit (`sigV4CanonicalURI` now applies SigV4's documented path escaping; S3 keeps its own verifier and its own rule) | `TestRepro_ATNI6_TheProviderReadinessWaiterSeesAnActiveFunction` carries the ARN shape the SDK actually sends (`arn%3A…`), and it fails pre-fix with `403 … does not match the credential`; computed-signature proof: only the double-escaped canonical URI reproduces the signed value (`raw-%3A` and `decoded-colon` do not); `TestControl_ATNI6_TheInvocationHalfStillAnswers` and the row-22/37/57 suites keep every plain-name path verifying unchanged |
+
+### Host toolchain conditions observed while closing this cycle
+
+These are properties of the session host, not of the tree, and none of them is a
+row. They are recorded because each one produces a *misleading* gate verdict if
+it is not named, and CI (a clean runner) is the authoritative environment.
+
+- **`python3` on `PATH` is 3.9.6** (macOS system Python). `make test`'s
+  `verify-version-alignment.sh` needs `tomllib` (3.11+) and `mapfile` (bash 4+),
+  so it fails on this host for reasons that have nothing to do with the tree. The
+  repository's own pinned runtime is `gov-infra/.tools/py-runtime/bin/python3`
+  (3.14.7, no ambient `apptheory`); every gate recorded here was re-run with that
+  interpreter first on `PATH` and GNU bash 5.
+- **The 3.9.6 interpreter writes `__pycache__/nested/…` entries into the trees it
+  imports from** (macOS relocates the byte-code cache under
+  `~/Library/Caches/com.apple.python/…`). Those entries are importable
+  namespace-package directories, so they poison two unrelated gates: the
+  `examples-local` byte-code allow-list rows fail, and `pip install --editable py`
+  fails with `package directory 'src/apptheory/nested' does not exist`. One
+  earlier gate record in this cycle failed for exactly this reason
+  (`unit`, exit 1, 19:42Z); it was re-collected clean and the residue is not
+  tracked.
+- **`apptheory` is importable from a repo-local tool venv**
+  (`gov-infra/.tools/py`, a stale editable 7.4.0 pointing at `py/src`). While
+  `python3` resolves into that venv, the four `examples-local` rows that assert
+  "no ambient AppTheory install" fail their own precondition. They are correct to
+  fail: the proof they carry is that the documented launch command serves without
+  an install, and an interpreter that already imports AppTheory cannot carry it.
+  The gate passes with the pinned runtime, which is what was recorded.
+- **The active Docker context is an `x86_64` Colima profile**, so the new
+  architecture preflight refuses in one actionable line instead of producing ~85
+  unrelated row failures. An `aarch64` daemon is reachable on the same host at
+  `~/.colima/default/docker.sock`; it was selected per process with `DOCKER_HOST`
+  for the harness run below and **no Docker context was created, switched or
+  removed by this cycle.**
 
 ## Non-claims
 
