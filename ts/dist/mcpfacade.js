@@ -974,11 +974,16 @@ function buildRegistrations(config, inventory) {
             posture: surfacePosture,
         });
     }
+    // The callback route is wrapped like every other facade route: its refusals are
+    // the ones a real client hits most often (a replayed state, a mismatched iss,
+    // a revoked handle), so leaving it unwrapped was the one 4xx on the facade
+    // surface with no telemetry at all. The event carries the status and a closed
+    // reason slug only -- never a code, a state, or a token from the query string.
     if (inventory.callbackPattern !== "" && config.callbackHandler !== null) {
         registrations.push({
             method: "GET",
             pattern: inventory.callbackPattern,
-            handler: config.callbackHandler,
+            handler: observeFacadeRefusal(config.refusalHook, config.callbackHandler),
             authRequired: false,
             posture: surfacePosture,
         });
@@ -987,7 +992,7 @@ function buildRegistrations(config, inventory) {
         registrations.push({
             method: "GET",
             pattern: inventory.callbackPattern,
-            handler: callbackHandlerFor(config),
+            handler: observeFacadeRefusal(config.refusalHook, callbackHandlerFor(config)),
             authRequired: false,
             posture: surfacePosture,
         });

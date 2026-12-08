@@ -1889,10 +1889,20 @@ def _build_registrations(config: _NormalizedConfig, inventory: RouteInventory) -
                 posture=surface_posture,
             )
         )
+    # The callback route is wrapped like every other facade route: its refusals
+    # are the ones a real client hits most often (a replayed state, a mismatched
+    # iss, a revoked handle), so leaving it unwrapped was the one 4xx on the
+    # facade surface with no telemetry at all. The event carries the status and a
+    # closed reason slug only -- never a code, a state, or a token from the query
+    # string.
     if inventory.callback_pattern != "" and config.callback_handler is not None:
         registrations.append(
             _RouteRegistration(
-                "GET", inventory.callback_pattern, config.callback_handler, False, posture=surface_posture
+                "GET",
+                inventory.callback_pattern,
+                _observe_facade_refusal(config.refusal_hook, config.callback_handler),
+                False,
+                posture=surface_posture,
             )
         )
     if inventory.callback_pattern != "" and config.front_channel is not None:
@@ -1900,7 +1910,7 @@ def _build_registrations(config: _NormalizedConfig, inventory: RouteInventory) -
             _RouteRegistration(
                 "GET",
                 inventory.callback_pattern,
-                _front_channel_callback_handler(config),
+                _observe_facade_refusal(config.refusal_hook, _front_channel_callback_handler(config)),
                 False,
                 posture=surface_posture,
             )
