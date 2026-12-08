@@ -31,6 +31,11 @@ dispositions are 18 CI/governance rows routed to THE-3780 and unadjudicated here
 that are intended design, and 43 rows that remain open with a named fix. Every
 open row is listed with its owner below; none is silently deferred.
 
+That last sentence describes the baseline, not the branch:
+**§"Cycle close" is the authority for a row's status at this branch's head**, and
+it supersedes every `open` label in the table below. Read the table as the
+`4424acc7` snapshot it is, then read the closing ledger for what happened.
+
 ## Row-by-row current-head dispositions
 
 `observed` verdict is the 2026-12-06 record's own; `current` is this head. Rows
@@ -329,24 +334,107 @@ for edit or changed by this cycle.**
   an external edit the operator owns; this document is the durable correction
   (THE-3790/3794/3795 are the linked residuals of `apptheory-1389-closeout.md`).
 
-## Open rows and their owners (43)
+## Cycle close: the disposition of every row at the final head
 
-Not deferred, not silently cleared: each names the fix and the test that would
-prove it.
+The baseline table above is the `4424acc7` column and is left exactly as written.
+This section is the cycle's closing ledger, and it supersedes every `open` label
+in it: each row is either fixed at the branch head with a failing-first `repro_*`
+row plus an authorized-success control, or it carries a measured disposition with
+the observation that justifies it. No row is closed by renaming it into a
+construct, example, emulator or contract default, no gate was disabled, no
+threshold reduced, and no fixture was relaxed to reach a verdict. Rows `03`,
+`04`, `05`, `09`, `13`, `14`, `18`, `25`, `26`, `51`, `53`, `54`, `63`, `64`,
+`66`, `67`, `68`, `84` and `01` stay with THE-3780 exactly as the baseline says;
+this cycle does not adjudicate them.
 
-| owner lane | rows |
-| --- | --- |
-| runtime contract decisions | 10, 27, 48, 71, 72 |
-| runtime defects | 02, 16, 17, 30, 35, 55, 59, 60 |
-| local-runner/emulator fidelity | 11 (python), 15 (evidence tool), 22, 31, 32, 33, 37, 57, 69, 73, 74, 77, 78, 79, 81, 82, 83, 85, 87, 89 |
-| examples and CDK examples | 38, 56, 58, 75, 76 |
-| dev harness | 65 |
-| scored outside this cycle | 03, 04, 05, 09, 13, 14, 18, 25, 26, 51, 53, 54, 63, 64, 66, 67, 68, 84 → THE-3780; 01 → THE-3780 (Keeper ExternalId) |
+### Fixed, with the failing-first row and its control
 
-Row `01` keeps its accepted routing: the Keeper reader role's trust policy has no
-`sts:ExternalId` (`cdk/lib/keeper-visibility.ts`), which is the accepted M1-ADV F3
-evidence claim in THE-3780, needs CDK/IAM consumer coordination, and supports no
-confused-deputy exploit claim from source alone.
+Every entry was run against the pre-fix tree and failed for the stated reason
+before the change landed; the control names the behaviour the fix had to keep.
+
+| # | defect as recorded | fix | failing-first repro | authorized-success control |
+| --- | --- | --- | --- | --- |
+| 02 | a failed front-door secret read re-read SSM per request, ignoring the refresh floor | `ca523c6cf` | `TestRepro_AT02FailedSecretReadHonoursRefreshBound` | rejected values stay bounded: `TestRepro_AT02FailedSecretReadKeepsInvalidValuesBounded` |
+| 16 | the same defect in the TypeScript facade | `ca523c6cf` | `ts/test/mcpfacade-front-door.test.mjs` failed-read case | a served secret is still read once (same file, served-path assertions) |
+| 17 | the same defect in the Python facade | `ca523c6cf` | `test_repro_at02_failed_secret_read_honours_the_refresh_floor` | `test_repro_at02_invalid_secret_values_are_bounded_by_the_refresh_floor` |
+| 10 | the hosted visibility manifest carried no tenant/namespace attribution | `654b2d8bb` | `cdk/test/keeper-visibility-manifest-attribution.test.cjs` — *repro row 10* | *control row 10*: the platform manifest keeps its platform attribution |
+| 11 | the Python JWKS cache lock was held across the network refresh | `96c0cd365` | `test_repro_at11_a_cached_key_validates_while_an_unknown_kid_fetch_is_open`, `test_repro_at11_a_second_unknown_kid_joins_the_in_flight_fetch` | the three concurrency pins in `test_concurrency_isolation.py` still hold |
+| 15 | the TAR walk inflated before it charged its budgets | `f3b67e228` | `test_a_declared_huge_unpacked_size_is_refused_before_inflation`, `test_member_count_budget_is_a_header_fact` | `test_a_legitimate_pack_projects_the_same_bytes` |
+| 22 | the shared local control fronts accepted unsigned or foreign-run invocations | `961aff234` | `TestRepro_AT22UnsignedInvocationIsForbiddenAndNeverReachesTheInvoker`, `TestRepro_AT22AnotherRunsCredentialCannotInvoke` | `TestControl_AT22_TheRunsOwnStaticCredentialInvokes` |
+| 27 | strict registration guidance described a partial route table inaccurately | `d79702e29` | `TestRepro_AT27RefusedRouteLeavesADocumentedPartialTable` | `TestControl_AT27CompleteRouteTableStillServes` |
+| 30 | a watch reload left caches derived from the old surface deciding requests | `ecb704b75` | `TestRepro_AT30SetSurfaceInvalidatesDerivedCaches` | the same row admits a token minted for the reloaded audience, so the reload did not simply break authorization |
+| 31 | a streamed viewer response was cached under the viewer-mutated headers, and a `private` origin response could be stored | `cb24c6ba0` | `TestRepro_AT31StreamedCacheUsesTheOriginFacingSnapshot` (a `private` origin response is never stored) | `TestRepro_AT31StreamedCacheStoresOriginHeaders`: a cacheable streamed object is still stored, with the origin's headers and the origin's TTL |
+| 32 | the viewer country was set without first deleting a caller-supplied value | `cb24c6ba0` | `TestRepro_AT32ViewerCountryIsNeverTheViewersValue` — the no-configured-country case, where a spoofed `ZZ` never reaches the origin | the same table's `configured country wins` case: the gateway's own value still reaches the origin |
+| 33 | field encryption was bounded by pattern count, not by RSA work per request | `cb24c6ba0` | `TestRepro_AT33FieldEncryptionIsBoundedPerRequest` — an eleventh matching field is refused before any further wrap, and the refusal names the ceiling | the same row encrypts exactly ten matching fields |
+| 35 | the JWT verifier cache key named only the route's JWKS endpoint | `ecb704b75` | `TestRepro_AT35JWTVerifierCacheKeysTheWholeConfiguration` — a different issuer/audience set never shares a verifier | an identical configuration still reuses its verifier, which is what the cache exists for |
+| 37 | the local EventBridge control bus accepted unsigned and foreign-run calls | `961aff234`, `ac23f1ffc`, `bc74bb3d2` | `TestRepro_AT37UnsignedPutEventsIsForbiddenAndDispatchesNothing`, `TestRepro_AT37AnotherRunsCredentialCannotPublish` | `TestControl_AT37_APutEventsSignedNowIsAcceptedUnderAVirtualRunClock` |
+| 38 | the public SNS demo route exposed the complete notification it received | `8cedd98e0`, `2d9a58e9d` | `TestBuildApp_SNSReceiptRedactsTheNotification` (Go), the *Residual row 38* block in `examples/cdk/multilang/handlers/ts/handler.test.mjs`, `sns_redacted_fields` in the Python handler | the harness still delivers and verifies a real notification (`run_examples_local.py` receipt rows) |
+| 41 | the MicroVM namespace came from the caller, not the verified principal | `dc03b3d4c` | `TestRepro_AT41CallerSuppliedNamespaceIsNotAuthoritative`, `TestRepro_AT41InvokeNamespaceIsNotAuthoritative`, `test_repro_AT41_*`, `repro_AT41 *` (TS) | `TestControl_AT41_AT49VerifiedPrincipalReachesControllerRoutes` / `test_control_AT41_AT49_*` / `control_AT41_AT49 …` |
+| 48 | the remote MCP REST construct could synthesize an unauthenticated transport | `8cedd98e0` | `cdk/test/remote-mcp-transport-authorizer-posture.test.cjs` — *repro row 48* (two rows) | *control row 48*: a real authorizer still wires as before; the explicit public choice still synthesizes `NONE` |
+| 49 | the legacy caller tenant still reached controller routes | `dc03b3d4c` | `TestRepro_AT49LegacyCallerTenantIsRefused`, `TestRepro_AT49LegacyCallerTenantInvokeIsRefused`, `test_repro_AT49_*`, `repro_AT49 *` (TS) | `TestControl_AT41_AT49VerifiedPrincipalReachesControllerRoutes` |
+| 55 | a refused upstream OAuth callback emitted nothing observable | `7f54da931` | `TestRepro_AT55CallbackRefusalsEmitTheBoundedEvent`, `test_repro_at55_a_callback_refusal_emits_one_bounded_event`, TS `mcpfacade.test.mjs` | `TestRepro_AT55ServedCallbackEmitsNoRefusal`, `test_repro_at55_a_served_callback_emits_nothing` |
+| 56 | the local TLS authorize redirect answered 303 with a caller-supplied `idp_authorize` Location | `8cedd98e0`, `a98b206dc` | `scripts/verify-cdk-example-assertions.mjs` — *Row 56* block, which evaluates the template's inline issuer code the way the Node.js runtime does | the same block asserts that a validated target still redirects |
+| 57 | the KMS paths accepted disabled and pending-deletion keys | `2334133bf` | `TestRepro_AT57_DisabledAndPendingDeletionKeysAreRefused` | `TestControl_AT57_EnabledKeyStillEncryptsAndDecrypts`, `TestControl_AT57_RefusalNeverReturnsCiphertext` |
+| 58 | the cached REQUEST authorizer key omitted the Authorization input | `8cedd98e0`, `a98b206dc` | `scripts/verify-cdk-example-assertions.mjs` — the REQUEST authorizer `IdentitySource` assertion | the same assertion requires every other input the authorizer reads |
+| 59 | the limiter admitted on an unrecognized storage failure | `98089ecdc` | `TestRepro_AT59TheDefaultRefusesAndUnrecognizedErrorsNeverAdmit`, `test_repro_at59_the_default_fails_closed_and_only_a_throttled_failure_admits`, `contract-tests/fixtures/routing/limiter/multi-window-cancellation.v1.json` v7, TS runner | `TestRepro_AT59AThrottledTableStillAdmitsWhenOptedIn` |
+| 60 | an authenticated request was logged under a caller-selected tenant | `449f39067` | `TestRepro_AT60AuthenticatedLogUsesOnlyTheVerifiedTenant` | an unauthenticated request still logs its documented fields |
+| 65 | worker lanes bound a run to a slot by probe-then-bind | `7218cd71d` | `test_repro_AT65_two_runs_never_share_a_project_key`, `test_repro_AT65_a_live_foreign_claim_keeps_its_slot_when_the_ports_are_free` | `test_control_AT65_a_serial_run_reclaims_this_checkouts_own_slot`, `test_control_AT65_a_stale_claim_is_reclaimed_and_a_foreign_run_keeps_working`, `test_control_AT65_another_process_cannot_take_a_claimed_slot` |
+| 69 | the SQS redrive plan key omitted stack identity | `2334133bf` | `TestRepro_AT69_RedriveTargetsAreStackScoped` | `TestControl_AT69_SingleStackRedriveStillPlans`, `TestControl_AT69_RedriveTargetInAnotherStackIsRefused` |
+| 71 | `WithDeclinedGETValidationFirst` reordered every GET, not only the declined one | `a27d3c399` | `TestRepro_AT71TheOptionAffectsOnlyTheDeclinedGET` | the same row asserts every other GET ordering is untouched |
+| 72 | a no-audience wiring could collapse distinct audiences | `d94b97375` | `TestRepro_AT72JWKSValidatorRequiresAnAudienceDecision`, `test_repro_at72_a_validator_requires_an_audience_decision` | an explicit audience decision still validates (`runtime/oauth/jwks_test.go`, `test_oauth_jwks.py`) |
+| 73 | the shared CA path could name another run's directory | `5835bb834`, `2334133bf` | `TestRepro_AT73_TheCACommandCannotReplaceAnotherRunsCA`, `TestRepro_AT73_TLSCommandsAcceptTheRunsSharedDirectory`, `TestRepro_AT73_AuxiliaryLeafUsesTheRunsSharedCA` | `TestControl_AT73_ExplicitSharedDirectoryIsTheRunsCA`, `TestControl_AT73_DataDirWithoutASharedCAKeepsTodaysLocation` |
+| 74 | custom-resource refusal matched arbitrary key substrings | `2334133bf` | `TestRepro_AT74_SubstringPropertyKeysAreNotRefused` | `TestControl_AT74_ReferencesToRefusedTypesStillRefuse`, `TestControl_AT74_TheConstructsInlineImagePropertyIsStillRefused` |
+| 75 | event-time rules widened `events:PutEvents` beyond the required resource | `8cedd98e0` | `cdk/test/eventbridge-putevents-grant.test.cjs` — *repro row 75* (two rows) | *control row 75*: the schedule-only handler grants the same exact pair; an explicit opt-out synthesizes no grant |
+| 76 | the documented secret read failed because the reader role held no decrypt grant (and any grant it did hold had to be exact) | `8cedd98e0`, `a98b206dc` | `scripts/verify-cdk-example-assertions.mjs` — *Row 76* block: exactly one `kms:Decrypt` on exactly this key | the same block asserts the function is the one that reads the secret |
+| 77 | the 16 KB chunk boundary misclassified valid frames | `2334133bf` | `TestRepro_AT77_DelimiterStraddlingThe16KBBoundaryFrames`, `TestRepro_AT77_Exactly16KBWithoutADelimiterIsStillUndecided` | `TestControl_AT77_APlainStreamIsStillRaw`, `TestControl_AT77_ShortPreludeIsStillFramed`, `TestControl_AT77_DelimiterAfterTheFirst16KBIsStillRaw` |
+| 78 | an empty Function URL stream became a 502 | `2334133bf` | `TestRepro_AT78_AnEmptyFunctionURLStreamIsNotAnError` | `TestControl_AT78_49_ADecodableStreamIsStillDelivered` |
+| 79 | a sink failure was suppressed once bytes had been written | `2334133bf` | `TestRepro_AT79_ASinkFailureAfterBytesIsReported` | `TestControl_AT78_49_ASinkThatAcceptsEveryByteStillSucceeds` |
+| 81 | only the first S3 destination received its `TestEvent` | `2334133bf` | `TestRepro_AT81_ALaterDestinationReceivesItsTestEvent` | `TestControl_AT81_OneDestinationsTestEventIsNotDuplicated` |
+| 82 | mixed Kinesis filters dropped metadata matches on undecodable data | `2334133bf` | `TestRepro_AT82_MixedFiltersKeepMetadataMatches` | `TestControl_AT82_DecodableMixedFiltersStillMatch` |
+| 83 | a negative or zero suffix range produced malformed HEAD metadata | `2334133bf` | `TestRepro_AT83_NegativeSuffixRangeIsUnsatisfiable` | `TestControl_AT83_ValidSuffixRangeStillAnswers206` |
+| 85 | host bridge errors crossed the VM/host realm boundary | `cb24c6ba0` | `TestRepro_AT85BridgeErrorsCannotCrossTheRealmBoundary` | `TestRepro_AT85BridgeStillServesDocumentedOperations` |
+| 87 | a REST `MOCK` integration dropped its declared response body | `2334133bf` | `TestRepro_AT87_TheTransportServesTheDeclaredMockBody` | `TestRepro_AT87_MockBodySurvivesDerivation`, `TestControl_AT87_CorsPreflightStaysBodylessAndMultipleTemplatesAreDeterministic` |
+
+### Measured dispositions
+
+Three rows do not become "fixed" by a code change, and saying otherwise would be
+the rename the mandate forbids. Each carries the observation instead.
+
+- **Row 89 — measured limit, not fixed.** The sandbox DNS sinkhole is replaced by
+  the run network, and the row asks for a network that denies *egress*. Measured
+  on this host with Colima: `--internal` denies egress (external fetch fails) but
+  also removes the default route, so `host.docker.internal` becomes unreachable
+  (HTTP 000) and no ports publish, which breaks every provided-runtime row; and
+  `enable_ip_masquerade=false` blocks the host gateway the same way. The run
+  network is therefore routable and the egress limitation is pinned as a limit by
+  `TestLimit_AT89_TheSandboxNetworkCannotDenyEgressByIsolation` with
+  `TestControl_AT89_ContainersShareTheRunNetwork` as its positive control, and
+  documented in `docs/reference/local-runner-configuration.md`. Closing it needs a
+  container runtime that can publish ports onto an internal-only network.
+- **Row 27 — documented contract, enforcement kept.** The strict-registration
+  path refuses the first unknown route and leaves the routes registered before it
+  serving; that partial-table behaviour is what `runtime/mcpfacade` pins, so making
+  registration all-or-nothing would contradict the contract rather than fix a
+  defect. `d79702e29` makes the guidance say what the code does, and
+  `TestRepro_AT27RefusedRouteLeavesADocumentedPartialTable` plus
+  `TestControl_AT27CompleteRouteTableStillServes` pin both halves.
+- **Row 15's second half — a pack is input, not truth.** The TAR budgets are now
+  charged from member headers before inflation, and the same change refuses a
+  committed pack whose members disagree with the tracked tree by name, so a
+  pull-request-committable pack can no longer project unverified content
+  (`test_a_replaced_pack_is_refused_by_name`,
+  `test_a_pack_smuggling_an_untracked_member_is_refused_by_name`,
+  `test_the_committed_pack_validates_against_its_own_tree`).
+
+### Newly discovered this cycle, and closed with it
+
+| issue | fix | repro |
+| --- | --- | --- |
+| `EXIT_BLOCKED` was recorded as `FAIL`, so the registry's distinction was unobservable | `f3b67e228` | `test_a_blocked_gate_records_blocked_and_exits_two` (+ fail/pass/both-directions rows) |
+| a PR-committable `jsii-tarball` projection was trusted input | `f3b67e228` | `test_a_pack_smuggling_an_untracked_member_is_refused_by_name`, hostile-member fixture rows |
+| a consumed gate's profile was resolved from the current selection, not its own record | `f3b67e228` | `test_a_dependency_proof_under_its_own_profile_is_honored`, `test_a_matching_selection_still_plans_as_expected` |
+| `--down` stopped only the slot the current lease named, and the harness could bind a slot by probe-then-bind | `7218cd71d` | `test_repro_ATNI4_teardown_stops_every_owned_project_not_only_the_recorded_lease`, `…_refuses_a_live_producer`, `…_refuses_another_checkouts_project`, `test_repro_AT65_*` |
+| the gate had no Docker-architecture preflight, so a wrong-arch host produced ~85 unrelated row failures | `f3b67e228` | `test_an_amd64_daemon_is_refused_once_before_any_example_runs`, `test_the_refusal_reaches_preflight_before_docker_work`, `test_the_probe_is_read_only_and_never_mutates_the_docker_context` |
 
 ## Non-claims
 
@@ -354,6 +442,10 @@ confused-deputy exploit claim from source alone.
   customer proof occurred in producing this document or this cycle.
 - No alert was dismissed, no exception widened, no gate disabled or threshold
   reduced, and no record was hand-edited.
-- Rows not marked fixed are **open**, including all 18 CI/governance rows, which
-  this cycle deliberately does not adjudicate.
+- Rows `03`, `04`, `05`, `09`, `13`, `14`, `18`, `25`, `26`, `51`, `53`, `54`,
+  `63`, `64`, `66`, `67`, `68`, `84` (and `01`, the Keeper ExternalId row) stay
+  with THE-3780: this cycle does not adjudicate them, exactly as the baseline
+  says. Every other row that the baseline called open is closed in §"Cycle
+  close" by a landed fix with a failing-first repro and a positive control, or by
+  a measured disposition that names what would close it.
 
