@@ -404,3 +404,38 @@ multi-concurrency. No Go code, no custom runtime, image or layer, no environment
 
 Round 4 changes `ts/src/oauth/jwks.ts` (plus its committed `ts/dist`), the two concurrency test files, and this record
 with the feature page. No contract fixture, no API snapshot, no construct, no version.
+
+## 11. R2 residual row 11: the Python lock is not held across the network
+
+§8–§10 all recorded the same Python property: `_key_for` held `self._lock` across the whole resolution *including the
+network refresh*, so a peer reached the window's outcome "by serialization rather than by following", and both pins were
+load-bearing against removing that lock (`FAILED (errors=4)`, then `FAILED (failures=1, errors=1)`).
+
+That serialization was also the residual analysed as **row 11** of `docs/security/apptheory-residual-analysis-2026-12-08.md`:
+one validator serves every request in an execution environment, so holding the cache lock across a fetch means a token
+whose `kid` is *already cached* — the overwhelmingly common case — waits on some other caller's unknown-`kid` fetch, and
+a hung upstream stalls cached authentication for the whole validator.
+
+Python now takes the shape §9 and §10 gave TypeScript, and nothing about the outcomes above moves:
+
+- the fetch runs outside the lock (`_fetch_keys`, `_refresh`), and the cache probe, the window map and the fetch budget
+  are the only things under it;
+- a key-set fetch is single-flight (`_flight`), so concurrent unknown kids share one fetch and a joiner spends no
+  budget unit; the join is bounded by the fetch timeout plus slack and re-probes the cache afterwards;
+- `_windows` holds a `_ResolutionWindow` — start time, a `settled` event, and the `settle` that resolves it — the opener
+  settles it in a `finally` around its *whole* permitted resolution, and a peer admitted to an open window follows the
+  window (`_follow_window`) instead of sampling one fetch slot, including the fill a rotation is already running when the
+  window ends;
+- both waits are bounded (the resolution by `(maxRefreshPerKid + 1) × fetchTimeout`, the following by
+  `maxRefreshPerKid + 1` fills inside that deadline), so a rejecting or hanging resolution releases every peer.
+
+**Nothing weakened, and the pins prove it.** `test_key_publication_retry_serves_every_overlapping_caller`,
+`test_mixed_key_window_serves_every_caller_it_admits` and `test_settled_window_serves_the_caller_a_rotation_publishes`
+still pass unchanged — the same 2 fetches, the same refusals, the same post-settlement caller — which is what makes this
+a re-shaping rather than a relaxation: the outcome now comes from following the window instead of from serializing
+behind it. `JwksRefreshLockTests` in `py/tests/test_oauth_jwks.py` pins the new property failing-first: a cached kid
+validates while an unknown kid's fetch is held open (before the change it blocked for the whole fetch), a second unknown
+kid joins the in-flight fetch, and a published key still reaches every waiter.
+
+Go is unchanged and stays the §8 residual: `runtime/oauth/jwks.go` still refuses a `kid` whose window is open, and AWS
+offers no Go runtime with multi-concurrency.

@@ -184,6 +184,24 @@ class _CachedKey:
     expires_at: datetime
 
 
+@dataclass
+class _ResolutionWindow:
+    """One ``kid``'s whole key-resolution, shared with every peer that follows it.
+
+    ``settled`` releases the peers when the opening request's resolution ends -
+    the fetch it started, any fetch it joined, and the publication-lag retry the
+    contract permits - so a peer reaches the window's outcome instead of
+    sampling a single fetch slot. ``settle`` runs in a ``finally``, so a
+    rejecting or hanging resolution releases every peer at its bound too.
+    """
+
+    started_at: datetime
+    settled: threading.Event = field(default_factory=threading.Event)
+
+    def settle(self) -> None:
+        self.settled.set()
+
+
 def bootstrap_oidc_discovery(
     discovery_url: str,
     issuer: str,
@@ -246,7 +264,7 @@ def new_jwks_validator(options: JWKSValidatorOptions) -> BearerTokenClaimsValida
     # one that would accept every token its issuer signed.
     if options.required_audience is None and not options.allow_any_audience:
         raise ValueError(
-            f"invalid bearer token: a jwks validator must bound the audience it accepts: "
+            "invalid bearer token: a jwks validator must bound the audience it accepts: "
             "set required_audience to the route-derived audience, or allow_any_audience to "
             "declare that these tokens carry none"
         )
@@ -299,16 +317,34 @@ class _JWKSValidator:
         )
         self._jwks_uri = jwks_uri
         self._keys: dict[str, _CachedKey] = {}
-        self._windows: dict[str, datetime] = {}
+        self._windows: dict[str, _ResolutionWindow] = {}
         self._fetch_window_start: datetime | None = None
         self._fetch_budget_used = 0
+        # The bound one in-flight fetch can hold a peer. One refresh is one
+        # transport call, and the default transport is already bound by this
+        # timeout, so a waiter adds only scheduling slack to it; a fetch that
+        # outlives the bound releases the waiter, which re-probes the cache and
+        # fails closed as an unknown key rather than waiting indefinitely.
+        self._fetch_timeout = _positive_float_or_default(options.http_timeout_seconds, HTTP_TIMEOUT_SECONDS)
+        self._flight_wait_bound = self._fetch_timeout + 1.0
+        # The bound on one kid's whole resolution: the max_refresh_per_kid + 1
+        # fetches it may wait on, each bounded by the fetch timeout. A peer that
+        # follows a window waits at most this long, so a rejecting or hanging
+        # resolution releases every peer instead of stranding one.
+        self._resolution_bound = (self._max_refresh_per_kid + 1) * self._fetch_timeout + 1.0
         # One validator serves every request in the execution environment, so
         # its cache, its per-kid windows and its unknown-kid fetch budget are
         # shared mutable state. Without this lock concurrent validation raises
         # "dictionary changed size during iteration" (a 500 on a valid token)
         # and lets every thread spend the same budget unit. The lock is
-        # reentrant because _key_for calls the helpers below.
+        # reentrant because _key_for calls the helpers below, and it is never
+        # held across the network: a key-set fetch runs outside it, so a cached
+        # kid keeps validating while one unknown kid's fetch is open.
         self._lock = threading.RLock()
+        # The single in-flight key-set fetch, or None. Concurrent callers join
+        # it instead of each spending a budget unit on their own fetch, which is
+        # what keeps an unknown-kid burst from amplifying into fetch traffic.
+        self._flight: threading.Event | None = None
 
     def validate(self, ctx: Context, token: str) -> BearerTokenClaims:
         header, claims, signing_input, signature = _parse_compact_jws(token)
@@ -355,11 +391,45 @@ class _JWKSValidator:
     def _refresh(self, now: datetime) -> bool:
         # Returns False when the global unknown-kid fetch budget refuses the
         # fetch; the caller then fails closed as an unknown key.
-        if not self._take_fetch_budget(now):
-            return False
-        if not self._jwks_uri:
-            self._jwks_uri = bootstrap_oidc_discovery(self._discovery_url, self._issuer, self._http_get)
-        document = _http_get_document(self._http_get, self._jwks_uri)
+        #
+        # The fetch is single-flight and the lock is not held across it: the
+        # first caller owns the fetch, every other caller joins the same one
+        # (consuming no budget unit) and is bounded by the fetch timeout plus
+        # slack. Every caller re-probes the cache after the flight settles, so a
+        # joined caller either finds the key the owner published or fails closed.
+        with self._lock:
+            flight = self._flight
+            if flight is None:
+                if not self._take_fetch_budget(now):
+                    return False
+                flight = threading.Event()
+                self._flight = flight
+                owner = True
+            else:
+                owner = False
+        if not owner:
+            flight.wait(self._flight_wait_bound)
+            return True
+        try:
+            self._fetch_keys(now)
+        finally:
+            with self._lock:
+                self._flight = None
+            flight.set()
+        return True
+
+    def _fetch_keys(self, now: datetime) -> None:
+        """Performs one key-set fetch and stores what it published.
+
+        The network call and the document walk happen outside the cache lock;
+        only the store is under it.
+        """
+        jwks_uri = self._jwks_uri
+        if not jwks_uri:
+            jwks_uri = bootstrap_oidc_discovery(self._discovery_url, self._issuer, self._http_get)
+            with self._lock:
+                self._jwks_uri = jwks_uri
+        document = _http_get_document(self._http_get, jwks_uri)
         entries = document.get("keys")
         if not isinstance(entries, list) or not entries:
             raise OAuthBearerError(ERR_INVALID_BEARER_TOKEN, "jwks document has no keys")
@@ -377,13 +447,13 @@ class _JWKSValidator:
             if kid in refreshed:
                 continue
             refreshed[kid] = _CachedKey(n=modulus, e=exponent, expires_at=expires_at)
-        for kid, entry in refreshed.items():
-            # Re-store at the tail so every refresh orders the cache by the
-            # document's key order, which keeps eviction deterministic.
-            self._keys.pop(kid, None)
-            self._keys[kid] = entry
-        self._prune_keys(now)
-        return True
+        with self._lock:
+            for kid, entry in refreshed.items():
+                # Re-store at the tail so every refresh orders the cache by the
+                # document's key order, which keeps eviction deterministic.
+                self._keys.pop(kid, None)
+                self._keys[kid] = entry
+            self._prune_keys(now)
 
     def _prune_keys(self, now: datetime) -> None:
         """Drops cache entries whose expiry has passed, then evicts the
@@ -395,20 +465,23 @@ class _JWKSValidator:
             oldest = min(self._keys, key=lambda key: self._keys[key].expires_at)
             del self._keys[oldest]
 
-    def _record_window(self, kid: str, now: datetime) -> None:
-        """Records a kid's resolution window.
+    def _record_window(self, kid: str, now: datetime) -> _ResolutionWindow:
+        """Opens and records a kid's resolution window, returning it.
 
         Entries older than the refresh cooldown are dropped, and a full map
         evicts its oldest entry first, so the map never holds more than
         ``max_window_entries`` entries however many distinct attacker-chosen
-        kids arrive.
+        kids arrive. The returned window is what peers follow, and the opener
+        settles it when its whole permitted resolution ends.
         """
-        for existing in [key for key, started_at in self._windows.items() if now - started_at >= self._cooldown]:
+        for existing in [key for key, window in self._windows.items() if now - window.started_at >= self._cooldown]:
             del self._windows[existing]
         if len(self._windows) >= self._max_window_entries:
-            oldest = min(self._windows, key=lambda key: self._windows[key])
+            oldest = min(self._windows, key=lambda key: self._windows[key].started_at)
             del self._windows[oldest]
-        self._windows[kid] = now
+        window = _ResolutionWindow(started_at=now)
+        self._windows[kid] = window
+        return window
 
     def _key_for(self, kid: str, now: datetime) -> _CachedKey | None:
         # A kid longer than max_kid_length is refused as unknown without
@@ -425,17 +498,75 @@ class _JWKSValidator:
             key = self._cached_key(kid, now)
             if key is not None:
                 return key
-            started_at = self._windows.get(kid)
-            if started_at is not None and now - started_at < self._cooldown:
-                return None
-            self._record_window(kid, now)
+            window = self._windows.get(kid)
+        if window is not None and now - window.started_at < self._cooldown:
+            # The window is open, but an open window does not mean the key set
+            # has been seen: the request that opened it may still be fetching
+            # the document that carries this kid, and it may still be inside the
+            # publication-lag retry the contract permits. Refusing here would
+            # fail a valid token only because a sibling request was
+            # mid-resolution, which is the burst a Web Function actually sees.
+            # So follow that resolution to its end: no fetch of our own, no
+            # budget unit, and the refusal stands when nothing publishes the key.
+            return self._follow_window(kid, window)
+        with self._lock:
+            window = self._record_window(kid, now)
+        # The window is recorded before the fetch, so a failed or hung fetch
+        # cannot be re-triggered by the same kid inside the cooldown. Everything
+        # below runs without the cache lock: a refresh is network I/O, and a
+        # cached kid must keep validating while one unknown kid's fetch is open.
+        try:
             for _ in range(self._max_refresh_per_kid + 1):
                 if not self._refresh(now):
                     return None
-                key = self._cached_key(kid, now)
+                with self._lock:
+                    key = self._cached_key(kid, now)
                 if key is not None:
                     return key
             return None
+        finally:
+            # Every peer following this window is released here, whether the
+            # resolution found the key, spent its bound, or raised.
+            window.settle()
+
+    def _follow_window(self, kid: str, window: _ResolutionWindow) -> _CachedKey | None:
+        """Reaches the outcome of a window another validation opened.
+
+        Waits for that window's whole resolution - the fetch the opening request
+        started, any fetch that request joined, and the publication-lag retry the
+        contract permits - and then reads the cache the resolution filled.
+        Following the window rather than one fetch slot is what makes the
+        outcome the window's outcome: when the window's first step joined a fetch
+        opened for a different kid, its own retry only starts after that fetch
+        clears, so a peer watching only the slot would find it empty in between
+        and refuse a key the window is about to publish.
+
+        A settled window is not the end of the story either: a kid that missed
+        stays inside its cooldown, and the rotation that carries it can reach the
+        shared key set through a fetch a *different* kid opened moments later.
+        That fetch is already paid for, so following it costs no budget unit.
+
+        Both waits are bounded - the resolution by its own bound, the following
+        by ``max_refresh_per_kid + 1`` fills inside that deadline - so a
+        rejecting or hanging resolution releases the caller at its bound and a
+        fill that does not publish this kid still ends in the refusal.
+        """
+        if not window.settled.wait(self._resolution_bound):
+            return None
+        deadline = time.monotonic() + self._resolution_bound
+        for _ in range(self._max_refresh_per_kid + 1):
+            with self._lock:
+                found = self._cached_key(kid, _as_utc(self._now()))
+                flight = self._flight
+            if found is not None:
+                return found
+            if flight is None:
+                return None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not flight.wait(remaining):
+                return None
+        with self._lock:
+            return self._cached_key(kid, _as_utc(self._now()))
 
     def _cached_key(self, kid: str, now: datetime) -> _CachedKey | None:
         entry = self._keys.get(kid)
