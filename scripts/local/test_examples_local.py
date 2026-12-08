@@ -3413,7 +3413,17 @@ class TeardownOwnershipTests(unittest.TestCase):
         )
         return path
 
-    def stopped_projects(self) -> list[str]:
+    def stopped_projects(self, *, daemon_projects: list[tuple[str, str]] | None = None) -> list[str]:
+        """Run the real teardown with a stubbed daemon.
+
+        The stub answers both the compose stop and the daemon enumeration the
+        teardown performs. ``daemon_projects`` is what the daemon reports as
+        running: ``(compose project label, published ports)`` pairs, so a test can
+        present a project no lease and no claim names, or another checkout's.
+        """
+
+        projects = list(daemon_projects or [])
+
         class Completed:
             returncode = 0
             stdout = ""
@@ -3421,6 +3431,10 @@ class TeardownOwnershipTests(unittest.TestCase):
 
         def stub(argv, **_kwargs):
             self.commands.append(list(argv))
+            if list(argv[:2]) == ["docker", "ps"]:
+                completed = Completed()
+                completed.stdout = "".join(f"{name}\t{ports}\n" for name, ports in projects)
+                return completed
             return Completed()
 
         with mock.patch.object(harness.subprocess, "run", stub):
@@ -3452,6 +3466,40 @@ class TeardownOwnershipTests(unittest.TestCase):
             f"the checkout's earlier slot was left running: {stopped}",
         )
         self.assertFalse(leftover.exists(), "a stopped slot's claim must be released")
+
+    def test_repro_ATNI4_teardown_stops_a_project_no_lease_or_claim_names(self) -> None:
+        """A killed run leaves a project no file names; the daemon still knows it.
+
+        This is the residue that survived a bare `make examples-local-down`: the
+        run's lease and claim were gone (or overwritten by a later run), so an
+        enumeration built only from those files could not name the project and the
+        container kept its port. The daemon's own compose project label names it,
+        so teardown stops it.
+        """
+        checkout = harness.checkout_identifier(harness.ROOT)
+        port = harness.slot_ports(self.profile, 2)[0]
+        orphan = f"apptheory-examples-local-{checkout}-fcbfc1c33f-s2"
+        stopped, status = self.stopped_projects(daemon_projects=[(orphan, f"127.0.0.1:{port}->8000/tcp")])
+        self.assertEqual(0, status)
+        self.assertIn(
+            orphan,
+            stopped,
+            f"a project no lease or claim names was left running: {stopped}",
+        )
+
+    def test_repro_ATNI4_teardown_never_addresses_a_foreign_daemon_project(self) -> None:
+        """The daemon enumeration is filtered by this checkout's key, not by trust."""
+        checkout = harness.checkout_identifier(harness.ROOT)
+        port = harness.slot_ports(self.profile, 2)[0]
+        foreign = "apptheory-examples-local-deadbeef-foreign-s2"
+        stopped, status = self.stopped_projects(daemon_projects=[(foreign, f"127.0.0.1:{port}->8000/tcp")])
+        self.assertEqual(0, status)
+        self.assertNotIn(
+            foreign,
+            stopped,
+            f"teardown addressed another checkout's project: {stopped}",
+        )
+        self.assertNotIn(foreign, [argv[argv.index("-p") + 1] for argv in self.commands if "-p" in argv])
 
     def test_repro_ATNI4_teardown_refuses_a_live_producer(self) -> None:
         """A running harness owns its containers; teardown must refuse to pull them."""

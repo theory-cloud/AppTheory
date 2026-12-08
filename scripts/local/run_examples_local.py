@@ -199,6 +199,8 @@ LOCAL_RUNNER_RUNTIMES = {"go": "provided.al2023", "ts": "nodejs24.x", "py": "pyt
 # three real runtime images.
 LOCAL_RUNNER_RESPONSES: dict[str, dict] = {}
 DIGEST_PIN_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
+# A published DynamoDB Local binding reads `127.0.0.1:<port>->8000/tcp`.
+LOOPBACK_BINDING_RE = re.compile(r"127\.0\.0\.1:(\d+)->")
 LAMBDA_IMAGE_PREFIXES = {
     "go": "public.ecr.aws/lambda/provided:",
     "node": "public.ecr.aws/lambda/nodejs:",
@@ -835,6 +837,46 @@ def require_owned_project(checkout: str, project: str) -> str:
             f"with {owned_project_prefix(checkout)}"
         )
     return project
+
+
+def docker_owned_projects(checkout: str) -> dict[str, int]:
+    """Every compose project this checkout owns that the daemon is still running.
+
+    A lease and a claim record are both files, and a run that is killed between
+    `compose up` and writing them leaves a project no file names. Enumerating only
+    the files would leave that project running -- exactly the residue that made a
+    bare `make examples-local-down` insufficient -- so the daemon's own compose
+    project labels are read as well.
+
+    Only this checkout's key is enumerated: a project whose label does not start
+    with it belongs to another checkout and is never returned, so it can never be
+    addressed. The endpoint port is read from the published binding so the
+    teardown's compose invocation still points at the right endpoint.
+    """
+    result = subprocess.run(
+        [
+            "docker",
+            "ps",
+            "--filter",
+            "label=com.docker.compose.project",
+            "--format",
+            '{{.Label "com.docker.compose.project"}}\t{{.Ports}}',
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return {}
+    projects: dict[str, int] = {}
+    for line in result.stdout.splitlines():
+        project, _, ports = line.partition("\t")
+        project = project.strip()
+        if not project or not owns_project(checkout, project):
+            continue
+        match = LOOPBACK_BINDING_RE.search(ports)
+        projects[project] = int(match.group(1)) if match else 0
+    return projects
 
 
 def slot_ports(profile: dict, slot: int) -> tuple[int, int, int]:
@@ -10505,6 +10547,14 @@ def run_down(profile: dict, compose_file: Path, args: argparse.Namespace) -> int
     if not _docker_available():
         print("examples-local-down: FAIL (Docker is unavailable; start Colima/Docker first)", file=sys.stderr)
         return 1
+    # A project left by a killed run has no lease and no claim, so the records
+    # above cannot name it. Ask the daemon which of this checkout's compose
+    # projects are still up and stop those too; a name outside this checkout's
+    # key is never returned by the enumeration, so it is never addressed.
+    ports_by_project = {project: port for project, port in projects}
+    for project, port in docker_owned_projects(checkout).items():
+        ports_by_project.setdefault(project, port)
+    projects = sorted(ports_by_project.items())
     for project, port in projects:
         print(f"examples-local-down: stopping {project} (DynamoDB Local on 127.0.0.1:{port})")
         result = subprocess.run(
