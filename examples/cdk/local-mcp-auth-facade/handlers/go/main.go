@@ -165,13 +165,26 @@ func main() {
 	lambda.Start(app.HandleLambda)
 }
 
+const (
+	// exampleMaxRequestBytes bounds every request body the example's app reads.
+	// The runtime default is 0, which means uncapped, so an example that copies
+	// this file would inherit no bound at all: a JSON-RPC call to the facade is
+	// bounded well above its real size, and the root token alias — which parses a
+	// form from an unauthenticated body — is bounded again, far below it.
+	exampleMaxRequestBytes = 1 << 20
+	// rootTokenAliasMaxBodyBytes bounds the form the alias parses. A refresh grant
+	// is a handle, a client id and a grant type; anything larger is not that
+	// request (scan row 19).
+	rootTokenAliasMaxBodyBytes = 8 << 10
+)
+
 // buildApp mounts the facade and the example's own routes.
 func buildApp(cfg exampleConfig) (*apptheory.App, error) {
 	instance, err := newExample(cfg)
 	if err != nil {
 		return nil, err
 	}
-	app := apptheory.New()
+	app := apptheory.New(apptheory.WithLimits(apptheory.Limits{MaxRequestBytes: exampleMaxRequestBytes}))
 	if _, err := mcpfacade.RegisterMCPFacade(app, instance.facadeConfig()); err != nil {
 		return nil, err
 	}
@@ -250,6 +263,9 @@ func seamRefusal() (*apptheory.Response, error) {
 // follows a discovery that named the route.
 func (e *example) rootTokenAlias(app *apptheory.App) apptheory.Handler {
 	return func(ctx *apptheory.Context) (*apptheory.Response, error) {
+		if len(ctx.Request.Body) > rootTokenAliasMaxBodyBytes {
+			return rootTokenAliasBodyTooLarge()
+		}
 		form, err := url.ParseQuery(string(ctx.Request.Body))
 		if err != nil || form.Get("grant_type") != "refresh_token" {
 			return apptheory.JSON(http.StatusBadRequest, map[string]string{
@@ -283,6 +299,17 @@ func (e *example) rootTokenAlias(app *apptheory.App) apptheory.Handler {
 
 // rootTokenInvalidGrant is the same uniform answer an unknown route handle gets,
 // so the alias cannot be used to tell an unknown handle from an unrouteable one.
+// rootTokenAliasBodyTooLarge refuses an alias body over the documented bound
+// before the form is parsed, so the alias never tokenizes an unauthenticated body
+// of a caller's choosing. It answers the OAuth error shape the alias's other
+// refusals use, with the status the request shape earns.
+func rootTokenAliasBodyTooLarge() (*apptheory.Response, error) {
+	return apptheory.JSON(http.StatusRequestEntityTooLarge, map[string]string{
+		"error":             "invalid_request",
+		"error_description": "the token request body is larger than this endpoint accepts",
+	})
+}
+
 func rootTokenInvalidGrant() (*apptheory.Response, error) {
 	return apptheory.JSON(http.StatusBadRequest, map[string]string{
 		"error":             "invalid_grant",
