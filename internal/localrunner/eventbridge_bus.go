@@ -393,7 +393,7 @@ func (b *eventBridgeBus) authorize(request *http.Request, body []byte) error {
 		return &eventBridgeControlRefusal{http.StatusForbidden, eventBridgeAccessDenied,
 			"the local EventBridge endpoint has no bound run scope, so it cannot verify who is publishing"}
 	}
-	principal, err := runner.verifySigV4ClientSignature(request, body, eventBridgeService)
+	principal, err := runner.verifyControlFrontSignature(request, body, eventBridgeService)
 	if err != nil {
 		var refusal *sigV4Error
 		if errors.As(err, &refusal) {
@@ -401,7 +401,7 @@ func (b *eventBridgeBus) authorize(request *http.Request, body []byte) error {
 		}
 		return &eventBridgeControlRefusal{http.StatusForbidden, eventBridgeInvalidSignature, err.Error()}
 	}
-	record, ok := runner.iamCredential(principal.AccessKeyID)
+	record, ok := runner.controlCallerCredential(principal.AccessKeyID)
 	if !ok {
 		return &eventBridgeControlRefusal{http.StatusForbidden, eventBridgeUnrecognizedClient,
 			fmt.Sprintf("the access key %s is not a credential this run issued, or it has expired", principal.AccessKeyID)}

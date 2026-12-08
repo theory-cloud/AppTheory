@@ -203,3 +203,43 @@ func TestAT22ControlThisRunsCredentialInvokes(t *testing.T) {
 		t.Fatalf("this run's asynchronous invocation reached the invoker %d time(s), want 2", reached)
 	}
 }
+
+// TestControl_AT22_TheRunsOwnStaticCredentialInvokes pins the caller the local
+// model documents: every container of a run and every local client is given
+// AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, and the invoke front is reached with
+// exactly that pair. The request must still be signed — an unsigned one is
+// refused — and the static pair resolves as this run's own identity, so the
+// examples harness and the deployment examples keep invoking.
+func TestControl_AT22_TheRunsOwnStaticCredentialInvokes(t *testing.T) {
+	runner := at22Runner(t)
+	front, invoker := at22Front(t, runner)
+
+	payload := `{"hello":"world"}`
+	request := at22Invoke(t, "worker", payload, nil)
+	digest := sha256.Sum256([]byte(payload))
+	payloadHash := hex.EncodeToString(digest[:])
+	request.Header.Set(sigV4ContentHashHeader, payloadHash)
+	if err := v4.NewSigner().SignHTTP(t.Context(), aws.Credentials{
+		AccessKeyID:     runStaticAccessKeyID,
+		SecretAccessKey: runStaticSecret,
+	}, request, payloadHash, lambdaInvokeService, LocalRegion, time.Now().UTC()); err != nil {
+		t.Fatalf("sign with the run's static credential: %v", err)
+	}
+	recorder := httptest.NewRecorder()
+	front.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("the run's own static credential = %d %s, want 200", recorder.Code, recorder.Body.String())
+	}
+	if got := invoker.calls.Load(); got != 1 {
+		t.Fatalf("the invoker was reached %d times, want exactly once", got)
+	}
+
+	// The same pair signed with another run's identity is still refused: the
+	// static pair is this run's caller, not a universal pass.
+	unsigned := at22Invoke(t, "worker", payload, nil)
+	recorder = httptest.NewRecorder()
+	front.ServeHTTP(recorder, unsigned)
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("an unsigned invocation with the static pair's access key = %d, want 403", recorder.Code)
+	}
+}

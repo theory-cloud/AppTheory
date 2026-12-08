@@ -418,8 +418,43 @@ func sigV4Hash(value string) []byte {
 	return sum[:]
 }
 
-// verifySigV4ClientSignature verifies a request a real client signed — a
-// function container's SDK, an operator's CLI — against the wall clock.
+// The credential pair the runner injects into every container of a run
+// (AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY) and documents for local clients.
+// It is this run's own identity when no IAM plane is in play, and it is not a
+// secret: every client of the run already holds it.
+const (
+	runStaticAccessKeyID = "dummy"
+	runStaticSecret      = "dummy"
+)
+
+// controlCallerCredential resolves an access key for a control front's
+// signature check: a credential this run issued, or the static pair the run
+// injects into its own containers.
+//
+// A co-resident run's credential also resolves here — the check that follows the
+// signature is which run issued it, and only this run's may use its fronts. The
+// static pair resolves as this run's because the run documents and injects it;
+// it carries no run identity of its own, so it can never stand in for another
+// run's credential.
+func (r *Runner) controlCallerCredential(accessKeyID string) (iamCredentialRecord, bool) {
+	if record, ok := r.iamCredential(accessKeyID); ok {
+		return record, true
+	}
+	if accessKeyID == runStaticAccessKeyID {
+		return iamCredentialRecord{
+			Kind:         iamCredentialFileType,
+			AccessKeyID:  runStaticAccessKeyID,
+			Secret:       runStaticSecret,
+			RunID:        r.runID,
+			SessionToken: "",
+		}, true
+	}
+	return iamCredentialRecord{}, false
+}
+
+// verifyControlFrontSignature verifies a request a real client signed — a
+// function container's SDK, an operator's CLI — against the wall clock and the
+// run's own control-front credentials.
 //
 // The 15-minute window bounds replay of a live credential, which is wall-clock
 // semantics: the run clock is a testing facility (`--clock test=2026-01-01T00:00:00Z`,
@@ -427,8 +462,9 @@ func sigV4Hash(value string) []byte {
 // refuse every client for being months away from a virtual instant. Emulator
 // behavior that has to be deterministic still reads the run clock; only the
 // authenticity check of an inbound signature reads the real one.
-func (r *Runner) verifySigV4ClientSignature(request *http.Request, body []byte, service string) (iamPrincipal, error) {
-	return r.verifySigV4(request, body, time.Now(), service)
+func (r *Runner) verifyControlFrontSignature(request *http.Request, body []byte, service string) (iamPrincipal, error) {
+	checker := &signatureChecker{now: time.Now(), service: service, records: r.controlCallerCredential}
+	return checker.verify(request, body)
 }
 
 // verifySigV4SignedRequest verifies a signed form request whose body the

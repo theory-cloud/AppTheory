@@ -138,7 +138,7 @@ func (r *Runner) startLambdaInvokeFront(ctx context.Context) (string, error) {
 // real credential, so the signature alone answers "who signed this?", not
 // "which run may invoke here?".
 func (f *lambdaInvokeFront) authorize(request *http.Request, body []byte) error {
-	principal, err := f.runner.verifySigV4ClientSignature(request, body, lambdaInvokeService)
+	principal, err := f.runner.verifyControlFrontSignature(request, body, lambdaInvokeService)
 	if err != nil {
 		var refusal *sigV4Error
 		if errors.As(err, &refusal) {
@@ -146,7 +146,7 @@ func (f *lambdaInvokeFront) authorize(request *http.Request, body []byte) error 
 		}
 		return &lambdaControlRefusal{http.StatusForbidden, lambdaInvalidSignature, err.Error()}
 	}
-	record, ok := f.runner.iamCredential(principal.AccessKeyID)
+	record, ok := f.runner.controlCallerCredential(principal.AccessKeyID)
 	if !ok {
 		return &lambdaControlRefusal{http.StatusForbidden, lambdaUnrecognizedClient,
 			fmt.Sprintf("the access key %s is not a credential this run issued, or it has expired", principal.AccessKeyID)}
