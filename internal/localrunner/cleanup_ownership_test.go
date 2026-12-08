@@ -145,7 +145,7 @@ func TestRemoveOwnedTreeRefusesACheckout(t *testing.T) {
 	// The root holds the checkout, so the root proof refuses it before the target
 	// rule can: a target-side checkout refusal is unreachable once the root - an
 	// ancestor of every target - may not carry one. The refusal still names the
-	// checkout, and the target-side rule stays as defence in depth.
+	// checkout, and the target-side rule stays as defense in depth.
 	err := removeOwnedTree(root, checkout)
 	if err == nil || !strings.Contains(err.Error(), "contains the git checkout") {
 		t.Fatalf("a checkout must be refused, got %v", err)
@@ -240,7 +240,10 @@ func TestOwnedRootRefusesAncestorsAndCheckouts(t *testing.T) {
 		t.Fatalf("--data-dir must refuse a root that carries a git checkout, got %v", err)
 	}
 
-	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "outside every intended deletion root\n" {
+	// Read through a root fixed at the request directory, so the sentinel is named
+	// as a literal relative to a root rather than as a variable path.
+	if data, err := fs.ReadFile(os.DirFS(caseRoot), "sentinel"); err != nil ||
+		string(data) != "outside every intended deletion root\n" {
 		t.Fatalf("the sentinel outside every deletion root did not survive: %q, %v", data, err)
 	}
 }
