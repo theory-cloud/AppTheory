@@ -6,6 +6,7 @@
 // promises. Templates are read from the synthesis output, never from a mock.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 
 const [stackName, templatePath] = process.argv.slice(2);
 if (!stackName || !templatePath) {
@@ -257,6 +258,49 @@ const assertions = {
       requestAuthorizer[1].Properties.IdentitySource,
       "method.request.header.Authorization, method.request.header.X-Tenant, method.request.querystring.scope",
     );
+    // Row 76: the function that reads the Secrets Manager secret this stack
+    // encrypts with its own customer managed key holds exactly one KMS grant:
+    // kms:Decrypt on exactly that key. The reader had no grant at all, so the
+    // documented read failed at run time with AccessDeniedException on the key.
+    const customFn = functions.find(([, fn]) =>
+      String(fn.Properties.Description ?? "").includes("Secrets Manager"),
+    );
+    assert.ok(customFn, "missing the custom-permissions function");
+    const [customFnId, customFnResource] = customFn;
+    const customRoleId = customFnResource.Properties.Role["Fn::GetAtt"][0];
+    const rolePolicies = byType("AWS::IAM::Policy").filter(([, policy]) =>
+      JSON.stringify(policy.Properties.Roles ?? []).includes(customRoleId),
+    );
+    assert.ok(rolePolicies.length > 0, `expected the policies of ${customRoleId}`);
+    const kmsResources = byType("AWS::KMS::Key").map(([id]) => id);
+    assert.equal(kmsResources.length, 2, "the example declares two CMKs");
+    const dataKeyId = kmsResources.find((id) => id.startsWith("DataKey"));
+    assert.ok(dataKeyId, `expected the application data key among ${kmsResources.join(", ")}`);
+    const actionsOfStatement = (statement) =>
+      Array.isArray(statement.Action) ? statement.Action : [statement.Action];
+    const kmsStatements = rolePolicies.flatMap(([, policy]) =>
+      (policy.Properties.PolicyDocument?.Statement ?? []).filter((statement) =>
+        actionsOfStatement(statement).some((action) => String(action).startsWith("kms:")),
+      ),
+    );
+    assert.equal(
+      kmsStatements.length,
+      1,
+      `expected exactly one KMS statement on ${customFnId}'s role, got ${JSON.stringify(kmsStatements)}`,
+    );
+    assert.deepEqual(
+      actionsOfStatement(kmsStatements[0]),
+      ["kms:Decrypt"],
+      "the reader's grant must be exactly kms:Decrypt",
+    );
+    assert.equal(kmsStatements[0].Effect, "Allow");
+    const grantedKms = kmsStatements[0].Resource;
+    assert.deepEqual(
+      grantedKms,
+      { "Fn::GetAtt": [dataKeyId, "Arn"] },
+      `the grant must name the CMK the secret is encrypted with, got ${JSON.stringify(grantedKms)}`,
+    );
+
     const policyHttpAuthorizers = byType("AWS::ApiGatewayV2::Authorizer").filter(
       ([, authorizer]) => authorizer.Properties.AuthorizerType === "REQUEST",
     );
@@ -558,6 +602,100 @@ const assertions = {
     const policies = statementsOf("AWS::IAM::Policy");
     assertHasAction(policies, "sqs:SendMessage");
     assertHasAction(policies, "sqs:ReceiveMessage");
+  },
+  // Row 56: the example's hosted-auth POST answered 303 with a Location taken
+  // from the caller-supplied `idp_authorize` field. The bytes the stack ships
+  // are asserted here, not the TypeScript that produced them: the inline issuer
+  // code is read out of the synthesized template and evaluated the way the
+  // Lambda Node.js runtime evaluates it.
+  AppTheoryLocalTls() {
+    const issuers = byType("AWS::Lambda::Function").filter(([, fn]) =>
+      String(fn.Properties.Code?.ZipFile ?? "").includes("idp_authorize"),
+    );
+    assert.equal(issuers.length, 1, "expected the inline issuer function");
+    const source = issuers[0][1].Properties.Code.ZipFile;
+    const module_ = { exports: {} };
+    // The Lambda Node.js runtime loads the inline code as a CommonJS module; this
+    // script is an ES module, so it passes a require built from its own URL.
+    const inlineRequire = createRequire(import.meta.url);
+    new Function("exports", "require", "module", "__filename", "__dirname", source)(
+      module_.exports,
+      inlineRequire,
+      module_,
+      "/var/task/index.js",
+      "/var/task",
+    );
+    assert.equal(typeof module_.exports.handler, "function", "the inline code must export the handler");
+
+    const authorizePost = (idpAuthorize, state = "local-state-303") => ({
+      rawPath: "/auth/authorize",
+      requestContext: { http: { method: "POST" } },
+      headers: { host: "app.localhost:4443", "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        action: "sso_local-oidc",
+        idp_authorize: idpAuthorize,
+        state,
+        redirect_uri: "https://app.localhost:4443/auth/callback",
+      }).toString(),
+      isBase64Encoded: false,
+    });
+    const locationOf = (response) => {
+      for (const [name, value] of Object.entries(response?.headers ?? {})) {
+        if (name.toLowerCase() === "location") return value;
+      }
+      return undefined;
+    };
+
+    const hostile = [
+      "https://attacker.example/authorize",
+      "https://idp.localhost@attacker.example/authorize",
+      "https://idp.localhost.attacker.example/authorize",
+      "//attacker.example/authorize",
+      "/authorize",
+      "javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "http://idp.localhost:4443/authorize",
+      "https://idp.localhost/authorize\r\nSet-Cookie: admin=1",
+      "https://idp.localhost/authorize\nX-Injected: 1",
+      "",
+    ];
+    return hostile
+      .reduce(
+        (chain, value) =>
+          chain.then(async () => {
+            const response = await module_.exports.handler(authorizePost(value));
+            assert.equal(
+              response.statusCode,
+              400,
+              `idp_authorize ${JSON.stringify(value)} must be refused, got ${response.statusCode}`,
+            );
+            assert.equal(
+              locationOf(response),
+              undefined,
+              `idp_authorize ${JSON.stringify(value)} must produce no Location at all`,
+            );
+            assert.equal(response.cookies, undefined, "a refused redirect sets no cookies either");
+          }),
+        Promise.resolve(),
+      )
+      .then(async () => {
+        const target = "https://idp.localhost:4443/authorize?client_id=local-tls-example";
+        const response = await module_.exports.handler(authorizePost(target));
+        assert.equal(response.statusCode, 303, "the SSO hand-off is a 303 See Other");
+        assert.equal(
+          locationOf(response),
+          `${target}&state=local-state-303&code=local-code`,
+          "the legitimate IdP URL reaches the viewer unchanged, with the state and code appended",
+        );
+        const bare = await module_.exports.handler(
+          authorizePost("https://idp.localhost:4443/authorize", "s-1"),
+        );
+        assert.equal(
+          locationOf(bare),
+          "https://idp.localhost:4443/authorize?state=s-1&code=local-code",
+          "an absolute https URL with no query keeps its separator",
+        );
+      });
   },
 };
 
