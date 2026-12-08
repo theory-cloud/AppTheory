@@ -418,6 +418,19 @@ func sigV4Hash(value string) []byte {
 	return sum[:]
 }
 
+// verifySigV4ClientSignature verifies a request a real client signed — a
+// function container's SDK, an operator's CLI — against the wall clock.
+//
+// The 15-minute window bounds replay of a live credential, which is wall-clock
+// semantics: the run clock is a testing facility (`--clock test=2026-01-01T00:00:00Z`,
+// advanced by the harness to test TTLs), so dating a real signature by it would
+// refuse every client for being months away from a virtual instant. Emulator
+// behavior that has to be deterministic still reads the run clock; only the
+// authenticity check of an inbound signature reads the real one.
+func (r *Runner) verifySigV4ClientSignature(request *http.Request, body []byte, service string) (iamPrincipal, error) {
+	return r.verifySigV4(request, body, time.Now(), service)
+}
+
 // verifySigV4SignedRequest verifies a signed form request whose body the
 // verifier must read itself (the STS query protocol).
 func (r *Runner) verifySigV4SignedRequest(request *http.Request, service string) (iamPrincipal, error) {

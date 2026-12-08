@@ -231,3 +231,49 @@ func TestAT37ControlTheBusStillBindsLoopbackOnly(t *testing.T) {
 		t.Fatal("this run's PutEvents over the listener did not fire the rule")
 	}
 }
+
+// TestControl_AT37_APutEventsSignedNowIsAcceptedUnderAVirtualRunClock is the
+// control the examples harness itself needed: a session runs on the harness's
+// virtual clock (`--clock test=2026-01-01T00:00:00Z`, moved forward to test
+// TTLs), while the operator's CLI signs with the wall clock. The 15-minute
+// window bounds replay of a live credential, so it is judged against wall time;
+// dating a real signature by the run clock refuses every client for being months
+// away from a virtual instant, which is what the multilang rows did before this
+// control existed (`the request is signed -8201h from the local clock`).
+func TestControl_AT37_APutEventsSignedNowIsAcceptedUnderAVirtualRunClock(t *testing.T) {
+	runner, credential := at37Runner(t)
+	// The run clock is a year behind the wall clock, as the harness sets it.
+	runner.clock = NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	// The bus keeps the real clock so a delivered event's own time and the rule's
+	// dispatch are not frozen; what the test varies is the run clock the front
+	// used to judge the signature against.
+	bus := newEventBridgeBus(RealClock{})
+	bus.bindRun(runner)
+	bus.register(&eventBridgeRuleRuntime{
+		rule: RuleSpec{LogicalID: "Rule", BusName: "default", EventPattern: json.RawMessage(`{"source":["app.test"]}`)},
+		fire: func(context.Context, map[string]any) {},
+	})
+
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(at37Body))
+	request.Header.Set("Content-Type", eventBridgeJSONType)
+	request.Header.Set("X-Amz-Target", eventBridgeTarget)
+	at22Sign(t, request, credential, "events", at37Body)
+	recorder := httptest.NewRecorder()
+	bus.serveEventBridgeHTTP(t.Context(), recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("a PutEvents signed at wall time under a virtual run clock = %d %s, want 200",
+			recorder.Code, recorder.Body.String())
+	}
+	var answer struct {
+		FailedEntryCount int `json:"FailedEntryCount"`
+		Entries          []struct {
+			EventID string `json:"EventId"`
+		} `json:"Entries"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("decode the PutEvents answer %s: %v", recorder.Body.String(), err)
+	}
+	if answer.FailedEntryCount != 0 || len(answer.Entries) != 1 || answer.Entries[0].EventID == "" {
+		t.Fatalf("the accepted PutEvents answered %s", recorder.Body.String())
+	}
+}

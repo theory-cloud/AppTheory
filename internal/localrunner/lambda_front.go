@@ -138,7 +138,7 @@ func (r *Runner) startLambdaInvokeFront(ctx context.Context) (string, error) {
 // real credential, so the signature alone answers "who signed this?", not
 // "which run may invoke here?".
 func (f *lambdaInvokeFront) authorize(request *http.Request, body []byte) error {
-	principal, err := f.runner.verifySigV4(request, body, f.runner.now(), lambdaInvokeService)
+	principal, err := f.runner.verifySigV4ClientSignature(request, body, lambdaInvokeService)
 	if err != nil {
 		var refusal *sigV4Error
 		if errors.As(err, &refusal) {
