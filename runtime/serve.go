@@ -396,13 +396,13 @@ func (a *App) servePortableMatch(tier Tier, normalized Request, match *routeMatc
 	}
 
 	if resp, errorCode, ok := a.authorizePortableRoute(match.Route, requestCtx, state.requestID, opts.errorResponder); ok {
-		state.tenantID = requestCtx.TenantID
+		state.tenantID = a.authenticatedTenant(requestCtx)
 		state.errorCode = errorCode
 		return resp
 	}
 	// Authentication rebinds TenantID to the verified claim. Record the tenant the
 	// request was actually authorized under, not the caller-supplied header value.
-	state.tenantID = requestCtx.TenantID
+	state.tenantID = a.authenticatedTenant(requestCtx)
 
 	if out, guardErr := applyRouteGuards(match.Route.Guards, requestCtx); guardErr != nil {
 		state.errorCode = errorCodeForError(guardErr)
@@ -479,6 +479,27 @@ func (a *App) serveRouteGuardsP0(guards []RouteGuard, requestCtx *Context, reque
 		return a.respondToServeError(opts, normErr, request, opts.fallbackRequestID), true
 	}
 	return resp, true
+}
+
+// authenticatedTenant is the tenant a request may be logged and traced under.
+//
+// When the app authenticates, only a claim-derived tenant qualifies: a
+// caller-selected X-Tenant-Id (or query value) stays visible as
+// RequestedTenantID so it can be correlated, but it is never presented as the
+// tenant the request was authorized under. An app with no authenticator keeps
+// the header-derived tenant, because there the header is the whole tenancy
+// model rather than an unverified claim about it.
+func (a *App) authenticatedTenant(ctx *Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if !a.tenantBindingRequired() {
+		return ctx.TenantID
+	}
+	if ctx.TenantBound {
+		return ctx.TenantID
+	}
+	return ""
 }
 
 func (a *App) authorizePortableRoute(matched route, requestCtx *Context, requestID string, errorResponder requestErrorResponder) (Response, string, bool) {
