@@ -90,6 +90,18 @@ type lambdaControlRefusal struct {
 
 func (e *lambdaControlRefusal) Error() string { return e.kind + ": " + e.message }
 
+// refuseLambda answers a control-front refusal: the named status and error type
+// when the error is one of the front's own, and an access-denied 403 for anything
+// else, so an unclassified failure is never a 200 and never leaks a stack.
+func refuseLambda(writer http.ResponseWriter, err error) {
+	var refusal *lambdaControlRefusal
+	if errors.As(err, &refusal) {
+		writeLambdaError(writer, refusal.status, refusal.kind, refusal.message)
+		return
+	}
+	writeLambdaError(writer, http.StatusForbidden, lambdaAccessDenied, err.Error())
+}
+
 // lambdaInvokeFront serves the Lambda Invoke API for the run's functions.
 type lambdaInvokeFront struct {
 	runner *Runner
@@ -203,12 +215,7 @@ func (f *lambdaInvokeFront) serveInvocation(writer http.ResponseWriter, request 
 		payload = raw
 	}
 	if err := f.authorize(request, payload); err != nil {
-		var refusal *lambdaControlRefusal
-		if errors.As(err, &refusal) {
-			writeLambdaError(writer, refusal.status, refusal.kind, refusal.message)
-			return
-		}
-		writeLambdaError(writer, http.StatusForbidden, lambdaAccessDenied, err.Error())
+		refuseLambda(writer, err)
 		return
 	}
 	name, ok := lambdaInvokeFunctionPath(request.URL.Path)
@@ -281,12 +288,7 @@ func (f *lambdaInvokeFront) serveInvocation(writer http.ResponseWriter, request 
 // function is never mid-update.
 func (f *lambdaInvokeFront) serveFunctionConfiguration(writer http.ResponseWriter, request *http.Request) {
 	if err := f.authorize(request, nil); err != nil {
-		var refusal *lambdaControlRefusal
-		if errors.As(err, &refusal) {
-			writeLambdaError(writer, refusal.status, refusal.kind, refusal.message)
-			return
-		}
-		writeLambdaError(writer, http.StatusForbidden, lambdaAccessDenied, err.Error())
+		refuseLambda(writer, err)
 		return
 	}
 	name, ok := lambdaFunctionPath(request.URL.Path)
@@ -321,7 +323,7 @@ func (f *lambdaInvokeFront) serveFunctionConfiguration(writer http.ResponseWrite
 
 // functionConfiguration builds the documented FunctionConfiguration fields a
 // readiness waiter reads, from the run's own spec. It never invents a name: an
-// unresolvable function is an error, not a synthesised record.
+// unresolvable function is an error, not a synthesized record.
 func (f *lambdaInvokeFront) functionConfiguration(functionID, requested string) (map[string]any, error) {
 	spec := f.runner.CurrentSpec()
 	if spec == nil {

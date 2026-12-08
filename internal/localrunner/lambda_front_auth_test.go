@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -363,7 +364,7 @@ func TestControl_ATNI6_AnUnknownFunctionIsStillNotFound(t *testing.T) {
 
 // TestControl_ATNI6_TheInvocationHalfStillAnswers is the authorized-success
 // control for the refactor: splitting the dispatcher must not move the invoke
-// behaviour, and the documented method refusal still names both shapes.
+// behavior, and the documented method refusal still names both shapes.
 func TestControl_ATNI6_TheInvocationHalfStillAnswers(t *testing.T) {
 	runner := at22Runner(t)
 	front, invoker := at22Front(t, runner)
@@ -427,5 +428,136 @@ func TestRepro_ATNI6_TheCanonicalPathIsEscapedPerService(t *testing.T) {
 		if got := sigV4CanonicalURI(parsed(testCase.raw), testCase.service); got != testCase.want {
 			t.Fatalf("%s: %s canonical URI = %q, want %q", testCase.name, testCase.service, got, testCase.want)
 		}
+	}
+}
+
+// TestRepro_ATNI6_TheReadHalfRefusesWhatItCannotName pins the three ways the read
+// half says no: a function the run has no container for, a function the run's spec
+// does not name, and a refusal that is not one of the front's own named refusals
+// (which must still be a documented 403, never a 200 and never a stack).
+func TestRepro_ATNI6_TheReadHalfRefusesWhatItCannotName(t *testing.T) {
+	runner := at22Runner(t)
+	front, _ := at22Front(t, runner)
+	credential := at22Credential(t, runner)
+
+	// The function exists in the spec but this run has no container for it.
+	stopped := &lambdaInvokeFront{runner: runner, invokerFor: func(string) (Invoker, bool) { return nil, false }}
+	recorder := httptest.NewRecorder()
+	stopped.ServeHTTP(recorder, atni6Get(t, "worker", &credential))
+	if recorder.Code != http.StatusServiceUnavailable ||
+		!strings.Contains(recorder.Body.String(), "ServiceException") {
+		t.Fatalf("a stopped function = %d %s, want the documented 503 ServiceException",
+			recorder.Code, recorder.Body.String())
+	}
+
+	// The spec has no row for the function at all.
+	bare := &lambdaInvokeFront{runner: &Runner{}, invokerFor: func(string) (Invoker, bool) { return nil, false }}
+	if _, err := bare.functionConfiguration("worker", "worker"); err == nil {
+		t.Fatalf("a run with no spec produced a configuration")
+	}
+	if _, err := front.functionConfiguration("absent", "absent"); err == nil {
+		t.Fatalf("a function the spec does not name produced a configuration")
+	}
+
+	// A refusal that is not a lambdaControlRefusal is still an access-denied 403.
+	unnamed := httptest.NewRecorder()
+	refuseLambda(unnamed, errors.New("the local clock could not be read"))
+	if unnamed.Code != http.StatusForbidden ||
+		unnamed.Header().Get("X-Amzn-ErrorType") != lambdaAccessDenied {
+		t.Fatalf("an unclassified refusal = %d %q, want 403 %s",
+			unnamed.Code, unnamed.Header().Get("X-Amzn-ErrorType"), lambdaAccessDenied)
+	}
+	named := httptest.NewRecorder()
+	refuseLambda(named, &lambdaControlRefusal{http.StatusForbidden, lambdaUnrecognizedClient, "no such credential"})
+	if named.Code != http.StatusForbidden ||
+		named.Header().Get("X-Amzn-ErrorType") != lambdaUnrecognizedClient {
+		t.Fatalf("a named refusal = %d %q, want 403 %s",
+			named.Code, named.Header().Get("X-Amzn-ErrorType"), lambdaUnrecognizedClient)
+	}
+	if got := (&lambdaControlRefusal{http.StatusForbidden, lambdaAccessDenied, "refused"}).Error(); got == "" {
+		t.Fatalf("a refusal has no error text")
+	}
+}
+
+// TestRepro_ATNI6_OnlyTheDocumentedReadPathsAreServed pins the path shapes: the
+// two documented spellings resolve, and a sub-resource the front does not serve, a
+// bare prefix, or a path outside it never names a function.
+func TestRepro_ATNI6_OnlyTheDocumentedReadPathsAreServed(t *testing.T) {
+	served := map[string]string{
+		lambdaInvokePathPrefix + "worker":                                 "worker",
+		lambdaInvokePathPrefix + "worker" + lambdaConfigurationPathSuffix: "worker",
+		lambdaInvokePathPrefix + "arn%3Aaws%3Alambda":                     "arn:aws:lambda",
+	}
+	for path, want := range served {
+		got, ok := lambdaFunctionPath(path)
+		if !ok || got != want {
+			t.Fatalf("%s resolved to (%q, %v), want %q", path, got, ok, want)
+		}
+	}
+	refused := []string{
+		"/nope",
+		lambdaInvokePathPrefix,
+		lambdaInvokePathPrefix + "worker/aliases",
+		lambdaInvokePathPrefix + "worker" + lambdaInvokePathSuffix,
+	}
+	for _, path := range refused {
+		if got, ok := lambdaFunctionPath(path); ok {
+			t.Fatalf("%s resolved to %q, want no function", path, got)
+		}
+	}
+}
+
+// TestRepro_ATNI6_TheConfigurationDescribesTheRunsOwnFunction pins what the read
+// half reports: the deployed name the run derives, the runtime and limits the spec
+// carries, and the documented refusal when the spec cannot name the function at
+// all. It also pins that a malformed escape is not a function name.
+func TestRepro_ATNI6_TheConfigurationDescribesTheRunsOwnFunction(t *testing.T) {
+	runner := at22Runner(t)
+	runner.spec.Functions[0].Runtime = "nodejs24.x"
+	runner.spec.Functions[0].MemoryMB = 512
+	runner.spec.Functions[0].Timeout = 30
+	front, _ := at22Front(t, runner)
+	credential := at22Credential(t, runner)
+
+	recorder := httptest.NewRecorder()
+	front.ServeHTTP(recorder, atni6Get(t, "worker", &credential))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("GET worker = %d %s, want 200", recorder.Code, recorder.Body.String())
+	}
+	var body struct {
+		Configuration struct {
+			Runtime    string `json:"Runtime"`
+			MemorySize int    `json:"MemorySize"`
+			Timeout    int    `json:"Timeout"`
+		} `json:"Configuration"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unparseable configuration: %v (%s)", err, recorder.Body.String())
+	}
+	if body.Configuration.Runtime != "nodejs24.x" || body.Configuration.MemorySize != 512 ||
+		body.Configuration.Timeout != 30 {
+		t.Fatalf("the configuration does not describe the function: %+v", body.Configuration)
+	}
+
+	// A function the spec does not name is not describable, and the front says so
+	// by name rather than synthesizing a record: the spec lookup refuses it before
+	// the configuration is built, so a read can never describe a function the run
+	// does not have.
+	runner.spec = &Spec{Functions: []FunctionSpec{{LogicalID: "Other", Stack: "S"}}}
+	refused := httptest.NewRecorder()
+	front.ServeHTTP(refused, atni6Get(t, "worker", &credential))
+	if refused.Code != http.StatusNotFound {
+		t.Fatalf("a function the spec does not name = %d %s, want the documented 404",
+			refused.Code, refused.Body.String())
+	}
+	if _, err := front.functionConfiguration("Other", "other"); err != nil {
+		// "Other" is named by the spec but carries no resource row, so the derived
+		// name is the requested one and the record is still built.
+		t.Fatalf("a spec-named function with no resource row was refused: %v", err)
+	}
+
+	// A malformed percent escape never names a function.
+	if got, ok := lambdaFunctionPath(lambdaInvokePathPrefix + "worker%zz"); ok {
+		t.Fatalf("a malformed escape resolved to %q", got)
 	}
 }
