@@ -1414,11 +1414,17 @@ def build_plans(
     unknown = unmatched_inputs(snapshot, registry)
     scope_cache: dict[str, tuple[str, int, dict[str, str]]] = {}
 
-    def gate_scope(gate_id: str) -> tuple[str, int, dict[str, str]]:
-        if gate_id in scope_cache:
-            return scope_cache[gate_id]
+    def gate_scope(gate_id: str, profile_id: str) -> tuple[str, int, dict[str, str]]:
+        # The profile is an argument, not a lookup into this run's selection: a
+        # composed record names dependencies this run may not collect, and the
+        # scope of one of those is still well defined by the registry (the same
+        # way verification resolves it). Looking the dependency up in the
+        # selection raised an uncaught KeyError on a single-gate collection over a
+        # composed record (THE-3790).
+        cache_key = f"{gate_id}@{profile_id}"
+        if cache_key in scope_cache:
+            return scope_cache[cache_key]
         gate = registry.gates[gate_id]
-        profile_id = profile_ids[gate_id]
         paths = gate.get("paths")
         if not isinstance(paths, list) or not paths:
             raise EvidenceError(f"gate {gate_id!r} must declare a non-empty input scope")
@@ -1429,14 +1435,14 @@ def build_plans(
             command["id"]: command_inputs_digest(command, gate, scope, declared_environment, dimensions)
             for command in gate_commands(gate)
         }
-        scope_cache[gate_id] = (scope, scope_count, command_digests)
-        return scope_cache[gate_id]
+        scope_cache[cache_key] = (scope, scope_count, command_digests)
+        return scope_cache[cache_key]
 
     plans: list[GatePlan] = []
     for gate_id in gate_ids:
         gate = registry.gates[gate_id]
         profile_id = profile_ids[gate_id]
-        scope, scope_count, command_digests = gate_scope(gate_id)
+        scope, scope_count, command_digests = gate_scope(gate_id, profile_id)
         declared_environment = profile_environment(registry, profile_id)
         prior = None if force else load_prior_record(root, registry, gate_id, profile_id)
         applicable, reason = record_applicable(
@@ -1467,10 +1473,21 @@ def build_plans(
                     applicable = False
                     reason = f"recorded coverage names undeclared dependency {consumed_gate!r}"
                     break
-                consumed_scope, _, _ = gate_scope(consumed_gate)
+                consumed_profile = resolve_profile(registry, consumed_gate, profile_id)
+                if consumed_profile != profile_id:
+                    applicable = False
+                    reason = (
+                        f"recorded coverage names {consumed_gate} at profile {consumed_profile!r}, "
+                        f"not this gate's profile {profile_id!r}; inputs changed, re-execute the composed set"
+                    )
+                    break
+                consumed_scope, _, _ = gate_scope(consumed_gate, consumed_profile)
                 if item.get("digest") != consumed_scope:
                     applicable = False
-                    reason = f"consumed record for {consumed_gate} does not match current inputs"
+                    reason = (
+                        f"consumed record for {consumed_gate} does not match current inputs; "
+                        "inputs changed, re-execute this gate"
+                    )
                     break
         reusable = (
             {}
@@ -2093,6 +2110,21 @@ def select_gate_ids(registry: Registry, args: argparse.Namespace) -> list[str]:
     return gate_ids
 
 
+def plan_reason_text(plan: GatePlan) -> str:
+    """Return the printed reason for a gate this run will not reuse.
+
+    A reason that says the inputs moved is only useful if it also says what to do
+    about it, so the actionable half is appended here rather than in every place
+    that reports a stale input (THE-3790).
+    """
+    if plan.applicable:
+        return ""
+    reason = plan.reason or "no applicable record"
+    if "inputs changed" in reason and "re-execute" not in reason:
+        reason = f"{reason}, re-execute this gate"
+    return f" reason={reason}"
+
+
 def print_plan(plans: list[GatePlan], registry: Registry) -> None:
     for plan in sorted(plans, key=lambda item: item.gate_id):
         action = "verified" if plan.applicable else "would-run"
@@ -2100,7 +2132,7 @@ def print_plan(plans: list[GatePlan], registry: Registry) -> None:
             f"validation-evidence: gate={plan.gate_id} profile={plan.profile_id} action={action} "
             f"scope={plan.scope_digest} files={plan.scope_count} "
             f"depends={','.join(plan.depends_on) or '-'} resources={','.join(sorted(plan.resources))}"
-            + (f" reason={plan.reason}" if not plan.applicable else ""),
+            + plan_reason_text(plan),
             file=sys.stderr,
         )
 
