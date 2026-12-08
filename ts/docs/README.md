@@ -93,7 +93,7 @@ operator-facing API guidance. Keep these human-authored groups current when the 
 This index is maintained with `scripts/verify-api-docs.sh` so handwritten docs cannot drift from `api-snapshots/ts.txt`.
 
 <details>
-<summary>1016 exported top-level symbols</summary>
+<summary>1017 exported top-level symbols</summary>
 
 ```text
 AcquireLeaseInput, AcquireSemaphoreSlotInput, AGENT_MCP_PATTERN, ALBTargetGroupRequest, ALBTargetGroupResponse, APIGatewayProxyRequest,
@@ -140,7 +140,7 @@ FakeWebSocketManagementClient, fixedIdGenerator, FixedWindowStrategy, formatRfc3
 generateOpenAPIJSON, getDayWindow, getFixedWindow, getHourWindow, getLogger, getMinuteWindow, GetVectorsInput, Handler, HandlerFactory, hashKey, Headers,
 hooksFromEMFMetricSink, hooksFromLogger, hooksFromProfileLogger, html, htmlStream, HTTP_ERROR_FORMAT_FLAT_LEGACY, HTTP_ERROR_FORMAT_NESTED, HTTPErrorFormat,
 IdempotencyCreateOutcome, IdempotencyStatus, IdGenerator, IDGenerator, InspectSemaphoreInput, insufficientScopeWWWAuthenticate, InternalOnly,
-isAppTheoryError, isMicroVMTerminalState, isPerRequestTokenVerdict, ISSUER_MODE_FAMILY, ISSUER_MODE_ROUTE, IssuerMode, isSupportedProfileOutputField,
+isAppTheoryError, isAvailabilityFailure, isMicroVMTerminalState, isPerRequestTokenVerdict, ISSUER_MODE_FAMILY, ISSUER_MODE_ROUTE, IssuerMode, isSupportedProfileOutputField,
 isTerminalTokenVerdict, isWellFormedClientRequestId, JobLedgerError, JobLedgerErrorType, JobLock, jobLockSortKey, JobMeta, jobMetaSortKey, jobPartitionKey,
 JobRecord, jobRecordSortKey, JobRequest, jobRequestSortKey, JobsConfig, jobsTableName, JobStatus, json, JWKSValidatorOptions,
 kinesisCloudWatchLogsSubscriptionRecord, KinesisCloudWatchLogsSubscriptionRecordOptions, KinesisEvent, KinesisEventRecord, KinesisEventRecordInput,
