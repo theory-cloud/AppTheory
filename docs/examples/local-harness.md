@@ -451,6 +451,16 @@ The run stops before any example if:
 - the example HTTP or auxiliary port is already in use;
 - `ListTables` against the profile fails.
 
+The preflight owns two separate budgets. Resolving the profile — region,
+endpoint and credentials — is bounded by a short resolve guard, because it only
+reads local configuration and must fail fast. Readiness is bounded by the
+harness's own `-wait` budget instead, and that budget belongs to the
+`ListTables` retry loop alone: it is derived from the command's context, so a
+cancelled run still ends the wait, but the resolve guard cannot truncate it. A
+recreated container accepts the port well before it answers `ListTables`, so
+bounding the wait by the resolve guard would turn a healthy profile into a
+resolution failure.
+
 The profile's in-memory database is recreated when the harness owns the
 container, so every run starts from an empty backend.
 
