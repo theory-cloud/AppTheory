@@ -66,18 +66,34 @@ func (d *Docker) ServerArch(ctx context.Context) (string, error) {
 
 // CreateNetwork creates the run's private network.
 //
-// The network is created INTERNAL: a container on it can reach the run's own
-// emulators and function containers (and the host at the bridge gateway, which
-// is where the runner binds its listeners) but has no route off the bridge, so a
-// handler that calls a real AWS endpoint cannot leave the sandbox. The DNS
-// sinkhole every container also carries (ContainerOptions.Network adds
-// --dns ClosedDNSServer) stays as the second layer: it stops name resolution
-// before a connection is attempted, and the internal network stops a connection
-// to a literal address that never needed one.
-// https://docs.docker.com/engine/network/drivers/bridge/#use-the-internal-network
+// The network is a plain bridge, deliberately, and row 89 of the R2 residual
+// analysis is dispositioned as a measured limit rather than a fix: a container's
+// egress is denied only by the DNS sinkhole every container carries
+// (ContainerOptions.Network adds --dns ClosedDNSServer), not by the network.
+//
+// Network-level denial is expressible - `--internal` drops the default route and
+// stops a literal-address connection - but it also stops the two paths the
+// runner itself depends on: a container on an internal network keeps only the
+// on-link subnet route, so it cannot reach `host.docker.internal` (measured from
+// this runner's own harness: HTTP 000 against a host listener, with the route
+// table showing `172.18.0.0/16 dev eth0 ... scope link` and no default route),
+// and Docker creates no port publishing for an internal network (measured:
+// `docker port` reports `no public port` for a container that asked for one).
+// The runner's control fronts are reached at `host.docker.internal`, and its
+// emulators are reached through published loopback ports, so an internal run
+// network would refuse every local invocation on Docker Desktop and Colima -
+// the supported developer path. Disabling the bridge driver's masquerade instead
+// keeps the default route but blocks `host.docker.internal` too (measured: 000),
+// because reaching the VM's host-gateway address needs that NAT.
+//
+// A host-daemon Linux deployment could use the internal form (its gateway is
+// host-owned, so the runner's listeners are on-link), but that path would be a
+// second behaviour selected by an environment probe, exercised by no gate here,
+// and it needs a second network for the emulators' published ports. It is
+// reported as the remaining work on this row rather than smuggled in.
 func (d *Docker) CreateNetwork(ctx context.Context, name string, labels map[string]string) error {
-	argv := make([]string, 0, 6+2*len(labels))
-	argv = append(argv, "docker", "network", "create", "--driver", "bridge", "--internal")
+	argv := make([]string, 0, 5+2*len(labels))
+	argv = append(argv, "docker", "network", "create", "--driver", "bridge")
 	for _, label := range sortedLabels(labels) {
 		argv = append(argv, "--label", label)
 	}

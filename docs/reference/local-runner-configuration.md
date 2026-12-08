@@ -1589,19 +1589,30 @@ the row rather than mocking a build.
 Each function container is started with:
 
 ```
-docker network create --internal --driver bridge <prefix>-net
+docker network create --driver bridge <prefix>-net
 docker run -d --name <prefix>-<logicalId> --network <prefix>-net --dns 127.0.0.2 \
   --add-host <service>:<address> -p 127.0.0.1::8080 --memory <MemorySize>m \
-  -v <code>:</var/task>:ro -e KEY=VALUE … <image> <handler>
+  -v <code>:/var/task:ro -e KEY=VALUE … <image> <handler>
 ```
 
-The run network is **internal**: it has no route off the bridge, so a function
-container's external egress is denied by the network, not only by the DNS
-sinkhole at `127.0.0.2`. That is the isolation boundary the local runner claims:
-a literal address or a cached name cannot leave the sandbox. Containers on the
-network still reach each other by alias and the host through the bridge gateway,
-and the run network is the only network a function container joins — a
-`--network host`, `bridge` or `none` container is never produced.
+The run network is a plain bridge, and the sandbox's egress denial is the **DNS
+sinkhole** at `127.0.0.2`: name resolution fails before a connection is
+attempted. A literal address, or a name already in a resolver cache, can still
+leave the container. That is a measured limit, not an accident of configuration:
+network-level denial (`docker network create --internal`) was measured against
+this harness and cannot be used. A container on an internal network keeps only
+its on-link subnet route, so it cannot reach `host.docker.internal`, where the
+runner publishes the control fronts its function containers call; and Docker
+publishes no port on an internal network, which is where the emulator profile's
+loopback ports come from. Disabling the bridge driver's masquerade instead keeps
+the default route but blocks `host.docker.internal` too, because reaching the
+VM's host-gateway address needs that NAT. Network-layer egress denial is
+therefore open work for a host-daemon deployment, whose run network gateway is
+host-owned and where both paths stay reachable.
+
+The run network is the only network a function container joins — a
+`--network host`, `bridge` or `none` container is never produced — and its
+containers reach each other by alias.
 
 Environment, in order (later wins):
 

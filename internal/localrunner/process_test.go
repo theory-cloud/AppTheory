@@ -14,13 +14,13 @@ import (
 
 func TestDockerWrapperCommands(t *testing.T) {
 	calls := map[string]string{
-		"docker version --format {{.Server.Arch}}":                                               "arm64\n",
-		"docker network create --driver bridge --internal --label apptheory.local.run=abc net-a": "net-id\n",
-		"docker network rm net-a":                                                                "",
-		"docker run -d --name fn --network net-a --dns 127.0.0.2 image handler":                  "container-id\n",
-		"docker run --rm --name probe image":                                                     "{\"ok\":true}\n",
-		"docker rm -f fn":                                                                        "",
-		"docker network ls -q --filter label=app=abc":                                            "net-1\nnet-2\n",
+		"docker version --format {{.Server.Arch}}":                                    "arm64\n",
+		"docker network create --driver bridge --label apptheory.local.run=abc net-a": "net-id\n",
+		"docker network rm net-a":                                                     "",
+		"docker run -d --name fn --network net-a --dns 127.0.0.2 image handler":       "container-id\n",
+		"docker run --rm --name probe image":                                          "{\"ok\":true}\n",
+		"docker rm -f fn":                                                             "",
+		"docker network ls -q --filter label=app=abc":                                 "net-1\nnet-2\n",
 	}
 	docker := fakeDocker(calls)
 	ctx := context.Background()
