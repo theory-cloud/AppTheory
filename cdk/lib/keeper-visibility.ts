@@ -6,6 +6,7 @@ import { Construct, IConstruct } from "constructs";
 
 import {
   AppTheoryResourceNaming,
+  type AppTheoryVisibilityManifest,
   type AppTheoryVisibilityPreview,
   type AppTheoryVisibilityRules,
 } from "./naming";
@@ -111,14 +112,20 @@ export class AppTheoryKeeperVisibility extends Construct {
     // Contract section 11.4: declare the resource carrying the composed name.
     context.declareName("iam_role", "keeper-reader", this.readerRole);
 
-    const memo: { preview?: AppTheoryVisibilityPreview } = {};
+    const memo: { sources?: string[]; preview?: AppTheoryVisibilityPreview; manifest?: AppTheoryVisibilityManifest } = {};
+    const sourcesProvider = (): string[] => (memo.sources ??= props.sources ?? discoverSources(this, context));
     this.previewProvider = () => {
       if (!memo.preview) {
-        const sources = props.sources ?? discoverSources(this, context);
-        memo.preview = AppTheoryResourceNaming.visibilityPreview(context.values(), rules, sources);
+        memo.preview = AppTheoryResourceNaming.visibilityPreview(context.values(), rules, sourcesProvider());
       }
       return memo.preview;
     };
+    // The manifest is the published half of the preview plus the tenant
+    // attribution: it is assembled by the naming surface from the same context
+    // values that name the reader policy, so the manifest a reader fetches and
+    // the prefix its policy grants can never disagree.
+    const manifestProvider = (): AppTheoryVisibilityManifest =>
+      (memo.manifest ??= AppTheoryResourceNaming.visibilityManifest(context.values(), rules, sourcesProvider()));
 
     Aspects.of(Stack.of(this)).add(
       new VisibilityPreviewAnnotation(this, () => {
@@ -143,12 +150,7 @@ export class AppTheoryKeeperVisibility extends Construct {
       tier: tier === AppTheoryVisibilityManifestTier.ADVANCED ? ssm.ParameterTier.ADVANCED : ssm.ParameterTier.STANDARD,
       stringValue: Lazy.string({
         produce: () => {
-          const preview = this.previewProvider();
-          const json = AppTheoryResourceNaming.manifestJson({
-            ruleVersion: preview.ruleVersion,
-            matchedNow: preview.matchedNow,
-            future: preview.future,
-          });
+          const json = AppTheoryResourceNaming.manifestJson(manifestProvider());
           if (json.length > limit) {
             throw new Error(
               `AppTheoryKeeperVisibility manifest is ${json.length} characters, over the ${tier} SSM parameter value limit of ${limit}; reduce the rule set or use the advanced tier`,

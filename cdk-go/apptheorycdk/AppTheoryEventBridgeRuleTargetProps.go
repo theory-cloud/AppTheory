@@ -23,6 +23,19 @@ type AppTheoryEventBridgeRuleTargetProps struct {
 	//
 	// Mutually exclusive with `schedule`.
 	EventPattern *awsevents.EventPattern `field:"optional" json:"eventPattern" yaml:"eventPattern"`
+	// Whether to grant the target `events:PutEvents` on the bus the rule runs on.
+	//
+	// An event-pattern route publishes back to the bus its rule matched; without
+	// the grant the publish fails at run time with AccessDenied while synthesis
+	// says nothing. The grant is exactly `events:PutEvents` on exactly the rule's
+	// bus ARN — the explicit `eventBus` when one is passed, the account default
+	// bus otherwise — never a wildcard and never `events:*`.
+	//
+	// Set false for a handler this construct cannot modify (an imported function
+	// with no local role) or for one that genuinely never publishes.
+	// Default: true.
+	//
+	GrantPutEvents *bool `field:"optional" json:"grantPutEvents" yaml:"grantPutEvents"`
 	// Optional rule name.
 	// Default: - CloudFormation-generated name.
 	//

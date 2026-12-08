@@ -14,7 +14,23 @@
  * https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-lambda-authorizer.html
  */
 
+import { createHash } from "node:crypto";
+
 let invocations = 0;
+
+/**
+ * A stable, non-reversible id for the credential a decision was made on.
+ *
+ * The REST REQUEST authorizer's cache key includes the Authorization header, so
+ * the credential is exactly what distinguishes two cached decisions. The context
+ * carries a digest of it — enough to tell which credential a policy belongs to,
+ * and never the credential itself: an authorizer context is copied into the
+ * integration's request context, into access logs and into any cache in front of
+ * them.
+ */
+function authorizationId(value: string): string {
+    return value === "" ? "" : createHash("sha256").update(value, "utf8").digest("hex");
+}
 
 type Effect = "Allow" | "Deny";
 
@@ -48,11 +64,18 @@ function header(event: any, name: string): string {
 
 export const handler = async (event: any) => {
     invocations += 1;
-    const context = { invocation: String(invocations), role: "local-role", tenant: "t-1" };
     const methodArn = event?.methodArn ?? event?.routeArn ?? "";
     const token = event?.type === "TOKEN" ? String(event?.authorizationToken ?? "") : header(event, "Authorization");
     const tenant = header(event, "X-Tenant");
     const scope = String((event?.queryStringParameters ?? {})["scope"] ?? "");
+    const context = {
+        invocation: String(invocations),
+        role: "local-role",
+        tenant: "t-1",
+        // The credential this decision is about, hashed: the cache key names the
+        // credential and the context names the same one without storing it.
+        authorization_id: authorizationId(token),
+    };
 
     if (event?.type === "TOKEN") {
         if (token === "deny") {

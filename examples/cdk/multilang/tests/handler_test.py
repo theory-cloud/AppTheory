@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json as jsonlib
 import os
 import sys
@@ -19,6 +20,7 @@ os.environ["APPTHEORY_DEMO_SCHEDULE_RULE_NAME"] = "schedule1"
 os.environ["APPTHEORY_DEMO_EVENT_SOURCE"] = "apptheory.example"
 os.environ["APPTHEORY_DEMO_EVENT_DETAIL_TYPE"] = "example.item.changed"
 os.environ["APPTHEORY_DEMO_TABLE_NAME"] = "tbl"
+os.environ["APPTHEORY_DEMO_SNS_NAME"] = "apptheory-multilang-py-events"
 
 import handler as handler_module  # noqa: E402
 
@@ -113,6 +115,105 @@ def main() -> None:
         ),
     )
     assert ddb["batchItemFailures"] == []
+
+    # Residual row 38: the public demo route that exposes the last notification
+    # must expose a redacted receipt, not the notification. The handler still
+    # handles the notification — it verifies the documented record shape and
+    # reports `shapeOk` — but the payload, the subject and the unsubscribe token
+    # never leave it, and the receipt carries a digest of each instead.
+    message = jsonlib.dumps({"eventType": "language-sns", "lang": "py", "n": 1})
+    subject = "py sns parity"
+    attribute = "language-sns"
+    topic_arn = "arn:aws:sns:us-east-1:123:apptheory-multilang-py-events"
+    subscription_arn = topic_arn + ":sub-1"
+    # The documented Lambda SNS record, written out in full: the delivery shape is
+    # what the handler verifies, so the event carries every field it reads.
+    sns_out = env.invoke_sns(
+        app,
+        {
+            "Records": [
+                {
+                    "EventSource": "aws:sns",
+                    "EventVersion": "1.0",
+                    "EventSubscriptionArn": subscription_arn,
+                    "Sns": {
+                        "Type": "Notification",
+                        "MessageId": "msg-1",
+                        "TopicArn": topic_arn,
+                        "Subject": subject,
+                        "Message": message,
+                        "Timestamp": "2026-12-08T00:00:00Z",
+                        "SignatureVersion": "1",
+                        "UnsubscribeUrl": (
+                            "https://sns.us-east-1.amazonaws.com/?Action=Unsubscribe"
+                            "&SubscriptionArn=" + subscription_arn
+                        ),
+                        "MessageAttributes": {
+                            "eventType": {"Type": "String", "Value": attribute}
+                        },
+                    },
+                }
+            ]
+        },
+    )
+    receipt = sns_out[0] if isinstance(sns_out, list) else sns_out
+    assert isinstance(receipt, dict), f"unexpected sns receipt: {receipt!r}"
+
+    def sha(value):
+        return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+    expected_keys = {
+        "eventSource",
+        "eventSubscriptionArn",
+        "eventVersion",
+        "lang",
+        "messageAttributes",
+        "messageBytes",
+        "messageSha256",
+        "messageId",
+        "redacted",
+        "shapeOk",
+        "signatureVersion",
+        "subjectBytes",
+        "subjectSha256",
+        "timestamp",
+        "topicArn",
+        "type",
+    }
+    assert set(receipt) == expected_keys, f"unexpected receipt keys: {sorted(receipt)}"
+
+    # The notification was handled: the documented shape was verified.
+    assert receipt["shapeOk"] is True, f"the handler must still verify the record: {receipt}"
+    assert receipt["type"] == "Notification"
+    assert receipt["messageId"] == "msg-1"
+    assert receipt["eventSource"] == "aws:sns"
+    assert receipt["eventVersion"] == "1.0"
+
+    # The content is withheld, and its digest proves which bytes arrived.
+    assert receipt["messageSha256"] == sha(message)
+    assert receipt["messageBytes"] == len(message.encode("utf-8"))
+    assert receipt["subjectSha256"] == sha(subject)
+    assert receipt["subjectBytes"] == len(subject.encode("utf-8"))
+    assert receipt["messageAttributes"] == {
+        "eventType": {"Type": "String", "valueSha256": sha(attribute), "valueBytes": len(attribute)}
+    }
+    rendered = jsonlib.dumps(receipt)
+    # The subscription ARN is metadata the receipt keeps; the unsubscribe URL's
+    # query (and the token in it) is content the receipt must not carry.
+    for secret in (message, subject, attribute, "SubscriptionArn=", "Action=Unsubscribe"):
+        assert secret not in rendered, f"the receipt must not carry {secret!r}: {rendered}"
+    assert sorted(receipt["redacted"]) == [
+        "message",
+        "messageAttributes.*.Value",
+        "subject",
+        "unsubscribeUrl",
+    ]
+
+    # The route the demo exposes reads the same receipt. It is served by the app
+    # the record reached, so the assertion is about one app's state, not two.
+    route = env.invoke_lambda(app, build_apigw_v2_request("GET", "/sns-record"))
+    assert route["statusCode"] == 200
+    assert _json_body(route)["record"] == receipt
 
     print("examples/cdk/multilang/tests/handler_test.py: PASS")
 

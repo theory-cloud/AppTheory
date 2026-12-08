@@ -211,6 +211,10 @@ function snakePreview(preview) {
 
 function snakeManifest(manifest) {
   return {
+    // Row 10: the published manifest carries the tenant attribution.
+    namespace: manifest.namespace,
+    app: manifest.app,
+    stage: manifest.stage,
     rule_version: manifest.ruleVersion,
     matched_now: manifest.matchedNow,
     future: { include: manifest.future.include ?? [], exclude: manifest.future.exclude ?? [] },
@@ -750,6 +754,10 @@ test("legacy profiles synthesize byte-identically: AppTheoryRemoteMcpServer", ()
       new apptheory.AppTheoryRemoteMcpServer(stack, "Mcp", {
         handler: handler(stack),
         namingContext: context,
+        // The transport's authorizer posture is a separate construct decision
+        // (residual row 48); this test is about names, so it takes the explicit
+        // public choice rather than inventing an authorizer.
+        publicTransport: true,
         ...(context ? {} : { apiName: "autheory-live-mcp" }),
       });
     },
