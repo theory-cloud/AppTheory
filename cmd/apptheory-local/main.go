@@ -720,14 +720,20 @@ func (l *stringList) Set(value string) error {
 const tlsUsageText = `apptheory-local tls manages the local certificate authority an opted-in run uses.
 
 Usage:
-  apptheory-local tls ca   --data-dir <dir>
-  apptheory-local tls leaf --data-dir <dir> --name <host> [--name <host>...] --out <dir>
+  apptheory-local tls ca   --data-dir <dir> [--shared-dir <dir>]
+  apptheory-local tls leaf --data-dir <dir> --name <host> [--name <host>...] --out <dir> [--shared-dir <dir>]
 
 ` + "ca" + ` creates the CA on first use and prints its certificate and key paths.
 ` + "leaf" + ` issues a server certificate for an auxiliary service (for example a local
 OIDC test IdP) from the same CA. Both commands print paths only, never key
-material. The CA lives under <data-dir>/tls with the key at 0600 and the
-directory at 0700.
+material.
+
+The CA location is one decision, shared with the run that loads it: --shared-dir
+names the directory co-resident runs share, and its <shared-dir>/ca is the CA
+every one of them trusts; a --data-dir that already carries a run's shared CA is
+that shared directory, and the CA there is reopened rather than replaced so this
+command cannot mint a second trust root beside it; otherwise the CA lives under
+<data-dir>/tls. The key is at 0600 and the directory at 0700.
 `
 
 // runTLSCommand implements `apptheory-local tls ca|leaf`.
@@ -740,12 +746,13 @@ func runTLSCommand(args []string) int {
 	flags := flag.NewFlagSet("apptheory-local tls "+subcommand, flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	dataDir := flags.String("data-dir", "", "directory that keeps the CA across runs")
+	sharedDir := flags.String("shared-dir", "", "the directory co-resident runs share; its <shared-dir>/ca is the CA every run loads")
 	switch subcommand {
 	case "ca":
 		if err := flags.Parse(args[1:]); err != nil {
 			return 2
 		}
-		certPath, keyPath, err := localrunner.TLSCA(*dataDir)
+		certPath, keyPath, err := localrunner.TLSCA(*dataDir, *sharedDir)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "apptheory-local tls ca: %v\n", err)
 			return 1
@@ -759,7 +766,7 @@ func runTLSCommand(args []string) int {
 		if err := flags.Parse(args[1:]); err != nil {
 			return 2
 		}
-		certPath, keyPath, err := localrunner.TLSLeaf(*dataDir, names, *out)
+		certPath, keyPath, err := localrunner.TLSLeaf(*dataDir, names, *out, *sharedDir)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "apptheory-local tls leaf: %v\n", err)
 			return 1
