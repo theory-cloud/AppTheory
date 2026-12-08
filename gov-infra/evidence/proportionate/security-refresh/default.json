@@ -5,21 +5,21 @@
         "bash",
         "scripts/verify-security-refresh.sh"
       ],
-      "durationSeconds": 35.436,
+      "durationSeconds": 37.054,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-08T02:37:13Z",
+      "finishedAt": "2026-12-08T08:54:03Z",
       "id": "security-refresh",
-      "inputsDigest": "sha256:5f9a9533078a08282d57bd67abac02260730eed59ee624f9a00b7c934d537d7d",
-      "logDigest": "sha256:21bff2331881cba2663c3d55c92d4c5c917e615d43547ae94a5af9fb48acfbeb",
-      "logRef": "gov-infra/evidence/proportionate/local/security-refresh-security-refresh-20261208T023637Z-98353.log",
+      "inputsDigest": "sha256:1e6be1dd27f61bda04af9ff26d935932e762c6e28aac8f4133284ea84ce84df0",
+      "logDigest": "sha256:cd47f22fd284ff83b4c61a96d46ae2c116b5e4445de46bbd8ebe35b79feacc78",
+      "logRef": "gov-infra/evidence/proportionate/local/security-refresh-security-refresh-20261208T085326Z-32430.log",
       "reused": false,
-      "startedAt": "2026-12-08T02:36:37Z"
+      "startedAt": "2026-12-08T08:53:26Z"
     }
   ],
   "consumed": [],
   "dependency": {
-    "digest": "sha256:53837c4ba64a1001c59ad7890419e4e8d08a6c95255c394a3b15a234c6c7b75b",
+    "digest": "sha256:cf96747db5bc8013faa758fe8658f230a0fb02e4e896cae70993082ef0966752",
     "fileCount": 37
   },
   "description": "Dependency vulnerability refresh bounded by the tracked max age, verified on the promotion pull request so a stale scan record fails there",
@@ -40,21 +40,21 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-08T02:37:13Z",
+  "recordedAt": "2026-12-08T08:54:03Z",
   "releaseOnly": {
-    "digest": "sha256:4cd8c5edbfe5847d87a0d74cfad789ae3dd93443024145e0c21aeea55fd8bace",
+    "digest": "sha256:dee13a2c56086fee407bda364ed039b0c8a32aeb9562383b77330e7f1cb46399",
     "fileCount": 562,
-    "normalizedDigest": "sha256:34a1734e96b0afb597e3a8261d71b655e509fe4112eda6a4467465995dff2242",
+    "normalizedDigest": "sha256:848dc400e2886f0ffc464cfab8072a5d95424b2ce19bf2525eca95b379bcdc92",
     "version": "7.7.0"
   },
   "reviews": [],
   "scan": {
     "maxAgeSeconds": 86400,
-    "scannedAt": "2026-12-08T02:37:13Z"
+    "scannedAt": "2026-12-08T08:54:03Z"
   },
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:cc933eb1d5187d59349f304e18a80f15b29d3b53a2f0ccef39307acdc7804bb4",
+    "digest": "sha256:3b9c1323901655f6c9d38fa4efd00515c028307ff24a6d62dd8590790437dc21",
     "fileCount": 39,
     "paths": [
       "go.mod",
@@ -77,7 +77,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:91d99c8279df08064ed13a429526732dd290389efc6bd459901030c2daa6382d",
+    "digest": "sha256:967e3884772f83488196a6c32ea3513b0f1807d957921df16fe5afe0bbe6e85e",
     "fileCount": 2920
   },
   "verdict": "PASS"
