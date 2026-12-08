@@ -76,9 +76,21 @@ func (t *Transport) invoker(id string) (Invoker, bool) {
 // net.Listener and its URL do not change.
 func (t *Transport) SetSurface(api APISpec, invokers map[string]Invoker) {
 	t.surfaceMu.Lock()
-	defer t.surfaceMu.Unlock()
 	t.API = api
 	t.Invokers = invokers
+	t.surfaceMu.Unlock()
+	// A reload can change a route's authorizer configuration -- its JWKS
+	// endpoint, its accepted issuers, or its audience -- and it can change
+	// what an authorizer decided for a caller. Neither cache survives it: a
+	// retained verifier would keep validating against the reloaded-away
+	// configuration, and a retained authorizer decision would keep admitting a
+	// caller the reloaded surface refuses.
+	t.jwtMu.Lock()
+	t.jwtVerifiers = nil
+	t.jwtMu.Unlock()
+	t.authMu.Lock()
+	t.authCache = nil
+	t.authMu.Unlock()
 }
 
 // authorizerResult carries what one authorizer produced. Status is 0 when the
@@ -815,17 +827,35 @@ func (t *Transport) authorizeCognito(request *http.Request, route Route) (author
 	return authorizerResult{Claims: claims, Scopes: tokenScopes(claims)}, nil
 }
 
-// jwtVerifier returns the route's verifier, cached by its JWKS endpoint.
+// jwtVerifierKey is the verifier's full identity: every value the verifier
+// captures from the route. Two routes can share one JWKS endpoint and require
+// different audiences (two MCP endpoints behind one issuer is the ordinary
+// case), so keying the cache on the endpoint alone made the first route to touch
+// it fix the audience for every later route.
+func jwtVerifierKey(route Route) string {
+	return strings.Join(
+		[]string{
+			route.JWKSURL,
+			strings.Join(route.AcceptedIssuers, "\x00"),
+			strings.Join(route.JWTAudience, "\x00"),
+		},
+		"\x1f",
+	)
+}
+
+// jwtVerifier returns the route's verifier, cached by its full verification
+// configuration.
 func (t *Transport) jwtVerifier(route Route) (*jwtVerifier, error) {
 	if route.JWKSURL == "" || len(route.AcceptedIssuers) == 0 {
 		return nil, fmt.Errorf("the route's authorizer has no resolved issuer; the run must not serve it")
 	}
+	key := jwtVerifierKey(route)
 	t.jwtMu.Lock()
 	defer t.jwtMu.Unlock()
 	if t.jwtVerifiers == nil {
 		t.jwtVerifiers = map[string]*jwtVerifier{}
 	}
-	if verifier, ok := t.jwtVerifiers[route.JWKSURL]; ok {
+	if verifier, ok := t.jwtVerifiers[key]; ok {
 		return verifier, nil
 	}
 	clock := t.Clock
@@ -837,7 +867,7 @@ func (t *Transport) jwtVerifier(route Route) (*jwtVerifier, error) {
 		JWKSURL:  route.JWKSURL,
 		Audience: route.JWTAudience,
 	})
-	t.jwtVerifiers[route.JWKSURL] = verifier
+	t.jwtVerifiers[key] = verifier
 	return verifier, nil
 }
 
