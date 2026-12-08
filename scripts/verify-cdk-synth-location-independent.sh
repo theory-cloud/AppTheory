@@ -28,9 +28,6 @@ if ! command -v rsync >/dev/null 2>&1; then
   exit 2
 fi
 
-scratch="${APPTHEORY_CDK_SYNTH_COPY_DIR:-${HOME}/.cache/apptheory-cdk-synth-location-independent}"
-copy="${scratch}/repo"
-
 # The copy is scratch the gate owns: it lives under this gate's own directory
 # beneath $HOME/.cache, and it is the only thing this gate deletes. The gate owns
 # that directory and not the shared cache around it, because an owned root is
@@ -39,9 +36,13 @@ copy="${scratch}/repo"
 # (Factory docs/162, AT1384-CLN-ROOT-CLAIM). An override that names $HOME, the
 # filesystem root, the working directory or the checkout - or that resolves
 # outside the gate's own directory - is refused before anything is removed, so a
-# mistyped override cannot reach `rm -rf`.
+# mistyped override cannot reach `rm -rf`. The default is a directory inside the
+# gate's own root, so the default run deletes a strict descendant and never the
+# root itself.
 cache_root="${HOME}/.cache"
 state_root="${cache_root}/apptheory-cdk-synth-location-independent"
+scratch="${APPTHEORY_CDK_SYNTH_COPY_DIR:-${state_root}/copy}"
+copy="${scratch}/repo"
 if [[ "${scratch}" != "${state_root}/"* || "${scratch}" == "${state_root}/" ]]; then
   echo "cdk-synth-location-independent: FAIL (APPTHEORY_CDK_SYNTH_COPY_DIR must be a directory inside ${state_root}; ${scratch} is refused before any delete)" >&2
   exit 2
