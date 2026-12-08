@@ -5,23 +5,23 @@
         "bash",
         "scripts/verify-python-build.sh"
       ],
-      "durationSeconds": 3.775,
+      "durationSeconds": 4.173,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-08T04:59:01Z",
+      "finishedAt": "2026-12-08T14:52:53Z",
       "id": "py-build",
-      "inputsDigest": "sha256:5573fd11ae50315b3259bd3e8aa28bd1961a3522ec4aa21ee0c7f8604d57f8c0",
+      "inputsDigest": "sha256:57de48b1a76aa6855a9aea3a4f09381fb66aa7f0865e4d7f0c7e45f44dadc838",
       "logDigest": "sha256:152248e5769675a4aeb4b40198c1f62eedb24bc3174375f504b1a14e989bc037",
-      "logRef": "gov-infra/evidence/proportionate/local/py-py-build-20261208T045857Z-72049.log",
+      "logRef": "gov-infra/evidence/proportionate/local/py-py-build-20261208T145249Z-47507.log",
       "reused": false,
-      "startedAt": "2026-12-08T04:58:57Z"
+      "startedAt": "2026-12-08T14:52:49Z"
     }
   ],
   "consumed": [],
   "description": "Python wheel and sdist build",
   "environment": {
     "go": "go1.27.4",
-    "node": "v26.14.0",
+    "node": "v24.13.1",
     "platform": {
       "arch": "arm64",
       "os": "darwin"
@@ -36,17 +36,17 @@
   },
   "profile": "node26-py3.15",
   "reason": "",
-  "recordedAt": "2026-12-08T04:59:01Z",
+  "recordedAt": "2026-12-08T14:52:53Z",
   "releaseOnly": {
-    "digest": "sha256:4cd8c5edbfe5847d87a0d74cfad789ae3dd93443024145e0c21aeea55fd8bace",
+    "digest": "sha256:dee13a2c56086fee407bda364ed039b0c8a32aeb9562383b77330e7f1cb46399",
     "fileCount": 562,
-    "normalizedDigest": "sha256:34a1734e96b0afb597e3a8261d71b655e509fe4112eda6a4467465995dff2242",
+    "normalizedDigest": "sha256:848dc400e2886f0ffc464cfab8072a5d95424b2ce19bf2525eca95b379bcdc92",
     "version": "7.7.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:6e71049e7ef4bef0db266be5ef027f3ae383d24ec2094c85e23236d0b7e32a5f",
+    "digest": "sha256:01c3738baab31bbb8312c5a709358a64faa20850f004940847c9669d2aa236ae",
     "fileCount": 138,
     "paths": [
       "py/",
@@ -56,8 +56,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:08849a30a5e715f210c9a7e5df3c1424cec0dea9a84984e646cb80667d80ce22",
-    "fileCount": 2920
+    "digest": "sha256:f229a46e9ef0d129e1317cbaaf74e2e87c594878858e4e68968aa17b63d18c36",
+    "fileCount": 2927
   },
   "verdict": "PASS"
 }

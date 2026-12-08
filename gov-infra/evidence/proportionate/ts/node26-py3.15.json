@@ -5,44 +5,44 @@
         "bash",
         "scripts/verify-ts-dist-drift.sh"
       ],
-      "durationSeconds": 2.323,
+      "durationSeconds": 1.918,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-08T08:50:16Z",
+      "finishedAt": "2026-12-08T14:52:36Z",
       "id": "ts-dist-drift",
-      "inputsDigest": "sha256:d27c8f5030f851c16c9de5240c22466ba94fd9ee7380c5a255bb9203b0325883",
+      "inputsDigest": "sha256:7c8c0b7bd5fcc89940ff3f650a3b404515259b06ea3d33ffcac809d671d46648",
       "logDigest": "sha256:689cc69789fd8dba267380ace3b0b9f52c5e4f6d5d6edfafe0a46383ccd43758",
-      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-dist-drift-20261208T085013Z-28064.log",
+      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-dist-drift-20261208T145235Z-47205.log",
       "reused": false,
-      "startedAt": "2026-12-08T08:50:13Z"
+      "startedAt": "2026-12-08T14:52:35Z"
     },
     {
       "argv": [
         "bash",
         "scripts/verify-ts-pack.sh"
       ],
-      "durationSeconds": 7.276,
+      "durationSeconds": 6.381,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-08T08:50:23Z",
+      "finishedAt": "2026-12-08T14:52:43Z",
       "id": "ts-pack",
-      "inputsDigest": "sha256:e760241271544b31b6d670fc968f3831c005f1f95416acf75c9edd1cecdc8d61",
+      "inputsDigest": "sha256:0c7af8035e50aca86a37420b91806ab7710fabd897d14aed59a05f60766798ca",
       "logDigest": "sha256:bea4e435e040618284c172b2bc2ac8c45835d9ff5db05278423c5f72bb24a10b",
-      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-pack-20261208T085016Z-28064.log",
+      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-pack-20261208T145236Z-47205.log",
       "reused": false,
-      "startedAt": "2026-12-08T08:50:16Z"
+      "startedAt": "2026-12-08T14:52:36Z"
     }
   ],
   "consumed": [],
   "description": "TypeScript checked-in dist drift and npm pack",
   "environment": {
     "go": "go1.27.4",
-    "node": "v26.14.0",
+    "node": "v26.13.1",
     "platform": {
       "arch": "arm64",
       "os": "darwin"
     },
-    "python": "3.15.2"
+    "python": "3.14.7"
   },
   "gate": "ts",
   "kind": "source",
@@ -52,7 +52,7 @@
   },
   "profile": "node26-py3.15",
   "reason": "",
-  "recordedAt": "2026-12-08T08:50:23Z",
+  "recordedAt": "2026-12-08T14:52:43Z",
   "releaseOnly": {
     "digest": "sha256:dee13a2c56086fee407bda364ed039b0c8a32aeb9562383b77330e7f1cb46399",
     "fileCount": 562,
@@ -62,7 +62,7 @@
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:71688911f5cf23b7783105cfa762f95ec1ceab2c3a7ab2d1cf2a90043e0064e0",
+    "digest": "sha256:dc070c3702bd9f547adfb102e55944a2682a4feafd56af260acdc8a8fbf53cc1",
     "fileCount": 472,
     "paths": [
       "ts/",
@@ -77,8 +77,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:967e3884772f83488196a6c32ea3513b0f1807d957921df16fe5afe0bbe6e85e",
-    "fileCount": 2920
+    "digest": "sha256:f229a46e9ef0d129e1317cbaaf74e2e87c594878858e4e68968aa17b63d18c36",
+    "fileCount": 2927
   },
   "verdict": "PASS"
 }
