@@ -120,10 +120,11 @@ assert_contains "${lab_source_uri}" '/theorycloud/apptheory/'
 assert_contains "${live_source_uri}" '/theorycloud/apptheory/'
 assert_file_contains "THEORYCLOUD_PUBLISH_REASON: \${{ format('github:{0}:{1}', github.repository, github.ref_name) }}"
 assert_file_contains "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
-# Pin follows the reviewed github-actions group landing (2026-09-20, wave-2
-# dependency consolidation, operator-ruled): configure-aws-credentials
-# v6.2.3 -> v6.3.0. Keep this assertion exact; update only with a reviewed bump.
-assert_file_contains "uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0"
+# Pin follows the reviewed github-actions group landings (2026-09-20, wave-2
+# dependency consolidation, operator-ruled: v6.2.3 -> v6.3.0; 2026-12-08,
+# TableTheory v7.0.2 dependency consolidation: v6.3.0 -> v6.3.2). Keep this
+# assertion exact; update only with a reviewed bump.
+assert_file_contains "uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2"
 assert_file_contains "bash scripts/verify-theorycloud-publish-workflow.sh"
 assert_file_contains "bash scripts/sync-theorycloud-apptheory-subtree.sh \\"
 assert_file_contains "bash scripts/trigger-theorycloud-publish.sh \\"
