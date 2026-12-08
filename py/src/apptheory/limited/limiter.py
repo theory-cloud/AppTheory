@@ -13,7 +13,6 @@ from tabletheory_py import (
     UpdateAdd,
     UpdateSetIfNotExists,
 )
-
 from tabletheory_py.errors import ThrottledError
 
 from apptheory.clock import Clock, RealClock
@@ -30,8 +29,6 @@ from apptheory.limited.models import (
 )
 from apptheory.limited.strategies import FixedWindowStrategy, MultiWindowStrategy, SlidingWindowStrategy
 from apptheory.limited.types import (
-
-
     Config,
     LimitDecision,
     RateLimitKey,
@@ -209,8 +206,6 @@ def _resolve_table_name(config: Config) -> str:
 
 
 @dataclass(slots=True)
-
-
 class DynamoRateLimiter:
     table: Any
     config: Config
