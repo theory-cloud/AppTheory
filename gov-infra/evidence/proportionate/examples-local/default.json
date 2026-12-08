@@ -5,32 +5,32 @@
         "make",
         "examples-local"
       ],
-      "durationSeconds": 625.156,
+      "durationSeconds": 763.744,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-07T22:49:04Z",
+      "finishedAt": "2026-12-08T00:22:39Z",
       "id": "examples-harness",
-      "inputsDigest": "sha256:42f1c4bc16060e3a8291a0b451f3b63eceb21371b98bae5dc7495aa3f9439d86",
-      "logDigest": "sha256:52448bf5df4c193177bf6ac96d8b257f3c2c01bcb2e275c9fe8bcdad0ba9f9f1",
-      "logRef": "gov-infra/evidence/proportionate/local/examples-local-examples-harness-20261207T223839Z-52089.log",
+      "inputsDigest": "sha256:90611b63f2b25b5bc8f2bb8d97b477c2716ddce2ff682fc1ca03278e7d9fe919",
+      "logDigest": "sha256:d2b248a791611405103a86452a1640f958117cdd6e7dab544d623759e376c2de",
+      "logRef": "gov-infra/evidence/proportionate/local/examples-local-examples-harness-20261208T000955Z-17507.log",
       "reused": false,
-      "startedAt": "2026-12-07T22:38:39Z"
+      "startedAt": "2026-12-08T00:09:55Z"
     },
     {
       "argv": [
         "make",
         "verify-cdk-synth-location-independent"
       ],
-      "durationSeconds": 172.133,
-      "executed": false,
+      "durationSeconds": 154.179,
+      "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-07T22:35:45Z",
+      "finishedAt": "2026-12-08T00:25:13Z",
       "id": "examples-relocated-synth",
-      "inputsDigest": "sha256:b465a20783bd0cab6e1e75c4c1fc4b818954a455dcf5a279aa4a4abb35a98ce0",
-      "logDigest": "sha256:7af130576f9e4e90002be6cfe206b72d501e613bc82e114520b57860af817a27",
-      "logRef": "gov-infra/evidence/proportionate/local/examples-local-examples-relocated-synth-20261207T223253Z-41631.log",
-      "reused": true,
-      "startedAt": "2026-12-07T22:32:53Z"
+      "inputsDigest": "sha256:c848385f368b8e8e0c2cb24130b0f63f1a694ad069e827d50dc425eec28e7fb0",
+      "logDigest": "sha256:25dcb90639be7f22a671ca44d093797f83855de2306a8c0ea13fff0429c29ac8",
+      "logRef": "gov-infra/evidence/proportionate/local/examples-local-examples-relocated-synth-20261208T002239Z-17507.log",
+      "reused": false,
+      "startedAt": "2026-12-08T00:22:39Z"
     }
   ],
   "consumed": [],
@@ -52,7 +52,7 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-07T22:49:04Z",
+  "recordedAt": "2026-12-08T00:25:13Z",
   "releaseOnly": {
     "digest": "sha256:34bc12f21f159f72cef614da8b9a35b4d52ee6b72a21775fe5d982d76a178bd9",
     "fileCount": 562,
@@ -62,7 +62,7 @@
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:e18de671dcd868e65023eae0394632b9ac6bf3e966ad715f132a5f8b78545729",
+    "digest": "sha256:c31d439bc623a1830e3a7b37357a5da9fa5a8833f3525cdb951af9076ff31243",
     "fileCount": 2683,
     "paths": [
       "Makefile",
@@ -88,7 +88,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:ef04ccb4b499fdf76d16f758034ef04d374749bd31e1cb9a834a318a48075733",
+    "digest": "sha256:c627e74bf94cc5f5c881a2f615e8dada92f86ac39a691d01b7b55c992b3f74e3",
     "fileCount": 2920
   },
   "verdict": "PASS"

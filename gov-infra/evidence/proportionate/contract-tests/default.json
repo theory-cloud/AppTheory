@@ -5,32 +5,32 @@
         "bash",
         "scripts/verify-api-snapshots.sh"
       ],
-      "durationSeconds": 0.563,
+      "durationSeconds": 0.477,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-07T22:29:12Z",
+      "finishedAt": "2026-12-08T00:26:01Z",
       "id": "api-snapshots",
-      "inputsDigest": "sha256:f7ccad868f04acab6df31466000d1924105bac363ae1ec421e894332ee949e90",
+      "inputsDigest": "sha256:44528ee3960c782b29bfc6629394f5c78a0cf17764f6e6b5871c69c8588f7a9f",
       "logDigest": "sha256:b17e1296373b7df42af02ec9c5b739b85a211832a965a53883d2195a43e69d35",
-      "logRef": "gov-infra/evidence/proportionate/local/contract-tests-api-snapshots-20261207T222912Z-41631.log",
+      "logRef": "gov-infra/evidence/proportionate/local/contract-tests-api-snapshots-20261208T002600Z-46218.log",
       "reused": false,
-      "startedAt": "2026-12-07T22:29:12Z"
+      "startedAt": "2026-12-08T00:26:00Z"
     },
     {
       "argv": [
         "bash",
         "scripts/verify-contract-tests.sh"
       ],
-      "durationSeconds": 35.354,
+      "durationSeconds": 35.31,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-07T22:29:47Z",
+      "finishedAt": "2026-12-08T00:26:36Z",
       "id": "contract-fixtures",
-      "inputsDigest": "sha256:42b4635aa848c8f0ef66af30b5f298d51402a029085331cfd2297b91fbd2d48f",
-      "logDigest": "sha256:f894eaf61664f2e1307870110503cbea554ddb6cc0f3162262a1011997ff2aee",
-      "logRef": "gov-infra/evidence/proportionate/local/contract-tests-contract-fixtures-20261207T222912Z-41631.log",
+      "inputsDigest": "sha256:1064b2031589bb5b453d3f6f3f89231ee85c5f8128efb9309b4facf61abc2a18",
+      "logDigest": "sha256:114290074d428eed0d24a82cc0a9e4e505cd5a000bfefe75010626e5496a349d",
+      "logRef": "gov-infra/evidence/proportionate/local/contract-tests-contract-fixtures-20261208T002601Z-46218.log",
       "reused": false,
-      "startedAt": "2026-12-07T22:29:12Z"
+      "startedAt": "2026-12-08T00:26:01Z"
     }
   ],
   "consumed": [],
@@ -52,7 +52,7 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-07T22:29:47Z",
+  "recordedAt": "2026-12-08T00:26:36Z",
   "releaseOnly": {
     "digest": "sha256:34bc12f21f159f72cef614da8b9a35b4d52ee6b72a21775fe5d982d76a178bd9",
     "fileCount": 562,
@@ -62,7 +62,7 @@
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:8e4e8995aab7f1db729408aff90491414180d264a7691348eb4e9f2b929e8bed",
+    "digest": "sha256:21a0427d109c7fbaced83b7cda7de92ae599ac93ea027f29ec4a412665526ff8",
     "fileCount": 1430,
     "paths": [
       "api-snapshots/",
@@ -82,7 +82,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:ef04ccb4b499fdf76d16f758034ef04d374749bd31e1cb9a834a318a48075733",
+    "digest": "sha256:c627e74bf94cc5f5c881a2f615e8dada92f86ac39a691d01b7b55c992b3f74e3",
     "fileCount": 2920
   },
   "verdict": "PASS"
