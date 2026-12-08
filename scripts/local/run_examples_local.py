@@ -20,9 +20,13 @@ Rules enforced here:
   against a mock.
 
 Concurrency isolation: the compose project name and the host ports are derived
-per checkout from the checkout path, leased exclusively, and overridable only
-through this harness's ``--slot``/``--port`` options. Two checkouts on one host
-therefore never share or recreate each other's DynamoDB.
+per checkout from the checkout path and the lease id, leased exclusively, and
+overridable only through this harness's ``--slot``/``--port`` options. The run
+identity is part of every name this harness addresses, so two checkouts can
+never address each other's project, and a slot is reserved by an atomic claim
+(one exclusive create) rather than by a probe that happens to see the ports
+free. Two checkouts on one host therefore never share or recreate each other's
+DynamoDB.
 """
 
 from __future__ import annotations
@@ -80,6 +84,10 @@ ROOT = Path(__file__).resolve().parents[2]
 HARNESS_DIR = Path(__file__).resolve().parent
 MANIFEST_PATH = HARNESS_DIR / "examples-local.json"
 STATE_DIR = Path.home() / ".cache" / "apptheory-examples-local"
+# PROJECT_PREFIX starts every compose project this harness creates, and
+# SLOT_CLAIM_DIR holds the per-slot claims that reserve a slot atomically.
+PROJECT_PREFIX = "apptheory-examples-local"
+SLOT_CLAIM_DIR = "slots"
 
 CLASSES = ("L1", "L2", "L3", "I")
 MILESTONES = ("A3a", "A3b", "A4", "A5a", "A5b")
@@ -254,6 +262,10 @@ class Lease:
     project: str
     http_port: int
     aux_port: int
+    # lease_id is this acquisition's own identity: together with the checkout
+    # path it is the naming key every project and slot claim this run makes
+    # carries, so no second run (of this checkout or another) can address them.
+    lease_id: str = ""
     owned: bool = True
     external: bool = False
     lock_fd: int = -1
@@ -774,6 +786,57 @@ def checkout_identifier(root: Path) -> str:
     return digest[:8]
 
 
+def lease_identifier() -> str:
+    """One acquisition's own id: the run identity half of every name it owns.
+
+    The lease id is fresh per acquisition and is part of the project name and of
+    the slot claim's content, so a name computed for one run can never address
+    another run's container -- a later run of this same checkout included.
+    """
+    return f"{os.getpid():x}{secrets.token_hex(3)}"
+
+
+def project_suffix(slot: int, port: int) -> str:
+    """The addressed resource: a profile slot, or a pinned DynamoDB port."""
+    return f"s{slot}" if slot >= 0 else f"p{port}"
+
+
+def lease_project(checkout: str, lease_id: str, slot: int, port: int) -> str:
+    """The compose project name one run owns, keyed by checkout and lease id."""
+    suffix = project_suffix(slot, port)
+    if not lease_id:
+        # A hand-built lease (a test fixture, or a name recorded before the lease
+        # id joined the key) keeps the historical shape.
+        return f"{PROJECT_PREFIX}-{checkout}-{suffix}"
+    return f"{PROJECT_PREFIX}-{checkout}-{lease_id}-{suffix}"
+
+
+def legacy_project(checkout: str, slot: int, port: int) -> str:
+    """The project name a run of this checkout used before the lease id."""
+    return f"{PROJECT_PREFIX}-{checkout}-{project_suffix(slot, port)}"
+
+
+def owned_project_prefix(checkout: str) -> str:
+    """Every name this checkout owns starts with this key, by construction."""
+    return f"{PROJECT_PREFIX}-{checkout}-"
+
+
+def owns_project(checkout: str, project: str) -> bool:
+    return project.startswith(owned_project_prefix(checkout))
+
+
+def require_owned_project(checkout: str, project: str) -> str:
+    """Refuse a name this checkout's key does not start, instead of addressing it."""
+    if not project:
+        raise HarnessFailure("an owned project name is required")
+    if not owns_project(checkout, project):
+        raise HarnessFailure(
+            f"{project} is not this checkout's: every project this harness stops starts "
+            f"with {owned_project_prefix(checkout)}"
+        )
+    return project
+
+
 def slot_ports(profile: dict, slot: int) -> tuple[int, int, int]:
     ports = profile["ports"]
     base = int(ports["first"]) + int(ports["stride"]) * slot
@@ -817,6 +880,7 @@ def write_lease(lease: Lease, compose_file: Path) -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     payload = {
         "checkout": lease.checkout,
+        "leaseId": lease.lease_id,
         "slot": lease.slot,
         "port": lease.port,
         "project": lease.project,
@@ -824,6 +888,114 @@ def write_lease(lease: Lease, compose_file: Path) -> None:
         "writtenAt": int(time.time()),
     }
     _lease_path(lease.checkout).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def _claims_dir() -> Path:
+    return STATE_DIR / SLOT_CLAIM_DIR
+
+
+def slot_claim_path(slot: int, port: int = 0) -> Path:
+    """The claim file one addressed resource (a slot, or a pinned port) lives in."""
+    key = f"slot-{slot}" if slot >= 0 else f"port-{port}"
+    return _claims_dir() / f"{key}.json"
+
+
+def read_slot_claim(slot: int, port: int = 0) -> dict | None:
+    try:
+        return json.loads(slot_claim_path(slot, port).read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+
+
+def read_owned_claims(checkout: str) -> list[dict]:
+    """Every claim this checkout's key names; another checkout's are not read."""
+    claims: list[dict] = []
+    try:
+        entries = sorted(_claims_dir().glob("*.json"))
+    except OSError:
+        return claims
+    for entry in entries:
+        try:
+            claim = json.loads(entry.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(claim, dict) and claim.get("checkout") == checkout:
+            claims.append(claim)
+    return claims
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def claim_holds_slot(claim: dict | None) -> bool:
+    """Whether a claim is held by a live producer other than this process."""
+    if not claim:
+        return False
+    pid = int(claim.get("pid", 0) or 0)
+    if pid == os.getpid():
+        # One harness process serves exactly one checkout, so a claim this
+        # process wrote is its own to replace; it is never another run's.
+        return False
+    return _pid_alive(pid)
+
+
+def claim_slot(lease: Lease, slot: int, port: int) -> dict:
+    """Reserve one slot for this run with a single exclusive create.
+
+    The claim is the exclusion: exactly one run can create the file, so two
+    checkouts that both find the ports free cannot both take the slot. A claim
+    whose producer is gone is stale and is replaced; a live claim is refused by
+    name. The claim records the run identity, so teardown can enumerate what this
+    checkout owns instead of guessing from one recorded lease.
+    """
+    path = slot_claim_path(slot, port)
+    claim = {
+        "checkout": lease.checkout,
+        "leaseId": lease.lease_id,
+        "project": lease.project,
+        "slot": slot,
+        "port": port,
+        "pid": os.getpid(),
+        "claimedAt": int(time.time()),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for _attempt in range(2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            held = read_slot_claim(slot, port)
+            if claim_holds_slot(held):
+                raise HarnessFailure(
+                    f"{project_suffix(slot, port)} is claimed by checkout {held.get('checkout')} "
+                    f"(pid {held.get('pid')}, {held.get('project')}); stop that run first or "
+                    "pick another slot"
+                ) from None
+            path.unlink(missing_ok=True)
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(claim, handle, indent=2)
+            handle.write("\n")
+        return claim
+    raise HarnessFailure(f"{project_suffix(slot, port)} is claimed by another run")
+
+
+def release_slot_claim(checkout: str, slot: int, port: int = 0) -> None:
+    """Release one claim this checkout holds."""
+    claim = read_slot_claim(slot, port)
+    if claim is not None and claim.get("checkout") != checkout:
+        return
+    slot_claim_path(slot, port).unlink(missing_ok=True)
 
 
 def lane_bind_ports(port_base: int, aux_port: int) -> tuple[int, ...]:
@@ -838,20 +1010,43 @@ def lane_bind_ports(port_base: int, aux_port: int) -> tuple[int, ...]:
     return (port_base, aux_port, port_base + 2)
 
 
-def _slot_available(profile: dict, checkout: str, slot: int, *, reclaim_owned: bool) -> bool:
-    """Whether one slot's ports can be used by this lease.
+def owned_slot_project(checkout: str, slot: int, port: int) -> str:
+    """The project this checkout already holds for one slot, if any.
 
-    A serial run may reclaim the checkout's own profile container (preflight
-    recreates it with an empty database). A multi-worker run must not touch a
-    container another run left behind, so every lane in its span has to be
-    genuinely free. The check covers every port a lane can bind, including the
-    unpinned Function URL port, not just the DynamoDB/HTTP/aux triple.
+    The run identity is part of every name, so "our own container" is found
+    through this checkout's own claim or recorded lease -- not through a name a
+    second run could also compute.
     """
+    claim = read_slot_claim(slot, port)
+    if claim is not None and claim.get("checkout") == checkout and claim.get("project"):
+        return str(claim["project"])
+    recorded = read_lease(checkout)
+    recorded_slot = None if recorded is None else recorded.get("slot")
+    if recorded_slot is not None and recorded.get("project") and int(recorded_slot) == slot:
+        return str(recorded["project"])
+    return legacy_project(checkout, slot, port)
+
+
+def _slot_available(profile: dict, checkout: str, slot: int, *, reclaim_owned: bool) -> bool:
+    """Whether one slot can be used by this lease.
+
+    A slot another checkout claimed is not available, whatever the ports say:
+    the claim is the reservation, and the port probe only catches a process this
+    harness did not start. A serial run may reclaim the checkout's own profile
+    container (preflight recreates it with an empty database). A multi-worker run
+    must not touch a container another run left behind, so every lane in its span
+    has to be genuinely free. The port check covers every port a lane can bind,
+    including the unpinned Function URL port, not just the DynamoDB/HTTP/aux
+    triple.
+    """
+    if claim_holds_slot(read_slot_claim(slot)):
+        return False
     base, http, aux = slot_ports(profile, slot)
     busy = any(port_open("127.0.0.1", value) for value in (base, *lane_bind_ports(http, aux)))
+    project = owned_slot_project(checkout, slot, base)
     if reclaim_owned:
-        return (not busy) or _project_owns(f"apptheory-examples-local-{checkout}-s{slot}")
-    return (not busy) and not _project_owns(f"apptheory-examples-local-{checkout}-s{slot}")
+        return (not busy) or _project_owns(project)
+    return (not busy) and not _project_owns(project)
 
 
 def _require_free_lane(
@@ -859,7 +1054,14 @@ def _require_free_lane(
 ) -> None:
     """Refuse a lane whose container or listeners another run still holds."""
     base, http, aux = slot_ports(profile, slot)
-    project = f"apptheory-examples-local-{checkout}-s{slot}"
+    project = owned_slot_project(checkout, slot, base)
+    claim = read_slot_claim(slot)
+    if claim_holds_slot(claim):
+        raise HarnessFailure(
+            f"worker lane {lane_number} needs slot s{slot}, which checkout {claim.get('checkout')} "
+            f"claimed for {claim.get('project')} (pid {claim.get('pid')}); lower EXAMPLES_WORKERS "
+            "or stop that run first"
+        )
     if _project_owns(project):
         raise HarnessFailure(
             f"worker lane {lane_number} needs slot s{slot}, which {project} already owns; "
@@ -965,19 +1167,24 @@ def acquire_lease(
             )
         base, http, aux = slot_ports(profile, chosen)
 
-    project = (
-        f"apptheory-examples-local-{checkout}-s{chosen}"
-        if chosen >= 0
-        else f"apptheory-examples-local-{checkout}-p{base}"
-    )
-    return Lease(
+    # The project name carries the run identity (this checkout's key and this
+    # acquisition's lease id), and the slot is reserved by an exclusive create:
+    # two checkouts that both see the ports free cannot both take the same slot,
+    # and neither can name the other's project. An external run starts no
+    # container, so it reserves nothing.
+    lease = Lease(
         checkout=checkout,
         slot=chosen,
         port=base,
-        project=project,
+        project="",
         http_port=http,
         aux_port=aux,
+        lease_id=lease_identifier(),
     )
+    lease.project = lease_project(lease.checkout, lease.lease_id, lease.slot, lease.port)
+    if not external:
+        claim_slot(lease, lease.slot, lease.port)
+    return lease
 
 
 def _project_owns(project: str) -> bool:
@@ -9948,6 +10155,7 @@ def plan_worker_lanes(profile: dict, lease: Lease, requested: int) -> list[Worke
                 lane_number=index + 1,
                 include_dynamodb=False,
             )
+            claim_slot(lease, slot, base)
         else:
             slot = -1
             http = lease.http_port + index * stride
@@ -10155,36 +10363,84 @@ def print_failure(label: str, failure: HarnessFailure) -> None:
             print(f"        | {line}")
 
 
+def owned_projects(
+    profile: dict, checkout: str, recorded: dict | None, claims: list[dict], args: argparse.Namespace
+) -> list[tuple[str, int]]:
+    """Every compose project this checkout owns, with the port its endpoint used.
+
+    A project is owned by construction: its name starts with this checkout's key,
+    which is derived from the checkout path, so a name that does not match
+    belongs to another checkout and is never addressed. The enumeration covers
+    the recorded lease, every claim this checkout left behind, and every legacy
+    slot name an earlier run of this checkout could have used -- not only the one
+    lease a killed run happened to leave in place.
+    """
+    ports: dict[str, int] = {}
+    if recorded:
+        project = str(recorded.get("project", ""))
+        if project:
+            ports[require_owned_project(checkout, project)] = int(recorded.get("port", 0) or 0)
+    for claim in claims:
+        project = str(claim.get("project", ""))
+        if project:
+            ports[require_owned_project(checkout, project)] = int(claim.get("port", 0) or 0)
+    for slot in range(slot_count(profile)):
+        base = slot_ports(profile, slot)[0]
+        ports.setdefault(legacy_project(checkout, slot, base), base)
+    pinned = 0
+    if args.port is not None:
+        pinned = int(args.port)
+    elif recorded and int(recorded.get("slot", 0) or 0) < 0:
+        # The recorded run pinned a DynamoDB port instead of taking a slot.
+        pinned = int(recorded.get("port", 0) or 0)
+    if pinned:
+        ports.setdefault(legacy_project(checkout, -1, pinned), pinned)
+    return sorted(ports.items())
+
+
 def run_down(profile: dict, compose_file: Path, args: argparse.Namespace) -> int:
     if args.external:
         print("examples-local-down: nothing to stop (the DynamoDB Local endpoint is externally managed)")
         return 0
     checkout = checkout_identifier(ROOT)
     recorded = read_lease(checkout)
-    if args.port is not None:
-        lease = acquire_lease(profile, checkout, slot=None, port=args.port)
-        project, port = lease.project, lease.port
-    elif recorded:
-        project, port = str(recorded["project"]), int(recorded["port"])
-    else:
-        lease = acquire_lease(profile, checkout, slot=args.slot, port=None)
-        project, port = lease.project, lease.port
+    claims = read_owned_claims(checkout)
+    # A run that is still producing owns its containers: stopping them under it
+    # truncates a live row, so teardown refuses and names the producer instead.
+    for claim in claims:
+        if not claim_holds_slot(claim):
+            continue
+        print(
+            f"examples-local-down: FAIL (checkout {checkout} is still producing: pid {claim.get('pid')} "
+            f"holds {claim.get('project')} on {project_suffix(int(claim.get('slot', -1)), int(claim.get('port', 0) or 0))}); "
+            "stop that run first",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        projects = owned_projects(profile, checkout, recorded, claims, args)
+    except HarnessFailure as failure:
+        print(f"examples-local-down: FAIL ({failure.message})", file=sys.stderr)
+        return 1
 
     if not _docker_available():
         print("examples-local-down: FAIL (Docker is unavailable; start Colima/Docker first)", file=sys.stderr)
         return 1
-    print(f"examples-local-down: stopping {project} (DynamoDB Local on 127.0.0.1:{port})")
-    result = subprocess.run(
-        ["docker", "compose", "-f", str(compose_file), "-p", project, "down", "-v"],
-        env={**os.environ, "APPTHEORY_LOCAL_DDB_PORT": str(port)},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
-        print(result.stderr.strip(), file=sys.stderr)
-        print("examples-local-down: FAIL", file=sys.stderr)
-        return 1
+    for project, port in projects:
+        print(f"examples-local-down: stopping {project} (DynamoDB Local on 127.0.0.1:{port})")
+        result = subprocess.run(
+            ["docker", "compose", "-f", str(compose_file), "-p", project, "down", "-v"],
+            env={**os.environ, "APPTHEORY_LOCAL_DDB_PORT": str(port)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            print(result.stderr.strip(), file=sys.stderr)
+            print("examples-local-down: FAIL", file=sys.stderr)
+            return 1
+    for claim in claims:
+        release_slot_claim(checkout, int(claim.get("slot", -1)), int(claim.get("port", 0) or 0))
     _lease_path(checkout).unlink(missing_ok=True)
     print("examples-local-down: PASS")
     return 0
