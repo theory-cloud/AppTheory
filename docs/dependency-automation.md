@@ -162,7 +162,7 @@ Any vulnerable bundle, AWS CDK, minimatch, brace-expansion, package-path, or fin
 
 The TypeScript lint graph carries one active `overrides` block; its only dependency-audit exception is E5 picomatch.
 `ts/package.json` pins `minimatch` to the patched `11.0.10` with a single flat override, and `eslint-plugin-import-x`
-declares `^9.0.3 || ^10.1.2 || ^11.0.1`, so every consumer (`eslint`, `@eslint/config-array`,
+declares `^9.0.3 || ^10.1.2 || ^11.0.8`, so every consumer (`eslint`, `@eslint/config-array`,
 `@typescript-eslint/typescript-estree`, `eslint-plugin-import-x`) dedupes onto the single hoisted
 `node_modules/minimatch` node.
 The 2026-11-17 refresh moved the override from `11.0.1` to `11.0.9` because `eslint` 10.15.0 raised its own
@@ -170,7 +170,10 @@ minimatch range to `^11.0.5`. The 2026-12-07 refresh moved it to `11.0.10` - the
 `GHSA-3924-r96c-gp9w` - and collapsed the four per-parent entries into that one flat pin: npm applies a top-level
 override to every resolution anyway, and identical per-parent pins make npm 11.19 place a nested copy under each
 consumer instead of the single hoisted node the anchor requires. `11.0.10` satisfies every consumer's range and stays
-above the advisory's `11.0.1` floor.
+above the advisory's `11.0.1` floor. The 2026-12-08 devDependency refresh moved `eslint-plugin-import-x` from 4.18.1
+to 4.19.0, which raised that consumer's own minimatch range from `^11.0.1` to `^11.0.8`; `11.0.10` still sits above
+the new floor, so the reviewed graph, the override and the exception set are unchanged and only the recorded parent
+range moved.
 The 2026-11-06 adoption of 4.18.0 retired the dev-only exception E4: upstream #570 replaced the
 `no-internal-modules` rule's `makeRe` import with `Minimatch#match`, which is what had blocked minimatch 11 under
 4.17.1. The 10.2.6 override, the exception, its registry-backed removal probe, and its `recheck_by` deadline were
