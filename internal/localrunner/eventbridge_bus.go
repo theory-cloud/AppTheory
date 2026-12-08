@@ -33,6 +33,10 @@ const (
 	eventBridgeTarget   = "AWSEvents.PutEvents"
 	eventBridgeJSONType = "application/x-amz-json-1.1"
 	eventBridgeMaxBatch = 10
+	// eventBridgeService is the credential-scope service name an SDK client signs
+	// a PutEvents call with. The bus verifies the scope, so a signature minted
+	// for another service is not a signature this endpoint accepts.
+	eventBridgeService = "events"
 
 	// eventBridgeTimeFormat prints the envelope's time member. Every path is
 	// whole-second except a caller-supplied numeric instant, which keeps the
@@ -56,6 +60,14 @@ const (
 	// https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEventsResultEntry.html
 	eventBridgeInvalidArgument = "InvalidArgument"
 	eventBridgeMalformedDetail = "MalformedDetail"
+
+	// eventBridgeAccessDenied, eventBridgeInvalidSignature and
+	// eventBridgeUnrecognizedClient are the refusals the front answers an
+	// unauthenticated PutEvents with. They are the same names the invocation
+	// front uses, so one refusal vocabulary covers both control fronts.
+	eventBridgeAccessDenied       = "AccessDeniedException"
+	eventBridgeInvalidSignature   = "InvalidSignatureException"
+	eventBridgeUnrecognizedClient = "UnrecognizedClientException"
 )
 
 // eventBridgeEntry is one PutEvents entry.
@@ -196,6 +208,10 @@ type eventBridgeBus struct {
 
 	mu    sync.RWMutex
 	rules map[string][]*eventBridgeRuleRuntime
+
+	// scopeMu guards run: the run whose credentials this bus accepts.
+	scopeMu sync.RWMutex
+	run     *Runner
 }
 
 func newEventBridgeBus(clock Clock) *eventBridgeBus {
@@ -203,6 +219,28 @@ func newEventBridgeBus(clock Clock) *eventBridgeBus {
 		clock = RealClock{}
 	}
 	return &eventBridgeBus{clock: clock, rules: map[string][]*eventBridgeRuleRuntime{}}
+}
+
+// bindRun gives the bus the run it serves. Every control front of one run
+// enforces the same credential scope, so the run binds it once, as it starts
+// the fronts that serve its containers.
+func (b *eventBridgeBus) bindRun(r *Runner) {
+	if b == nil || r == nil {
+		return
+	}
+	b.scopeMu.Lock()
+	b.run = r
+	b.scopeMu.Unlock()
+}
+
+// runScope returns the run this bus was bound to, or nil when it serves none.
+func (b *eventBridgeBus) runScope() *Runner {
+	if b == nil {
+		return nil
+	}
+	b.scopeMu.RLock()
+	defer b.scopeMu.RUnlock()
+	return b.run
 }
 
 // register adds one rule runtime to its bus.
@@ -331,8 +369,55 @@ func (b *eventBridgeBus) envelope(entry eventBridgeEntry) (map[string]any, strin
 	}, "", nil
 }
 
+// eventBridgeControlRefusal is one named bus refusal: the status the endpoint
+// answers with and the error type the SDKs decode.
+type eventBridgeControlRefusal struct {
+	status  int
+	kind    string
+	message string
+}
+
+func (e *eventBridgeControlRefusal) Error() string { return e.kind + ": " + e.message }
+
+// authorize verifies one PutEvents request's signature and the run that issued
+// the credential it was signed with.
+//
+// The bus is reached by every container on the shared network and by the
+// harness, so a signature alone answers "who signed this?", not "which run may
+// publish here?". The credential must resolve in the IAM plane and it must have
+// been issued by this run; a bus bound to no run refuses every entry rather
+// than serving the run's rules to an unauthenticated caller.
+func (b *eventBridgeBus) authorize(request *http.Request, body []byte) error {
+	runner := b.runScope()
+	if runner == nil {
+		return &eventBridgeControlRefusal{http.StatusForbidden, eventBridgeAccessDenied,
+			"the local EventBridge endpoint has no bound run scope, so it cannot verify who is publishing"}
+	}
+	principal, err := runner.verifySigV4(request, body, runner.now(), eventBridgeService)
+	if err != nil {
+		var refusal *sigV4Error
+		if errors.As(err, &refusal) {
+			return &eventBridgeControlRefusal{http.StatusForbidden, eventBridgeInvalidSignature, refusal.reason}
+		}
+		return &eventBridgeControlRefusal{http.StatusForbidden, eventBridgeInvalidSignature, err.Error()}
+	}
+	record, ok := runner.iamCredential(principal.AccessKeyID)
+	if !ok {
+		return &eventBridgeControlRefusal{http.StatusForbidden, eventBridgeUnrecognizedClient,
+			fmt.Sprintf("the access key %s is not a credential this run issued, or it has expired", principal.AccessKeyID)}
+	}
+	if record.RunID != runner.runID {
+		return &eventBridgeControlRefusal{http.StatusForbidden, eventBridgeAccessDenied,
+			fmt.Sprintf("the access key %s was issued by another local run; this bus serves run %q only",
+				principal.AccessKeyID, runner.runID)}
+	}
+	return nil
+}
+
 // serveEventBridgeHTTP serves the EventBridge PutEvents JSON protocol. A GET
-// answers the preflight and a human probe; anything else is a protocol error.
+// answers the preflight and a human probe; a PutEvents carries no state worth
+// answering before the caller is verified, so every other request is refused
+// unless it is signed by a credential this run issued.
 func (b *eventBridgeBus) serveEventBridgeHTTP(ctx context.Context, writer http.ResponseWriter, request *http.Request) {
 	if request.Method == http.MethodGet {
 		writer.WriteHeader(http.StatusOK)
@@ -344,14 +429,25 @@ func (b *eventBridgeBus) serveEventBridgeHTTP(ctx context.Context, writer http.R
 			"the local EventBridge endpoint serves the PutEvents JSON protocol with POST")
 		return
 	}
-	if target := strings.TrimSpace(request.Header.Get("X-Amz-Target")); target != eventBridgeTarget {
-		writeEventBridgeError(writer, http.StatusNotFound, eventBridgeUnknownOperation,
-			"the local EventBridge endpoint serves "+eventBridgeTarget)
-		return
-	}
 	body, err := io.ReadAll(io.LimitReader(request.Body, 10<<20))
 	if err != nil {
 		writeEventBridgeError(writer, http.StatusBadRequest, eventBridgeMalformedRequest, "read the request body: "+err.Error())
+		return
+	}
+	// The signature covers exactly these bytes, and a refused caller reaches
+	// neither the protocol dispatch nor a registered rule.
+	if authErr := b.authorize(request, body); authErr != nil {
+		var refusal *eventBridgeControlRefusal
+		if errors.As(authErr, &refusal) {
+			writeEventBridgeError(writer, refusal.status, refusal.kind, refusal.message)
+			return
+		}
+		writeEventBridgeError(writer, http.StatusForbidden, eventBridgeAccessDenied, authErr.Error())
+		return
+	}
+	if target := strings.TrimSpace(request.Header.Get("X-Amz-Target")); target != eventBridgeTarget {
+		writeEventBridgeError(writer, http.StatusNotFound, eventBridgeUnknownOperation,
+			"the local EventBridge endpoint serves "+eventBridgeTarget)
 		return
 	}
 	var input struct {

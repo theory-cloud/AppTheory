@@ -246,11 +246,19 @@ func lambdaFrontTestRunner(t *testing.T) (*Runner, *lambdaFrontInvoker) {
 func TestLambdaInvokeFrontServeHTTP(t *testing.T) {
 	runner, invoker := lambdaFrontTestRunner(t)
 	front := &lambdaInvokeFront{runner: runner, invokerFor: func(string) (Invoker, bool) { return invoker, true }}
+	// The front verifies the caller's signature and its run (row 22), so every
+	// POST is signed with a credential this run issued, exactly as a function
+	// container's SDK client signs one. The GET case stays unsigned: the method
+	// is refused before the signature is read.
+	credential := at22Credential(t, runner)
 	invoke := func(method, path, body, invocationType string) *httptest.ResponseRecorder {
 		target := "http://127.0.0.1" + lambdaInvokePathPrefix + path + lambdaInvokePathSuffix
 		request := httptest.NewRequestWithContext(context.Background(), method, target, strings.NewReader(body))
 		if invocationType != "" {
 			request.Header.Set(lambdaInvocationTypeHeader, invocationType)
+		}
+		if method == http.MethodPost {
+			at22Sign(t, request, credential, "lambda", body)
 		}
 		recorder := httptest.NewRecorder()
 		front.ServeHTTP(recorder, request)

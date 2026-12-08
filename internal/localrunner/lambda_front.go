@@ -22,6 +22,13 @@ import (
 // `AWS_ENDPOINT_URL_LAMBDA`, and dispatches the call to the target function's
 // real container.
 //
+// A --shared-network run puts every co-resident run's containers on one
+// network, so this endpoint is reachable from another run's function, and a
+// run-scoped function alias is not an access control. The front therefore
+// verifies the caller's SigV4 signature with the same canonicalization the STS
+// and execute-api surfaces use, and refuses a credential this run did not
+// issue, before anything is resolved or dispatched.
+//
 // https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html
 // https://docs.aws.amazon.com/sdkref/latest/guide/feature-ss-endpoints.html
 
@@ -44,9 +51,31 @@ const (
 	lambdaFunctionErrorHeader       = "X-Amz-Function-Error"
 	lambdaInvocationRequestResponse = "RequestResponse"
 	lambdaInvocationEvent           = "Event"
+	// lambdaInvokeService is the credential-scope service name an SDK client
+	// signs a Lambda.Invoke call with. The front verifies the scope, so a
+	// signature minted for another service is not a signature this endpoint
+	// accepts.
+	lambdaInvokeService = "lambda"
 	// lambdaInvokeTimeout bounds one synchronous invocation.
 	lambdaInvokeTimeout = 15 * time.Minute
+
+	// lambdaInvalidSignature, lambdaUnrecognizedClient and lambdaAccessDenied
+	// are the refusals the front answers an invocation it cannot attribute to
+	// this run. They are the REST-JSON error types the AWS SDKs decode.
+	lambdaInvalidSignature   = "InvalidSignatureException"
+	lambdaUnrecognizedClient = "UnrecognizedClientException"
+	lambdaAccessDenied       = "AccessDeniedException"
 )
+
+// lambdaControlRefusal is one named invocation-endpoint refusal: the status the
+// front answers with and the error type the SDKs decode.
+type lambdaControlRefusal struct {
+	status  int
+	kind    string
+	message string
+}
+
+func (e *lambdaControlRefusal) Error() string { return e.kind + ": " + e.message }
 
 // lambdaInvokeFront serves the Lambda Invoke API for the run's functions.
 type lambdaInvokeFront struct {
@@ -100,6 +129,36 @@ func (r *Runner) startLambdaInvokeFront(ctx context.Context) (string, error) {
 	return containerURL, nil
 }
 
+// authorize verifies one invocation's signature and the run that issued the
+// credential it was signed with.
+//
+// The verification is the run's own: the credential must resolve in the IAM
+// plane (so a caller cannot name an access key without holding its secret) and
+// it must have been issued by this run. A co-resident run's function holds a
+// real credential, so the signature alone answers "who signed this?", not
+// "which run may invoke here?".
+func (f *lambdaInvokeFront) authorize(request *http.Request, body []byte) error {
+	principal, err := f.runner.verifySigV4(request, body, f.runner.now(), lambdaInvokeService)
+	if err != nil {
+		var refusal *sigV4Error
+		if errors.As(err, &refusal) {
+			return &lambdaControlRefusal{http.StatusForbidden, lambdaInvalidSignature, refusal.reason}
+		}
+		return &lambdaControlRefusal{http.StatusForbidden, lambdaInvalidSignature, err.Error()}
+	}
+	record, ok := f.runner.iamCredential(principal.AccessKeyID)
+	if !ok {
+		return &lambdaControlRefusal{http.StatusForbidden, lambdaUnrecognizedClient,
+			fmt.Sprintf("the access key %s is not a credential this run issued, or it has expired", principal.AccessKeyID)}
+	}
+	if record.RunID != f.runner.runID {
+		return &lambdaControlRefusal{http.StatusForbidden, lambdaAccessDenied,
+			fmt.Sprintf("the access key %s was issued by another local run; this invocation endpoint serves run %q only",
+				principal.AccessKeyID, f.runner.runID)}
+	}
+	return nil
+}
+
 // ServeHTTP dispatches one invocation.
 //
 // https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html
@@ -107,6 +166,26 @@ func (f *lambdaInvokeFront) ServeHTTP(writer http.ResponseWriter, request *http.
 	if request.Method != http.MethodPost {
 		writeLambdaError(writer, http.StatusMethodNotAllowed, "InvalidParameterValueException",
 			"the local Lambda endpoint accepts POST "+lambdaInvokePathPrefix+"<function>/invocations")
+		return
+	}
+	// The payload is read once: the signature covers exactly these bytes, and a
+	// refused caller reaches neither the function lookup nor the invoker.
+	var payload []byte
+	if request.Body != nil {
+		raw, err := io.ReadAll(io.LimitReader(request.Body, maxRequestBody))
+		if err != nil {
+			writeLambdaError(writer, http.StatusBadRequest, "InvalidRequestContentException", err.Error())
+			return
+		}
+		payload = raw
+	}
+	if err := f.authorize(request, payload); err != nil {
+		var refusal *lambdaControlRefusal
+		if errors.As(err, &refusal) {
+			writeLambdaError(writer, refusal.status, refusal.kind, refusal.message)
+			return
+		}
+		writeLambdaError(writer, http.StatusForbidden, lambdaAccessDenied, err.Error())
 		return
 	}
 	name, ok := lambdaInvokeFunctionPath(request.URL.Path)
@@ -125,11 +204,6 @@ func (f *lambdaInvokeFront) ServeHTTP(writer http.ResponseWriter, request *http.
 	if !ok {
 		writeLambdaError(writer, http.StatusServiceUnavailable, "ServiceException",
 			fmt.Sprintf("function %s is not running", functionID))
-		return
-	}
-	payload, err := io.ReadAll(io.LimitReader(request.Body, maxRequestBody))
-	if err != nil {
-		writeLambdaError(writer, http.StatusBadRequest, "InvalidRequestContentException", err.Error())
 		return
 	}
 	if len(payload) == 0 {
