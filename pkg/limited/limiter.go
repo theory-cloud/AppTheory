@@ -2,6 +2,7 @@ package limited
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -47,13 +48,67 @@ func DefaultConfig() *Config {
 		DefaultBurstCapacity:     10,
 		EnableBurstCapacity:      false,
 		EnableSoftLimits:         false,
-		FailOpen:                 true,
+		FailOpen:                 false,
 		TableName:                "rate-limits",
 		ConsistentRead:           false,
 		TTLHours:                 1,
 		IdentifierLimits:         make(map[string]Limit),
 		ResourceLimits:           make(map[string]Limit),
 	}
+}
+
+// availabilityFailureCodes is the closed set of storage failure codes a limiter
+// may tolerate when FailOpen is enabled. Every one of them says "not now": a
+// throttled or unavailable table. None of them says "you may proceed", which is
+// why nothing outside this list may admit.
+var availabilityFailureCodes = map[string]struct{}{
+	"ProvisionedThroughputExceededException": {},
+	"ThrottlingException":                    {},
+	"Throttling":                             {},
+	"RequestLimitExceeded":                   {},
+	"SlowDown":                               {},
+	"InternalServerError":                    {},
+	"InternalServerErrorException":           {},
+	"ServiceUnavailable":                     {},
+	"ServiceUnavailableException":            {},
+	"RequestTimeout":                         {},
+	"RequestTimeoutException":                {},
+}
+
+// errorCoder is the smithy error shape, declared structurally so this package
+// keeps one SDK dependency rather than importing smithy-go directly.
+type errorCoder interface {
+	ErrorCode() string
+}
+
+// isAvailabilityFailure reports whether err is a recognized storage availability
+// failure.
+//
+// The classification is deliberately narrow. A credential error, a validation
+// error, a condition failure, a cancellation, a programming error and anything
+// unclassified all answer false: an unrecognized failure is a signal that the
+// deployment is misconfigured, and admitting on it turns a configuration error
+// into an open door.
+func isAvailabilityFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, tableerrors.ErrThrottled) {
+		return true
+	}
+	var coded errorCoder
+	if !errors.As(err, &coded) {
+		return false
+	}
+	_, ok := availabilityFailureCodes[strings.TrimSpace(coded.ErrorCode())]
+	return ok
+}
+
+// failOpenAdmits reports whether this limiter's configuration permits admitting
+// a request after err. Both conditions are required: FailOpen must be enabled,
+// and the failure must be a recognized availability failure.
+func (r *DynamoRateLimiter) failOpenAdmits(err error) bool {
+	return r != nil && r.config != nil && r.config.FailOpen && isAvailabilityFailure(err)
 }
 
 func (r *DynamoRateLimiter) CheckLimit(ctx context.Context, key RateLimitKey) (*LimitDecision, error) {
@@ -94,7 +149,7 @@ func (r *DynamoRateLimiter) CheckLimit(ctx context.Context, key RateLimitKey) (*
 				continue
 			}
 
-			if r.config.FailOpen {
+			if r.failOpenAdmits(err) {
 				return &LimitDecision{
 					Allowed:      true,
 					CurrentCount: 0,
@@ -345,7 +400,7 @@ func (r *DynamoRateLimiter) checkAndIncrementSingleWindow(ctx context.Context, k
 		return r.handleSingleWindowConditionFailed(ctx, key, now, window, limit, ttl, entry)
 	}
 
-	if r.config.FailOpen {
+	if r.failOpenAdmits(err) {
 		return &LimitDecision{
 			Allowed:      true,
 			CurrentCount: 0,
@@ -360,7 +415,7 @@ func (r *DynamoRateLimiter) checkAndIncrementSingleWindow(ctx context.Context, k
 func (r *DynamoRateLimiter) handleSingleWindowConditionFailed(ctx context.Context, key RateLimitKey, now time.Time, window TimeWindow, limit int, ttl int64, entry *RateLimitEntry) (*LimitDecision, error) {
 	currentEntry, found, err := r.loadEntry(ctx, entry)
 	if err != nil {
-		if r.config.FailOpen {
+		if r.failOpenAdmits(err) {
 			return &LimitDecision{
 				Allowed:      true,
 				CurrentCount: 0,
@@ -445,7 +500,7 @@ func (r *DynamoRateLimiter) createSingleWindowEntry(ctx context.Context, key Rat
 		return r.CheckAndIncrement(ctx, key)
 	}
 
-	if r.config.FailOpen {
+	if r.failOpenAdmits(err) {
 		return &LimitDecision{
 			Allowed:      true,
 			CurrentCount: 0,
@@ -569,7 +624,7 @@ func (r *DynamoRateLimiter) checkAndIncrementMultiWindow(ctx context.Context, ke
 	primary := windows[0]
 	currentCount, err := r.loadPrimaryWindowCount(ctx, key, primary)
 	if err != nil {
-		if r.config.FailOpen {
+		if r.failOpenAdmits(err) {
 			return &LimitDecision{
 				Allowed:      true,
 				CurrentCount: 0,
@@ -597,7 +652,7 @@ func (r *DynamoRateLimiter) checkAndIncrementMultiWindowFallback(ctx context.Con
 		return decision, nil
 	}
 	if err := r.RecordRequest(ctx, key); err != nil {
-		if r.config.FailOpen {
+		if r.failOpenAdmits(err) {
 			return decision, nil
 		}
 		return nil, WrapError(err, ErrorTypeInternal, "failed to record request")
@@ -694,7 +749,7 @@ func (r *DynamoRateLimiter) handleMultiWindowIncrementError(ctx context.Context,
 		return decision, nil
 	}
 
-	if r.config.FailOpen {
+	if r.failOpenAdmits(err) {
 		return &LimitDecision{
 			Allowed:      true,
 			CurrentCount: 0,

@@ -852,6 +852,7 @@ html	function
 htmlStream	function
 insufficientScopeWWWAuthenticate	function
 isAppTheoryError	const
+isAvailabilityFailure	function
 isMicroVMTerminalState	function
 isPerRequestTokenVerdict	function
 isSupportedProfileOutputField	function

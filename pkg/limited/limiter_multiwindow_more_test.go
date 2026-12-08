@@ -2,7 +2,6 @@ package limited
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -110,7 +109,7 @@ func TestLoadPrimaryWindowCount_NotFoundAndError(t *testing.T) {
 	db.On("Model", mock.Anything).Return(q).Once()
 	q.On("WithContext", mock.Anything).Return(q).Once()
 	q.On("Where", mock.Anything, mock.Anything, mock.Anything).Return(q).Twice()
-	q.On("First", mock.Anything).Return(errors.New("db down")).Once()
+	q.On("First", mock.Anything).Return(throttledStorageError{}).Once()
 
 	limiter = NewDynamoRateLimiter(db, DefaultConfig(), NewMultiWindowStrategy([]WindowConfig{{Duration: time.Minute, MaxRequests: 1}}))
 	limiter.SetClock(fixedClock{now: now})
@@ -142,7 +141,7 @@ func TestCheckAndIncrementMultiWindow_Fallback_RecordRequestSuccessAndError(t *t
 	ub.On("Add", "Count", int64(1)).Return(ub).Once()
 	ub.On("SetIfNotExists", mock.Anything, mock.Anything, mock.Anything).Return(ub)
 	ub.On("Set", mock.Anything, mock.Anything).Return(ub)
-	ub.On("Execute").Return(errors.New("update failed")).Once()
+	ub.On("Execute").Return(throttledStorageError{}).Once()
 
 	cfg := DefaultConfig()
 	cfg.FailOpen = true
@@ -167,7 +166,7 @@ func TestCheckAndIncrementMultiWindow_Fallback_RecordRequestSuccessAndError(t *t
 	ub.On("Add", "Count", int64(1)).Return(ub).Once()
 	ub.On("SetIfNotExists", mock.Anything, mock.Anything, mock.Anything).Return(ub)
 	ub.On("Set", mock.Anything, mock.Anything).Return(ub)
-	ub.On("Execute").Return(errors.New("update failed")).Once()
+	ub.On("Execute").Return(throttledStorageError{}).Once()
 
 	cfg.FailOpen = false
 	limiter = NewDynamoRateLimiter(db, cfg, strategy)
@@ -233,7 +232,7 @@ func TestCheckAndIncrementMultiWindow_TransactPath_SuccessAndLoadErrorFailOpen(t
 	db.On("Model", mock.Anything).Return(q).Once()
 	q.On("WithContext", mock.Anything).Return(q).Once()
 	q.On("Where", mock.Anything, mock.Anything, mock.Anything).Return(q).Twice()
-	q.On("First", mock.Anything).Return(errors.New("db down")).Once()
+	q.On("First", mock.Anything).Return(throttledStorageError{}).Once()
 
 	cfg := DefaultConfig()
 	cfg.FailOpen = true
