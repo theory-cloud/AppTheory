@@ -28,12 +28,12 @@
     "constructs": "^10.8.1"
   },
   "devDependencies": {
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.11",
     "aws-cdk-lib": "2.278.0",
     "constructs": "10.8.1",
     "jsii": "6.0.25",
     "jsii-pacmak": "1.143.0",
-    "jsii-rosetta": "6.0.25",
+    "jsii-rosetta": "6.0.29",
     "typescript": "7.0.2"
   },
   "overrides": {
