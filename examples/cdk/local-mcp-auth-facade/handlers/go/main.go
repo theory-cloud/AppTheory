@@ -15,6 +15,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,7 +49,31 @@ const (
 	defaultGraceWindow = time.Second
 	defaultSubject     = "example-person"
 	defaultUpstreamID  = "apptheory-local-facade"
+
+	// seamEnableEnv names the flag that mounts the example-only inspection and
+	// seeding surface. Absent or "0" means the surface is not mounted at all.
+	seamEnableEnv = "MCP_EXAMPLE_TEST_SEAMS"
+	// seamAdminTokenEnv names the example-local admin credential every mounted
+	// seam route requires. It is the example's own configuration — the CDK
+	// stack sets both from the local run's context — and never a framework
+	// knob or a deployment credential.
+	seamAdminTokenEnv = "MCP_EXAMPLE_ADMIN_TOKEN"
+	// minSeamAdminTokenLength keeps the seam credential from being decoration.
+	minSeamAdminTokenLength = 16
 )
+
+// testSeams is the example-only test surface: the state document the rows read
+// and the mutations that seed or revoke the broker's records.
+//
+// The surface exists because the refresh policy cannot be proven from the
+// outside: a row has to see family status, chain generation and the live head.
+// It is a test seam and it is treated like one — not mounted unless the
+// configuration asks for it, and never reachable without the admin credential
+// when it is mounted.
+type testSeams struct {
+	enabled    bool
+	adminToken string
+}
 
 // exampleConfig is the deployment configuration the example's CDK stack sets.
 type exampleConfig struct {
@@ -58,6 +83,7 @@ type exampleConfig struct {
 	handleTTL      time.Duration
 	graceWindow    time.Duration
 	accessTTL      time.Duration
+	seams          testSeams
 }
 
 // configFromEnv reads the example configuration from the environment the CDK
@@ -89,6 +115,22 @@ func configFromEnv() (exampleConfig, error) {
 			return exampleConfig{}, fmt.Errorf("example: %s must be a positive duration, got %q", name, raw)
 		}
 		*target = parsed
+	}
+	// The seams are fail-closed at configuration time: a run that asks for the
+	// inspection surface without an admin credential would otherwise start with
+	// an ungated route, which is the defect this gate exists to prevent.
+	cfg.seams.enabled = strings.TrimSpace(os.Getenv(seamEnableEnv)) == "1"
+	cfg.seams.adminToken = strings.TrimSpace(os.Getenv(seamAdminTokenEnv))
+	if cfg.seams.enabled {
+		if cfg.seams.adminToken == "" {
+			return exampleConfig{}, fmt.Errorf("example: %s=1 requires %s", seamEnableEnv, seamAdminTokenEnv)
+		}
+		if len(cfg.seams.adminToken) < minSeamAdminTokenLength {
+			return exampleConfig{}, fmt.Errorf(
+				"example: %s must be at least %d characters, got %d",
+				seamAdminTokenEnv, minSeamAdminTokenLength, len(cfg.seams.adminToken),
+			)
+		}
 	}
 	return cfg, nil
 }
@@ -141,12 +183,54 @@ func buildApp(cfg exampleConfig) (*apptheory.App, error) {
 		}
 		return apptheory.JSON(http.StatusOK, document)
 	})
-	app.Get("/_state", instance.state)
-	app.Post("/_state/legacy", instance.seedLegacy)
-	app.Post("/_state/revoke-upstream-grant", instance.revokeUpstream)
-	app.Post("/_state/revoke-family", instance.revokeFamily)
+	// The inspection and seeding surface is mounted only when the configuration
+	// asks for it, and every route on it requires the example-local admin
+	// credential. Both halves matter: the flag keeps the surface out of a
+	// deployment that copies the example, and the credential keeps it out of the
+	// hands of anyone who can reach the port while a row is running.
+	if cfg.seams.enabled {
+		seam := instance.requireSeamAdmin
+		app.Get("/_state", seam(instance.state))
+		app.Post("/_state/legacy", seam(instance.seedLegacy))
+		app.Post("/_state/revoke-upstream-grant", seam(instance.revokeUpstream))
+		app.Post("/_state/revoke-family", seam(instance.revokeFamily))
+	}
 	app.Post("/token", instance.rootTokenAlias(app))
 	return app, nil
+}
+
+// requireSeamAdmin gates one seam route behind the example-local admin
+// credential. Every refusal is the same 401, so the surface never tells a caller
+// which seam exists or whether its configuration is mounted.
+func (e *example) requireSeamAdmin(next apptheory.Handler) apptheory.Handler {
+	expected := []byte(e.cfg.seams.adminToken)
+	return func(ctx *apptheory.Context) (*apptheory.Response, error) {
+		header := ""
+		if values := ctx.Request.Headers["authorization"]; len(values) > 0 {
+			header = strings.TrimSpace(values[0])
+		}
+		presented, ok := strings.CutPrefix(header, "Bearer ")
+		presented = strings.TrimSpace(presented)
+		if !ok || presented == "" ||
+			subtle.ConstantTimeCompare([]byte(presented), expected) != 1 {
+			return seamRefusal()
+		}
+		return next(ctx)
+	}
+}
+
+// seamRefusal is the uniform answer an unauthenticated or miscredentialed seam
+// call gets.
+func seamRefusal() (*apptheory.Response, error) {
+	response, err := apptheory.JSON(http.StatusUnauthorized, map[string]string{
+		"error":             "seam_admin_credential_required",
+		"error_description": "the example's test seam requires its admin credential",
+	})
+	if err != nil {
+		return nil, err
+	}
+	response.Headers["WWW-Authenticate"] = []string{"Bearer"}
+	return response, nil
 }
 
 // rootTokenAlias serves the refresh grant at <origin>/token.

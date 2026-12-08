@@ -196,12 +196,15 @@ class RealTreeTests(unittest.TestCase):
         # LOCAL-W2-TLS-GAPS rows, the origin-redirect row, the six
         # LOCAL-W3-M1 resource-type rows, the fourteen narrow-IAM rows, the
         # five co-residence/declared-port rows, the two mail-surface rows and
-        # the ten LOCAL-W3-X5 MCP refresh rows (three covered helpers, seven
-        # executing), the two LOCAL-W3-X6 rows with the versioning handler
-        # they cover, the three Python Web Function rows: the ASGI entry
-        # point, the WSGI entry point and the local WSGI server that serves it,
-        # and the staging script that builds the package the stack ships.
-        self.assertEqual(153, len(classified))
+        # the eleven LOCAL-W3-X5 MCP refresh rows (three covered helpers, eight
+        # executing, including the seam-refusals row that proves the example's
+        # /_state test seam is gated), the two LOCAL-W3-X6 rows with the
+        # versioning handler they cover, the three Python Web Function rows: the
+        # ASGI entry point, the WSGI entry point and the local WSGI server that
+        # serves it, the staging script that builds the package the stack ships,
+        # and the two node --test journeys the restv1-inventory and web-function
+        # rows execute (handlers/inventory.test.mjs and app/server.test.mjs).
+        self.assertEqual(156, len(classified))
         by_key = {entry.key: entry for entry in entries}
         expected = {
             "examples/cdk/ssr-site/bin/apptheory-ssr-site.ts": "ssr-site-gateway",
@@ -947,6 +950,15 @@ class WebFunctionPythonLaunchTests(unittest.TestCase):
     def _run_documented_launch(self, index: int, *, label: str) -> None:
         command = self.commands[index]
         port = 3000  # the port both documented commands name
+        # Both documented commands bind this one fixed port, so the row that ran
+        # before this one has to be fully released first. Its process is gone by
+        # the time StartedServer exits, but a listening socket can stay
+        # connectable for a moment after the kill, and the check below is an
+        # instant probe. Wait for our own previous row to let go, then assert:
+        # the assertion still fails for any listener this suite did not start.
+        deadline = time.monotonic() + 15
+        while harness.port_open("127.0.0.1", port, timeout=0.1) and time.monotonic() < deadline:
+            time.sleep(0.05)
         self.assertFalse(
             harness.port_open("127.0.0.1", port, timeout=0.25),
             f"something is already listening on 127.0.0.1:{port}, so the documented launch command "

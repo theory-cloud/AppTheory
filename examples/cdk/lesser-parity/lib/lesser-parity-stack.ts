@@ -227,6 +227,9 @@ export class LesserParityStack extends cdk.Stack {
         });
 
         // Wire up the routes:
+        //
+        // examples-lint: allow-file unauthenticated-route every route in this stack is deliberately anonymous: the example demonstrates routing and streaming parity, the rows probe the routes without an authorizer, and a deployment that copies them must attach one
+        //
         // 1. SSE streaming route (demonstrates streaming parity)
         this.apiRouter.addLambdaIntegration("/sse", ["GET"], sseFn, { streaming: true });
 

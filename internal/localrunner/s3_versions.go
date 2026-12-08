@@ -245,7 +245,9 @@ func (s *s3VersionStore) removeBucket(name string) error {
 	}
 	delete(s.buckets, name)
 	if s.blobDir != "" && safeVersionPathComponent(name) {
-		_ = os.RemoveAll(filepath.Join(s.blobDir, name)) //nolint:errcheck // the bucket is being deleted
+		// The bucket's archived bytes are removed from the store's own directory,
+		// and the delete is proved to sit inside it first (docs/162).
+		_ = removeOwnedTree(filepath.Dir(s.blobDir), filepath.Join(s.blobDir, name)) //nolint:errcheck // the bucket is being deleted
 	}
 	return s.saveLocked()
 }

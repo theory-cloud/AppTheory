@@ -152,8 +152,38 @@ class ScratchCleanupTests(unittest.TestCase):
             plugin.mkdir(parents=True)
             (plugin / "SKILL.md").write_text("x", encoding="utf-8")
             plugin.chmod(0o500)
-            suite.remove_scratch(root)
+            suite.remove_scratch(root, Path(scratch))
             self.assertFalse(root.exists())
+
+    def test_remove_scratch_refuses_a_target_outside_the_owned_root(self) -> None:
+        """A sibling of the scratch root is not the scratch root's to delete."""
+        with tempfile.TemporaryDirectory() as scratch:
+            owned = Path(scratch) / "owned"
+            sibling = Path(scratch) / "sibling"
+            owned.mkdir()
+            sibling.mkdir()
+            (sibling / "keep.txt").write_text("survives\n", encoding="utf-8")
+
+            with self.assertRaises(suite.UnsafeCleanup):
+                suite.remove_scratch(sibling, owned)
+
+            self.assertTrue((sibling / "keep.txt").is_file())
+
+    def test_remove_scratch_refuses_the_owned_root_itself(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            owned = Path(scratch) / "owned"
+            owned.mkdir()
+            (owned / "keep.txt").write_text("survives\n", encoding="utf-8")
+
+            with self.assertRaises(suite.UnsafeCleanup):
+                suite.remove_scratch(owned, owned)
+
+            self.assertTrue((owned / "keep.txt").is_file())
+
+    def test_remove_scratch_refuses_a_relative_target(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            with self.assertRaises(suite.UnsafeCleanup):
+                suite.remove_scratch(Path("relative-scratch"), Path(scratch))
 
 
 class PromptCommandTests(unittest.TestCase):

@@ -38,6 +38,7 @@ import http.server
 import json
 import os
 import re
+import secrets
 import select
 import shutil
 import smtplib
@@ -57,6 +58,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlencode, urlsplit
+
+# The one path this harness takes to delete a directory. Every scratch root it
+# creates is a strict descendant of STATE_DIR, and the guard proves that
+# containment before the delete instead of trusting a caller-controlled value
+# (Factory docs/162). `sys.path` already holds this directory because the
+# harness runs as a script and its tests insert it.
+from cleanup_safety import make_scratch, remove_tree  # noqa: E402
 
 try:  # The field-level encryption row decrypts with the real AWS Encryption SDK.
     import aws_encryption_sdk
@@ -1426,6 +1434,10 @@ def run_web_function(harness: Harness) -> str:
             page = _assert_web_function_page(base)
             stream = _assert_web_function_stream(base)
             overlap = _assert_web_function_overlap(base)
+            malformed = _assert_web_function_malformed_target(base, port)
+            tests = run_example_node_tests(
+                "examples/cdk/web-function", "app/server.test.mjs", "web-function app/server.test.mjs"
+            )
         finally:
             _stop_process(process)
             log.close()
@@ -1436,12 +1448,94 @@ def run_web_function(harness: Harness) -> str:
             [f"web-function listening on 127.0.0.1:{port}"],
             "web-function server startup",
         )
-        return f"{page}; {stream}; {overlap}"
+        return f"{page}; {stream}; {overlap}; {malformed}; {tests}"
     finally:
         try:
             os.unlink(log.name)
         except FileNotFoundError:
             pass
+
+
+def run_example_node_tests(example_dir: str, test_file: str, label: str) -> str:
+    """Run one example's own `node --test` journey as part of its row.
+
+    The example's checked-in test is not a second opinion beside the row: the row
+    executes it, so a test that stops asserting fails the row instead of lingering
+    as a file nobody runs.
+    """
+    completed = subprocess.run(
+        ["node", "--test", test_file],
+        cwd=str(ROOT / example_dir),
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    if completed.returncode != 0:
+        raise HarnessFailure(
+            f"{label}: node --test failed with exit {completed.returncode}",
+            (completed.stdout + completed.stderr).strip(),
+        )
+    passes = completed.stdout.count("\u2714 ")
+    return f"{label} passed its node --test journey ({passes} cases)"
+
+
+def _raw_http_target(port: int, target: str, timeout: float = 10) -> str:
+    """Send one raw request target over a socket and return the raw response.
+
+    A well-behaved HTTP client cannot construct `//`, so the only way to prove the
+    server survives it is to write the request line by hand.
+    """
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as sock:
+        sock.sendall(
+            f"GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode()
+        )
+        chunks: list[bytes] = []
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    return b"".join(chunks).decode("latin-1")
+
+
+def _assert_web_function_malformed_target(base: str, port: int) -> str:
+    """One unauthenticated request must not take the environment down.
+
+    The example serves many requests from one process. `//` used to reach an
+    unguarded `new URL(rawTarget, base)`, which throws ERR_INVALID_URL inside the
+    request listener; an uncaught throw there ends the process. So the row sends
+    the malformed targets a client would never build, requires a deliberate 4xx
+    for each, and then requires the same process to answer its page, its health
+    route and its 404 afterwards.
+    """
+    refused: list[str] = []
+    for target in ("//", "//health", "///", "/a//b"):
+        raw = _raw_http_target(port, target)
+        if not raw:
+            raise HarnessFailure(f"web-function GET {target!r}: the server closed the connection")
+        status_line = raw.split("\r\n", 1)[0]
+        if not re.match(r"^HTTP/1\.1 4\d\d ", status_line):
+            raise HarnessFailure(
+                f"web-function GET {target!r}: want a deliberate 4xx, got {status_line!r}"
+            )
+        refused.append(target)
+
+    status, body, headers = http_request("GET", f"{base}/health")
+    if status != 200 or body != "ok":
+        raise HarnessFailure(
+            f"web-function health after a malformed target answered {status} {body!r} "
+            "(the process did not survive the request)"
+        )
+    status, body, _ = http_request("GET", f"{base}/")
+    if status != 200 or "AppTheory Web Function" not in body:
+        raise HarnessFailure(f"web-function page after a malformed target answered {status}")
+    status, _, _ = http_request("GET", f"{base}/missing")
+    if status != 404:
+        raise HarnessFailure(f"web-function unknown route after a malformed target answered {status}")
+    return (
+        f"malformed targets {', '.join(repr(t) for t in refused)} refused with 4xx and the process "
+        "still served the page, health and a 404 afterwards"
+    )
 
 
 def _assert_web_function_page(base: str) -> str:
@@ -2293,12 +2387,17 @@ def run_dev_loop_watch_two_edit(harness: Harness) -> str:
 
 
 def _data_dir(harness: Harness, name: str) -> str:
-    """Create a data directory under $HOME so Docker can bind-mount it."""
-    return tempfile.mkdtemp(prefix=f"apptheory-local-data-{name}-", dir=str(Path.home()))
+    """Create a data directory under the harness state root so Docker can bind-mount it.
+
+    STATE_DIR is `$HOME/.cache/apptheory-examples-local`, which the Docker VM
+    shares and this harness owns; a directory made directly in $HOME would put a
+    recursive delete one level under the operator's home for no benefit.
+    """
+    return str(make_scratch(STATE_DIR, f"apptheory-local-data-{name}-"))
 
 
 def _remove_data_dir(path: str) -> None:
-    shutil.rmtree(path, ignore_errors=True)
+    remove_tree(path, STATE_DIR, label="examples-local data directory")
 
 
 def run_data_dir_dynamodb(harness: Harness) -> str:
@@ -3456,7 +3555,15 @@ def run_restv1(harness: Harness, kind: str) -> str:
             expect_status(status, 200, "restv1 OPTIONS /inventory/item-1", "")
             if headers.get("access-control-allow-origin") != "*":
                 raise HarnessFailure(f"restv1 OPTIONS: declared CORS headers missing: {headers}")
-            return "inventory GET/PUT/DELETE served with path parameters, a 404 refusal and a declared CORS preflight"
+            tests = run_example_node_tests(
+                "examples/cdk/restv1-router",
+                "handlers/inventory.test.mjs",
+                "restv1 handlers/inventory.test.mjs",
+            )
+            return (
+                "inventory GET/PUT/DELETE served with path parameters, a 404 refusal and a declared "
+                f"CORS preflight; {tests}"
+            )
         if kind == "sse":
             status, raw, headers, chunks = http_stream_request("GET", f"{base}/sse", timeout=90)
             text = raw.decode("utf-8", "replace")
@@ -5700,8 +5807,7 @@ def local_app_distribution(run: LocalAppRun, prefix: str) -> tuple[str, str]:
 
 
 def _cloudfront_scratch(name: str) -> Path:
-    directory = Path(tempfile.mkdtemp(prefix=f"cloudfront-{name}-", dir=str(STATE_DIR)))
-    return directory
+    return make_scratch(STATE_DIR, f"cloudfront-{name}-")
 
 
 def generate_rsa_keypair(directory: Path) -> tuple[Path, Path]:
@@ -8050,7 +8156,7 @@ def run_media_cdn_gateway(harness: Harness) -> str:
         finally:
             stop_local_session(harness, session)
     finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+        remove_tree(scratch, STATE_DIR, label="examples-local scratch")
 
 
 
@@ -8360,11 +8466,11 @@ def run_edge_gateway(harness: Harness) -> str:
     finally:
         origin_server.shutdown()
         origin_server.server_close()
-        shutil.rmtree(scratch, ignore_errors=True)
+        remove_tree(scratch, STATE_DIR, label="examples-local scratch")
 
 
 def run_ssr_assets_manifest(harness: Harness) -> str:
-    staging = Path(tempfile.mkdtemp(prefix="a5b-manifest-", dir=str(STATE_DIR)))
+    staging = make_scratch(STATE_DIR, "a5b-manifest-")
     try:
         manifest_path = staging / "manifest.json"
         result = harness.run(
@@ -8398,12 +8504,12 @@ def run_ssr_assets_manifest(harness: Harness) -> str:
         finally:
             stop_local_app(harness, run)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        remove_tree(staging, STATE_DIR, label="examples-local staging")
 
 
 def run_ssr_assets_upload(harness: Harness) -> str:
     require_aws_cli()
-    staging = Path(tempfile.mkdtemp(prefix="a5b-upload-", dir=str(STATE_DIR)))
+    staging = make_scratch(STATE_DIR, "a5b-upload-")
     try:
         assets = staging / "assets"
         shutil.copytree(ROOT / "examples/cdk/ssr-site/assets", assets)
@@ -8479,7 +8585,7 @@ def run_ssr_assets_upload(harness: Harness) -> str:
         finally:
             stop_local_session(harness, session)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        remove_tree(staging, STATE_DIR, label="examples-local staging")
 
 
 def one_http_v2_url(spec: dict, run: LocalAppRun) -> str:
@@ -9548,6 +9654,7 @@ APP_RUNNERS: dict[str, tuple[str, ...]] = {
         "mcp-facade-retry-storm",
         "mcp-facade-genuine-replay",
         "mcp-facade-legacy-continuity",
+        "mcp-facade-seam-refusals",
     ),
     "local-resources": (
         "local-resources-custom",
@@ -10679,7 +10786,12 @@ def run_local_iam_shared_plane(harness: Harness) -> str:
     # Run A defines the caller role; run B defines the role A assumes and the API
     # A calls. Both share one IAM plane, which is what makes the trust decision
     # and the credential verification agree across processes.
-    shared = tempfile.mkdtemp(prefix="a4-w3m1-iam-plane-")
+    #
+    # The scratch is made under STATE_DIR by the same helper the other shared
+    # rows use: the row deletes it through the guard, and a directory made
+    # beside the system temp root is not a strict descendant of the root the
+    # guard owns. Factory docs/162.
+    shared = _shared_scratch("a4-w3m1-iam-plane-")
     caller = _iam_caller(harness, "go")
     peer = start_local_session(
         harness,
@@ -10736,7 +10848,7 @@ def run_local_iam_shared_plane(harness: Harness) -> str:
             stop_local_session(harness, session)
     finally:
         stop_local_session(harness, peer)
-        shutil.rmtree(shared, ignore_errors=True)
+        remove_tree(shared, STATE_DIR, label="examples-local shared scratch")
 
 
 def _session_credentials(session: LocalSession, caller: str, role_arn: str) -> dict:
@@ -10811,10 +10923,14 @@ def _session_api(session: LocalSession, logical_id: str) -> dict:
     raise HarnessFailure(f"the session serves no surface {logical_id}")
 
 
-def _home_scratch(prefix: str) -> str:
-    """A scratch directory under $HOME, which Docker can bind-mount and which
-    the row deletes."""
-    return tempfile.mkdtemp(prefix=prefix, dir=str(Path.home()))
+def _shared_scratch(prefix: str) -> str:
+    """A scratch directory under the harness state root, which Docker can bind-mount.
+
+    It lives under STATE_DIR - `$HOME/.cache/apptheory-examples-local` - so the
+    row deletes a strict descendant of a root the harness owns rather than a
+    directory made beside the operator's home.
+    """
+    return str(make_scratch(STATE_DIR, prefix))
 
 
 def _down_shared_network(harness: Harness, app: str, network: str) -> None:
@@ -10928,7 +11044,7 @@ def run_local_port_refusals(harness: Harness) -> str:
 
 
 def run_local_co_residence_ca(harness: Harness) -> str:
-    shared = _home_scratch("a4-w3m1-ca-")
+    shared = _shared_scratch("a4-w3m1-ca-")
     base = harness.port_base
     peer_plan = plan_local_app(harness, LOCAL_IAM_PEER_APP)
     peer_rest_id = _plan_api_id(peer_plan, "restv1")
@@ -10984,13 +11100,13 @@ def run_local_co_residence_ca(harness: Harness) -> str:
             stop_local_session(harness, auth)
     finally:
         stop_local_session(harness, peer)
-        shutil.rmtree(shared, ignore_errors=True)
+        remove_tree(shared, STATE_DIR, label="examples-local shared scratch")
 
 
 def run_local_co_residence_iam(harness: Harness) -> str:
     base = harness.port_base
     peer_base = base + 40
-    shared = _home_scratch("a4-w3m1-co-residence-")
+    shared = _shared_scratch("a4-w3m1-co-residence-")
     network = f"a4-w3m1-x3-{os.getpid()}-{int(time.time() * 1000)}"
     peer_plan = plan_local_app(harness, LOCAL_IAM_PEER_APP)
     peer_rest_id = _plan_api_id(peer_plan, "restv1")
@@ -11066,7 +11182,7 @@ def run_local_co_residence_iam(harness: Harness) -> str:
     finally:
         stop_local_session(harness, peer)
         _down_shared_network(harness, LOCAL_IAM_PEER_APP, network)
-        shutil.rmtree(shared, ignore_errors=True)
+        remove_tree(shared, STATE_DIR, label="examples-local shared scratch")
 
 
 # --- LOCAL-W3-X6: S3 versioning and shared-network backend scoping --------
@@ -11472,13 +11588,27 @@ MCP_FACADE_SEQUENCES = {
     "mcp-facade-retry-storm": "retry-storm",
     "mcp-facade-genuine-replay": "genuine-replay",
     "mcp-facade-legacy-continuity": "legacy-continuity",
+    "mcp-facade-seam-refusals": "seam-refusals",
 }
+
+
+def mcp_facade_admin_token() -> str:
+    """A fresh seam credential per row.
+
+    The example's ``/_state*`` surface is a test seam: the run mounts it only when
+    the context asks for it and every seam route requires this credential. A value
+    generated per row means no replay can rely on a credential that is written
+    down anywhere, and the example's own Go tests prove an anonymous or
+    miscredentialed caller is refused.
+    """
+    return secrets.token_urlsafe(24)
 
 
 def run_mcp_facade_sequence(harness: Harness, sequence: str) -> str:
     """Start one isolated run of the example and replay one sequence on it."""
     base = harness.port_base
     base_url = f"https://{MCP_FACADE_TLS_HOST}:{base}"
+    admin_token = mcp_facade_admin_token()
     session = start_local_session(
         harness,
         MCP_FACADE_APP,
@@ -11486,7 +11616,7 @@ def run_mcp_facade_sequence(harness: Harness, sequence: str) -> str:
         tls=True,
         tls_host=MCP_FACADE_TLS_HOST,
         port_base=base,
-        context={"publicBaseUrl": base_url},
+        context={"publicBaseUrl": base_url, "testSeams": "1", "adminToken": admin_token},
     )
     try:
         api = next(
@@ -11509,6 +11639,8 @@ def run_mcp_facade_sequence(harness: Harness, sequence: str) -> str:
                 base_url,
                 "--ca",
                 ca_file,
+                "--admin-token",
+                admin_token,
             ],
             cwd=str(ROOT),
             env=harness.env,
@@ -11561,6 +11693,7 @@ RUNNERS.update(
         "mcp-facade-retry-storm": lambda harness: run_mcp_facade_sequence(harness, "retry-storm"),
         "mcp-facade-genuine-replay": lambda harness: run_mcp_facade_sequence(harness, "genuine-replay"),
         "mcp-facade-legacy-continuity": lambda harness: run_mcp_facade_sequence(harness, "legacy-continuity"),
+        "mcp-facade-seam-refusals": lambda harness: run_mcp_facade_sequence(harness, "seam-refusals"),
     }
 )
 

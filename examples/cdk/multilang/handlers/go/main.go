@@ -359,6 +359,8 @@ func buildApp() *apptheory.App {
 	})
 	// The harness supplies an instant as whole seconds and nanoseconds so the
 	// real SDK call carries a fractional Time and the rule delivers it back.
+	//
+	// examples-lint: allow unauthenticated-route the row publishes one EventBridge event through the handler; the demo exposes no caller data, and the row drives it over loopback
 	app.Post("/event-time/{seconds}/{nanos}", func(ctx *apptheory.Context) (*apptheory.Response, error) {
 		seconds, err := strconv.ParseInt(ctx.Param("seconds"), 10, 64)
 		if err != nil {

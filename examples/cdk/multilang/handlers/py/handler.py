@@ -168,6 +168,7 @@ def build_app():
     app.dynamodb(table_name, dynamodb_handler)
     app.get("/stream-records", stream_records_handler)
     app.get("/eventbridge-records", eventbridge_records_handler)
+    # examples-lint: allow unauthenticated-route the row publishes one EventBridge event through the handler; the demo exposes no caller data, and the row drives it over loopback
     app.post("/event-time/{seconds}/{nanos}", event_time_handler)
 
     sns_topic_name = os.getenv("APPTHEORY_DEMO_SNS_NAME", "")

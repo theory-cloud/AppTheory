@@ -1,6 +1,7 @@
 # AppTheory Makefile
 
 .PHONY: all build test test-unit lint fmt fmt-check rubric contract-tests contract-one verify-builds \
+	examples-lint examples-lint-selftest \
 	examples-local examples-local-down examples-local-selftest verify-cdk-synth-location-independent \
 	theorycloud-apptheory-subtree verify-theorycloud-apptheory-subtree \
 	sync-theorycloud-apptheory-subtree trigger-theorycloud-publish \
@@ -41,6 +42,17 @@ fmt-check:
 
 rubric:
 	@./scripts/verify-rubric.sh
+
+# The shared reference-curriculum invariants every example must satisfy: no
+# unauthorized mutation route, no unconditionally mounted test seam, no
+# middleware-skipping route, no hardcoded "authorized" guard. The same four rules
+# are enforced in FaceTheory and TableTheory. The self-test runs the gate's own
+# negative controls; the gate then checks the tree.
+examples-lint:
+	@./scripts/verify-examples-lint.sh
+
+examples-lint-selftest:
+	@./scripts/verify-examples-lint.sh --self-test
 
 # Local example execution: the checked-in DynamoDB Local profile plus every
 # example entrypoint classified by scripts/local/examples-local.json.

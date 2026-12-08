@@ -25,21 +25,31 @@ The goal is to demonstrate an **end-to-end migration** of rate limiting to AppTh
 3. Ensure the rate limit table name is configured once (recommended via env):
    - `APPTHEORY_RATE_LIMIT_TABLE_NAME=rate-limits` (default is `rate-limits`)
 
-## v1 security note
+## What this example's limiter actually keys on
 
-The Go runtime’s default `RateLimitMiddleware(...)` identifier extraction now fingerprints credential-derived identifiers
-before they reach the limiter backend:
+Two different middlewares live in AppTheory, and this example uses the second one.
+The distinction matters before anyone copies the code:
 
-- `x-api-key` → `api_key:hmac-sha256:<hex>`
-- `Authorization: Bearer ...` → `bearer:hmac-sha256:<hex>`
+| Mounted here | Type | Default limiter identity |
+| --- | --- | --- |
+| yes — `limitedmw.Middleware(limitedmw.Options{Limiter: limiter})` in `main.go` | `pkg/limited/middleware` (standalone `net/http`) | the **direct client address**. Credential-derived identity is opt-in (`Options.AllowCredentialIdentity`, default `false`), and `X-Forwarded-For` / `X-Real-IP` are ignored unless `Options.TrustedProxyCIDRs` names the proxies. |
+| no | `runtime.RateLimitMiddleware` (AppTheory's app middleware) | `x-api-key`, then `Authorization: Bearer ...` — both fingerprinted as `api_key:hmac-sha256:<hex>` / `bearer:hmac-sha256:<hex>` — then `AuthIdentity`, then `TenantID`, then the constant `anonymous`. |
 
-That means:
+So this example does **not** rate-limit per API key, and it does not claim to.
+Two consequences a migration has to plan for:
 
-- raw credentials are no longer stored in rate-limit keys or Dynamo rows by default
-- any existing credential-backed buckets reset on first deploy of the new default
-- dashboards or operational tooling that previously inspected raw identifier values must be updated
+- Behind API Gateway or any other gateway, every caller arrives from the same
+  address, which is one bucket. Set `AllowCredentialIdentity: true`,
+  `TrustedProxyCIDRs`, or an explicit `ExtractIdentifier` before the limit is
+  per-caller.
+- Anonymous callers are not isolated by the AppTheory middleware's `anonymous`
+  fallback either. Neither middleware authorizes the route: mount both, and
+  authorize first.
 
-If your service needs a different key shape, set `ExtractIdentifier` explicitly instead of relying on the default.
+When you do switch to credential-derived keys, expect a one-time bucket reset —
+raw credentials are no longer stored in rate-limit keys or Dynamo rows, and
+dashboards or operational tooling that inspected raw identifier values need
+updating. See `docs/migration/v1-security.md`.
 
 For the broader v1.0 fail-closed migration checklist, see `docs/migration/v1-security.md`.
 
