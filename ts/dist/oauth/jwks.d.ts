@@ -91,8 +91,22 @@ export interface JWKSValidatorOptions {
     /**
      * Derives the route-bound audience for the matched route. A non-empty result
      * must equal one `aud` entry exactly; there is no substring or wildcard match.
+     *
+     * It is required. A validator that requires no audience accepts every token
+     * its issuer signed, whichever resource the token was minted for, so two
+     * routes on one issuer would accept each other's tokens and the audience
+     * binding the contract names ("exact match against the route-derived
+     * audience") would silently not happen. Construction fails closed when it is
+     * omitted and `allowAnyAudience` is not set.
      */
     requiredAudience?: string | ((ctx: Context) => string | Promise<string>);
+    /**
+     * Declares that this validator deliberately accepts tokens without binding
+     * them to a resource. Off by default and never enabled by the framework; set
+     * it to make that decision visible at the construction site instead of
+     * inheriting it from an unset option.
+     */
+    allowAnyAudience?: boolean;
     /**
      * Derives the route-bound scope set for the matched route. Every entry must be
      * present in the token.

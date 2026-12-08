@@ -165,7 +165,22 @@ type JWKSValidatorOptions struct {
 
 	// RequiredAudience derives the route-bound audience. A non-empty result must
 	// equal one aud entry exactly; there is no substring or wildcard match.
+	//
+	// It is required. A validator that requires no audience accepts every token
+	// its issuer signed, whichever resource that token was minted for, so two
+	// routes that share an issuer would accept each other's tokens and the
+	// audience binding the contract names ("exact match against the
+	// route-derived audience") would silently not happen. Construction fails
+	// closed when it is nil and AllowAnyAudience is not set.
 	RequiredAudience func(*apptheory.Context) (string, error)
+
+	// AllowAnyAudience declares that this validator deliberately accepts tokens
+	// without binding them to a resource. It is the same shape as
+	// AllowPrivateHosts: off by default, never enabled by the framework, and only
+	// correct when the tokens genuinely carry no resource audience. Set it to
+	// make that decision visible at the construction site instead of inheriting
+	// it from an unset option.
+	AllowAnyAudience bool
 
 	// RequiredScopes derives the route-bound scope set. Every entry must be
 	// present in the token.
@@ -250,6 +265,14 @@ func newJWKSValidatorState(opts JWKSValidatorOptions) (*jwksValidator, error) {
 	unknownKidFetchWindow := opts.UnknownKidFetchWindow
 	if unknownKidFetchWindow <= 0 {
 		unknownKidFetchWindow = defaultJWKSUnknownKidFetchWindow
+	}
+
+	// The audience binding is part of what a JWKS validator is: refuse to build
+	// one that would accept every token its issuer signed.
+	if opts.RequiredAudience == nil && !opts.AllowAnyAudience {
+		return nil, fmt.Errorf(
+			"%w: a jwks validator must bound the audience it accepts: set RequiredAudience to the route-derived audience, or AllowAnyAudience to declare that these tokens carry none",
+			ErrInvalidBearerToken)
 	}
 
 	validator := &jwksValidator{

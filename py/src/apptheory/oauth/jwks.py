@@ -165,7 +165,15 @@ class JWKSValidatorOptions:
     max_unknown_kid_fetches: int = DEFAULT_MAX_UNKNOWN_KID_FETCHES
     unknown_kid_fetch_window_seconds: float = DEFAULT_UNKNOWN_KID_FETCH_WINDOW_SECONDS
     allowed_azp: list[str] = field(default_factory=list)
+    # Derives the route-bound audience. A non-empty result must equal one aud
+    # entry exactly. It is required: a validator that requires no audience
+    # accepts every token its issuer signed, whichever resource the token was
+    # minted for, so construction fails closed when it is unset and
+    # allow_any_audience is not declared.
     required_audience: str | Callable[[Context], str] | None = None
+    # Declares that this validator deliberately accepts tokens without binding
+    # them to a resource. Off by default and never enabled by the framework.
+    allow_any_audience: bool = False
     required_scopes: list[str] | Callable[[Context], list[str]] | None = None
 
 
@@ -234,6 +242,14 @@ def new_jwks_validator(options: JWKSValidatorOptions) -> BearerTokenClaimsValida
         raise ValueError(f"{ERR_INVALID_URL}: jwks_uri must be an https absolute URL")
     if str(options.discovery_url or "").strip() and not discovery_url:
         raise ValueError(f"{ERR_INVALID_URL}: discovery_url must be an https absolute URL")
+    # The audience binding is part of what a JWKS validator is: refuse to build
+    # one that would accept every token its issuer signed.
+    if options.required_audience is None and not options.allow_any_audience:
+        raise ValueError(
+            f"invalid bearer token: a jwks validator must bound the audience it accepts: "
+            "set required_audience to the route-derived audience, or allow_any_audience to "
+            "declare that these tokens carry none"
+        )
     allowed_azp = {str(value).strip() for value in options.allowed_azp or [] if str(value).strip()}
     return _JWKSValidator(options, issuer, jwks_uri, discovery_url, allowed_azp).validate
 

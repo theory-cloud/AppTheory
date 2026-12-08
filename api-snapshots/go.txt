@@ -5715,6 +5715,8 @@ type JWKSValidatorOptions struct {
 
 	RequiredAudience func(*apptheory.Context) (string, error)
 
+	AllowAnyAudience bool
+
 	RequiredScopes func(*apptheory.Context) ([]string, error)
 }
 

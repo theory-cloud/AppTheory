@@ -268,6 +268,19 @@ def _validate(validator: Any, token: str, ctx: Context | None = None) -> tuple[b
     return True, ""
 
 
+def _validator(options: JWKSValidatorOptions):
+    """Builds a validator for the key/transport cases in this file.
+
+    Those cases exercise key resolution and fetch hygiene, not the audience
+    binding, so an option set that names no audience declares audience-free
+    validation explicitly. The row-72 controls call new_jwks_validator directly
+    and assert the fail-closed default.
+    """
+    if options.required_audience is None:
+        options.allow_any_audience = True
+    return new_jwks_validator(options)
+
+
 def _new_env(
     transport: _CountingTransport,
     clock: _Clock,
@@ -277,7 +290,13 @@ def _new_env(
     discovery_url: str = "",
     **options: Any,
 ):
-    return new_jwks_validator(
+    # The key-handling cases exercise key resolution, not the audience binding, so
+    # an option set that names no audience declares audience-free validation
+    # explicitly; the row-72 controls construct through new_jwks_validator and
+    # assert the fail-closed default.
+    if options.get("required_audience") is None:
+        options.setdefault("allow_any_audience", True)
+    return _validator(
         JWKSValidatorOptions(
             issuer=issuer,
             jwks_uri=jwks_uri,
@@ -837,7 +856,7 @@ class JwksValidatorBehaviourTests(unittest.TestCase):
         def boom(_url: str) -> tuple[int, dict[str, str], bytes]:
             raise OSError("connection refused")
 
-        validator = new_jwks_validator(
+        validator = _validator(
             JWKSValidatorOptions(issuer=ISSUER, jwks_uri=JWKS_URI, http_get=boom, now=_Clock(NOW))
         )
         accepted, code = _validate(validator, _jwt(key, "k1", _claims()))
@@ -976,7 +995,7 @@ class FetchTimeoutTests(unittest.TestCase):
         # The listener is on loopback, which the framework transport refuses by
         # default, so the loopback suite opts in to the documented override and
         # this test keeps exercising the fetch timeout rather than the guard.
-        validator = new_jwks_validator(
+        validator = _validator(
             JWKSValidatorOptions(
                 issuer=ISSUER,
                 jwks_uri=f"https://127.0.0.1:{self._port}/jwks.json",
@@ -1015,7 +1034,7 @@ class HostGuardTransportTests(unittest.TestCase):
 
     def _guard_failure(self, jwks_uri: str, **options: Any) -> tuple[str, float]:
         key = _test_key("host-guard")
-        validator = new_jwks_validator(
+        validator = _validator(
             JWKSValidatorOptions(
                 issuer=GUARD_ISSUER,
                 jwks_uri=jwks_uri,
@@ -1137,7 +1156,7 @@ class BodyDeadlineTests(unittest.TestCase):
             # therefore the framework transport's own.
             return jwks._default_http_get(url.replace("https://", "http://", 1), timeout=timeout)
 
-        return new_jwks_validator(
+        return _validator(
             JWKSValidatorOptions(
                 issuer=ISSUER,
                 jwks_uri=f"https://127.0.0.1:{server.port}/jwks.json",
@@ -1170,3 +1189,29 @@ class BodyDeadlineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JwksValidatorAudienceBindingTests(unittest.TestCase):
+    # Row 72: a validator that requires no audience accepts every token its issuer
+    # signed, whichever resource the token was minted for. The pinned contract
+    # calls for an exact match against the route-derived audience, so a validator
+    # with no audience decision may not be constructed at all.
+    def test_repro_at72_a_validator_requires_an_audience_decision(self) -> None:
+        with self.assertRaises(ValueError) as raised:
+            new_jwks_validator(JWKSValidatorOptions(issuer=ISSUER, jwks_uri=JWKS_URI))
+        self.assertIn("must bound the audience it accepts", str(raised.exception))
+
+        # The authorized positive controls: a route-derived audience and the
+        # explicit audience-free declaration both construct.
+        route_derived = new_jwks_validator(
+            JWKSValidatorOptions(
+                issuer=ISSUER,
+                jwks_uri=JWKS_URI,
+                required_audience=f"{ISSUER}/acme/mcp",
+            )
+        )
+        self.assertTrue(callable(route_derived))
+        audience_free = new_jwks_validator(
+            JWKSValidatorOptions(issuer=ISSUER, jwks_uri=JWKS_URI, allow_any_audience=True)
+        )
+        self.assertTrue(callable(audience_free))
