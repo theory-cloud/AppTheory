@@ -170,6 +170,17 @@ func (p *FunctionProcess) InvokeStream(ctx context.Context, payload []byte, sink
 	if len(body) == 0 && result.err != nil {
 		return InvokeStreamResult{Streamed: result.streamed, ContentType: result.contentType}, result.err
 	}
+	if result.sinkErr != nil {
+		// The sink's failure is the invocation's outcome, not a property of how
+		// much the runtime managed to write before the client stopped reading.
+		// Suppressing it because the body is non-empty would report a broken
+		// stream as a clean success.
+		return InvokeStreamResult{
+			Body:        body,
+			Streamed:    result.streamed,
+			ContentType: result.contentType,
+		}, result.sinkErr
+	}
 	if result.errorType != "" && p.logf != nil {
 		p.logf("function %s: midstream error trailer %s: %s", p.Function.LogicalID, result.errorType, truncateForMessage(string(result.errorBody)))
 	}

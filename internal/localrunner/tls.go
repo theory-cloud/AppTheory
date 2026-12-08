@@ -245,11 +245,6 @@ func (r *Runner) initTLS(spec *Spec) error {
 			return err
 		}
 	}
-	dir := filepath.Join(r.scratch, tlsCADirName)
-	persistent := r.dataDir != ""
-	if persistent {
-		dir = filepath.Join(r.dataDir, tlsCADirName)
-	}
 	// A co-resident run shares one CA with its peers, so a function in one run
 	// verifies the leaves another run serves. The shared directory is the same
 	// one the IAM plane uses, and the CA sits beside it:
@@ -257,10 +252,12 @@ func (r *Runner) initTLS(spec *Spec) error {
 	//	<shared-dir>/iam/...   the shared IAM plane
 	//	<shared-dir>/ca/       the shared CA (ca.pem, ca-key.pem, trust-bundle.pem)
 	//
-	// A run without --shared-dir keeps today's location exactly.
-	if shared := strings.TrimSpace(r.options.SharedDir); shared != "" {
-		dir = filepath.Join(shared, sharedCADirName)
-		persistent = true
+	// A run without --shared-dir keeps today's location exactly. tlsCAStateDir is
+	// the one place that decides, and the `tls ca|leaf` commands resolve through
+	// it too, so an auxiliary service can never be signed by a CA no run loads.
+	dir, persistent, err := tlsCAStateDir(r.scratch, r.dataDir, r.options.SharedDir)
+	if err != nil {
+		return err
 	}
 	state, err := newLocalCASigner(dir)
 	if err != nil {

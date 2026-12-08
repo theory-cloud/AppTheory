@@ -65,9 +65,19 @@ func (d *Docker) ServerArch(ctx context.Context) (string, error) {
 }
 
 // CreateNetwork creates the run's private network.
+//
+// The network is created INTERNAL: a container on it can reach the run's own
+// emulators and function containers (and the host at the bridge gateway, which
+// is where the runner binds its listeners) but has no route off the bridge, so a
+// handler that calls a real AWS endpoint cannot leave the sandbox. The DNS
+// sinkhole every container also carries (ContainerOptions.Network adds
+// --dns ClosedDNSServer) stays as the second layer: it stops name resolution
+// before a connection is attempted, and the internal network stops a connection
+// to a literal address that never needed one.
+// https://docs.docker.com/engine/network/drivers/bridge/#use-the-internal-network
 func (d *Docker) CreateNetwork(ctx context.Context, name string, labels map[string]string) error {
-	argv := make([]string, 0, 5+2*len(labels))
-	argv = append(argv, "docker", "network", "create", "--driver", "bridge")
+	argv := make([]string, 0, 6+2*len(labels))
+	argv = append(argv, "docker", "network", "create", "--driver", "bridge", "--internal")
 	for _, label := range sortedLabels(labels) {
 		argv = append(argv, "--label", label)
 	}

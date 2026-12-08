@@ -1049,10 +1049,17 @@ type localQueuePlan struct {
 // localQueuePlans resolves every AWS::SQS::Queue in the assembly. The startup
 // configuration and the API path both render from these plans, so they cannot
 // disagree about a queue's name or its redrive target.
+//
+// Resources are keyed by stack AND logical id: a logical id is unique only
+// inside its stack, so an assembly that composes two same-named stacks declares
+// "Dead" twice, and bare-id lookup would let one stack's queue redrive into the
+// other stack's dead-letter queue. CloudFormation's Fn::GetAtt resolves inside
+// the declaring stack, so a cross-stack reference is refused rather than
+// resolved.
 func localQueuePlans(spec *Spec) ([]localQueuePlan, error) {
-	byLogicalID := make(map[string]ResourceSpec, len(spec.Resources))
+	byQualifiedID := make(map[string]ResourceSpec, len(spec.Resources))
 	for _, resource := range spec.Resources {
-		byLogicalID[resource.LogicalID] = resource
+		byQualifiedID[resource.Stack+"/"+resource.LogicalID] = resource
 	}
 	plans := make([]localQueuePlan, 0, len(spec.Resources))
 	for _, resource := range spec.Resources {
@@ -1075,9 +1082,10 @@ func localQueuePlans(spec *Spec) ([]localQueuePlan, error) {
 			if err != nil {
 				return nil, err
 			}
-			target, ok := byLogicalID[targetID]
+			target, ok := byQualifiedID[resource.Stack+"/"+targetID]
 			if !ok {
-				return nil, fmt.Errorf("SQS queue %s redrive target %s was not provisioned", resource.LogicalID, targetID)
+				return nil, fmt.Errorf("SQS queue %s redrive target %s was not provisioned in stack %s",
+					resource.LogicalID, targetID, resource.Stack)
 			}
 			targetName, err := resourceName(target)
 			if err != nil {

@@ -171,7 +171,26 @@ func (t *Transport) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 		for name, value := range route.Mock.Headers {
 			writer.Header().Set(name, value)
 		}
+		// A MOCK integration answers the body the template declares, not an
+		// empty body: CDK uses a mock for fixed documents as well as for CORS
+		// preflight. The declared Content-Type is set only when a body is
+		// written, so an empty mock stays byte-for-byte what it was.
+		body := route.Mock.Body
+		if body != "" {
+			if contentType := strings.TrimSpace(route.Mock.ContentType); contentType != "" {
+				if writer.Header().Get("Content-Type") == "" {
+					writer.Header().Set("Content-Type", contentType)
+				}
+			}
+		}
 		writer.WriteHeader(route.Mock.StatusCode)
+		if body != "" {
+			if _, err := writer.Write([]byte(body)); err != nil {
+				t.logf("%s %s -> %d (MOCK integration declared by the template): write body: %v",
+					request.Method, path, route.Mock.StatusCode, err)
+				return
+			}
+		}
 		t.logf("%s %s -> %d (MOCK integration declared by the template)", request.Method, path, route.Mock.StatusCode)
 		return
 	}
