@@ -3276,6 +3276,19 @@ def _run_multilang_sns(
         time.sleep(0.2)
     if record is None:
         raise HarnessFailure(f"multilang {lang}: the SNS record never reached the handler")
+    # Row 38: the handler still verifies and handles the notification, but the
+    # unauthenticated GET that exposes the last one carries a receipt, never the
+    # content. The metadata a caller can safely read stays; the payload, the
+    # subject, the attribute values and the unsubscribe token are replaced by a
+    # byte count and a digest, so the harness proves the same notification
+    # arrived without the demo handing it back.
+    def digest(value: str) -> tuple[int, str]:
+        return len(value.encode("utf-8")), hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+    attribute = (record.get("messageAttributes") or {}).get("eventType") or {}
+    message_bytes, message_digest = digest(message)
+    subject_bytes, subject_digest = digest(subject)
+    attribute_bytes, attribute_digest = digest("language-sns")
     if (
         record.get("shapeOk") is not True
         or record.get("lang") != lang
@@ -3283,16 +3296,27 @@ def _run_multilang_sns(
         or record.get("type") != "Notification"
         or record.get("messageId") != published
         or record.get("topicArn") != topic["arn"]
-        or record.get("subject") != subject
-        or record.get("message") != message
         or record.get("signatureVersion") != "1"
         or not record.get("timestamp")
-        or "SubscriptionArn=" not in str(record.get("unsubscribeUrl") or "")
         or not str(record.get("eventSubscriptionArn") or "").startswith(str(topic["arn"]) + ":")
-        or (record.get("messageAttributes") or {}).get("eventType", {}).get("Type") != "String"
-        or (record.get("messageAttributes") or {}).get("eventType", {}).get("Value") != "language-sns"
+        or (record.get("messageBytes"), record.get("messageSha256")) != (message_bytes, message_digest)
+        or (record.get("subjectBytes"), record.get("subjectSha256")) != (subject_bytes, subject_digest)
+        or attribute.get("Type") != "String"
+        or (attribute.get("valueBytes"), attribute.get("valueSha256")) != (attribute_bytes, attribute_digest)
+        or sorted(record.get("redacted") or [])
+        != sorted(["message", "messageAttributes.*.Value", "subject", "unsubscribeUrl"])
     ):
-        raise HarnessFailure(f"multilang {lang}: unexpected SNS record: {record}")
+        raise HarnessFailure(f"multilang {lang}: unexpected SNS receipt: {record}")
+    disclosed = [name for name in ("message", "subject", "unsubscribeUrl") if name in record]
+    disclosed += [
+        f"messageAttributes.{name}.Value"
+        for name, entry in (record.get("messageAttributes") or {}).items()
+        if isinstance(entry, dict) and "Value" in entry
+    ]
+    if disclosed:
+        raise HarnessFailure(
+            f"multilang {lang}: the public route republished notification content: {disclosed}"
+        )
     subscription = next(
         (
             candidate
@@ -3304,7 +3328,7 @@ def _run_multilang_sns(
     if subscription is None:
         raise HarnessFailure(f"multilang {lang}: the plan has no SNS subscription for the handler")
     _wait_for_delivery(session, subscription["logicalId"], delivered=1)
-    return f"(message id, topic ARN, subject, timestamp, UnsubscribeUrl and String attribute)"
+    return f"(message id, topic ARN, timestamp and a digest receipt for the subject, payload and attribute)"
 
 
 class WebSocketHandshakeRefused(Exception):
@@ -3650,7 +3674,7 @@ def _run_multilang_http(harness: Harness, lang: str) -> str:
             f"REST API served hello and the 3 SSE events incrementally (first chunk {sse_first:.2f}s, "
             f"last {sse_last:.2f}s); {websocket_detail}; "
             f"the CDK SQS mapping delivered one real ElasticMQ message to the {lang} handler and deleted it; "
-            f"the SNS Lambda subscription delivered the documented record {sns_record}; {eventbridge_detail}; {stream_detail}"
+            f"the SNS Lambda subscription delivered and verified the notification as a receipt {sns_record}; {eventbridge_detail}; {stream_detail}"
         )
     finally:
         stop_local_session(harness, session)
@@ -4770,22 +4794,77 @@ def run_lambda_role_authorizers(harness: Harness) -> str:
             )
             expect_status(status, want, f"rest token authorizer {label}", text)
 
-        # The REQUEST authorizer declares two identity sources and caches the
-        # policy for 60 seconds.
+        # The REQUEST authorizer declares three identity sources — the
+        # Authorization header it decides on, the tenant and the scope — and
+        # caches the policy for 60 seconds.
         status, payload, _ = _json_request(
             "GET",
             f"{rest_base}/request?scope=read",
-            headers={"X-Tenant": "t-1"},
+            headers={"X-Tenant": "t-1", "Authorization": "allow"},
         )
         expect_status(status, 200, "rest request authorizer allow", json.dumps(payload))
-        if (payload.get("authorizer") or {}).get("tenant") != "t-1":
-            raise HarnessFailure(f"rest request authorizer context = {payload.get('authorizer')}")
+        allowed_context = payload.get("authorizer") or {}
+        if allowed_context.get("tenant") != "t-1":
+            raise HarnessFailure(f"rest request authorizer context = {allowed_context}")
+        first_authorization = allowed_context.get("authorization_id")
+        if not first_authorization:
+            raise HarnessFailure(
+                f"rest request authorizer context carries no credential digest = {allowed_context}"
+            )
+        if first_authorization != hashlib.sha256(b"allow").hexdigest():
+            raise HarnessFailure(
+                "the request authorizer context does not carry the digest of the credential it decided on"
+            )
+
+        # Row 58: the identity source includes the credential, so a different
+        # Authorization with the same tenant and scope is a different cache key
+        # and gets its own decision instead of the first caller's.
+        status, payload, _ = _json_request(
+            "GET",
+            f"{rest_base}/request?scope=read",
+            headers={"X-Tenant": "t-1", "Authorization": "other-credential"},
+        )
+        expect_status(status, 200, "rest request authorizer other credential", json.dumps(payload))
+        other_context = payload.get("authorizer") or {}
+        if other_context.get("authorization_id") == first_authorization:
+            raise HarnessFailure(
+                "two callers with different credentials and the same tenant and scope shared one "
+                f"authorization: {other_context}"
+            )
+        if other_context.get("authorization_id") != hashlib.sha256(b"other-credential").hexdigest():
+            raise HarnessFailure(
+                f"the second caller's authorization names another credential: {other_context}"
+            )
+
+        # The same three sources are the cache key: repeating the first caller's
+        # request serves the cached policy without invoking the authorizer.
+        status, payload, _ = _json_request(
+            "GET",
+            f"{rest_base}/request?scope=read",
+            headers={"X-Tenant": "t-1", "Authorization": "allow"},
+        )
+        expect_status(status, 200, "rest request authorizer cached", json.dumps(payload))
+        repeated = payload.get("authorizer") or {}
+        if (repeated.get("authorization_id"), repeated.get("invocation")) != (
+            first_authorization,
+            allowed_context.get("invocation"),
+        ):
+            raise HarnessFailure(
+                f"the cached request authorization was recomputed: {repeated} after {allowed_context}"
+            )
+
         status, text, _ = http_request(
-            "GET", f"{rest_base}/request", headers={"X-Tenant": "t-1"}
+            "GET", f"{rest_base}/request", headers={"X-Tenant": "t-1", "Authorization": "allow"}
         )
         expect_status(status, 401, "rest request authorizer missing query source", text)
         status, text, _ = http_request(
-            "GET", f"{rest_base}/request?scope=read", headers={"X-Tenant": "deny"}
+            "GET", f"{rest_base}/request?scope=read", headers={"X-Tenant": "t-1"}
+        )
+        expect_status(status, 401, "rest request authorizer missing credential source", text)
+        status, text, _ = http_request(
+            "GET",
+            f"{rest_base}/request?scope=read",
+            headers={"X-Tenant": "deny", "Authorization": "allow"},
         )
         expect_status(status, 403, "rest request authorizer deny", text)
 
