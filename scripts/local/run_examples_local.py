@@ -995,6 +995,76 @@ def _docker_available() -> bool:
     return result.returncode == 0
 
 
+# Every example row runs arm64 artifacts: the handlers are built
+# GOOS=linux GOARCH=arm64, the Lambda runtime images are the provided.al2023
+# arm64 pins, and the CodeBuild rows map onto the published aarch64 Amazon Linux
+# images. An amd64 daemon therefore fails row by row, which reads like dozens of
+# unrelated regressions instead of one host mismatch.
+REQUIRED_DOCKER_ARCH = "arm64"
+
+# Docker reports the daemon architecture as Go spells it. The aliases below are
+# only spelling: no value here changes what the harness runs.
+_DOCKER_ARCH_ALIASES = {
+    "aarch64": "arm64",
+    "arm64": "arm64",
+    "armv8": "arm64",
+    "armv8l": "arm64",
+    "x86_64": "amd64",
+    "amd64": "amd64",
+    "x64": "amd64",
+}
+
+
+def canonical_docker_arch(value: str) -> str:
+    """Spell one reported architecture the way this preflight compares it."""
+    return _DOCKER_ARCH_ALIASES.get((value or "").strip().lower(), (value or "").strip().lower())
+
+
+def docker_server_architecture() -> str:
+    """The Docker daemon's own architecture, or "" when it cannot be probed.
+
+    Read-only: this asks the daemon the harness would use and never switches the
+    Docker context, exports DOCKER_DEFAULT_PLATFORM, or retags an image, so the
+    preflight cannot change what a later command (or another checkout) runs
+    against. A daemon that cannot be reached returns "" and keeps the existing
+    "Docker is unavailable" path.
+    """
+    try:
+        result = subprocess.run(
+            ["docker", "version", "--format", "{{.Server.Arch}}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if result.returncode != 0:
+        return ""
+    return canonical_docker_arch(result.stdout)
+
+
+def require_docker_architecture() -> None:
+    """Refuse an incompatible Docker host once, before any example runs.
+
+    This is one named error naming the architecture the harness needs, so an
+    amd64 host reads as this one host mismatch instead of ~85 row failures that
+    would each be blamed on an example. Nothing global is mutated: the operator
+    selects the Docker context, not the harness.
+    """
+    architecture = docker_server_architecture()
+    if not architecture or architecture == REQUIRED_DOCKER_ARCH:
+        return
+    raise HarnessFailure(
+        f"Docker server architecture is {architecture}, but every examples-local row runs "
+        f"{REQUIRED_DOCKER_ARCH} artifacts (GOARCH={REQUIRED_DOCKER_ARCH} Lambda binaries, "
+        f"provided.al2023 {REQUIRED_DOCKER_ARCH} runtime images, aarch64 CodeBuild images): "
+        f"run this harness against an {REQUIRED_DOCKER_ARCH} Docker daemon (Docker Desktop or "
+        f"Colima on {REQUIRED_DOCKER_ARCH}, or an {REQUIRED_DOCKER_ARCH} host) and rerun; the "
+        f"harness never switches your Docker context or global platform for you"
+    )
+
+
 def build_env(lease: Lease) -> dict:
     endpoint = f"http://127.0.0.1:{lease.port}"
     # Start from a clean AWS surface: an inherited profile, session token or
@@ -1065,6 +1135,10 @@ def compose(
 def preflight(harness: Harness, profile: dict, compose_file: Path) -> None:
     lease = harness.lease
     endpoint = f"http://127.0.0.1:{lease.port}"
+    # The architecture gate comes first: a host running the wrong architecture
+    # fails every row for one reason, so name that reason before any example,
+    # container or port work happens.
+    require_docker_architecture()
     docker_here = _docker_available()
 
     if docker_here and not lease.external:

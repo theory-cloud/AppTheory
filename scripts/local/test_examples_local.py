@@ -3098,3 +3098,83 @@ class WorkerSchedulerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class DockerArchitecturePreflightTests(unittest.TestCase):
+    """The harness must name the Docker architecture it needs, once.
+
+    Every example row runs arm64 artifacts: the Go handlers are built
+    ``GOOS=linux GOARCH=arm64``, the Lambda runtime images are the
+    ``provided.al2023`` arm64 pins, and the CodeBuild rows map onto the
+    aarch64 Amazon Linux images. On an amd64 Docker daemon those rows fail
+    one by one -- around eighty-five unrelated row failures that say nothing
+    about the Docker host -- so the harness preflights the daemon's
+    architecture and refuses once, before any example runs. The probe is
+    stubbed here (there is no daemon in the self-test): the negative case
+    proves the refusal and its single actionable message, and the positive
+    case proves a matching daemon proceeds.
+    """
+
+    def make_harness(self) -> "harness.Harness":
+        lease = harness.Lease(
+            checkout="t", slot=2, port=8150, project="p", http_port=8151, aux_port=8152
+        )
+        return harness.Harness(env={}, lease=lease)
+
+    def test_an_amd64_daemon_is_refused_once_before_any_example_runs(self) -> None:
+        with mock.patch.object(harness, "docker_server_architecture", return_value="amd64"):
+            with self.assertRaises(harness.HarnessFailure) as caught:
+                harness.require_docker_architecture()
+        message = caught.exception.message
+        self.assertIn("arm64", message, f"the refusal must name the required architecture: {message}")
+        self.assertIn("amd64", message, f"the refusal must name the host architecture: {message}")
+        self.assertNotIn("\n", message, "the refusal must be one actionable message")
+
+    def test_the_refusal_reaches_preflight_before_docker_work(self) -> None:
+        called: list[str] = []
+
+        def refuse(*args, **kwargs):
+            called.append("docker work")
+            raise AssertionError("no docker work may run on an incompatible host")
+
+        with mock.patch.object(harness, "docker_server_architecture", return_value="amd64"):
+            with mock.patch.object(harness, "compose", refuse), mock.patch.object(
+                harness, "_docker_available", refuse
+            ), mock.patch.object(harness, "port_open", refuse):
+                with self.assertRaises(harness.HarnessFailure) as caught:
+                    harness.preflight(self.make_harness(), {"dynamodbLocal": {"image": "x"}}, Path("x.yml"))
+        self.assertEqual([], called, "the architecture preflight must run before any Docker work")
+        self.assertIn("arm64", caught.exception.message)
+
+    def test_a_matching_daemon_proceeds(self) -> None:
+        with mock.patch.object(harness, "docker_server_architecture", return_value="arm64"):
+            harness.require_docker_architecture()
+
+    def test_an_unavailable_daemon_keeps_the_existing_path(self) -> None:
+        # The preflight names a wrong architecture; it never turns "no docker"
+        # into a new failure, which the later checks already report.
+        with mock.patch.object(harness, "docker_server_architecture", return_value=""):
+            harness.require_docker_architecture()
+
+    def test_the_probe_is_read_only_and_never_mutates_the_docker_context(self) -> None:
+        commands: list[list[str]] = []
+
+        class Completed:
+            returncode = 0
+            stdout = "arm64\n"
+            stderr = ""
+
+        def stub(argv, **kwargs):
+            commands.append(list(argv))
+            return Completed()
+
+        with mock.patch.object(harness.subprocess, "run", stub):
+            self.assertEqual("arm64", harness.docker_server_architecture())
+        self.assertTrue(commands, "the probe must ask the daemon")
+        for argv in commands:
+            self.assertEqual("docker", argv[0], argv)
+            # Read-only inspection only: no context switch, no buildx, no tag.
+            self.assertIn(argv[1], ("version", "info", "context"), argv)
+            self.assertNotIn("use", argv, f"the probe must never switch the docker context: {argv}")
+            self.assertNotIn("create", argv, argv)
+            self.assertNotIn("rm", argv, argv)

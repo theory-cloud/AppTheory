@@ -41,6 +41,12 @@ bash ./scripts/test-check-visible-findings.sh
 # The proportionate-validation policy binds the evidence schema to the release
 # automation, and the evidence self-test exercises the fail-closed controls.
 bash ./scripts/test-validation-evidence.sh
+# The collector's own residual controls: a jsii pack is input, not truth (tar
+# budgets are charged from member headers before inflation, and a packed member
+# that disagrees with the tracked tree is refused by name); a gate that exits 2
+# is BLOCKED rather than FAIL; and a consumed gate's profile identity is pinned
+# from its own record, not from this run's selection.
+python3 ./scripts/evidence/test_validation_evidence_residuals.py
 # The consumer-install gate must prove its own Python environment: an interpreter
 # that cannot bootstrap pip used to fail inside the bundling proof, where a manual
 # repair stood in for a prerequisite. Run its controls here so a gate that stops
