@@ -93,7 +93,7 @@ operator-facing API guidance. Keep these human-authored groups current when the 
 This index is maintained with `scripts/verify-api-docs.sh` so handwritten docs cannot drift from `api-snapshots/ts.txt`.
 
 <details>
-<summary>1013 exported top-level symbols</summary>
+<summary>1016 exported top-level symbols</summary>
 
 ```text
 AcquireLeaseInput, AcquireSemaphoreSlotInput, AGENT_MCP_PATTERN, ALBTargetGroupRequest, ALBTargetGroupResponse, APIGatewayProxyRequest,
@@ -122,7 +122,7 @@ createEMFMetricSink, createFakeMicroVMClient, createFakeMicroVMProvider, createF
 CreateJobInput, createKinesisJsonRecord, createLambdaFunctionURLStreamingHandler, createMcpServer, createMcpTestHarness, createMemoryMicroVMSessionRegistry,
 createMicroVMController, createMicroVMLifecycleAdapter, createMicroVMRegistryClient, createRealMicroVMController, createReconstructingMicroVMSessionRegistry,
 createS3ObjectStore, createS3VectorStore, createTableTheoryMicroVMSessionRegistry, createTestEnv, decodeCloudWatchLogsSubscription, decodeLoggingProfileJSON,
-DEFAULT_CALLBACK_PATH, DEFAULT_FRONT_DOOR_SECRET_TTL_SECONDS, DEFAULT_REFRESH_BUDGET_SECONDS, DEFAULT_REFRESH_GRACE_WINDOW_SECONDS, defaultCapabilities, defaultConfig, DefaultEmbeddingDimensions,
+DEFAULT_CALLBACK_PATH, DEFAULT_FRONT_DOOR_SECRET_TTL_SECONDS, DEFAULT_REFRESH_BUDGET_SECONDS, DEFAULT_REFRESH_GRACE_WINDOW_SECONDS, DEFAULT_TRANSACTION_CAPACITY, DEFAULT_TRANSACTION_PER_SOURCE_CAPACITY, defaultCapabilities, defaultConfig, DefaultEmbeddingDimensions,
 defaultJobsConfig, defaultJobsTableName, defaultLoggingProfile, defaultMcpStreamModel, defaultMcpTaskModel, defaultMicroVMControllerContract,
 defaultMicroVMLifecycleContract, defaultMicroVMOperationContract, defaultMicroVMProviderStateMappings, defaultMicroVMRealLifecycleContract,
 defaultMicroVMSessionRegistryContract, DefaultQueryTopK, DefaultTitanEmbedTextModelId, DeleteVectorsInput, detectMcpProtocolVersion,
@@ -243,7 +243,7 @@ SQSEventResponse, SQSHandler, SQSMessage, sse, SSEEvent, sseEventStream, StageGl
 StructuredLogger, supportedEndpointTemplates, supportedIssuerModes, supportedOAuthDiscoveryTemplates, supportedOAuthFacadeTemplates,
 supportedStageGlobalRoutes, TableTheoryMicroVMSessionRegistry, TableTheoryMicroVMSessionRegistryOptions, TERMINAL_TOKEN_ERROR_CODES,
 terminalTokenVerdictCodes, TestEnv, text, Tier, TimeoutConfig, timeoutMiddleware, TimeWindow, TitanEmbedder, TitanEmbedderConfig, TokenClaims,
-TokenExpectations, TokenSet, TransactionRecord, TransactionStatus, TransactionStore, TransitionJobStatusInput, TRANSPORT_POSTURES, TypedHandler, unixSeconds,
+TokenExpectations, TokenSet, TransactionCapacityExceededError, TransactionRecord, TransactionStatus, TransactionStore, TransitionJobStatusInput, TRANSPORT_POSTURES, TypedHandler, unixSeconds,
 unsupportedObjectStoreOperation, UpsertRecordStatusInput, UpstreamFetchTimeoutReporter, URL_MODE_PUBLIC_BASE_URL, URL_MODE_REQUEST_HOST, UrlMode, UsageStats, UsageWindow,
 validateDimension, validateDynamicClientRegistrationRequest, validateEndpointPath, validateLoggingProfile, validateMicroVMControllerContract,
 validateMicroVMControllerRequest, validateMicroVMEscapeHatches, validateMicroVMLifecycleContract, validateMicroVMOperationContract,
