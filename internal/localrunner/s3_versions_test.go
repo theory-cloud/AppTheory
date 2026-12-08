@@ -99,6 +99,10 @@ func newVersionedFront(t *testing.T, upstream *fakeS3VersionUpstream) (*s3Front,
 	return front, server
 }
 
+// unsignedRequestSentinel asks frontRequest for a request with no Authorization
+// header at all, which is the shape the versioned paths must refuse.
+const unsignedRequestSentinel = "unsigned"
+
 func frontRequest(t *testing.T, front *s3Front, method, target string, body string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	var reader io.Reader
@@ -108,6 +112,20 @@ func frontRequest(t *testing.T, front *s3Front, method, target string, body stri
 	request := httptest.NewRequestWithContext(t.Context(), method, target, reader)
 	for name, value := range headers {
 		request.Header.Set(name, value)
+	}
+	// The store never sees a versioned request: the front answers it, so the front
+	// verifies the caller's own signature. A test signs exactly as an SDK client
+	// does — unless it asked for an unsigned request with the sentinel below, or
+	// passed an Authorization header of its own, which is how a row sends a
+	// signature the front must refuse.
+	unsigned := request.Header.Get("Authorization") == unsignedRequestSentinel
+	if unsigned {
+		request.Header.Del("Authorization")
+	}
+	if !unsigned && request.Header.Get("Authorization") == "" {
+		if err := front.signRequest(request); err != nil {
+			t.Fatalf("sign the versioned request: %v", err)
+		}
 	}
 	recorder := httptest.NewRecorder()
 	front.ServeHTTP(recorder, request)
