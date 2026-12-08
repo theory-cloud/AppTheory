@@ -133,7 +133,7 @@ test("duplicate selectors are treated as a set", () => {
 test("preview and manifest reject an invalid selector", () => {
   const invalid = { include: ["logs/run*time"] };
   assert.throws(() => visibilityPreview(invalid, ["logs/runtime/api"]), /selector/);
-  assert.throws(() => visibilityManifest(invalid, ["logs/runtime/api"]), /selector/);
+  assert.throws(() => visibilityManifest(labContext(), invalid, ["logs/runtime/api"]), /selector/);
 });
 
 test("log group names map the logical path", () => {
@@ -170,8 +170,14 @@ test("preview and manifest match the contract vector", () => {
   assert.equal(preview.rule_version, "ccfcb6ec1e50");
   assert.deepEqual(preview.matched_now, ["logs/runtime/api"]);
   assert.deepEqual(preview.not_matched_now, ["logs/access/api/main", "logs/runtime/debug/fulfillment"]);
-  const manifest = visibilityManifest(rules, sources);
+  const manifest = visibilityManifest(labContext(), rules, sources);
   assert.equal("not_matched_now" in manifest, false);
+  // Row 10: the published manifest carries the tenant attribution, so a reader in
+  // a pooled account can tell whose sources it was handed.
+  assert.equal(manifest.namespace, "theorycloud");
+  assert.equal(manifest.app, "autheory");
+  assert.equal(manifest.stage, "lab");
+  assert.equal(manifest.rule_version, "ccfcb6ec1e50");
 });
 
 test("keeper decisions fail closed", () => {

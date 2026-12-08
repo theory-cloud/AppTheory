@@ -261,7 +261,7 @@ func TestPreviewRejectsInvalidSelector(t *testing.T) {
 	if _, err := PreviewBuild(Rules{Include: []string{"logs/run*time"}}, []string{"logs/runtime/api"}); err == nil {
 		t.Fatal("preview must reject an invalid selector like compilation")
 	}
-	if _, err := ManifestBuild(Rules{Include: []string{"logs/run*time"}}, []string{"logs/runtime/api"}); err == nil {
+	if _, err := ManifestBuild(Context{App: "autheory", Stage: "lab"}, Rules{Include: []string{"logs/run*time"}}, []string{"logs/runtime/api"}); err == nil {
 		t.Fatal("manifest must reject an invalid selector like compilation")
 	}
 }
@@ -314,7 +314,7 @@ func TestPreviewAndManifest(t *testing.T) {
 	if len(preview.MatchedNow) != 1 || preview.MatchedNow[0] != "logs/runtime/api" {
 		t.Fatalf("matched_now %v", preview.MatchedNow)
 	}
-	manifest, err := ManifestBuild(rules, sources)
+	manifest, err := ManifestBuild(Context{Namespace: "theorycloud", App: "autheory", Stage: "lab"}, rules, sources)
 	if err != nil {
 		t.Fatal(err)
 	}

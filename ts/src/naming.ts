@@ -243,6 +243,12 @@ export interface VisibilityPreview {
 
 /** The published SSM manifest: the preview minus `not_matched_now`. */
 export interface VisibilityManifest {
+  /** The namespace (tenant attribution) the entries belong to. */
+  readonly namespace: string;
+  /** The app instance id the entries belong to. */
+  readonly app: string;
+  /** The stage id the entries belong to. */
+  readonly stage: string;
   readonly rule_version: string;
   readonly matched_now: string[];
   readonly future: VisibilityFutureRules;
@@ -664,13 +670,25 @@ export function visibilityPreview(
   };
 }
 
-/** Assemble the published manifest (no `not_matched_now`). */
+/**
+ * Assemble the published manifest (no `not_matched_now`).
+ *
+ * The manifest carries the tenant attribution: a hosted deployment is placed on
+ * a tenant's behalf under that tenant's namespace, in a pooled account where
+ * another tenant may run the same app and stage, so the parameter path
+ * (`{app}/{stage}`) alone does not say whose sources a reader was handed.
+ */
 export function visibilityManifest(
+  context: NamingContext,
   rules: VisibilityRules,
   sources: string[],
 ): VisibilityManifest {
+  validateNamingContext(context);
   const preview = visibilityPreview(rules, sources);
   return {
+    namespace: context.namespace ?? LOG_SOURCE_PREFIX,
+    app: context.app,
+    stage: context.stage,
     rule_version: preview.rule_version,
     matched_now: preview.matched_now,
     future: preview.future,

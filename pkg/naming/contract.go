@@ -534,6 +534,13 @@ type Preview struct {
 
 // Manifest is the published SSM manifest: the preview minus not_matched_now.
 type Manifest struct {
+	// Namespace is the tenant attribution. A hosted deployment is placed on a
+	// tenant's behalf under that tenant's namespace, in a pooled account where
+	// another tenant may run the same app and stage; the parameter path
+	// ({app}/{stage}) therefore does not say whose sources a reader was handed.
+	Namespace   string      `json:"namespace"`
+	App         string      `json:"app"`
+	Stage       string      `json:"stage"`
 	RuleVersion string      `json:"rule_version"`
 	MatchedNow  []string    `json:"matched_now"`
 	Future      FutureRules `json:"future"`
@@ -696,13 +703,28 @@ func PreviewBuild(rules Rules, sources []string) (Preview, error) {
 	}, nil
 }
 
+// manifestNamespace is the namespace a published manifest attributes its entries
+// to: the context's own namespace, or the reserved platform namespace when it
+// carries none.
+func (c Context) manifestNamespace() string {
+	if namespace := strings.TrimSpace(c.Namespace); namespace != "" {
+		return namespace
+	}
+	return LogPrefix
+}
+
 // ManifestBuild assembles the published manifest (no not_matched_now).
-func ManifestBuild(rules Rules, sources []string) (Manifest, error) {
+// ManifestBuild assembles the published manifest (no private inventory) for one
+// naming context, so every entry carries its tenant attribution.
+func ManifestBuild(ctx Context, rules Rules, sources []string) (Manifest, error) {
 	preview, err := PreviewBuild(rules, sources)
 	if err != nil {
 		return Manifest{}, err
 	}
 	return Manifest{
+		Namespace:   ctx.manifestNamespace(),
+		App:         ctx.App,
+		Stage:       ctx.Stage,
 		RuleVersion: preview.RuleVersion,
 		MatchedNow:  preview.MatchedNow,
 		Future:      preview.Future,

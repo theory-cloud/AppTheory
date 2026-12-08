@@ -777,6 +777,9 @@ type FutureRules struct {
 }
 
 type Manifest struct {
+	Namespace   string      `json:"namespace"`
+	App         string      `json:"app"`
+	Stage       string      `json:"stage"`
 	RuleVersion string      `json:"rule_version"`
 	MatchedNow  []string    `json:"matched_now"`
 	Future      FutureRules `json:"future"`
@@ -830,7 +833,7 @@ func LogGroupName(Context, string) (string, error)
 
 func LogSourcePrefix(Context) string
 
-func ManifestBuild(Rules, []string) (Manifest, error)
+func ManifestBuild(Context, Rules, []string) (Manifest, error)
 
 func NamingScope(string) (string, error)
 

@@ -169,3 +169,7 @@ every surface.
 
 The compiler prints the preview at synthesis, including the sources the rules do not match yet. The same preview,
 minus the non-matching sources, is the manifest.
+
+The published manifest carries the tenant attribution: `namespace`, `app` and `stage` name whose sources a reader was
+handed. A hosted deployment runs under the tenant's own namespace in a pooled account, where another tenant may run the
+same app and stage, so the parameter path (`{app}/{stage}`) alone cannot answer that question.
