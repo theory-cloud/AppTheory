@@ -425,6 +425,13 @@ const expectation = {
   // maintenance of a REVIEWED graph: the exception set is unchanged - still one
   // hoisted minimatch 11.0.10, still one dev picomatch 4.0.7, still the same
   // override - so no exception was added, widened or renewed here.
+  //
+  // eslint-plugin-import-x 4.18.1 -> 4.19.0 on 2026-12-08 widened its own
+  // minimatch range from `^9.0.3 || ^10.1.2 || ^11.0.1` to
+  // `^9.0.3 || ^10.1.2 || ^11.0.8`, so its recorded range moves with the
+  // version it ships. The reviewed shape is unchanged: `11.0.10` still sits
+  // above that new floor, import-x still declares no nested minimatch, and the
+  // flat override still dedupes all four consumers onto one hoisted node.
   minimatchParents: [
     {
       dependencyRange: "^11.0.5",
@@ -442,9 +449,9 @@ const expectation = {
       version: "10.16.0",
     },
     {
-      dependencyRange: "^9.0.3 || ^10.1.2 || ^11.0.1",
+      dependencyRange: "^9.0.3 || ^10.1.2 || ^11.0.8",
       path: "node_modules/eslint-plugin-import-x",
-      version: "4.18.1",
+      version: "4.19.0",
     },
   ],
   // The npm override that produces the reviewed graph. The lockfile does not
@@ -684,8 +691,8 @@ function runSelfTest() {
     },
     "node_modules/eslint": { version: "10.16.0", dependencies: { minimatch: "^11.0.5" } },
     "node_modules/eslint-plugin-import-x": {
-      version: "4.18.1",
-      dependencies: { minimatch: "^9.0.3 || ^10.1.2 || ^11.0.1" },
+      version: "4.19.0",
+      dependencies: { minimatch: "^9.0.3 || ^10.1.2 || ^11.0.8" },
     },
   });
 
