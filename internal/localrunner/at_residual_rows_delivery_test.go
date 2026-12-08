@@ -59,7 +59,7 @@ func TestRepro_AT82_MixedFiltersKeepMetadataMatches(t *testing.T) {
 	}
 }
 
-// TestControl_AT82_DecodableMixedFiltersStillMatch is the authorised-success
+// TestControl_AT82_DecodableMixedFiltersStillMatch is the authorized-success
 // control: with a decodable payload the data pattern matches, and a record whose
 // metadata does not match any pattern is still filtered.
 func TestControl_AT82_DecodableMixedFiltersStillMatch(t *testing.T) {
@@ -122,7 +122,7 @@ func TestRepro_AT83_NegativeSuffixRangeIsUnsatisfiable(t *testing.T) {
 	}
 }
 
-// TestControl_AT83_ValidSuffixRangeStillAnswers206 is the authorised-success
+// TestControl_AT83_ValidSuffixRangeStillAnswers206 is the authorized-success
 // control: a real suffix range clamps to the object size and reports the exact
 // Content-Range and Content-Length.
 func TestControl_AT83_ValidSuffixRangeStillAnswers206(t *testing.T) {

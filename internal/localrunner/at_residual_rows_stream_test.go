@@ -280,7 +280,7 @@ func drainPipeSink(t *testing.T, script func(*functionURLPipeSink)) streamHead {
 }
 
 // TestControl_AT78_49_ASinkThatAcceptsEveryByteStillSucceeds is the
-// authorised-success control for row 79: with no sink failure the invocation is
+// authorized-success control for row 79: with no sink failure the invocation is
 // a success, with the complete body, exactly as before.
 func TestControl_AT78_49_ASinkThatAcceptsEveryByteStillSucceeds(t *testing.T) {
 	api := testRuntimeAPI(t, 30)

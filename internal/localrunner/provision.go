@@ -221,6 +221,11 @@ func (r *Runner) provisionBuckets(ctx context.Context, spec *Spec) error {
 // bucketVersioningEnabled reads the template's VersioningConfiguration.
 //
 // https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-s3-bucket.html
+// statusEnabled is the AWS state literal that names both an enabled S3 bucket
+// versioning configuration and a usable KMS key state. One constant keeps the
+// two call sites from drifting apart.
+const statusEnabled = "Enabled"
+
 func bucketVersioningEnabled(properties json.RawMessage) bool {
 	if len(properties) == 0 {
 		return false
@@ -233,7 +238,7 @@ func bucketVersioningEnabled(properties json.RawMessage) bool {
 	if err := json.Unmarshal(properties, &document); err != nil {
 		return false
 	}
-	return document.VersioningConfiguration.Status == "Enabled"
+	return document.VersioningConfiguration.Status == statusEnabled
 }
 
 func (r *Runner) provisionKeys(ctx context.Context, spec *Spec) error {

@@ -137,7 +137,7 @@ func TestRepro_AT37AnotherRunsCredentialCannotPublish(t *testing.T) {
 	}
 }
 
-// TestAT37ControlThisRunsCredentialPublishes is the authorised-success control:
+// TestAT37ControlThisRunsCredentialPublishes is the authorized-success control:
 // this run's own credential publishes, and its rule still fires.
 func TestAT37ControlThisRunsCredentialPublishes(t *testing.T) {
 	runner, credential := at37Runner(t)
@@ -198,7 +198,10 @@ func TestAT37ControlTheBusStillBindsLoopbackOnly(t *testing.T) {
 		t.Fatalf("post to the bus: %v", err)
 	}
 	defer func() { _ = unsigned.Body.Close() }() //nolint:errcheck // the body is read below
-	payload, _ := io.ReadAll(unsigned.Body)
+	payload, readErr := io.ReadAll(unsigned.Body)
+	if readErr != nil {
+		t.Fatalf("read the unsigned response: %v", readErr)
+	}
 	if unsigned.StatusCode != http.StatusForbidden {
 		t.Fatalf("an unsigned PutEvents over the listener = %d %s, want 403", unsigned.StatusCode, payload)
 	}
@@ -216,7 +219,10 @@ func TestAT37ControlTheBusStillBindsLoopbackOnly(t *testing.T) {
 	}
 	defer func() { _ = signed.Body.Close() }() //nolint:errcheck // the body is read below
 	if signed.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(signed.Body)
+		body, readErr := io.ReadAll(signed.Body)
+		if readErr != nil {
+			t.Fatalf("read the signed response: %v", readErr)
+		}
 		t.Fatalf("this run's PutEvents over the listener = %d %s, want 200", signed.StatusCode, body)
 	}
 	select {

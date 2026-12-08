@@ -170,7 +170,7 @@ func TestRepro_AT22AnotherRunsCredentialCannotInvoke(t *testing.T) {
 	}
 }
 
-// TestAT22ControlThisRunsCredentialInvokes is the authorised-success control:
+// TestAT22ControlThisRunsCredentialInvokes is the authorized-success control:
 // the fix must not be satisfiable by refusing everything. A function of this
 // run signs with the credential this run issued, synchronously and
 // asynchronously, and both are dispatched.

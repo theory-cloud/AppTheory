@@ -484,7 +484,7 @@ func (f *s3Front) versionedRequest(writer http.ResponseWriter, request *http.Req
 				return true
 			}
 			switch configuration.Status {
-			case "Enabled":
+			case statusEnabled:
 				if err := f.versions.setEnabled(bucket, true); err != nil {
 					writeS3VersionError(writer, http.StatusInternalServerError, "InternalError", err.Error())
 					return true

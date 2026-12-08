@@ -88,7 +88,7 @@ func (d *Docker) ServerArch(ctx context.Context) (string, error) {
 //
 // A host-daemon Linux deployment could use the internal form (its gateway is
 // host-owned, so the runner's listeners are on-link), but that path would be a
-// second behaviour selected by an environment probe, exercised by no gate here,
+// second behavior selected by an environment probe, exercised by no gate here,
 // and it needs a second network for the emulators' published ports. It is
 // reported as the remaining work on this row rather than smuggled in.
 func (d *Docker) CreateNetwork(ctx context.Context, name string, labels map[string]string) error {

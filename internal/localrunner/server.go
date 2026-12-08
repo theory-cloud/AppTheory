@@ -122,6 +122,35 @@ func NewTransport(api APISpec, invokers map[string]Invoker, semaphore chan struc
 	}
 }
 
+// serveMock answers a MOCK integration: the status, the declared headers and the
+// body the template declares.
+//
+// A MOCK integration answers a body, not an empty one: CDK uses a mock for fixed
+// documents (the protected-resource metadata endpoint) as well as for CORS
+// preflight, and a mock that declares a response template means it. The declared
+// Content-Type is set only when a body is written, so a template-less CORS
+// preflight stays byte-for-byte what it was.
+func (t *Transport) serveMock(writer http.ResponseWriter, request *http.Request, route Route, path string) {
+	for name, value := range route.Mock.Headers {
+		writer.Header().Set(name, value)
+	}
+	declared := route.Mock.Body
+	if contentType := strings.TrimSpace(route.Mock.ContentType); declared != "" && contentType != "" {
+		if writer.Header().Get("Content-Type") == "" {
+			writer.Header().Set("Content-Type", contentType)
+		}
+	}
+	writer.WriteHeader(route.Mock.StatusCode)
+	if declared != "" {
+		if _, writeErr := writer.Write([]byte(declared)); writeErr != nil {
+			t.logf("%s %s -> %d (MOCK integration declared by the template): write body: %v",
+				request.Method, path, route.Mock.StatusCode, writeErr)
+			return
+		}
+	}
+	t.logf("%s %s -> %d (MOCK integration declared by the template)", request.Method, path, route.Mock.StatusCode)
+}
+
 //nolint:gocyclo // the documented request pipeline is pinned by tests
 func (t *Transport) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	requestID := NewRequestID()
@@ -168,30 +197,7 @@ func (t *Transport) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 		route, params = matched, matchedParams
 	}
 	if route.Mock != nil {
-		for name, value := range route.Mock.Headers {
-			writer.Header().Set(name, value)
-		}
-		// A MOCK integration answers the body the template declares, not an
-		// empty body: CDK uses a mock for fixed documents as well as for CORS
-		// preflight. The declared Content-Type is set only when a body is
-		// written, so an empty mock stays byte-for-byte what it was.
-		body := route.Mock.Body
-		if body != "" {
-			if contentType := strings.TrimSpace(route.Mock.ContentType); contentType != "" {
-				if writer.Header().Get("Content-Type") == "" {
-					writer.Header().Set("Content-Type", contentType)
-				}
-			}
-		}
-		writer.WriteHeader(route.Mock.StatusCode)
-		if body != "" {
-			if _, err := writer.Write([]byte(body)); err != nil {
-				t.logf("%s %s -> %d (MOCK integration declared by the template): write body: %v",
-					request.Method, path, route.Mock.StatusCode, err)
-				return
-			}
-		}
-		t.logf("%s %s -> %d (MOCK integration declared by the template)", request.Method, path, route.Mock.StatusCode)
+		t.serveMock(writer, request, route, path)
 		return
 	}
 	invoker, ok := t.invoker(route.Function)

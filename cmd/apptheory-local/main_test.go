@@ -63,7 +63,11 @@ func TestRepro_AT73_TLSCommandsAcceptTheRunsSharedDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the row-73 fixture root: %v", err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	t.Cleanup(func() {
+		if removeErr := os.RemoveAll(root); removeErr != nil {
+			t.Logf("remove the row-73 fixture root %s: %v", root, removeErr)
+		}
+	})
 	sharedDir := filepath.Join(root, "shared")
 	dataDir := filepath.Join(root, "data")
 	outDir := filepath.Join(root, "leaf")
@@ -72,17 +76,17 @@ func TestRepro_AT73_TLSCommandsAcceptTheRunsSharedDirectory(t *testing.T) {
 		t.Fatalf("tls ca --shared-dir exited %d, want 0", code)
 	}
 	sharedCA := filepath.Join(sharedDir, "ca", "ca.pem")
-	if _, err := os.Stat(sharedCA); err != nil {
-		t.Fatalf("the run's shared CA was not created at %s: %v", sharedCA, err)
+	if _, statErr := os.Stat(sharedCA); statErr != nil {
+		t.Fatalf("the run's shared CA was not created at %s: %v", sharedCA, statErr)
 	}
-	if _, err := os.Stat(filepath.Join(dataDir, "tls", "ca.pem")); err == nil {
+	if _, statErr := os.Stat(filepath.Join(dataDir, "tls", "ca.pem")); statErr == nil {
 		t.Fatalf("tls ca minted a second CA under %s beside the run's shared CA", dataDir)
 	}
 
 	if code := runTLSCommand([]string{"leaf", "--data-dir", dataDir, "--name", "idp.localhost", "--out", outDir, "--shared-dir", sharedDir}); code != 0 {
 		t.Fatalf("tls leaf --shared-dir exited %d, want 0", code)
 	}
-	certPEM, err := os.ReadFile(filepath.Join(outDir, "cert.pem"))
+	certPEM, err := os.ReadFile(filepath.Join(outDir, "cert.pem")) //nolint:gosec // this test's own fixture path
 	if err != nil {
 		t.Fatalf("read the issued certificate: %v", err)
 	}
@@ -94,7 +98,7 @@ func TestRepro_AT73_TLSCommandsAcceptTheRunsSharedDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse the issued certificate: %v", err)
 	}
-	caPEM, err := os.ReadFile(sharedCA)
+	caPEM, err := os.ReadFile(sharedCA) //nolint:gosec // this test's own fixture path
 	if err != nil {
 		t.Fatalf("read the run's shared CA: %v", err)
 	}

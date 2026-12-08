@@ -763,7 +763,7 @@ type kmsKeyMetadata struct {
 // https://docs.aws.amazon.com/kms/latest/APIReference/API_Encrypt.html
 func kmsKeyUsable(state string) bool {
 	switch strings.TrimSpace(state) {
-	case "", "Enabled":
+	case "", statusEnabled:
 		// An upstream that reports no state is the generic path: the operation
 		// is not the front's to refuse.
 		return true

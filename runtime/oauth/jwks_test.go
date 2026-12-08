@@ -1665,7 +1665,7 @@ func newTestJWKSValidator(t *testing.T, options JWKSValidatorOptions) BearerToke
 	t.Helper()
 	// Most cases exercise key handling, not the audience binding, so the helper
 	// declares audience-free validation explicitly; the dedicated controls below
-	// cover the required-audience behaviour.
+	// cover the required-audience behavior.
 	if options.RequiredAudience == nil {
 		options.AllowAnyAudience = true
 	}

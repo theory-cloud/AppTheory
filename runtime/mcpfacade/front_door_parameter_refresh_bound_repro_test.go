@@ -19,7 +19,7 @@ func (r *stubFrontDoorReader) clearErr() {
 	r.err = nil
 }
 
-// Row 02/16/17: a failed secret read must honour the SSM refresh bound.
+// Row 02/16/17: a failed secret read must honor the SSM refresh bound.
 //
 // The cache used to gate both the TTL branch and the refresh-floor branch on a
 // populated value, so an unreadable parameter was never recorded as read and

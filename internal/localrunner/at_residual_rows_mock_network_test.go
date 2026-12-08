@@ -92,7 +92,7 @@ func TestRepro_AT87_TheTransportServesTheDeclaredMockBody(t *testing.T) {
 }
 
 // TestControl_AT87_CorsPreflightStaysBodylessAndMultipleTemplatesAreDeterministic
-// keeps the authorised cases: a CORS preflight mock declares headers and no
+// keeps the authorized cases: a CORS preflight mock declares headers and no
 // template, so it stays a bodyless 200 with its headers; a declaration with two
 // templates answers the first non-empty body in content-type order.
 func TestControl_AT87_CorsPreflightStaysBodylessAndMultipleTemplatesAreDeterministic(t *testing.T) {

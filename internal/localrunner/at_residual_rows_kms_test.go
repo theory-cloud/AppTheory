@@ -126,7 +126,7 @@ func TestRepro_AT57_DisabledAndPendingDeletionKeysAreRefused(t *testing.T) {
 	}
 }
 
-// TestControl_AT57_EnabledKeyStillEncryptsAndDecrypts is the authorised-success
+// TestControl_AT57_EnabledKeyStillEncryptsAndDecrypts is the authorized-success
 // control: the state check must not refuse a key AWS would use, and the
 // ciphertext written before the key was disabled must open again once it is
 // Enabled.
@@ -144,9 +144,9 @@ func TestControl_AT57_EnabledKeyStillEncryptsAndDecrypts(t *testing.T) {
 		t.Fatalf("encrypt: %v", err)
 	}
 	upstream.setState("Disabled")
-	if _, err := client.Encrypt(context.Background(), &kms.EncryptInput{
+	if _, disabledErr := client.Encrypt(context.Background(), &kms.EncryptInput{
 		KeyId: aws.String(keyID), Plaintext: plaintext,
-	}); err == nil {
+	}); disabledErr == nil {
 		t.Fatal("a disabled key must be refused")
 	}
 	upstream.setState("Enabled")

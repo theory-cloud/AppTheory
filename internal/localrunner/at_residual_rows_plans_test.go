@@ -69,7 +69,7 @@ func TestRepro_AT69_RedriveTargetsAreStackScoped(t *testing.T) {
 	}
 }
 
-// TestControl_AT69_RedriveTargetInAnotherStackIsRefused is the authorised
+// TestControl_AT69_RedriveTargetInAnotherStackIsRefused is the authorized
 // refusal control: a redrive policy that names a logical id only the sibling
 // stack declares must not silently resolve to that stack's queue. CloudFormation
 // Fn::GetAtt is stack-local, so the reference cannot cross a stack boundary.
@@ -88,7 +88,7 @@ func TestControl_AT69_RedriveTargetInAnotherStackIsRefused(t *testing.T) {
 	}
 }
 
-// TestControl_AT69_SingleStackRedriveStillPlans is the authorised-success
+// TestControl_AT69_SingleStackRedriveStillPlans is the authorized-success
 // control: within one stack the redrive target resolves exactly as before.
 func TestControl_AT69_SingleStackRedriveStillPlans(t *testing.T) {
 	spec := &Spec{Resources: []ResourceSpec{
@@ -134,7 +134,7 @@ func TestRepro_AT73_AuxiliaryLeafUsesTheRunsSharedCA(t *testing.T) {
 		t.Fatalf("initTLS: %v", err)
 	}
 	runCAPath := filepath.Join(shared, sharedCADirName, tlsCACertFile)
-	runCA, err := os.ReadFile(runCAPath)
+	runCA, err := os.ReadFile(runCAPath) //nolint:gosec // the CA's own path, resolved by the code under test
 	if err != nil {
 		t.Fatalf("read the run's shared CA: %v", err)
 	}
@@ -184,7 +184,7 @@ func TestRepro_AT73_TheCACommandCannotReplaceAnotherRunsCA(t *testing.T) {
 		t.Fatalf("tls ca reported %s/%s, want the run's shared CA %s/%s",
 			certPath, keyPath, runner.tls.caPath, runner.tls.caKeyPath)
 	}
-	after, err := os.ReadFile(certPath)
+	after, err := os.ReadFile(certPath) //nolint:gosec // the CA path the code under test reported
 	if err != nil {
 		t.Fatalf("read the CA again: %v", err)
 	}
@@ -193,7 +193,7 @@ func TestRepro_AT73_TheCACommandCannotReplaceAnotherRunsCA(t *testing.T) {
 	}
 }
 
-// TestControl_AT73_ExplicitSharedDirectoryIsTheRunsCA is the authorised-success
+// TestControl_AT73_ExplicitSharedDirectoryIsTheRunsCA is the authorized-success
 // control: the documented explicit form names the shared directory and opens
 // exactly the CA a run with that --shared-dir uses.
 func TestControl_AT73_ExplicitSharedDirectoryIsTheRunsCA(t *testing.T) {
@@ -220,7 +220,7 @@ func TestControl_AT73_ExplicitSharedDirectoryIsTheRunsCA(t *testing.T) {
 }
 
 // TestControl_AT73_DataDirWithoutASharedCAKeepsTodaysLocation is the second
-// authorised-success control: a caller with neither a shared directory nor an
+// authorized-success control: a caller with neither a shared directory nor an
 // existing shared CA keeps the documented <data-dir>/tls location.
 func TestControl_AT73_DataDirWithoutASharedCAKeepsTodaysLocation(t *testing.T) {
 	dataDir := testSharedDir(t)
@@ -253,7 +253,7 @@ func TestRepro_AT74_SubstringPropertyKeysAreNotRefused(t *testing.T) {
 	stack := assemblyStack{Name: "Stack", Template: template{Resources: map[string]templateResource{
 		"Migrate": {Type: "Custom::Migration", Properties: json.RawMessage(
 			`{"ServiceToken":{"Fn::GetAtt":["Provider","Arn"]},` +
-				`"MicrovmImageNotes":"operator note: the microVM image catalogue is rebuilt weekly",` +
+				`"MicrovmImageNotes":"operator note: the microVM image catalog is rebuilt weekly",` +
 				`"TargetMicrovmCount":3}`)},
 	}}}
 	if reason := customResourceMicrovmRefusal(stack, stack.Template.Resources["Migrate"]); reason != "" {
@@ -262,7 +262,7 @@ func TestRepro_AT74_SubstringPropertyKeysAreNotRefused(t *testing.T) {
 }
 
 // TestControl_AT74_TheConstructsInlineImagePropertyIsStillRefused is the
-// authorised-refusal control: the property the provider-framework construct
+// authorized-refusal control: the property the provider-framework construct
 // actually declares (`MicrovmImageProperties`, cdk/lib/microvm-image.ts) is
 // still refused by name.
 func TestControl_AT74_TheConstructsInlineImagePropertyIsStillRefused(t *testing.T) {
