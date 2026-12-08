@@ -41,6 +41,11 @@ bash ./scripts/test-check-visible-findings.sh
 # The proportionate-validation policy binds the evidence schema to the release
 # automation, and the evidence self-test exercises the fail-closed controls.
 bash ./scripts/test-validation-evidence.sh
+# The consumer-install gate must prove its own Python environment: an interpreter
+# that cannot bootstrap pip used to fail inside the bundling proof, where a manual
+# repair stood in for a prerequisite. Run its controls here so a gate that stops
+# failing closed on that host shape fails the rubric (THE-3794).
+bash ./scripts/test-verify-consumer-install.sh
 # The CI fallback must persist what it actually executed: the wrapper execution
 # tests cover record capture, taint/failure retention, truthful fallback
 # profiles and the produced-record upload contract.
