@@ -18,7 +18,14 @@ func (s *Server) handleGET(c *apptheory.Context) (*apptheory.Response, error) {
 	if DetectProtocolVersion(c.Request.Headers, nil) == ProtocolShape20260728 {
 		return methodNotAllowed("POST"), nil
 	}
-	if s.declinedGETValidationFirst {
+	// The validation-first order is the declined-GET order: it exists for the
+	// plain GET that a stream-less deployment answers with 405, where the session
+	// refresh must happen before the 405 and GET header validation must come
+	// first. It must not reorder anything else -- not a Last-Event-ID replay, and
+	// not a stream-open GET on a deployment that does serve the stream -- because
+	// for those the spec's mandatory unsupported-protocol-version 400 comes
+	// before every other check.
+	if s.declinedGETValidationFirst && declinesGET(c, s.initialSessionListenerEnabled) {
 		return s.handleDeclinedGETValidationFirst(ctx, c)
 	}
 	// An unsupported MCP-Protocol-Version is 400 before anything else: the spec
@@ -51,6 +58,16 @@ func (s *Server) handleGET(c *apptheory.Context) (*apptheory.Response, error) {
 	}
 
 	return s.serveGETStream(ctx, c, sessionID, lastEventID)
+}
+
+// declinesGET reports whether this GET is the one the deployment declines: no
+// resumable stream requested, and no session listener offered. Only that request
+// is ordered validation-first by WithDeclinedGETValidationFirst.
+func declinesGET(c *apptheory.Context, listenerEnabled bool) bool {
+	if c == nil || listenerEnabled {
+		return false
+	}
+	return firstHeader(c.Request.Headers, headerLastEventID) == ""
 }
 
 // handleDeclinedGETValidationFirst answers a plain GET /mcp in the
