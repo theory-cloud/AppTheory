@@ -5,32 +5,32 @@
         "bash",
         "scripts/verify-ts-dist-drift.sh"
       ],
-      "durationSeconds": 1.749,
+      "durationSeconds": 1.623,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-07T15:27:51Z",
+      "finishedAt": "2026-12-08T04:59:03Z",
       "id": "ts-dist-drift",
-      "inputsDigest": "sha256:dcb7c29eaf45b73c542dd0dfb349af72c1d5c9d15d74837912b6c504c2ce30bc",
+      "inputsDigest": "sha256:9ea530686b2df88a5974658f64e4c1b0f9f77d398ffca9acea663dcdce2bfdf7",
       "logDigest": "sha256:689cc69789fd8dba267380ace3b0b9f52c5e4f6d5d6edfafe0a46383ccd43758",
-      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-dist-drift-20261207T152749Z-43992.log",
+      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-dist-drift-20261208T045901Z-72049.log",
       "reused": false,
-      "startedAt": "2026-12-07T15:27:49Z"
+      "startedAt": "2026-12-08T04:59:01Z"
     },
     {
       "argv": [
         "bash",
         "scripts/verify-ts-pack.sh"
       ],
-      "durationSeconds": 7.51,
+      "durationSeconds": 5.471,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-07T15:27:59Z",
+      "finishedAt": "2026-12-08T04:59:08Z",
       "id": "ts-pack",
-      "inputsDigest": "sha256:4ea782578c4fb48b22a060be1183ec23b42ef4c5e2851ee90d8a0acc265c6777",
+      "inputsDigest": "sha256:aa2fb992fd3764770ac5175340755274be45843ba6b39ced132e7a71550dd3e7",
       "logDigest": "sha256:bea4e435e040618284c172b2bc2ac8c45835d9ff5db05278423c5f72bb24a10b",
-      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-pack-20261207T152751Z-43992.log",
+      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-pack-20261208T045903Z-72049.log",
       "reused": false,
-      "startedAt": "2026-12-07T15:27:51Z"
+      "startedAt": "2026-12-08T04:59:03Z"
     }
   ],
   "consumed": [],
@@ -42,7 +42,7 @@
       "arch": "arm64",
       "os": "darwin"
     },
-    "python": "3.14.7"
+    "python": "3.15.2"
   },
   "gate": "ts",
   "kind": "source",
@@ -52,17 +52,17 @@
   },
   "profile": "node26-py3.15",
   "reason": "",
-  "recordedAt": "2026-12-07T15:27:59Z",
+  "recordedAt": "2026-12-08T04:59:08Z",
   "releaseOnly": {
-    "digest": "sha256:34bc12f21f159f72cef614da8b9a35b4d52ee6b72a21775fe5d982d76a178bd9",
+    "digest": "sha256:4cd8c5edbfe5847d87a0d74cfad789ae3dd93443024145e0c21aeea55fd8bace",
     "fileCount": 562,
-    "normalizedDigest": "sha256:501813a98fbf4b70843f26b94a1230f9b5bda9380220110586d336ed03bea908",
+    "normalizedDigest": "sha256:34a1734e96b0afb597e3a8261d71b655e509fe4112eda6a4467465995dff2242",
     "version": "7.7.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:0f9fcedcec2611f241d5e92a4751f7e7614d7fa1a4a0e9f0ed925aae01711764",
+    "digest": "sha256:bedd4a8311e1569ad4f3c477e2d742e032efe50307cf3eaee330a2b764aa6b3f",
     "fileCount": 472,
     "paths": [
       "ts/",
@@ -77,8 +77,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:c9f0c22a81c88e61c10c4c9ef30af536754202d56f40f0d2245c741dd772afe8",
-    "fileCount": 2912
+    "digest": "sha256:08849a30a5e715f210c9a7e5df3c1424cec0dea9a84984e646cb80667d80ce22",
+    "fileCount": 2920
   },
   "verdict": "PASS"
 }

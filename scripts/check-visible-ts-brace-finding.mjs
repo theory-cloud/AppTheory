@@ -178,7 +178,7 @@ const E5 = {
       name: "@typescript-eslint/parser",
       path: "node_modules/@typescript-eslint/parser",
       via: "@typescript-eslint/typescript-estree",
-      range: "8.73.0",
+      range: "8.75.0",
     },
   ],
   // The chain root must be a devDependency of the ts package, never a runtime
@@ -416,21 +416,30 @@ const expectation = {
   // @eslint/config-array and @typescript-eslint/typescript-estree now declare an
   // 11.x range themselves; the override still moves every consumer onto the
   // reviewed patched node.
+  //
+  // The four versions below track the reviewed graph, not a fixed point in time:
+  // when the ts toolchain is deliberately bumped they move with it, exactly like
+  // the CDK bundled-graph anchor. They were retargeted on 2026-12-08 with the
+  // dependabot ts-runtime refresh (eslint 10.15.0 -> 10.16.0, config-array
+  // 0.23.6 -> 0.23.7, typescript-estree 8.73.0 -> 8.75.0). That is standard
+  // maintenance of a REVIEWED graph: the exception set is unchanged - still one
+  // hoisted minimatch 11.0.10, still one dev picomatch 4.0.7, still the same
+  // override - so no exception was added, widened or renewed here.
   minimatchParents: [
     {
       dependencyRange: "^11.0.5",
       path: "node_modules/@eslint/config-array",
-      version: "0.23.6",
+      version: "0.23.7",
     },
     {
       dependencyRange: "^11.0.1",
       path: "node_modules/@typescript-eslint/typescript-estree",
-      version: "8.73.0",
+      version: "8.75.0",
     },
     {
       dependencyRange: "^11.0.5",
       path: "node_modules/eslint",
-      version: "10.15.0",
+      version: "10.16.0",
     },
     {
       dependencyRange: "^9.0.3 || ^10.1.2 || ^11.0.1",
@@ -668,12 +677,12 @@ function runSelfTest() {
       dependencies: { "balanced-match": "^4.0.2" },
     },
     "node_modules/@isaacs/nonrecursive-glob-match": { version: "1.1.0", dev: true },
-    "node_modules/@eslint/config-array": { version: "0.23.6", dependencies: { minimatch: "^11.0.5" } },
+    "node_modules/@eslint/config-array": { version: "0.23.7", dependencies: { minimatch: "^11.0.5" } },
     "node_modules/@typescript-eslint/typescript-estree": {
-      version: "8.73.0",
+      version: "8.75.0",
       dependencies: { minimatch: "^11.0.1" },
     },
-    "node_modules/eslint": { version: "10.15.0", dependencies: { minimatch: "^11.0.5" } },
+    "node_modules/eslint": { version: "10.16.0", dependencies: { minimatch: "^11.0.5" } },
     "node_modules/eslint-plugin-import-x": {
       version: "4.18.1",
       dependencies: { minimatch: "^9.0.3 || ^10.1.2 || ^11.0.1" },
@@ -826,7 +835,7 @@ function runSelfTest() {
   // a non-dev path, an extra path, a runtime dependency, a drifted version, a
   // satisfied removal condition, or a drifted chain — fails closed.
   const validPicomatchPackages = () => ({
-    "": { devDependencies: { "@typescript-eslint/parser": "^8.57.2" } },
+    "": { devDependencies: { "@typescript-eslint/parser": "^8.75.0" } },
     "node_modules/picomatch": { version: "4.0.7", dev: true },
     "node_modules/tinyglobby": {
       version: "0.2.17",
@@ -840,14 +849,14 @@ function runSelfTest() {
       peerDependenciesMeta: { picomatch: { optional: true } },
     },
     "node_modules/@typescript-eslint/typescript-estree": {
-      version: "8.73.0",
+      version: "8.75.0",
       dev: true,
       dependencies: { tinyglobby: "^0.2.15" },
     },
     "node_modules/@typescript-eslint/parser": {
-      version: "8.73.0",
+      version: "8.75.0",
       dev: true,
-      dependencies: { "@typescript-eslint/typescript-estree": "8.73.0" },
+      dependencies: { "@typescript-eslint/typescript-estree": "8.75.0" },
     },
   });
 

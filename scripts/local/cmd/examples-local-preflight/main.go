@@ -45,10 +45,14 @@ func run(ctx context.Context, expectedEndpoint string, wait time.Duration) error
 		return fmt.Errorf("harness endpoint: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
-	defer cancel()
+	// The resolve guard bounds resolution only: reading the profile's region,
+	// endpoint and credentials is a local operation that must fail fast. It is
+	// deliberately not the parent of the readiness wait, which owns the
+	// harness's own -wait budget instead.
+	resolveCtx, cancelResolve := context.WithTimeout(ctx, resolveTimeout)
+	defer cancelResolve()
 
-	cfg, err := config.LoadDefaultConfig(ctx)
+	cfg, err := config.LoadDefaultConfig(resolveCtx)
 	if err != nil {
 		return fmt.Errorf("load AWS config: %w", err)
 	}
@@ -56,7 +60,7 @@ func run(ctx context.Context, expectedEndpoint string, wait time.Duration) error
 		return fmt.Errorf("AWS region is unresolved; the harness must set AWS_REGION")
 	}
 
-	creds, err := cfg.Credentials.Retrieve(ctx)
+	creds, err := cfg.Credentials.Retrieve(resolveCtx)
 	if err != nil {
 		return fmt.Errorf("resolve AWS credentials: %w", err)
 	}
@@ -93,7 +97,19 @@ func run(ctx context.Context, expectedEndpoint string, wait time.Duration) error
 // is retried: a container that just started can accept TCP and then reset the
 // first HTTP request, and the endpoint was already proven to be the harness's
 // before this loop. On timeout the last error is reported.
+//
+// The wait budget belongs to this loop alone. It is derived from the caller's
+// context, so a cancelled caller still ends the wait, but no earlier phase's
+// tighter guard can truncate it: a recreated DynamoDB Local takes longer to
+// answer ListTables than the resolve guard allows, and bounding the wait by
+// that guard turns a healthy profile into a resolution failure.
 func waitForProfile(ctx context.Context, client *dynamodb.Client, wait time.Duration) error {
+	if wait > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, wait)
+		defer cancel()
+	}
+
 	deadline := time.Now().Add(wait)
 	var lastErr error
 	for {
@@ -105,7 +121,7 @@ func waitForProfile(ctx context.Context, client *dynamodb.Client, wait time.Dura
 		}
 		lastErr = err
 		if time.Now().After(deadline) {
-			return fmt.Errorf("DynamoDB Local ListTables failed at the harness endpoint: %w", lastErr)
+			return fmt.Errorf("DynamoDB Local ListTables failed at the harness endpoint after %s: %w", wait, lastErr)
 		}
 		time.Sleep(time.Second)
 	}
