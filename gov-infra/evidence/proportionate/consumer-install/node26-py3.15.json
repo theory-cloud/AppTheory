@@ -6,16 +6,16 @@
         "scripts/verify-consumer-install.sh",
         "ts"
       ],
-      "durationSeconds": 8.92,
+      "durationSeconds": 7.921,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-08T00:32:21Z",
+      "finishedAt": "2026-12-08T04:58:22Z",
       "id": "consumer-install-ts",
-      "inputsDigest": "sha256:d5b7e071748854a729c1f3d63d7158c9b62a58713308ce4235795853b04eb85f",
-      "logDigest": "sha256:76da857ccf3c23d4d002ce6ad3a0edcae15d177f50052bfe0268ceccc8818279",
-      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-ts-20261208T003212Z-47196.log",
+      "inputsDigest": "sha256:6e219663c72ac3c93e1e74128ed4f3adf68050207e8649d27d383cdcdf7b54e0",
+      "logDigest": "sha256:f691f6825bca1d5f0b181b9a6db6938fbf156eda26301db9f52c453559e4d0af",
+      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-ts-20261208T045814Z-72049.log",
       "reused": false,
-      "startedAt": "2026-12-08T00:32:12Z"
+      "startedAt": "2026-12-08T04:58:14Z"
     },
     {
       "argv": [
@@ -23,16 +23,16 @@
         "scripts/verify-consumer-install.sh",
         "py"
       ],
-      "durationSeconds": 9.957,
+      "durationSeconds": 8.829,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-08T00:32:31Z",
+      "finishedAt": "2026-12-08T04:58:31Z",
       "id": "consumer-install-py",
-      "inputsDigest": "sha256:d0861a0d58fe4304c5cf32a45d5225b401c2be18af1e50f946fd38e31a16a850",
-      "logDigest": "sha256:3539de5b2be9ceecdbe93fcb5ee4955dcfeac8c2eb9ab50f1c6c712dd9e88488",
-      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-py-20261208T003221Z-47196.log",
+      "inputsDigest": "sha256:9f6be59ce9c71d78a05574f04ee127fe22d867d6bc102c8cff9b6f52e48f656f",
+      "logDigest": "sha256:72b8013ec8bc0656069f5e24d5ad945def1357a68e93036ce3ff2e897eebdd7b",
+      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-py-20261208T045822Z-72049.log",
       "reused": false,
-      "startedAt": "2026-12-08T00:32:21Z"
+      "startedAt": "2026-12-08T04:58:22Z"
     },
     {
       "argv": [
@@ -40,23 +40,23 @@
         "scripts/verify-consumer-install.sh",
         "cdk"
       ],
-      "durationSeconds": 27.988,
+      "durationSeconds": 26.064,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-08T00:32:59Z",
+      "finishedAt": "2026-12-08T04:58:57Z",
       "id": "consumer-install-cdk",
-      "inputsDigest": "sha256:49f9472229d6215a184ebdfc81b3ccb90209b8432d5cd3118aa346f9b6ce04e8",
-      "logDigest": "sha256:25239b68b549ec6770eb9f495c19848ac3dbd06db74b6786905623d9ac927171",
-      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-cdk-20261208T003231Z-47196.log",
+      "inputsDigest": "sha256:7d379677c8b1a124e58e7ad222abf80d5a5b8f5b33f652cc45cda4c94839994b",
+      "logDigest": "sha256:26517aea3120253655b73c83abf62ec8f32eb0a94419b6d6144872adec162c80",
+      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-cdk-20261208T045831Z-72049.log",
       "reused": false,
-      "startedAt": "2026-12-08T00:32:31Z"
+      "startedAt": "2026-12-08T04:58:31Z"
     }
   ],
   "consumed": [],
   "description": "Packed TypeScript and CDK artifacts plus the built Python distribution installed into empty consumers, exercised, and bundled into runnable assets by the scaffold bundlers",
   "environment": {
     "go": "go1.27.4",
-    "node": "v26.13.1",
+    "node": "v26.14.0",
     "platform": {
       "arch": "arm64",
       "os": "darwin"
@@ -71,17 +71,17 @@
   },
   "profile": "node26-py3.15",
   "reason": "",
-  "recordedAt": "2026-12-08T00:32:59Z",
+  "recordedAt": "2026-12-08T04:58:57Z",
   "releaseOnly": {
-    "digest": "sha256:34bc12f21f159f72cef614da8b9a35b4d52ee6b72a21775fe5d982d76a178bd9",
+    "digest": "sha256:4cd8c5edbfe5847d87a0d74cfad789ae3dd93443024145e0c21aeea55fd8bace",
     "fileCount": 562,
-    "normalizedDigest": "sha256:501813a98fbf4b70843f26b94a1230f9b5bda9380220110586d336ed03bea908",
+    "normalizedDigest": "sha256:34a1734e96b0afb597e3a8261d71b655e509fe4112eda6a4467465995dff2242",
     "version": "7.7.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:97e8b46bf05ffa07a85f0c1978d6ba3dedfdc85dad89bd6798eb24bcc6007073",
+    "digest": "sha256:d84ee0598b91e89f3a7447faf2cdd58fb20db53a8fc0184bc827c475c64c23a3",
     "fileCount": 1006,
     "paths": [
       "VERSION",
@@ -97,7 +97,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:c627e74bf94cc5f5c881a2f615e8dada92f86ac39a691d01b7b55c992b3f74e3",
+    "digest": "sha256:08849a30a5e715f210c9a7e5df3c1424cec0dea9a84984e646cb80667d80ce22",
     "fileCount": 2920
   },
   "verdict": "PASS"
