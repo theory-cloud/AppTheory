@@ -21,11 +21,94 @@ import (
 
 // CloudFront caching, invalidation and external origin overrides.
 
+// originLookupName resolves a mapped-origin host name. It is a variable so a
+// test can prove the refusal for a name that resolves off this machine without
+// depending on the host resolver.
+type originLookupName func(ctx context.Context, host string) ([]net.IPAddr, error)
+
+// originLoopbackLookup is the resolver the origin dialer uses. The production
+// value is the system resolver; a test replaces it and restores it.
+var originLoopbackLookup originLookupName = net.DefaultResolver.LookupIPAddr
+
+// loopbackDialContext is the dialer every mapped-origin client uses.
+//
+// validateOriginOverrides refuses a mapping that is obviously not loopback, but
+// a `*.localhost` name is accepted on the strength of RFC 6761 section 6.3,
+// which only says a resolver SHOULD map that namespace to loopback. A resolver
+// that does not special-case the name would resolve the mapped origin like any
+// other name and the hop would leave this machine. This dialer resolves the name
+// itself, refuses the host when any address it resolves to is not loopback, and
+// dials only a loopback address, so the hop stays local whatever the resolver
+// does (scan row 24).
+func loopbackDialContext(lookup originLookupName) func(ctx context.Context, network, address string) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, fmt.Errorf("origin dial address %q: %w", address, err)
+		}
+		addresses, err := loopbackAddresses(lookup, ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		var lastErr error
+		for _, candidate := range addresses {
+			connection, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(candidate.IP.String(), port))
+			if dialErr == nil {
+				return connection, nil
+			}
+			lastErr = dialErr
+		}
+		if lastErr == nil {
+			lastErr = fmt.Errorf("origin host %s resolved to no loopback address", host)
+		}
+		return nil, lastErr
+	}
+}
+
+// loopbackAddresses returns the addresses host may be dialed at, and refuses the
+// host when it is not loopback in every form it resolves to. An IP literal is
+// checked directly; a name is resolved and every answer must be loopback, so a
+// name that resolves to a mixed set is refused rather than partially dialed.
+func loopbackAddresses(lookup originLookupName, ctx context.Context, host string) ([]net.IPAddr, error) {
+	if ip := net.ParseIP(host); ip != nil {
+		if !ip.IsLoopback() {
+			return nil, fmt.Errorf(
+				"origin host %s is not a loopback address; the local gateway must not reach the network", host)
+		}
+		return []net.IPAddr{{IP: ip}}, nil
+	}
+	answers, err := lookup(ctx, host)
+	if err != nil {
+		return nil, fmt.Errorf("resolve origin host %s: %w", host, err)
+	}
+	if len(answers) == 0 {
+		return nil, fmt.Errorf("origin host %s resolved to no address; the local gateway cannot reach it", host)
+	}
+	for _, answer := range answers {
+		if !answer.IP.IsLoopback() {
+			return nil, fmt.Errorf(
+				"origin host %s resolves to %s, which is not loopback; the local gateway must not reach the network "+
+					"(map the origin to 127.0.0.1 or ::1 instead of a name this machine's resolver does not send to loopback)",
+				host, answer.IP)
+		}
+	}
+	return answers, nil
+}
+
 // validateOriginOverrides refuses an origin mapping that is not loopback. A
 // mapped origin's requests must never leave this machine. A `*.localhost` name
-// is the other accepted form: RFC 6761 section 6.3 says resolvers should map
+// is the other accepted form: RFC 6761 section 6.3 says resolvers SHOULD map
 // it to loopback, and the run already uses that namespace for every public
 // listener and certificate.
+//
+// "SHOULD" is why this check alone does not keep the hop on this machine: a
+// resolver that does not special-case the name resolves it like any other, and
+// the mapped origin would then reach whatever address that name has. The hop is
+// therefore also pinned at dial time by loopbackDialContext, which resolves the
+// name itself and refuses every non-loopback address before a connection is
+// made (scan row 24).
+//
 // https://www.rfc-editor.org/rfc/rfc6761#section-6.3
 func validateOriginOverrides(origins map[string]string) error {
 	for domain, raw := range origins {
@@ -200,7 +283,7 @@ func newHTTPOrigin(origin *localcloudfront.DistributionOrigin, tlsState *localTL
 	if base.Scheme != schemeHTTP && base.Scheme != schemeHTTPS {
 		return nil, fmt.Errorf("origin %q local URL %q is not http(s)", origin.ID, origin.LocalURL)
 	}
-	transport := &http.Transport{Proxy: nil}
+	transport := &http.Transport{Proxy: nil, DialContext: loopbackDialContext(originLoopbackLookup)}
 	serverName := ""
 	if base.Scheme == schemeHTTPS {
 		serverName = base.Hostname()
