@@ -117,7 +117,7 @@ type signatureChecker struct {
 //nolint:gocognit,gocyclo // one branch per documented signing element.
 func (c *signatureChecker) verify(request *http.Request, body []byte) (iamPrincipal, error) {
 	now, service := c.now, c.service
-	extracted, err := extractSigV4(request, body)
+	extracted, err := extractSigV4(request, body, service)
 	if err != nil {
 		return iamPrincipal{}, err
 	}
@@ -215,10 +215,10 @@ func (c *signatureChecker) verify(request *http.Request, body []byte) (iamPrinci
 }
 
 // extractSigV4 reads the request's signing elements without verifying them.
-func extractSigV4(request *http.Request, body []byte) (sigV4Request, error) {
+func extractSigV4(request *http.Request, body []byte, service string) (sigV4Request, error) {
 	extracted := sigV4Request{
 		Method:        strings.ToUpper(request.Method),
-		CanonicalURI:  sigV4CanonicalURI(request.URL),
+		CanonicalURI:  sigV4CanonicalURI(request.URL, service),
 		Header:        request.Header,
 		Host:          request.Host,
 		ContentLength: request.ContentLength,
@@ -302,24 +302,31 @@ func sigV4AuthorizationFields(authorization string) (map[string]string, error) {
 
 // sigV4CanonicalURI renders the canonical URI.
 //
-// SigV4 double-escapes the path for every service this verifier serves: the
-// client signs the already-escaped request path escaped once more, so a Lambda
-// function named by ARN is signed as `arn%253Aaws%253Alambda…` and not as
-// `arn%3Aaws%3Alambda…`. The shapes this front serves are the REST-JSON paths
-// whose final segment is a name or an ARN, and the AWS SDKs URI-encode that
-// segment before signing, so single-escaping it here would refuse every
-// ARN-named call with a signature mismatch.
+// SigV4 double-escapes the path for every service except S3: the client signs the
+// already-escaped request path escaped once more, so a Lambda function named by
+// ARN is signed as `arn%253Aaws%253Alambda…` and not as `arn%3Aaws%3Alambda…`.
+// The paths these fronts serve end in a name, an ARN or a form parameter, and the
+// AWS SDKs URI-encode that segment before signing, so single-escaping it here
+// refuses every encoded call with a signature mismatch.
 //
-// A path with nothing to escape is unchanged, which is why a plain name path
-// verifies identically before and after. S3 is the documented exception to
-// double-escaping and keeps its own verifier (`s3Front.verifySigV4`), which does
-// not reach this function.
+// S3 is the documented exception and is why this takes the service: `s3Front`
+// verifies its own requests with `s3CanonicalURI` (encoded exactly once), but it
+// also adopts a run-issued credential through this checker
+// (`s3Front.adoptIssuedSignature`), and an object key containing `=` or a space is
+// encoded in the path. Escaping it a second time there would refuse a request S3
+// signed correctly.
+//
+// A path with nothing to escape is unchanged for every service, which is why a
+// plain name path verifies identically either way.
 //
 // https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-create-signed-request.html
-func sigV4CanonicalURI(parsed *url.URL) string {
+func sigV4CanonicalURI(parsed *url.URL, service string) string {
 	path := parsed.EscapedPath()
 	if path == "" {
 		return "/"
+	}
+	if service == "s3" {
+		return path
 	}
 	segments := strings.Split(path, "/")
 	for index, segment := range segments {

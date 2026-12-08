@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -387,5 +388,44 @@ func TestControl_ATNI6_TheInvocationHalfStillAnswers(t *testing.T) {
 	if !strings.Contains(recorder.Body.String(), lambdaInvokePathSuffix) ||
 		!strings.Contains(recorder.Body.String(), "GET") {
 		t.Fatalf("the method refusal does not name the served shapes: %s", recorder.Body.String())
+	}
+}
+
+// TestRepro_ATNI6_TheCanonicalPathIsEscapedPerService pins the second half of
+// the escaping rule. SigV4 double-escapes the path for every service except S3,
+// and S3 is not hypothetical here: `s3Front` adopts a run-issued credential
+// through the same checker, and an object key containing `=` or a space is
+// encoded in the path. Escaping it twice refused a correctly signed S3 put
+// (`examples/cdk/lambda-role/scripts/s3-sse.sh`, SignatureDoesNotMatch), so both
+// halves are pinned rather than only the one the ARN path needed.
+func TestRepro_ATNI6_TheCanonicalPathIsEscapedPerService(t *testing.T) {
+	parsed := func(raw string) *url.URL {
+		t.Helper()
+		value, err := url.Parse(raw)
+		if err != nil {
+			t.Fatalf("parse %q: %v", raw, err)
+		}
+		return value
+	}
+
+	cases := []struct {
+		name    string
+		raw     string
+		service string
+		want    string
+	}{
+		{"a plain lambda name is unchanged", "http://h" + lambdaInvokePathPrefix + "worker", "lambda",
+			lambdaInvokePathPrefix + "worker"},
+		{"an ARN-named lambda is escaped once more", "http://h" + lambdaInvokePathPrefix + "arn%3Aaws%3Alambda",
+			"lambda", lambdaInvokePathPrefix + "arn%253Aaws%253Alambda"},
+		{"an encoded execute-api path is escaped once more", "http://h/a%3Db", "execute-api", "/a%253Db"},
+		{"an S3 key is escaped exactly once", "http://h/bucket/key%20with%20space%3Dvalue", "s3",
+			"/bucket/key%20with%20space%3Dvalue"},
+		{"an empty path is the documented root", "http://h", "lambda", "/"},
+	}
+	for _, testCase := range cases {
+		if got := sigV4CanonicalURI(parsed(testCase.raw), testCase.service); got != testCase.want {
+			t.Fatalf("%s: %s canonical URI = %q, want %q", testCase.name, testCase.service, got, testCase.want)
+		}
 	}
 }
