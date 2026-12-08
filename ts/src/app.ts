@@ -947,7 +947,7 @@ export class App {
       requestCtx as unknown as { _securePrincipal: SecurePrincipal | null }
     )._securePrincipal = cloneSecurePrincipal(principal);
     requestCtx.authIdentity = principal.identity;
-    this._bindVerifiedTenant(requestCtx, principal.claims);
+    this._bindVerifiedPrincipal(requestCtx, principal.claims);
     if (
       posture === "authenticated" &&
       secureRoute.scopes.some((scope) => !principal.scopes.includes(scope))
@@ -997,6 +997,17 @@ export class App {
     const identity = String((await this._authHook(requestCtx)) ?? "").trim();
     if (!identity) return null;
     return { identity };
+  }
+
+  // Publishes the verified principal's claims on the request context and binds the
+  // configured tenant claim. Surfaces that bind identity (tenant, namespace) read
+  // the claim from here rather than from the request.
+  private _bindVerifiedPrincipal(
+    requestCtx: Context,
+    claims: Record<string, unknown> | null | undefined,
+  ): void {
+    requestCtx.principalClaims = { ...(claims ?? {}) };
+    this._bindVerifiedTenant(requestCtx, claims);
   }
 
   private _bindVerifiedTenant(
@@ -1473,7 +1484,7 @@ export class App {
           throw new AppError("app.unauthorized", "unauthorized");
         }
         requestCtx.authIdentity = principal.identity;
-        this._bindVerifiedTenant(requestCtx, principal.claims);
+        this._bindVerifiedPrincipal(requestCtx, principal.claims);
       } catch (err) {
         const code = errorCodeFrom(err);
         return finish(

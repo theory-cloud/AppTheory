@@ -219,7 +219,7 @@
         "environment": { "$ref": "#/$defs/stringMap" },
         "openapi": { "$ref": "#/$defs/openapiSpec" },
         "microvm_contract": { "type": "object", "additionalProperties": true },
-        "microvm_controller_route": { "type": "object", "additionalProperties": true },
+        "microvm_controller_route": { "$ref": "#/$defs/microvmControllerRouteSetup" },
         "microvm_execution_role": { "type": "object", "additionalProperties": true },
         "microvm_runtime_logging": { "type": "object", "additionalProperties": true },
         "mcp": { "$ref": "#/$defs/mcpSetup" },
@@ -228,6 +228,23 @@
         "objectstore": { "$ref": "#/$defs/objectstoreSetup" },
         "vectorstore": { "$ref": "#/$defs/vectorstoreSetup" },
         "secure_app": { "$ref": "#/$defs/secureSetup" }
+      }
+    },
+    "microvmControllerRouteSetup": {
+      "description": "Setup for an M16 MicroVM controller route fixture. The controller route surface binds every request to the verified principal, so an authenticated fixture names the claim that is authoritative for the tenant and the claim that is authoritative for the namespace; tenant_id, namespace and session_id are the fixture's own identity, not caller overrides.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "authenticated": { "type": "boolean" },
+        "seed_session": { "type": "boolean" },
+        "tenant_id": { "type": "string" },
+        "namespace": { "type": "string" },
+        "session_id": { "type": "string" },
+        "tenant_claim": { "type": "string" },
+        "principal_tenant_id": { "type": "string" },
+        "namespace_claim": { "type": "string" },
+        "principal_namespace_id": { "type": "string" },
+        "deployment_defaults": { "type": "object", "additionalProperties": true }
       }
     },
     "objectstoreSetup": {

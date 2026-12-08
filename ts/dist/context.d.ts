@@ -87,6 +87,13 @@ export declare class Context {
      * False in legacy mode.
      */
     tenantBindingRequired: boolean;
+    /**
+     * The verified principal's claims, as resolved by the app's principal-aware
+     * resolver. Empty when the app has no principal-aware resolver or the request
+     * was not authenticated. Surfaces that bind identity to a claim read it from
+     * here, never from a caller-supplied header, body field or query value.
+     */
+    principalClaims: Record<string, unknown>;
     private readonly _clock;
     private readonly _ids;
     private readonly _webSocket;
@@ -107,6 +114,7 @@ export declare class Context {
         clientRequestId?: string;
         tenantBound?: boolean;
         tenantBindingRequired?: boolean;
+        principalClaims?: Record<string, unknown>;
         remainingMs?: number;
         middlewareTrace?: string[];
         webSocket?: WebSocketContext | null;

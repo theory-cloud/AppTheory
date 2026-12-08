@@ -99,6 +99,11 @@ class Context:
     # principal-aware resolver, so surfaces that bind tenant to identity must
     # require a claim-derived tenant. False in legacy mode.
     tenant_binding_required: bool
+    # The verified principal's claims, as resolved by the app's principal-aware
+    # resolver. Empty when the app has no principal-aware resolver or the request
+    # was not authenticated. Surfaces that bind identity to a claim read it from
+    # here, never from a caller-supplied header, body field or query value.
+    principal_claims: dict[str, Any]
 
     def __init__(
         self,
@@ -120,6 +125,7 @@ class Context:
         appsync: AppSyncContext | None = None,
         tenant_bound: bool = False,
         tenant_binding_required: bool = False,
+        principal_claims: dict[str, Any] | None = None,
     ) -> None:
         self.request = request
         self.params = params or {}
@@ -140,6 +146,7 @@ class Context:
         self._secure_principal = None
         self.tenant_bound = bool(tenant_bound)
         self.tenant_binding_required = bool(tenant_binding_required)
+        self.principal_claims = dict(principal_claims or {})
 
     def now(self) -> dt.datetime:
         """Return the request clock time using the configured clock."""

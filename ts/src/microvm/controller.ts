@@ -97,6 +97,8 @@ export class MicroVMController {
   private readonly controllerID: string;
   private readonly clock: MicroVMClock;
   private readonly ids: MicroVMIDGenerator;
+  /** Verified-principal claim that is authoritative for the namespace. */
+  readonly namespaceClaim: string;
 
   constructor(client: MicroVMClient, options: MicroVMControllerOptions = {}) {
     if (!client) {
@@ -112,6 +114,7 @@ export class MicroVMController {
       "apptheory-microvm-controller";
     this.clock = options.clock ?? { now: () => new Date() };
     this.ids = options.ids ?? { newID: () => randomMicroVMSessionID() };
+    this.namespaceClaim = String(options.namespace_claim ?? "").trim();
   }
 
   async handle(
@@ -264,6 +267,8 @@ export class MicroVMRealController implements MicroVMControllerRouteTarget {
   private readonly clock: MicroVMClock;
   private readonly ids: MicroVMIDGenerator;
   private readonly ttlMs: number;
+  /** Verified-principal claim that is authoritative for the namespace. */
+  readonly namespaceClaim: string;
 
   constructor(
     provider: MicroVMProvider,
@@ -286,6 +291,7 @@ export class MicroVMRealController implements MicroVMControllerRouteTarget {
     }
     this.provider = provider;
     this.registry = registry;
+    this.namespaceClaim = String(options.namespace_claim ?? "").trim();
     this.controllerID =
       String(options.controller_id ?? "").trim() ||
       "apptheory-microvm-controller";

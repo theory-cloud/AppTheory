@@ -6,8 +6,8 @@ export declare function registerMicroVMControllerRoutes(app: App, controller: Mi
 export declare function registerControllerRoutes(app: App, controller: MicroVMControllerRouteTarget): App;
 export declare function microVMControllerRouteHandler(controller: MicroVMControllerRouteTarget, command: MicroVMCommandName): (ctx: Context) => Promise<Response>;
 export declare function microVMControllerInvokeRouteHandler(controller: MicroVMControllerRouteTarget): (ctx: Context) => Promise<Response>;
-export declare function microVMControllerRequestFromHTTP(ctx: Context, command: MicroVMCommandName): MicroVMControllerRequest | MicroVMSafeError;
-export declare function microVMControllerInvokeRequestFromHTTP(ctx: Context): MicroVMControllerInvokeRequest | MicroVMSafeError;
+export declare function microVMControllerRequestFromHTTP(ctx: Context, controller: MicroVMControllerRouteTarget, command: MicroVMCommandName): MicroVMControllerRequest | MicroVMSafeError;
+export declare function microVMControllerInvokeRequestFromHTTP(ctx: Context, controller: MicroVMControllerRouteTarget): MicroVMControllerInvokeRequest | MicroVMSafeError;
 export declare function microVMControllerRoutePayload(ctx: Context): Record<string, unknown> | MicroVMSafeError;
 export declare function microVMControllerHTTPResponse(response: MicroVMControllerResponse): Response;
 export declare function microVMControllerInvokeHTTPResponse(output: MicroVMProviderInvokeOutput): Response;

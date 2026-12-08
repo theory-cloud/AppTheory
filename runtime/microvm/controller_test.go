@@ -479,6 +479,7 @@ func TestRealControllerInvokeAndRoutesProxyWorkload(t *testing.T) {
 		withDisabledControllerLogging(),
 		WithControllerClock(fixedControllerClock{now: now}),
 		WithControllerIDGenerator(fixedControllerIDs{id: "session-invoke"}),
+		WithControllerNamespaceClaim("namespace_id"),
 	)
 	require.NoError(t, err)
 
@@ -508,9 +509,10 @@ func TestRealControllerInvokeAndRoutesProxyWorkload(t *testing.T) {
 		apptheory.WithTier(apptheory.TierP1),
 		apptheory.WithClock(fixedControllerClock{now: now}),
 		apptheory.WithIDGenerator(fixedControllerIDs{id: "req-route-invoke"}),
-		apptheory.WithAuthHook(func(*apptheory.Context) (string, error) {
-			return "subject-1", nil
+		apptheory.WithAuthPrincipalHook(func(*apptheory.Context) (*apptheory.AuthPrincipal, error) {
+			return &apptheory.AuthPrincipal{Identity: "subject-1", Claims: map[string]any{"tenant_id": "tenant-1", "namespace_id": "namespace-1"}}, nil
 		}),
+		apptheory.WithTenantClaim("tenant_id"),
 	)
 	_, err = RegisterControllerRoutes(app, controller)
 	require.NoError(t, err)
@@ -794,15 +796,17 @@ func TestRealControllerRoutesEnforceAuthAndBindings(t *testing.T) {
 		withDisabledControllerLogging(),
 		WithControllerClock(fixedControllerClock{now: now}),
 		WithControllerIDGenerator(fixedControllerIDs{id: "session-route"}),
+		WithControllerNamespaceClaim("namespace_id"),
 	)
 	require.NoError(t, err)
 	app := apptheory.New(
 		apptheory.WithTier(apptheory.TierP1),
 		apptheory.WithClock(fixedControllerClock{now: now}),
 		apptheory.WithIDGenerator(fixedControllerIDs{id: "req-route"}),
-		apptheory.WithAuthHook(func(*apptheory.Context) (string, error) {
-			return "subject-1", nil
+		apptheory.WithAuthPrincipalHook(func(*apptheory.Context) (*apptheory.AuthPrincipal, error) {
+			return &apptheory.AuthPrincipal{Identity: "subject-1", Claims: map[string]any{"tenant_id": "tenant-1", "namespace_id": "namespace-1"}}, nil
 		}),
+		apptheory.WithTenantClaim("tenant_id"),
 	)
 	_, err = RegisterControllerRoutes(app, controller)
 	require.NoError(t, err)
@@ -864,6 +868,7 @@ func TestRealControllerRoutesBindTenantToVerifiedClaim(t *testing.T) {
 		withDisabledControllerLogging(),
 		WithControllerClock(fixedControllerClock{now: now}),
 		WithControllerIDGenerator(fixedControllerIDs{id: "session-claim"}),
+		WithControllerNamespaceClaim("namespace_id"),
 	)
 	require.NoError(t, err)
 
@@ -886,7 +891,7 @@ func TestRealControllerRoutesBindTenantToVerifiedClaim(t *testing.T) {
 	}
 
 	// NEGATIVE: the caller-supplied x-tenant-id disagrees with the verified claim.
-	headerMismatch := claimApp(map[string]any{"tenant_id": "tenant-1"}).Serve(context.Background(), apptheory.Request{
+	headerMismatch := claimApp(map[string]any{"tenant_id": "tenant-1", "namespace_id": "namespace-1"}).Serve(context.Background(), apptheory.Request{
 		Method: "POST",
 		Path:   "/microvms",
 		Headers: map[string][]string{
@@ -902,7 +907,7 @@ func TestRealControllerRoutesBindTenantToVerifiedClaim(t *testing.T) {
 	require.Equal(t, ProviderRunInput{}, provider.lastRunInput)
 
 	// NEGATIVE: the body tenant_id disagrees with the verified claim.
-	bodyMismatch := claimApp(map[string]any{"tenant_id": "tenant-1"}).Serve(context.Background(), apptheory.Request{
+	bodyMismatch := claimApp(map[string]any{"tenant_id": "tenant-1", "namespace_id": "namespace-1"}).Serve(context.Background(), apptheory.Request{
 		Method: "POST",
 		Path:   "/microvms",
 		Headers: map[string][]string{
@@ -935,7 +940,7 @@ func TestRealControllerRoutesBindTenantToVerifiedClaim(t *testing.T) {
 	require.Equal(t, ProviderRunInput{}, provider.lastRunInput)
 
 	// NEGATIVE: the invoke adapter applies the same fail-closed tenant guard.
-	invokeMismatch := claimApp(map[string]any{"tenant_id": "tenant-1"}).Serve(context.Background(), apptheory.Request{
+	invokeMismatch := claimApp(map[string]any{"tenant_id": "tenant-1", "namespace_id": "namespace-1"}).Serve(context.Background(), apptheory.Request{
 		Method: "GET",
 		Path:   "/microvms/session-claim/invoke/hello",
 		Query:  map[string][]string{"tenant_id": {"tenant-2"}},
@@ -947,8 +952,8 @@ func TestRealControllerRoutesBindTenantToVerifiedClaim(t *testing.T) {
 	require.Equal(t, 403, invokeMismatch.Status)
 	require.Contains(t, string(invokeMismatch.Body), ErrorCodeTenantBindingViolation)
 
-	// POSITIVE: the verified claim agrees with the caller tenant.
-	bound := claimApp(map[string]any{"tenant_id": "tenant-1"}).Serve(context.Background(), apptheory.Request{
+	// POSITIVE: the verified claims agree with the caller tenant and namespace.
+	bound := claimApp(map[string]any{"tenant_id": "tenant-1", "namespace_id": "namespace-1"}).Serve(context.Background(), apptheory.Request{
 		Method: "POST",
 		Path:   "/microvms",
 		Headers: map[string][]string{
@@ -1104,6 +1109,7 @@ func TestRealControllerRoutesCoverCanonicalAliasesAndSafeStatuses(t *testing.T) 
 		withDisabledControllerLogging(),
 		WithControllerClock(fixedControllerClock{now: now}),
 		WithControllerIDGenerator(fixedControllerIDs{id: "session-route-alias"}),
+		WithControllerNamespaceClaim("namespace_id"),
 	)
 	require.NoError(t, err)
 
@@ -1116,9 +1122,10 @@ func TestRealControllerRoutesCoverCanonicalAliasesAndSafeStatuses(t *testing.T) 
 		apptheory.WithTier(apptheory.TierP1),
 		apptheory.WithClock(fixedControllerClock{now: now}),
 		apptheory.WithIDGenerator(fixedControllerIDs{id: "req-route-alias"}),
-		apptheory.WithAuthHook(func(*apptheory.Context) (string, error) {
-			return "subject-1", nil
+		apptheory.WithAuthPrincipalHook(func(*apptheory.Context) (*apptheory.AuthPrincipal, error) {
+			return &apptheory.AuthPrincipal{Identity: "subject-1", Claims: map[string]any{"tenant_id": "tenant-1", "namespace_id": "namespace-1"}}, nil
 		}),
+		apptheory.WithTenantClaim("tenant_id"),
 	)
 	_, err = RegisterControllerRoutes(app, controller)
 	require.NoError(t, err)

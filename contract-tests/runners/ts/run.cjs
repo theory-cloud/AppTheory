@@ -1751,6 +1751,7 @@ async function compareMicroVMControllerRouteFixture(fixture) {
     clock: { now: () => new Date(now.valueOf()) },
     deployment_defaults: setup.deployment_defaults,
     logging: { disabled: true },
+    namespace_claim: setup.namespace_claim,
   });
   if (setup.seed_session) {
     const seeded = await controller.handle(
@@ -1778,10 +1779,16 @@ async function compareMicroVMControllerRouteFixture(fixture) {
     clock: { now: () => new Date(now.valueOf()) },
   };
   if (setup.authenticated) {
+    // The controller route surface binds every request to the verified principal, so an
+    // authenticated fixture carries the tenant and namespace claims that authorize it.
     if (setup.tenant_claim && setup.principal_tenant_id) {
+      const claims = { [setup.tenant_claim]: setup.principal_tenant_id };
+      if (setup.namespace_claim && setup.principal_namespace_id) {
+        claims[setup.namespace_claim] = setup.principal_namespace_id;
+      }
       appOptions.authPrincipalHook = () => ({
         identity: "subject-1",
-        claims: { [setup.tenant_claim]: setup.principal_tenant_id },
+        claims: { ...claims },
       });
       appOptions.tenantClaim = setup.tenant_claim;
     } else {
@@ -2077,6 +2084,8 @@ function normalizeMicroVMControllerRouteSetup(setup) {
       String(setup.session_id ?? "fixture-session").trim() || "fixture-session",
     tenant_claim: String(setup.tenant_claim ?? "").trim(),
     principal_tenant_id: String(setup.principal_tenant_id ?? "").trim(),
+    namespace_claim: String(setup.namespace_claim ?? "").trim(),
+    principal_namespace_id: String(setup.principal_namespace_id ?? "").trim(),
     deployment_defaults: normalizeMicroVMDeploymentDefaults(
       setup.deployment_defaults ?? {},
     ),

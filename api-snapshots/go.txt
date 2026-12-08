@@ -4729,6 +4729,7 @@ type Controller struct {
 	logging           ProviderLogging
 	loggingConfigured bool
 	deployment        ControllerDeploymentDefaults
+	namespaceClaim    string
 	clock             Clock
 	ids               IDGenerator
 	ttl               time.Duration
@@ -5397,6 +5398,8 @@ func WithControllerID(string) ControllerOption
 func WithControllerIDGenerator(IDGenerator) ControllerOption
 
 func WithControllerLogging(ProviderLogging) ControllerOption
+
+func WithControllerNamespaceClaim(string) ControllerOption
 
 func WithControllerProviderID(string) ControllerOption
 
