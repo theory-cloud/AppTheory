@@ -692,7 +692,12 @@ test("limited: getUsage wraps unprocessedKeys as internal_error", async () => {
   );
 });
 
-test("limited: multiwindow fails open on transact error", async () => {
+test("limited: multiwindow fails closed on an unrecognized transact error", async () => {
+  // Row 59: failOpen admits one recognised TableTheory throttling failure and
+  // nothing else. A generic storage error is not evidence that the store is
+  // merely busy, so it refuses the request even with failOpen set — the
+  // limiter's refusal is the safe answer, and a caller that wants the old
+  // behaviour is asking for an admission it cannot justify.
   const { DynamoRateLimiter, MultiWindowStrategy } = await importDist("index.js");
 
   const clock = { now: () => new Date("2026-01-01T00:01:30.000Z") };
@@ -710,8 +715,11 @@ test("limited: multiwindow fails open on transact error", async () => {
   });
 
   const key = { identifier: "i1", resource: "/r", operation: "GET" };
-  const d1 = await limiter.checkAndIncrement(key);
-  assert.equal(d1.allowed, true);
+  await assert.rejects(
+    () => limiter.checkAndIncrement(key),
+    (err) => err && err.name === "RateLimiterError",
+    "an unrecognized storage failure must refuse the request rather than admit it",
+  );
 });
 
 test("clock: ManualClock can set and advance", async () => {
@@ -1541,8 +1549,42 @@ test("limited: metadata trimming, sliding currentCount, and failOpen behavior", 
     config: { failOpen: true },
     strategy: new FixedWindowStrategy(60_000, 2),
   });
-  const ok = await failOpenLimiter.checkAndIncrement({ identifier: "i1", resource: "/r", operation: "GET" });
-  assert.equal(ok.allowed, true);
+  await assert.rejects(
+    () => failOpenLimiter.checkAndIncrement({ identifier: "i1", resource: "/r", operation: "GET" }),
+    (err) => err && err.name === "RateLimiterError",
+    "failOpen admits a recognised throttling failure only, never a generic storage error",
+  );
+
+  // The one failure failOpen does admit: TableTheory's own throttling error.
+  class ThrottlingTheorydb {
+    register() {
+      return this;
+    }
+
+    updateBuilder() {
+      // The exact shape TableTheory's adapter surfaces for a throttled write:
+      // a TheorydbError whose code is ErrThrottled. A renamed generic Error is
+      // deliberately NOT enough -- row 59 classifies on the adapter's own code,
+      // so anything else stays unrecognized and refuses.
+      const error = new Error("throughput exceeded");
+      error.name = "ThrottledError";
+      error.code = "ErrThrottled";
+      throw error;
+    }
+  }
+
+  const throttledLimiter = new DynamoRateLimiter({
+    theorydb: new ThrottlingTheorydb(),
+    clock,
+    config: { failOpen: true },
+    strategy: new FixedWindowStrategy(60_000, 2),
+  });
+  const admitted = await throttledLimiter.checkAndIncrement({
+    identifier: "i1",
+    resource: "/r",
+    operation: "GET",
+  });
+  assert.equal(admitted.allowed, true, "a recognised throttling failure still admits under failOpen");
 
   const failClosedLimiter = new DynamoRateLimiter({
     theorydb: new FailingTheorydb(),
