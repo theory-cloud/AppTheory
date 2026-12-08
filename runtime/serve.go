@@ -30,10 +30,18 @@ func (a *App) Handle(method, pattern string, handler Handler, opts ...RouteOptio
 // HandleStrict registers a route and returns registration errors instead of panicking.
 //
 // Fluent registration fails closed with a startup panic. The Strict variants are
-// the supported error-returning registration API for callers that register
-// conditionally and want to log the failure and continue: they return the same
-// canonical AppTheoryError the fluent path panics with, so a caller can branch on
-// it rather than recovering.
+// the supported error-returning registration API for callers that build a route
+// table conditionally: they return the same canonical AppTheoryError the fluent
+// path panics with, so startup can report the failure as a value rather than
+// recover a panic.
+//
+// A refused registration registers nothing for that entry and leaves every route
+// that did register serving, so a caller that logs the error and continues is
+// serving a partial route table. The runtime publishes no completeness signal, it
+// cannot tell whether the missing route was security-relevant, and a request whose
+// own route was refused can still be answered by a less specific route that is
+// still registered. Treat a refused registration as a startup failure unless the
+// missing route is provably not security-relevant; see docs/core-patterns.md.
 func (a *App) HandleStrict(method, pattern string, handler Handler, opts ...RouteOption) (*App, error) {
 	if a == nil {
 		return nil, errors.New("apptheory: app is nil")
