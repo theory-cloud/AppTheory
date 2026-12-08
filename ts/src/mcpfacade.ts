@@ -73,6 +73,7 @@ import {
   type TokenSet,
   type TransactionRecord,
   type UpstreamFetchTimeoutReporter,
+  TransactionCapacityExceededError,
 } from "./oauth/index.js";
 import { originURL } from "./response.js";
 import type { Headers, Response } from "./types.js";
@@ -3610,7 +3611,18 @@ async function handleAuthorize(
     status: FRONT_CHANNEL_TRANSACTION_STATUS_PENDING,
     version: 0,
   };
-  await front.stores.transaction.put(transaction);
+  try {
+    await front.stores.transaction.put(transaction);
+  } catch (error) {
+    // The store's outstanding-transaction bound is a bounded, retryable refusal
+    // of this caller, not an internal failure: answering 500 would report a
+    // capacity decision as a bug, and redirecting would pretend a transaction was
+    // stored. Nothing is stored when this refusal is raised.
+    if (error instanceof TransactionCapacityExceededError) {
+      return facadeErrorPage(503, "temporarily_unavailable");
+    }
+    throw error;
+  }
 
   let upstreamURL: string;
   try {

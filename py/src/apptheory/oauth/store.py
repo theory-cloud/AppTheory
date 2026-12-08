@@ -51,6 +51,10 @@ BROKER_FAMILY_STATUS_ACTIVE = "active"
 BROKER_FAMILY_STATUS_REVOKED = "revoked"
 
 
+UTC_NOW_TRANSACTION_PER_SOURCE_CAPACITY = 32
+UTC_NOW_TRANSACTION_STORE_CAPACITY = 4096
+
+
 class StoreError(Exception):
     """Base class for reference-store failures."""
 
@@ -98,6 +102,10 @@ class BrokerFamilyMismatchError(StoreError):
 
 class BrokerSuccessorExistsError(StoreError):
     """A rotation successor handle is already stored."""
+
+
+class TransactionCapacityExceededError(StoreError):
+    """The store refused to create an outstanding transaction past its bound."""
 
 
 class BrokerLegacyLineageUnsupportedError(StoreError):
@@ -445,6 +453,16 @@ def _copy_record(record: Any, **overrides: Any) -> Any:
     return cloned
 
 
+def _transaction_source(record: TransactionRecord) -> str:
+    """The source a transaction is counted against.
+
+    The front channel records the client's hashed id; a store used directly may
+    only carry the plain id, so the hashed value is preferred when present.
+    """
+    hashed = (record.client_id_hash or "").strip()
+    return hashed if hashed else (record.client_id or "").strip()
+
+
 class MemoryTransactionStore:
     """Single-use, TTL-bounded transaction store."""
 
@@ -452,11 +470,50 @@ class MemoryTransactionStore:
         self,
         now: Any = None,
         ttl: int | None = UTC_NOW_TTL_TRANSACTION_SECONDS,
+        per_source_capacity: int | None = UTC_NOW_TRANSACTION_PER_SOURCE_CAPACITY,
+        capacity: int | None = UTC_NOW_TRANSACTION_STORE_CAPACITY,
     ) -> None:
         self._now = now or _utc_now
         self._ttl = ttl
         self._records: dict[str, TransactionRecord] = {}
         self._lock = threading.Lock()
+        # Bounds on creation, mirroring the Go reference store and the in-memory
+        # MCP session/stream stores. An authorize transaction is created by an
+        # unauthenticated request and is only removed when it is consumed, so a
+        # store without this bound lets one source allocate records nobody ever
+        # consumes. A non-positive value leaves the bound at its default: it can be
+        # narrowed, never removed.
+        self._per_source_capacity = (
+            per_source_capacity
+            if per_source_capacity and per_source_capacity > 0
+            else UTC_NOW_TRANSACTION_PER_SOURCE_CAPACITY
+        )
+        self._capacity = (
+            capacity if capacity and capacity > 0 else UTC_NOW_TRANSACTION_STORE_CAPACITY
+        )
+
+    def sweep_expired(self) -> int:
+        """Drops every expired record and returns how many it dropped."""
+        with self._lock:
+            return self._sweep_expired_locked()
+
+    def _sweep_expired_locked(self) -> int:
+        now = self._now()
+        expired = [
+            key
+            for key, stored in self._records.items()
+            if _is_expired(stored.expires_at, now)
+        ]
+        for key in expired:
+            del self._records[key]
+        return len(expired)
+
+    def _live_for(self, source: str) -> int:
+        if not source:
+            return 0
+        return sum(
+            1 for stored in self._records.values() if _transaction_source(stored) == source
+        )
 
     def put(self, record: TransactionRecord) -> None:
         """Stores a copy, preserving the caller's status and normalizing a
@@ -467,6 +524,23 @@ class MemoryTransactionStore:
         if stored.expires_at is None and self._ttl is not None:
             stored.expires_at = self._now() + timedelta(seconds=self._ttl)
         with self._lock:
+            replacing = stored.state_hash in self._records
+            if not replacing:
+                self._sweep_expired_locked()
+                if self._capacity > 0 and len(self._records) >= self._capacity:
+                    raise TransactionCapacityExceededError(
+                        "the store holds %d outstanding transactions" % len(self._records)
+                    )
+                source = _transaction_source(stored)
+                if (
+                    self._per_source_capacity > 0
+                    and source
+                    and self._live_for(source) >= self._per_source_capacity
+                ):
+                    raise TransactionCapacityExceededError(
+                        "source %r holds %d outstanding transactions"
+                        % (source, self._per_source_capacity)
+                    )
             self._records[stored.state_hash] = stored
 
     def consume(self, state_hash: str) -> TransactionRecord | None:
@@ -1022,6 +1096,58 @@ def _scenario_transaction_consume_single_use(
         "second": _transaction_outcome(store.consume("state-hash")),
     }
     _assert_expected(expect, actual)
+
+
+def _scenario_transaction_capacity_source_bound(
+    stores: dict[str, Any], params: dict[str, Any], expect: dict[str, Any], clock: Any
+) -> None:
+    """Proves the store refuses to create more outstanding transactions for one
+    source than its bound allows, and that the bound is reclaimed by a record whose
+    TTL elapsed rather than being permanent.
+
+    An authorize transaction is created by an unauthenticated request and is only
+    removed when it is consumed, so a store without this bound lets one source
+    allocate records nobody ever consumes.
+    """
+    per_source = int(params.get("per_source") or 0)
+    if per_source <= 0:
+        raise AssertionError("capacity_source_bound needs a positive per_source")
+    ttl = _ttl_param(params)
+    store = _transaction_store(stores, clock, ttl)
+    source = "client-hash:capacity-source"
+    admitted = 0
+    refused_at = 0
+    refused = "none"
+    for attempt in range(1, per_source + 2):
+        record = TransactionRecord(
+            state_hash=f"state-hash-{attempt}", client_id_hash=source, client_id="conformance-client"
+        )
+        try:
+            store.put(record)
+            admitted += 1
+        except TransactionCapacityExceededError:
+            refused_at = attempt
+            refused = "capacity_refused"
+            break
+    clock.advance(timedelta(seconds=int(params.get("advance_seconds") or 0)))
+    after_sweep = "ok"
+    try:
+        store.put(
+            TransactionRecord(
+                state_hash="state-hash-after-sweep", client_id_hash=source, client_id="conformance-client"
+            )
+        )
+    except TransactionCapacityExceededError:
+        after_sweep = "capacity_refused"
+    _assert_expected(
+        expect,
+        {
+            "admitted": admitted,
+            "refused_at": refused_at,
+            "refused": refused,
+            "after_sweep": after_sweep,
+        },
+    )
 
 
 def _scenario_transaction_consume_unknown(
@@ -2160,6 +2286,7 @@ _STORE_SCENARIOS: dict[tuple[str, str], Any] = {
     ("transaction", "clock_back_after_expired_consume"): _scenario_transaction_clock_back_after_expired_consume,
     ("transaction", "concurrent_consume"): _scenario_transaction_concurrent_consume,
     ("transaction", "put_payload"): _scenario_transaction_put_payload,
+    ("transaction", "capacity_source_bound"): _scenario_transaction_capacity_source_bound,
     ("authorization_code", "consume_single_use_then_replay"): (
         _scenario_authorization_code_consume_single_use_then_replay
     ),

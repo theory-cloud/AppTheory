@@ -71,6 +71,7 @@ from apptheory.oauth import (
 )
 from apptheory.oauth.store import (
     STATUS_ACTIVE,
+    TransactionCapacityExceededError,
     STATUS_EXPIRED,
     STATUS_ISSUED,
     STATUS_REFRESHING,
@@ -2667,7 +2668,14 @@ def _handle_authorize_inner(config: _NormalizedConfig, kind: str, ctx: Context) 
         agent_id=endpoint.agent_id,
         status=_FRONT_CHANNEL_TRANSACTION_STATUS_PENDING,
     )
-    front.stores.transaction.put(transaction)
+    try:
+        front.stores.transaction.put(transaction)
+    except TransactionCapacityExceededError:
+        # The store's outstanding-transaction bound is a bounded, retryable refusal
+        # of this caller, not an internal failure: answering 500 would report a
+        # capacity decision as a bug, and redirecting would pretend a transaction
+        # was stored. Nothing is stored when this refusal is raised.
+        return _facade_error_page(503, "temporarily_unavailable")
 
     try:
         upstream_url = front.provider.authorization_url(

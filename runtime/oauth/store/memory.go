@@ -99,21 +99,106 @@ type TransactionStoreOptions struct {
 	TTL time.Duration
 }
 
+// The outstanding-transaction bounds.
+//
+// An authorize transaction is created by an unauthenticated GET (the front channel
+// is a public endpoint) and is deleted only when it is consumed, so without a
+// bound any caller can create records that nobody ever consumes. The reference
+// store therefore bounds creation the same way the in-memory MCP session and
+// stream stores do: a fixed per-source cap and a fixed whole-store cap, both
+// checked on write, with expired records swept first so a legitimate caller is
+// never refused because of a record that was already dead.
+//
+// These are framework constants, deliberately not environment or CDK knobs: a
+// bound a deployment can turn off is not a bound.
+const (
+	// DefaultTransactionPerSourceCapacity bounds the outstanding transactions one
+	// source (the client the transaction is for) may hold at once.
+	DefaultTransactionPerSourceCapacity = 32
+	// DefaultTransactionCapacity bounds the whole store's outstanding
+	// transactions.
+	DefaultTransactionCapacity = 4096
+)
+
 // MemoryTransactionStore is the in-memory reference TransactionStore.
 type MemoryTransactionStore struct {
 	mu      sync.Mutex
 	now     func() time.Time
 	ttl     time.Duration
 	records map[string]*TransactionRecord
+	// perSource and capacity are the creation bounds. They are fields so the
+	// conformance table and its tests can exercise a small store; the exported
+	// defaults above are what NewMemoryTransactionStore installs.
+	perSource int
+	capacity  int
 }
 
 // NewMemoryTransactionStore returns an empty in-memory transaction store.
 func NewMemoryTransactionStore(opts TransactionStoreOptions) *MemoryTransactionStore {
 	return &MemoryTransactionStore{
-		now:     storeClock(opts.Now),
-		ttl:     storeTTL(opts.TTL, DefaultTransactionTTL),
-		records: make(map[string]*TransactionRecord),
+		now:       storeClock(opts.Now),
+		ttl:       storeTTL(opts.TTL, DefaultTransactionTTL),
+		records:   make(map[string]*TransactionRecord),
+		perSource: DefaultTransactionPerSourceCapacity,
+		capacity:  DefaultTransactionCapacity,
 	}
+}
+
+// WithTransactionCapacity returns a copy of the store with the given creation
+// bounds. It exists for tests and for a caller that must size the store to its own
+// traffic; a non-positive value leaves that bound at its default, so a bound can
+// be narrowed but never removed.
+func (s *MemoryTransactionStore) WithTransactionCapacity(perSource, capacity int) *MemoryTransactionStore {
+	if perSource > 0 {
+		s.perSource = perSource
+	}
+	if capacity > 0 {
+		s.capacity = capacity
+	}
+	return s
+}
+
+// SweepExpired drops every expired record and returns how many it dropped, so a
+// store that is at its bound can admit a new record instead of failing forever.
+func (s *MemoryTransactionStore) SweepExpired() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sweepExpiredLocked(s.now())
+}
+
+func (s *MemoryTransactionStore) sweepExpiredLocked(now time.Time) int {
+	dropped := 0
+	for key, record := range s.records {
+		if isExpired(now, record.ExpiresAt) {
+			delete(s.records, key)
+			dropped++
+		}
+	}
+	return dropped
+}
+
+// transactionSource is the source a transaction is counted against. The front
+// channel records the client's hashed id; a store used directly may only carry the
+// plain id, so the hashed value is preferred when present.
+func transactionSource(record *TransactionRecord) string {
+	if strings.TrimSpace(record.ClientIDHash) != "" {
+		return record.ClientIDHash
+	}
+	return strings.TrimSpace(record.ClientID)
+}
+
+// liveFor reports how many outstanding transactions the source holds.
+func (s *MemoryTransactionStore) liveFor(source string) int {
+	live := 0
+	if source == "" {
+		return 0
+	}
+	for _, record := range s.records {
+		if transactionSource(record) == source {
+			live++
+		}
+	}
+	return live
 }
 
 // Put stores a copy of the transaction record, normalizing a zero ExpiresAt and
@@ -125,6 +210,19 @@ func (s *MemoryTransactionStore) Put(_ context.Context, record *TransactionRecor
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
+	// A re-put of a live key is not a new outstanding transaction: it replaces the
+	// record, so it is checked against the bounds only when it adds one.
+	_, replacing := s.records[record.StateHash]
+	if !replacing {
+		s.sweepExpiredLocked(now)
+		if s.capacity > 0 && len(s.records) >= s.capacity {
+			return fmt.Errorf("%w: the store holds %d outstanding transactions", ErrTransactionCapacityExceeded, len(s.records))
+		}
+		if source := transactionSource(record); s.perSource > 0 && source != "" && s.liveFor(source) >= s.perSource {
+			return fmt.Errorf("%w: source %q holds %d outstanding transactions",
+				ErrTransactionCapacityExceeded, source, s.perSource)
+		}
+	}
 	if record.ExpiresAt.IsZero() {
 		record.ExpiresAt = now.Add(s.ttl)
 	}

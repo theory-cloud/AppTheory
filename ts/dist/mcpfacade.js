@@ -4,7 +4,7 @@ import { isIP } from "node:net";
 import { Authenticated, createApp, Public, SecureApp } from "./app.js";
 import { AppTheoryError } from "./errors.js";
 import { CONTRACT_VERSION, ISSUER_MODE_FAMILY, ISSUER_MODE_ROUTE, PARAM_AGENT_ID, PARAM_CLIENT_NAMESPACE, PARAM_PARTNER_ID, authorizationServerPathForResourcePath, callbackPathForConfiguredPath, mcpPath, oauthAuthorizationServerPath, oauthAuthorizationServerSuffixPath, oauthAuthorizePath, oauthRegisterPath, oauthTokenPath, parseMcpPath, resourcePathFromProtectedResourcePath, supportedEndpointTemplates, supportedIssuerModes, supportedOAuthDiscoveryTemplates, supportedOAuthFacadeTemplates, } from "./mcproutes.js";
-import { authorizationServerMetadataHandler, BrokerExpiredError, BrokerFamilyMismatchError, BrokerFamilyStateUnavailableError, BrokerLegacyLineageUnsupportedError, BrokerLockedError, BrokerNotFoundError, BrokerFamilyExistsError, BrokerRevokedError, BrokerSuccessorExistsError, BrokerVersionConflictError, canonicalizeIssuerURL, canonicalResourceURL, hashKey, newPKCECodeVerifier, pkceChallengeS256, pkceVerifyS256, protectedResourceMetadataHandler, ProviderError, requireBearerTokenGuard, REFUSAL_REASON_UNCLASSIFIED, } from "./oauth/index.js";
+import { authorizationServerMetadataHandler, BrokerExpiredError, BrokerFamilyMismatchError, BrokerFamilyStateUnavailableError, BrokerLegacyLineageUnsupportedError, BrokerLockedError, BrokerNotFoundError, BrokerFamilyExistsError, BrokerRevokedError, BrokerSuccessorExistsError, BrokerVersionConflictError, canonicalizeIssuerURL, canonicalResourceURL, hashKey, newPKCECodeVerifier, pkceChallengeS256, pkceVerifyS256, protectedResourceMetadataHandler, ProviderError, requireBearerTokenGuard, REFUSAL_REASON_UNCLASSIFIED, TransactionCapacityExceededError, } from "./oauth/index.js";
 import { originURL } from "./response.js";
 export const URL_MODE_PUBLIC_BASE_URL = "public_base_url";
 export const URL_MODE_REQUEST_HOST = "request_host";
@@ -2453,7 +2453,19 @@ async function handleAuthorize(config, kind, ctx) {
         status: FRONT_CHANNEL_TRANSACTION_STATUS_PENDING,
         version: 0,
     };
-    await front.stores.transaction.put(transaction);
+    try {
+        await front.stores.transaction.put(transaction);
+    }
+    catch (error) {
+        // The store's outstanding-transaction bound is a bounded, retryable refusal
+        // of this caller, not an internal failure: answering 500 would report a
+        // capacity decision as a bug, and redirecting would pretend a transaction was
+        // stored. Nothing is stored when this refusal is raised.
+        if (error instanceof TransactionCapacityExceededError) {
+            return facadeErrorPage(503, "temporarily_unavailable");
+        }
+        throw error;
+    }
     let upstreamURL;
     try {
         upstreamURL = await front.provider.authorizationUrl({
