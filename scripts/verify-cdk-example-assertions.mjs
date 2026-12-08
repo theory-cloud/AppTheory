@@ -250,9 +250,12 @@ const assertions = {
       ([, authorizer]) => authorizer.Properties.Type === "REQUEST",
     );
     assert.ok(requestAuthorizer, "missing the REST REQUEST authorizer");
+    // The REQUEST authorizer decides on the Authorization header as well, so
+    // the cache key API Gateway derives has to name every input it reads: the
+    // credential first, then the tenant and the scope.
     assert.equal(
       requestAuthorizer[1].Properties.IdentitySource,
-      "method.request.header.X-Tenant, method.request.querystring.scope",
+      "method.request.header.Authorization, method.request.header.X-Tenant, method.request.querystring.scope",
     );
     const policyHttpAuthorizers = byType("AWS::ApiGatewayV2::Authorizer").filter(
       ([, authorizer]) => authorizer.Properties.AuthorizerType === "REQUEST",
