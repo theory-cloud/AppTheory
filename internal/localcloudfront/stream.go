@@ -133,6 +133,26 @@ func (g *Gateway) serveStreamingOrigin(
 		}
 	}
 
+	// Snapshot the origin-facing response here, before any viewer-response stage
+	// runs, and derive the cache TTL from that snapshot. The viewer stages mutate
+	// the response headers (a viewer-response function may strip `private`, or add
+	// viewer-specific headers), and the object that CloudFront stores is the
+	// origin's answer, not the viewer's view of it. The buffered path above does
+	// exactly this ordering -- it computes the TTL and stores before the viewer
+	// stage -- so a streamed object must not be cached with a TTL or headers a
+	// viewer chose.
+	originFacing := OriginResponse{
+		StatusCode:        response.StatusCode,
+		StatusDescription: response.StatusDescription,
+		Header:            response.Header.Clone(),
+	}
+	var streamTTL time.Duration
+	var streamControl CacheControl
+	collect := cacheable && request.Method != http.MethodHead && request.Header.Get("Range") == ""
+	if collect {
+		streamTTL, streamControl = g.responseTTL(originFacing, behavior, errorCachingDecision{})
+	}
+
 	// A custom error response needs the complete origin object; buffer and let
 	// the normal path apply the page.
 	if _, custom := g.Distribution.CustomErrorResponseFor(response.StatusCode); custom {
@@ -240,7 +260,6 @@ func (g *Gateway) serveStreamingOrigin(
 	// CloudFront returns a chunked object to the viewer as it arrives and caches
 	// it in full only after the stream completes.
 	// https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/RequestAndResponseBehaviorCustomOrigin.html
-	collect := cacheable && request.Header.Get("Range") == ""
 	var cached bytes.Buffer
 	timeout := originResponseTimeout(behavior, origin)
 	buffer := make([]byte, 32*1024)
@@ -268,20 +287,20 @@ func (g *Gateway) serveStreamingOrigin(
 			return streamOutcome{Handled: true}, nil
 		}
 	}
-	if collect {
-		stored := OriginResponse{StatusCode: response.StatusCode, Header: response.Header.Clone(), Body: cached.Bytes()}
-		ttl, control := g.responseTTL(stored, behavior, errorCachingDecision{})
-		if ttl > 0 {
-			g.Cache.Set(cacheKey, CacheEntry{
-				Response:             cloneOriginResponse(stored),
-				Path:                 state.URI,
-				Query:                CacheKeyQuery(state.RawQuery, policyCache(behavior)),
-				StoredAt:             now,
-				ExpiresAt:            now.Add(ttl),
-				StaleWhileRevalidate: control.StaleWhileRevalidate,
-				StaleIfError:         control.StaleIfError,
-			})
-		}
+	if collect && streamTTL > 0 {
+		// The stored object is the pre-viewer-response snapshot plus the body: the
+		// cache must not carry a header or a TTL a viewer stage produced.
+		stored := originFacing
+		stored.Body = cached.Bytes()
+		g.Cache.Set(cacheKey, CacheEntry{
+			Response:             cloneOriginResponse(stored),
+			Path:                 state.URI,
+			Query:                CacheKeyQuery(state.RawQuery, policyCache(behavior)),
+			StoredAt:             now,
+			ExpiresAt:            now.Add(streamTTL),
+			StaleWhileRevalidate: streamControl.StaleWhileRevalidate,
+			StaleIfError:         streamControl.StaleIfError,
+		})
 	}
 	return streamOutcome{Handled: true}, nil
 }

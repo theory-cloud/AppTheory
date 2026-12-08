@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -476,8 +477,34 @@ func (c *FieldLevelEncryptionConfig) selectProfile(_, rawQuery string) (string, 
 	return c.ContentTypeProfileConfig.Profiles[0].ProfileID, ""
 }
 
+// maxEncryptedFieldsPerRequest is the documented per-request ceiling on the
+// number of data fields CloudFront encrypts: "You can encrypt up to 10 data
+// fields in a request."
+// https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/field-level-encryption.html
+const maxEncryptedFieldsPerRequest = 10
+
+// FieldLimitError reports a request that matched more fields than CloudFront
+// encrypts. It is a refusal, not an internal fault: the caller blocks the
+// request with a 400 instead of performing unbounded RSA work.
+type FieldLimitError struct {
+	Fields int
+}
+
+func (e *FieldLimitError) Error() string {
+	return fmt.Sprintf(
+		"field-level encryption: the request carries %d fields that match the profile's patterns; CloudFront encrypts up to %d data fields in a request",
+		e.Fields, maxEncryptedFieldsPerRequest)
+}
+
 // encryptFormBody replaces every field that matches the profile's patterns with
 // the base64 AWS Encryption SDK ciphertext CloudFront produces.
+//
+// The number of fields encrypted in one request is bounded by the documented
+// ceiling, and the bound is enforced before any RSA work happens: a form that
+// matches more fields is refused with FieldLimitError, so the request cannot
+// drive one RSA-OAEP wrap per matching field. The 10-pattern limit on the
+// profile is a different bound and does not bound this one -- one pattern can
+// match any number of submitted fields.
 func encryptFormBody(body []byte, profile *FieldLevelEncryptionProfile, keys map[string]*PublicKey, rng io.Reader) ([]byte, error) {
 	if rng == nil {
 		rng = rand.Reader
@@ -501,6 +528,7 @@ func encryptFormBody(body []byte, profile *FieldLevelEncryptionProfile, keys map
 	}
 	pairs := strings.Split(string(body), "&")
 	changed := false
+	encryptedFields := 0
 	for position, pair := range pairs {
 		if pair == "" {
 			continue
@@ -520,6 +548,10 @@ func encryptFormBody(body []byte, profile *FieldLevelEncryptionProfile, keys map
 		target, ok := matchEncryptionTarget(entities, name)
 		if !ok {
 			continue
+		}
+		encryptedFields++
+		if encryptedFields > maxEncryptedFieldsPerRequest {
+			return nil, &FieldLimitError{Fields: encryptedFields}
 		}
 		ciphertext, err := encryptField([]byte(value), target.key, target.providerID, target.keyName, rng)
 		if err != nil {
@@ -825,6 +857,10 @@ func (g *Gateway) applyFieldLevelEncryption(
 	}
 	encrypted, err := encryptFormBody(state.Body, profile, keys, nil)
 	if err != nil {
+		var limit *FieldLimitError
+		if errors.As(err, &limit) {
+			return FieldLevelEncryptionOutcome{Blocked: true, Status: http.StatusBadRequest, Reason: limit.Error()}, nil
+		}
 		return FieldLevelEncryptionOutcome{}, err
 	}
 	state.Body = encrypted
