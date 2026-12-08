@@ -437,3 +437,59 @@ class FrontDoorParameterRequestTests(unittest.TestCase):
             403,
             "the rotated-out value is no longer accepted",
         )
+
+    # Row 02/16/17: a failed secret read must honour the SSM refresh bound.
+    #
+    # The cache gated both the TTL branch and the refresh-floor branch on a
+    # populated value, so an unreadable parameter was never recorded as read and
+    # every request drove a fresh Parameter Store call. The failing-first control
+    # fires several requests while the read fails and asserts exactly one call.
+    def test_repro_at02_failed_secret_read_honours_the_refresh_floor(self) -> None:
+        import time
+
+        reader = _StubReader("", RuntimeError("ssm: AccessDeniedException"))
+        app = create_app(tier="p0")
+        inventory = register_mcp_facade(app, parameter_config(reader))
+        route = inventory.routes[0]
+
+        for _ in range(5):
+            self.assertEqual(
+                serve(app, "POST", route.mcp_pattern, front_door_headers_for(FRONT_DOOR_SECRET)).status,
+                403,
+                "an unreadable parameter still refuses the request",
+            )
+        self.assertEqual(
+            reader.calls,
+            1,
+            "an unreadable parameter is re-read at most once per refresh floor, not once per request",
+        )
+        self.assertEqual(serve(app, "GET", route.protected_resource_pattern).status, 403)
+        self.assertEqual(reader.calls, 1, "the shared cache is not re-read by the second route")
+
+        time.sleep(1.1)
+        reader.error = None
+        reader.value = FRONT_DOOR_SECRET
+        self.assertEqual(
+            serve(app, "POST", route.mcp_pattern, front_door_headers_for(FRONT_DOOR_SECRET)).status,
+            204,
+            "after the floor a repaired parameter admits the correct header",
+        )
+        self.assertEqual(reader.calls, 2)
+
+    def test_repro_at02_invalid_secret_values_are_bounded_by_the_refresh_floor(self) -> None:
+        for value in ("", "contains a space and is long enough", "short"):
+            with self.subTest(value=value):
+                reader = _StubReader(value)
+                app = create_app(tier="p0")
+                inventory = register_mcp_facade(app, parameter_config(reader))
+                route = inventory.routes[0]
+                for _ in range(4):
+                    self.assertEqual(
+                        serve(app, "POST", route.mcp_pattern, front_door_headers_for(FRONT_DOOR_SECRET)).status,
+                        403,
+                    )
+                self.assertEqual(
+                    reader.calls,
+                    1,
+                    "an invalid parameter value is re-read at most once per refresh floor",
+                )

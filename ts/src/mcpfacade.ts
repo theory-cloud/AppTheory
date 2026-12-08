@@ -1399,6 +1399,7 @@ class FrontDoorSecretCache {
   private value: string | null = null;
   private fetchedAt = 0;
   private lastReadAt = 0;
+  private lastError: unknown = null;
   private inflight: Promise<string> | null = null;
 
   constructor(
@@ -1407,7 +1408,14 @@ class FrontDoorSecretCache {
     private readonly ttlMs: number,
   ) {}
 
-  /** The cached value while fresh, otherwise a read; `force` is floored. */
+  /**
+   * The cached value while fresh, otherwise a read; `force` is floored.
+   *
+   * The floor bounds the failure path too: once a read leaves the cache without a
+   * value (read error, empty value, or a value outside the documented alphabet),
+   * further requests inside the floor rethrow the recorded refusal instead of
+   * driving another Parameter Store call. The route stays closed either way.
+   */
   async secret(force: boolean): Promise<string> {
     const now = Date.now();
     if (!force && this.value !== null && now - this.fetchedAt < this.ttlMs) {
@@ -1423,10 +1431,20 @@ class FrontDoorSecretCache {
     if (this.inflight !== null) {
       return this.inflight;
     }
+    if (
+      this.value === null &&
+      this.lastReadAt !== 0 &&
+      now - this.lastReadAt < FRONT_DOOR_SECRET_REFRESH_FLOOR_MS
+    ) {
+      throw this.lastError ?? frontDoorRefusal();
+    }
     this.lastReadAt = now;
     this.inflight = this.load();
     try {
       return await this.inflight;
+    } catch (error) {
+      this.lastError = error;
+      throw error;
     } finally {
       this.inflight = null;
     }
@@ -1441,6 +1459,7 @@ class FrontDoorSecretCache {
     }
     this.value = value;
     this.fetchedAt = Date.now();
+    this.lastError = null;
     return value;
   }
 }

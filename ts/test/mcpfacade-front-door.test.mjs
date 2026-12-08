@@ -476,3 +476,58 @@ test("parameter form coalesces concurrent reads onto one call", async () => {
   assert.equal((await second).status, 204);
   assert.equal(state.calls, 1, "concurrent requests share one in-flight read");
 });
+
+// Row 02/16/17: a failed secret read must honour the SSM refresh bound.
+//
+// The cache gated both the TTL branch and the refresh-floor branch on a populated
+// value, so an unreadable parameter was never recorded as read and every request
+// drove a fresh Parameter Store call. The failing-first control fires several
+// requests while the read fails and asserts exactly one call; the authorized
+// success control asserts a repaired parameter is picked up after the floor.
+test("row 02: a failed secret read honours the refresh floor", async () => {
+  const reader = stubReader("", new Error("AccessDeniedException"));
+  const app = createApp({ tier: "p0" });
+  const inventory = registerMcpFacade(app, parameterConfig(reader));
+  const route = inventory.routes[0];
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    assert.equal(
+      (await serve(app, "POST", route.mcpPattern, frontDoorHeadersFor(FRONT_DOOR_SECRET))).status,
+      403,
+      "an unreadable parameter still refuses the request",
+    );
+  }
+  assert.equal(
+    reader.calls,
+    1,
+    "an unreadable parameter is re-read at most once per refresh floor, not once per request",
+  );
+  assert.equal((await serve(app, "GET", route.protectedResourcePattern)).status, 403);
+  assert.equal(reader.calls, 1, "the shared cache is not re-read by the second route");
+
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  reader.error = undefined;
+  reader.value = FRONT_DOOR_SECRET;
+  assert.equal(
+    (await serve(app, "POST", route.mcpPattern, frontDoorHeadersFor(FRONT_DOOR_SECRET))).status,
+    204,
+    "after the floor a repaired parameter admits the correct header",
+  );
+  assert.equal(reader.calls, 2);
+});
+
+test("row 02: an invalid secret value is also bounded by the refresh floor", async () => {
+  for (const value of ["", "contains a space and is long enough", "short"]) {
+    const reader = stubReader(value);
+    const app = createApp({ tier: "p0" });
+    const inventory = registerMcpFacade(app, parameterConfig(reader));
+    const route = inventory.routes[0];
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      assert.equal(
+        (await serve(app, "POST", route.mcpPattern, frontDoorHeadersFor(FRONT_DOOR_SECRET))).status,
+        403,
+      );
+    }
+    assert.equal(reader.calls, 1, `invalid value ${JSON.stringify(value)} is re-read once per floor`);
+  }
+});

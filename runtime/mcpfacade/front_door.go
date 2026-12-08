@@ -344,31 +344,60 @@ type frontDoorSecretCache struct {
 	value      string
 	fetchedAt  time.Time
 	lastReadAt time.Time
+	lastErr    error
 }
 
 // secret returns the cached value while it is fresh, and otherwise reads the
 // parameter. A forced read is bounded by frontDoorSecretRefreshFloor.
+//
+// The floor also bounds the failure path: once a read has left the cache without
+// a value (a read error, an empty value, or a value outside the documented
+// alphabet), further requests inside the floor answer with the recorded refusal
+// instead of driving another Parameter Store call. Without that, an unreadable
+// parameter would be re-read once per request, because both the TTL branch and
+// the forced branch used to require a populated value before the floor applied.
+// The route stays closed either way — a bounded refusal, not a fallthrough.
 func (c *frontDoorSecretCache) secret(ctx context.Context, force bool) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := time.Now()
-	if !force && c.value != "" && now.Sub(c.fetchedAt) < c.ttl {
+	haveValue := c.value != ""
+	if haveValue && !force && now.Sub(c.fetchedAt) < c.ttl {
 		return c.value, nil
 	}
-	if force && c.value != "" && now.Sub(c.lastReadAt) < frontDoorSecretRefreshFloor {
+	if haveValue && force && now.Sub(c.lastReadAt) < frontDoorSecretRefreshFloor {
 		return c.value, nil
+	}
+	if !haveValue && !c.lastReadAt.IsZero() && now.Sub(c.lastReadAt) < frontDoorSecretRefreshFloor {
+		return "", c.frontDoorReadError()
 	}
 	c.lastReadAt = now
 	value, err := c.reader(ctx, c.name)
 	if err != nil {
+		c.value = ""
+		c.fetchedAt = time.Time{}
+		c.lastErr = err
 		return "", err
 	}
 	if !frontDoorSecretPattern.MatchString(value) {
+		c.value = ""
+		c.fetchedAt = time.Time{}
+		c.lastErr = errInvalidFrontDoorSecret
 		return "", errInvalidFrontDoorSecret
 	}
 	c.value = value
 	c.fetchedAt = now
+	c.lastErr = nil
 	return value, nil
+}
+
+// frontDoorReadError reports the last read's failure, without inventing one when
+// the cache has never completed a read.
+func (c *frontDoorSecretCache) frontDoorReadError() error {
+	if c.lastErr != nil {
+		return c.lastErr
+	}
+	return errInvalidFrontDoorSecret
 }
 
 // frontDoorRefusal is the fail-closed answer to a request that did not arrive

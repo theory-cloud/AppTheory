@@ -1560,24 +1560,43 @@ class _FrontDoorSecretCache:
         self._value = ""
         self._fetched_at = 0.0
         self._last_read_at = 0.0
+        self._last_error: BaseException | None = None
 
     def secret(self, *, force: bool) -> str:
-        """The cached value while fresh, otherwise a read; ``force`` is floored."""
+        """The cached value while fresh, otherwise a read; ``force`` is floored.
+
+        The floor bounds the failure path too: once a read leaves the cache
+        without a value (read error, empty value, or a value outside the
+        documented alphabet), further requests inside the floor re-raise the
+        refusal instead of driving another Parameter Store call. The route stays
+        closed either way.
+        """
         with self._lock:
             now = time.monotonic()
             if not force and self._value and now - self._fetched_at < self._ttl_seconds:
                 return self._value
             if force and self._value and now - self._last_read_at < _FRONT_DOOR_SECRET_REFRESH_FLOOR_SECONDS:
                 return self._value
+            if (
+                not self._value
+                and self._last_read_at > 0.0
+                and now - self._last_read_at < _FRONT_DOOR_SECRET_REFRESH_FLOOR_SECONDS
+            ):
+                raise _FrontDoorSecretUnavailable() from self._last_error
             self._last_read_at = now
             try:
                 value = self._read(self._name)
             except Exception as exc:
+                self._value = ""
+                self._last_error = exc
                 raise _FrontDoorSecretUnavailable() from exc
             if not isinstance(value, str) or not _FRONT_DOOR_SECRET.match(value):
+                self._value = ""
+                self._last_error = None
                 raise _FrontDoorSecretUnavailable()
             self._value = value
             self._fetched_at = now
+            self._last_error = None
             return value
 
 
