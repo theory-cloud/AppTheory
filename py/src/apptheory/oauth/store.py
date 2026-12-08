@@ -488,9 +488,7 @@ class MemoryTransactionStore:
             if per_source_capacity and per_source_capacity > 0
             else UTC_NOW_TRANSACTION_PER_SOURCE_CAPACITY
         )
-        self._capacity = (
-            capacity if capacity and capacity > 0 else UTC_NOW_TRANSACTION_STORE_CAPACITY
-        )
+        self._capacity = capacity if capacity and capacity > 0 else UTC_NOW_TRANSACTION_STORE_CAPACITY
 
     def sweep_expired(self) -> int:
         """Drops every expired record and returns how many it dropped."""
@@ -499,11 +497,7 @@ class MemoryTransactionStore:
 
     def _sweep_expired_locked(self) -> int:
         now = self._now()
-        expired = [
-            key
-            for key, stored in self._records.items()
-            if _is_expired(stored.expires_at, now)
-        ]
+        expired = [key for key, stored in self._records.items() if _is_expired(stored.expires_at, now)]
         for key in expired:
             del self._records[key]
         return len(expired)
@@ -511,9 +505,7 @@ class MemoryTransactionStore:
     def _live_for(self, source: str) -> int:
         if not source:
             return 0
-        return sum(
-            1 for stored in self._records.values() if _transaction_source(stored) == source
-        )
+        return sum(1 for stored in self._records.values() if _transaction_source(stored) == source)
 
     def put(self, record: TransactionRecord) -> None:
         """Stores a copy, preserving the caller's status and normalizing a
@@ -529,17 +521,12 @@ class MemoryTransactionStore:
                 self._sweep_expired_locked()
                 if self._capacity > 0 and len(self._records) >= self._capacity:
                     raise TransactionCapacityExceededError(
-                        "the store holds %d outstanding transactions" % len(self._records)
+                        f"the store holds {len(self._records)} outstanding transactions"
                     )
                 source = _transaction_source(stored)
-                if (
-                    self._per_source_capacity > 0
-                    and source
-                    and self._live_for(source) >= self._per_source_capacity
-                ):
+                if self._per_source_capacity > 0 and source and self._live_for(source) >= self._per_source_capacity:
                     raise TransactionCapacityExceededError(
-                        "source %r holds %d outstanding transactions"
-                        % (source, self._per_source_capacity)
+                        f"source {source!r} holds {self._per_source_capacity} outstanding transactions"
                     )
             self._records[stored.state_hash] = stored
 

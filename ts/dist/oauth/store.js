@@ -807,7 +807,12 @@ async function runStoreCase(stores, testCase, clock) {
                     throw error;
                 afterSweep = "capacity_refused";
             }
-            return { admitted, refused_at: refusedAt, refused, after_sweep: afterSweep };
+            return {
+                admitted,
+                refused_at: refusedAt,
+                refused,
+                after_sweep: afterSweep,
+            };
         }
         case "consume_single_use": {
             const ttlSeconds = numberParam(params, "ttl_seconds", 600);

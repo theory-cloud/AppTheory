@@ -115,8 +115,8 @@ func TestHTTPOriginSendsTheOriginRequest(t *testing.T) {
 		body = string(payload)
 		observed <- request
 		writer.Header().Set("x-origin", "yes")
-		if _, err := writer.Write([]byte("origin body")); err != nil {
-			t.Errorf("write response: %v", err)
+		if _, writeErr := writer.Write([]byte("origin body")); writeErr != nil {
+			t.Errorf("write response: %v", writeErr)
 		}
 	}))
 	defer server.Close()
@@ -312,9 +312,9 @@ func TestRepro_AT24_OriginHopRefusesANameThatResolvesOffMachine(t *testing.T) {
 	if transport, ok := origin.client.Transport.(*http.Transport); !ok || transport.DialContext == nil {
 		t.Fatal("the origin client must pin its dials to loopback")
 	}
-	if _, err := origin.Fetch(context.Background(), localcloudfront.OriginRequest{Method: http.MethodGet, URI: "/x"}); err == nil ||
-		!strings.Contains(err.Error(), "not loopback") {
-		t.Fatalf("an origin name that resolves off this machine must be refused by name: %v", err)
+	if _, fetchErr := origin.Fetch(context.Background(), localcloudfront.OriginRequest{Method: http.MethodGet, URI: "/x"}); fetchErr == nil ||
+		!strings.Contains(fetchErr.Error(), "not loopback") {
+		t.Fatalf("an origin name that resolves off this machine must be refused by name: %v", fetchErr)
 	}
 	if looked != 1 {
 		t.Fatalf("the origin name was resolved %d times; the refusal must resolve it exactly once", looked)
@@ -324,29 +324,29 @@ func TestRepro_AT24_OriginHopRefusesANameThatResolvesOffMachine(t *testing.T) {
 	originLoopbackLookup = func(context.Context, string) ([]net.IPAddr, error) {
 		return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}, {IP: net.ParseIP("198.51.100.20")}}, nil
 	}
-	if _, err := origin.Fetch(context.Background(), localcloudfront.OriginRequest{Method: http.MethodGet, URI: "/x"}); err == nil ||
-		!strings.Contains(err.Error(), "not loopback") {
-		t.Fatalf("a name resolving to a mixed set must be refused: %v", err)
+	if _, mixedErr := origin.Fetch(context.Background(), localcloudfront.OriginRequest{Method: http.MethodGet, URI: "/x"}); mixedErr == nil ||
+		!strings.Contains(mixedErr.Error(), "not loopback") {
+		t.Fatalf("a name resolving to a mixed set must be refused: %v", mixedErr)
 	}
 
 	// An unresolvable name fails closed.
 	originLoopbackLookup = func(context.Context, string) ([]net.IPAddr, error) {
 		return nil, &net.DNSError{Err: "no such host", Name: "app.localhost", IsNotFound: true}
 	}
-	if _, err := origin.Fetch(context.Background(), localcloudfront.OriginRequest{Method: http.MethodGet, URI: "/x"}); err == nil {
+	if _, dnsErr := origin.Fetch(context.Background(), localcloudfront.OriginRequest{Method: http.MethodGet, URI: "/x"}); dnsErr == nil {
 		t.Fatal("an unresolvable origin name must be refused")
 	}
 
 	// Ordinary success control: a loopback answer still reaches the origin.
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-		if _, err := writer.Write([]byte("origin body")); err != nil {
-			t.Errorf("write response: %v", err)
+		if _, writeErr := writer.Write([]byte("origin body")); writeErr != nil {
+			t.Errorf("write response: %v", writeErr)
 		}
 	}))
 	defer server.Close()
-	parsed, err := url.Parse(server.URL)
-	if err != nil {
-		t.Fatalf("parse test server URL: %v", err)
+	parsed, parseErr := url.Parse(server.URL)
+	if parseErr != nil {
+		t.Fatalf("parse test server URL: %v", parseErr)
 	}
 	_, port, err := net.SplitHostPort(parsed.Host)
 	if err != nil {
@@ -374,7 +374,7 @@ func TestRepro_AT24_OriginHopRefusesANameThatResolvesOffMachine(t *testing.T) {
 	}
 
 	// A literal non-loopback address is refused by the same dialer.
-	if _, err := loopbackAddresses(originLoopbackLookup, context.Background(), "198.51.100.9"); err == nil {
+	if _, err := loopbackAddresses(context.Background(), originLoopbackLookup, "198.51.100.9"); err == nil {
 		t.Fatal("a non-loopback IP literal must be refused")
 	}
 }

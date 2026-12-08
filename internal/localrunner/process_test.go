@@ -231,8 +231,7 @@ func TestRepro_AT28_TheReadinessProbeNeverFollowsARedirect(t *testing.T) {
 	}))
 	defer elsewhere.Close()
 
-	var emulator *httptest.Server
-	emulator = httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	emulator := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		http.Redirect(writer, request, elsewhere.URL+"/steal", http.StatusFound)
 	}))
 	defer emulator.Close()

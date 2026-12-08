@@ -47,7 +47,7 @@ func loopbackDialContext(lookup originLookupName) func(ctx context.Context, netw
 		if err != nil {
 			return nil, fmt.Errorf("origin dial address %q: %w", address, err)
 		}
-		addresses, err := loopbackAddresses(lookup, ctx, host)
+		addresses, err := loopbackAddresses(ctx, lookup, host)
 		if err != nil {
 			return nil, err
 		}
@@ -70,7 +70,7 @@ func loopbackDialContext(lookup originLookupName) func(ctx context.Context, netw
 // host when it is not loopback in every form it resolves to. An IP literal is
 // checked directly; a name is resolved and every answer must be loopback, so a
 // name that resolves to a mixed set is refused rather than partially dialed.
-func loopbackAddresses(lookup originLookupName, ctx context.Context, host string) ([]net.IPAddr, error) {
+func loopbackAddresses(ctx context.Context, lookup originLookupName, host string) ([]net.IPAddr, error) {
 	if ip := net.ParseIP(host); ip != nil {
 		if !ip.IsLoopback() {
 			return nil, fmt.Errorf(

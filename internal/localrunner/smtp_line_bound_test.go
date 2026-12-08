@@ -53,8 +53,8 @@ func TestRepro_AT21_AnOverlongCommandLineIsBoundedWhileItIsRead(t *testing.T) {
 	// buffered to the message ceiling.
 	endless := &countingReader{source: io.LimitReader(zeroSource{}, 1<<30)}
 	endlessReader := bufio.NewReaderSize(endless, smtpMaxLineBytes)
-	if _, err := readSMTPCommandLine(endlessReader); !errors.Is(err, errSMTPLineUnbounded) {
-		t.Fatalf("an unterminated line must be abandoned: %v", err)
+	if _, unboundedErr := readSMTPCommandLine(endlessReader); !errors.Is(unboundedErr, errSMTPLineUnbounded) {
+		t.Fatalf("an unterminated line must be abandoned: %v", unboundedErr)
 	}
 	// One reader buffer of slack: bufio hands back whole buffer-sized chunks, so
 	// the last chunk that crosses the budget has already been consumed.
@@ -114,9 +114,9 @@ func TestRepro_AT21_TheSessionRefusesAnOverlongLineAndKeepsServing(t *testing.T)
 	if _, err := client.Write([]byte("QUIT\r\n")); err != nil {
 		t.Fatalf("write QUIT: %v", err)
 	}
-	quit, err := reader.ReadString('\n')
-	if err != nil {
-		t.Fatalf("read the QUIT answer: %v", err)
+	quit, quitErr := reader.ReadString('\n')
+	if quitErr != nil {
+		t.Fatalf("read the QUIT answer: %v", quitErr)
 	}
 	if !strings.HasPrefix(quit, "221 ") {
 		t.Fatalf("the session must keep serving after an over-long line, got %q", quit)

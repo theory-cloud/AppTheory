@@ -71,7 +71,6 @@ from apptheory.oauth import (
 )
 from apptheory.oauth.store import (
     STATUS_ACTIVE,
-    TransactionCapacityExceededError,
     STATUS_EXPIRED,
     STATUS_ISSUED,
     STATUS_REFRESHING,
@@ -94,6 +93,7 @@ from apptheory.oauth.store import (
     RouteRefreshBrokerRecord,
     RouteRefreshBrokerStore,
     RouteRefreshFamilyRotation,
+    TransactionCapacityExceededError,
     TransactionRecord,
     TransactionStore,
     hash_key,

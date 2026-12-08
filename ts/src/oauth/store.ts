@@ -478,7 +478,10 @@ export class MemoryTransactionStore implements TransactionStore {
       options.perSourceCapacity,
       DEFAULT_TRANSACTION_PER_SOURCE_CAPACITY,
     );
-    this.capacity = positiveInteger(options.capacity, DEFAULT_TRANSACTION_CAPACITY);
+    this.capacity = positiveInteger(
+      options.capacity,
+      DEFAULT_TRANSACTION_CAPACITY,
+    );
   }
 
   /** Drops every expired record and returns how many it dropped. */
@@ -1290,7 +1293,12 @@ async function runStoreCase(
         if (!(error instanceof TransactionCapacityExceededError)) throw error;
         afterSweep = "capacity_refused";
       }
-      return { admitted, refused_at: refusedAt, refused, after_sweep: afterSweep };
+      return {
+        admitted,
+        refused_at: refusedAt,
+        refused,
+        after_sweep: afterSweep,
+      };
     }
     case "consume_single_use": {
       const ttlSeconds = numberParam(params, "ttl_seconds", 600);
