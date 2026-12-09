@@ -65,14 +65,27 @@ USAGE
   esac
 done
 
+# `--root` names the content to verify; this checkout stays the verifier. The
+# distinction is the whole point of the promotion lane: the tracked policy and the
+# code that reads the records both come from the protected ref, and only the
+# records and inputs under --root come from the content being shipped. Running the
+# candidate's own verifier here would make a candidate certify itself.
+verifier_root="${repo_root}"
+evidence_root="${repo_root}"
 if [[ -n "${root}" ]]; then
   [[ -d "${root}" ]] || {
     echo "verify-gate: FAIL (--root ${root} is not a directory)" >&2
     exit 1
   }
-  repo_root="$(cd "${root}" && pwd)"
+  evidence_root="$(cd "${root}" && pwd)"
 fi
-cd "${repo_root}"
+registry_path="${verifier_root}/scripts/evidence/validation-gates.json"
+if [[ ! -f "${registry_path}" ]]; then
+  echo "verify-gate: FAIL (the verifier checkout carries no tracked gate registry at ${registry_path})" >&2
+  exit 1
+fi
+verify_args=(--root "${evidence_root}")
+registry_args=(--registry "${registry_path}")
 
 if [[ -z "${gate}" ]]; then
   echo "verify-gate: FAIL (--gate is required)" >&2
@@ -99,13 +112,13 @@ summary_line() {
 }
 
 registry_query() {
-  python3 - "${gate}" "${profile}" <<'PY'
+  python3 - "${gate}" "${profile}" "${registry_path}" <<'PY'
 import json
 import sys
 from pathlib import Path
 
 gate, profile = sys.argv[1], sys.argv[2]
-registry = json.loads(Path("scripts/evidence/validation-gates.json").read_text(encoding="utf-8"))
+registry = json.loads(Path(sys.argv[3]).read_text(encoding="utf-8"))
 entry = registry.get("gates", {}).get(gate, {})
 requested = profile or str((entry.get("profiles") or ["default"])[0])
 print("requested\t" + requested)
@@ -132,7 +145,7 @@ fi
 verify_stderr="$(mktemp)"
 trap 'rm -f "${verify_stderr}"' EXIT
 
-if python3 scripts/evidence/validation_evidence.py verify --gate "${gate}" --profile "${requested_profile_id}" 2>"${verify_stderr}"; then
+if python3 "${verifier_root}/scripts/evidence/validation_evidence.py" "${registry_args[@]}" verify "${verify_args[@]}" --gate "${gate}" --profile "${requested_profile_id}" 2>"${verify_stderr}"; then
   cat "${verify_stderr}" >&2 || true
   echo "gate $(describe_target): evidence-verified (no command executed in this run)"
   summary_line "- \`${gate}\`: evidence-verified for its tracked proof profile (reused reviewed local proof; not executed in this run)"
@@ -144,7 +157,7 @@ cat "${verify_stderr}" >&2 || true
 while IFS=$'\t' read -r kind candidate; do
   [[ "${kind}" == "fallback" && -n "${candidate}" ]] || continue
   fallback_stderr="$(mktemp)"
-  if python3 scripts/evidence/validation_evidence.py verify --gate "${gate}" --profile "${candidate}" 2>"${fallback_stderr}"; then
+  if python3 "${verifier_root}/scripts/evidence/validation_evidence.py" "${registry_args[@]}" verify "${verify_args[@]}" --gate "${gate}" --profile "${candidate}" 2>"${fallback_stderr}"; then
     cat "${fallback_stderr}" >&2 || true
     rm -f "${fallback_stderr}"
     echo "gate ${gate} (profile ${candidate}; requested ${requested_profile_id}): evidence-verified (tracked fallback profile; no command executed in this run)"
@@ -158,7 +171,7 @@ done < <(printf '%s\n' "${plan}" | awk -F'\t' '$1 == "fallback"')
 while IFS=$'\t' read -r kind dependency; do
   [[ "${kind}" == "composed" && -n "${dependency}" ]] || continue
   dependency_stderr="$(mktemp)"
-  if python3 scripts/evidence/validation_evidence.py verify --gate "${dependency}" --profile "${requested_profile_id}" 2>"${dependency_stderr}"; then
+  if python3 "${verifier_root}/scripts/evidence/validation_evidence.py" "${registry_args[@]}" verify "${verify_args[@]}" --gate "${dependency}" --profile "${requested_profile_id}" 2>"${dependency_stderr}"; then
     cat "${dependency_stderr}" >&2 || true
     rm -f "${dependency_stderr}"
     echo "gate $(describe_target): evidence-verified (composed from ${dependency}; no command executed in this run)"
