@@ -143,6 +143,80 @@ run_sync_secret_material_self_test() {
   echo "sync-release-pr-generated self-test: PASS signing-material-policy"
 }
 
+run_staged_paths_self_test() {
+  # THE-3780 row 64: the local signed sync staged whole directories, so anything
+  # the generation step left under cdk/lib or cdk-go/apptheorycdk rode into the
+  # release branch. The staging step takes the plan's enumerated paths, so an
+  # unplanned file stays out of the commit.
+  local fixture_dir
+  fixture_dir="$(mktemp -d "${TMPDIR:-/tmp}/apptheory-artifact-staging.XXXXXX")"
+  local summary_file="${fixture_dir}/summary.json"
+
+  (
+    cd "${fixture_dir}" || exit 1
+    git init -q -b release-please--branches--premain .
+    git config user.email "artifact-staging-self-test@example.invalid"
+    git config user.name "artifact staging self test"
+    git config commit.gpgsign false
+
+    mkdir -p cdk/lib cdk-go/apptheorycdk/internal
+    printf '%s\n' "export const version = '7.0.0';" >cdk/lib/version.ts
+    printf '%s\n' "module example/apptheorycdk/v7" >cdk-go/apptheorycdk/go.mod
+    printf '%s\n' "// reachable" >cdk-go/apptheorycdk/internal/reachable.go
+    git add -- .
+    git commit -q -m "fix: seed the artifact staging fixture"
+
+    # The generation step writes the enumerated artifact and an unplanned file
+    # beside it, exactly the shape the directory staging used to sweep up.
+    printf '%s\n' "export const version = '7.1.0';" >cdk/lib/version.ts
+    printf '%s\n' "// stray" >cdk-go/apptheorycdk/internal/stray.go
+
+    printf '%s\n' '{"additions":["cdk/lib/version.ts"],"deletions":[]}' >"${summary_file}"
+    if ! stage_release_artifact_sync_paths "${summary_file}"; then
+      echo "sync-release-pr-generated self-test: FAIL (staging refused an enumerated single-file plan)" >&2
+      exit 1
+    fi
+
+    local staged
+    staged="$(git diff --cached --name-only)"
+    if [[ "${staged}" != "cdk/lib/version.ts" ]]; then
+      echo "sync-release-pr-generated self-test: FAIL (staged set was [${staged}], expected only the enumerated path)" >&2
+      exit 1
+    fi
+    if git diff --cached --name-only | grep -Fq "internal/stray.go"; then
+      echo "sync-release-pr-generated self-test: FAIL (an unplanned file was staged)" >&2
+      exit 1
+    fi
+
+    # Ordinary success: the enumerated set with a deletion still stages, and the
+    # stray file is still untracked afterwards.
+    git reset -q
+    rm -f cdk-go/apptheorycdk/internal/reachable.go
+    printf '%s\n' '{"additions":["cdk/lib/version.ts"],"deletions":["cdk-go/apptheorycdk/internal/reachable.go"]}' >"${summary_file}"
+    if ! stage_release_artifact_sync_paths "${summary_file}"; then
+      echo "sync-release-pr-generated self-test: FAIL (staging refused an enumerated addition+deletion plan)" >&2
+      exit 1
+    fi
+    staged="$(git diff --cached --name-only | sort | tr '\n' ' ')"
+    if [[ "${staged}" != "cdk-go/apptheorycdk/internal/reachable.go cdk/lib/version.ts " ]]; then
+      echo "sync-release-pr-generated self-test: FAIL (staged set was [${staged}] for the addition+deletion plan)" >&2
+      exit 1
+    fi
+
+    # A plan that enumerates nothing is refused rather than committing whatever
+    # happens to be staged.
+    git reset -q
+    printf '%s\n' '{"additions":[],"deletions":[]}' >"${summary_file}"
+    if stage_release_artifact_sync_paths "${summary_file}" 2>/dev/null; then
+      echo "sync-release-pr-generated self-test: FAIL (an empty plan was staged instead of refused)" >&2
+      exit 1
+    fi
+  ) || exit 1
+
+  rm -rf "${fixture_dir}"
+  echo "sync-release-pr-generated self-test: PASS artifact-staging-scope"
+}
+
 run_artifact_plan_self_test() {
   local repo_root
   local fixture_dir
@@ -661,15 +735,107 @@ verify_head_locally_signed() {
   fi
 }
 
+stage_release_artifact_sync_paths() {
+  # Stage exactly the paths an artifact plan summary enumerates, then prove the
+  # staged set equals it. Returns 1 (having staged nothing it cannot justify) if
+  # the plan names no path, names an unknown kind, or the staged set differs.
+  local summary_file="$1"
+
+  local enumerated
+  if ! enumerated="$(python3 - "${summary_file}" <<'ARTIFACT_PLAN_PATHS'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    summary = json.load(handle)
+
+for path in summary.get("additions") or []:
+    print("A\t" + path)
+for path in summary.get("deletions") or []:
+    print("D\t" + path)
+ARTIFACT_PLAN_PATHS
+  )"; then
+    echo "sync-release-pr-generated: FAIL (the artifact plan summary could not be read)" >&2
+    return 1
+  fi
+
+  local -a addition_paths=()
+  local -a deletion_paths=()
+  local kind path
+  while IFS=$'\t' read -r kind path; do
+    [[ -n "${kind}" && -n "${path}" ]] || continue
+    case "${kind}" in
+      A) addition_paths+=("${path}") ;;
+      D) deletion_paths+=("${path}") ;;
+      *)
+        echo "sync-release-pr-generated: FAIL (the artifact plan named an unknown change kind ${kind})" >&2
+        return 1
+        ;;
+    esac
+  done <<<"${enumerated}"
+
+  if [[ "${#addition_paths[@]}" -eq 0 && "${#deletion_paths[@]}" -eq 0 ]]; then
+    echo "sync-release-pr-generated: FAIL (the artifact plan enumerated no path, so there is nothing to commit)" >&2
+    return 1
+  fi
+
+  if [[ "${#addition_paths[@]}" -gt 0 ]]; then
+    git add -- "${addition_paths[@]}"
+  fi
+  if [[ "${#deletion_paths[@]}" -gt 0 ]]; then
+    git add -- "${deletion_paths[@]}"
+  fi
+
+  # A path staged beside the plan would ride into a release branch without having
+  # been enumerated, which is the defect this staging replaces.
+  local staged planned
+  staged="$(git diff --cached --name-only --no-renames | sort)"
+  planned="$(
+    {
+      if [[ "${#addition_paths[@]}" -gt 0 ]]; then printf '%s\n' "${addition_paths[@]}"; fi
+      if [[ "${#deletion_paths[@]}" -gt 0 ]]; then printf '%s\n' "${deletion_paths[@]}"; fi
+    } | sort
+  )"
+  if [[ "${staged}" != "${planned}" ]]; then
+    echo "sync-release-pr-generated: FAIL (the staged set does not equal the enumerated artifact plan)" >&2
+    printf 'planned:\n%s\nstaged:\n%s\n' "${planned}" "${staged}" >&2
+    return 1
+  fi
+  return 0
+}
+
+
 commit_release_artifact_sync_locally() {
   require_existing_local_signing_config
-  git add -A \
-    .release-please-manifest.premain.json \
-    cdk/.jsii \
-    cdk/lib \
-    cdk-go/go.mod \
-    cdk-go/go.sum \
-    cdk-go/apptheorycdk
+  # Stage exactly the paths the plan enumerates, never a directory. Staging
+  # everything under `cdk/lib` and `cdk-go/apptheorycdk` commits whatever the
+  # generation step left in those trees: `cdk/lib` mixes hand-written sources with
+  # generated output, and the nested `cdk-go/apptheorycdk` module is a dependency
+  # subtree the release branch never reaches. The GitHub path already commits the
+  # enumerated set, so the two modes disagreed (THE-3780 row 64).
+  local plan_dir
+  plan_dir="$(mktemp -d "${TMPDIR:-/tmp}/apptheory-artifact-sync.XXXXXX")"
+  local payload_file="${plan_dir}/payload.json"
+  local summary_file="${plan_dir}/summary.json"
+
+  if ! ARTIFACT_SYNC_MODE="$(release_artifact_sync_mode)" \
+    build_release_artifact_sync_commit_payload \
+    "${release_branch}" \
+    "$(git rev-parse HEAD)" \
+    "$(repo_full_name)" \
+    "${payload_file}" \
+    "${summary_file}"; then
+    rm -rf "${plan_dir}"
+    echo "sync-release-pr-generated: FAIL (the artifact plan could not be rendered, so nothing is staged)" >&2
+    exit 1
+  fi
+
+  if ! stage_release_artifact_sync_paths "${summary_file}"; then
+    rm -rf "${plan_dir}"
+    exit 1
+  fi
+  rm -rf "${plan_dir}"
+
   if ! git commit -m "${artifact_sync_commit_message}" -m "${artifact_sync_commit_body}"; then
     echo "sync-release-pr-generated: FAIL (normal local git commit failed; no CI signing fallback exists)" >&2
     exit 1
@@ -777,6 +943,7 @@ if [[ "${1:-}" == "--self-test" ]]; then
   run_signed_sync_mode_self_test
   run_sync_secret_material_self_test
   run_artifact_plan_self_test
+  run_staged_paths_self_test
   run_read_classifier_self_test
   exit 0
 fi

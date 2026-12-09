@@ -1499,10 +1499,21 @@ require_order_after(
     "scripts/update-cdk-generated.sh",
     "stable premain manifest reset must happen before regenerating artifacts",
 )
-require_contains(
+require_not_contains(
     "scripts/sync-release-pr-generated.sh",
     "git add -A",
-    "stable release PR sync must commit the premain manifest reset with generated release artifacts",
+    "stable release PR sync must stage the enumerated artifact paths, never a directory: `git add -A` "
+    "over cdk/lib and cdk-go/apptheorycdk commits whatever the generation step left there",
+)
+require_contains(
+    "scripts/sync-release-pr-generated.sh",
+    'git add -- "${addition_paths[@]}"',
+    "stable release PR sync must stage exactly the paths the artifact plan enumerates",
+)
+require_contains(
+    "scripts/sync-release-pr-generated.sh",
+    "the staged set does not equal the enumerated artifact plan",
+    "stable release PR sync must fail closed when the staged set differs from the plan",
 )
 for generated_path in (
     ".release-please-manifest.premain.json",
