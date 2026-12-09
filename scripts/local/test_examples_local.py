@@ -3553,5 +3553,91 @@ class TeardownOwnershipTests(unittest.TestCase):
         )
 
 
+class McpFacadeCredentialArgumentTests(unittest.TestCase):
+    """The seam credential must reach a replay script whatever its first byte is.
+
+    ``secrets.token_urlsafe`` draws from an alphabet that includes ``-``, so
+    roughly one row in sixty-four was handed a credential argparse read as an
+    option. The row then failed with ``argument --admin-token: expected one
+    argument`` and exit 2 — a harness failure recorded against the example, on
+    the run that happened to draw it, with nothing wrong with the app.
+    """
+
+    def replay_parser(self, sequence: str = "stale-predecessor"):
+        replay_dir = harness.ROOT / harness.MCP_FACADE_REPLAY_DIR
+        if str(replay_dir) not in sys.path:
+            sys.path.insert(0, str(replay_dir))
+        import replay_lib
+
+        return replay_lib.build_parser(sequence)
+
+    def test_repro_ATNI7_a_dash_leading_credential_is_read_as_a_value(self) -> None:
+        """The repro shape: a credential starting with ``-`` must still parse."""
+        credential = "-fUx2leadingDashCredential"
+        argv = harness.mcp_facade_sequence_argv(
+            Path("stale-predecessor.py"),
+            base_url="https://mcp.localhost:8240",
+            ca_file="/tmp/ca.pem",
+            admin_token=credential,
+        )
+        # Drop the interpreter and the script path: the script's own parser reads
+        # only the arguments after them.
+        parsed = self.replay_parser().parse_args(argv[2:])
+        self.assertEqual(credential, parsed.admin_token)
+        self.assertEqual("https://mcp.localhost:8240", parsed.base_url)
+        self.assertEqual("/tmp/ca.pem", parsed.ca)
+
+    def test_repro_ATNI7_the_two_element_form_is_what_fails(self) -> None:
+        """The defect this pins: the old two-element form is unparseable.
+
+        This is the failing-first half. It keeps the harness from regressing to
+        ``--admin-token`` plus its value, which argparse reads as an option for
+        exactly the credentials that start with ``-``.
+        """
+        credential = "-fUx2leadingDashCredential"
+        parser = self.replay_parser()
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as refused:
+                parser.parse_args(
+                    ["--base-url", "https://mcp.localhost:8240", "--ca", "/tmp/ca.pem", "--admin-token", credential]
+                )
+        self.assertEqual(2, refused.exception.code)
+
+    def test_control_ATNI7_an_ordinary_credential_is_unchanged(self) -> None:
+        """The control: a credential argparse already accepted still arrives intact."""
+        credential = "fUx2ordinaryCredential"
+        argv = harness.mcp_facade_sequence_argv(
+            Path("stale-predecessor.py"),
+            base_url="https://mcp.localhost:8240",
+            ca_file="/tmp/ca.pem",
+            admin_token=credential,
+        )
+        parsed = self.replay_parser().parse_args(argv[2:])
+        self.assertEqual(credential, parsed.admin_token)
+
+    def test_control_ATNI7_every_facade_row_reads_its_credential(self) -> None:
+        """Every registered facade row reads the credential back unchanged."""
+        rows = {
+            name: sequence
+            for name, sequence in harness.MCP_FACADE_SEQUENCES.items()
+            if name.startswith("mcp-facade-")
+        }
+        self.assertEqual(8, len(rows))
+        for name, sequence in rows.items():
+            with self.subTest(row=name):
+                script = Path(sequence).with_suffix(".py")
+                self.assertTrue(
+                    (harness.ROOT / harness.MCP_FACADE_REPLAY_DIR / script.name).is_file(),
+                    f"{name} names a replay script that does not exist: {script}",
+                )
+                argv = harness.mcp_facade_sequence_argv(
+                    script,
+                    base_url="https://mcp.localhost:8240",
+                    ca_file="/tmp/ca.pem",
+                    admin_token="-leading",
+                )
+                self.assertEqual("-leading", self.replay_parser(sequence).parse_args(argv[2:]).admin_token)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

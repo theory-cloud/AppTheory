@@ -12063,6 +12063,34 @@ def mcp_facade_admin_token() -> str:
     return secrets.token_urlsafe(24)
 
 
+def mcp_facade_sequence_argv(
+    script: Path,
+    *,
+    base_url: str,
+    ca_file: str,
+    admin_token: str,
+) -> list[str]:
+    """The argv one replay script is executed with.
+
+    The seam credential is passed as ``--admin-token=<value>``, one argv element,
+    rather than as the two elements ``--admin-token`` and its value. The
+    credential comes from ``secrets.token_urlsafe``, whose alphabet includes
+    ``-``: a value that happens to start with one is read by argparse as another
+    option, so the row died with ``argument --admin-token: expected one
+    argument`` and exit 2 before it ever reached the app — for that row only, on
+    that run. The single-element form is read as a value whatever the value is.
+    """
+    return [
+        sys.executable,
+        str(script),
+        "--base-url",
+        base_url,
+        "--ca",
+        ca_file,
+        f"--admin-token={admin_token}",
+    ]
+
+
 def run_mcp_facade_sequence(harness: Harness, sequence: str) -> str:
     """Start one isolated run of the example and replay one sequence on it."""
     base = harness.port_base
@@ -12091,16 +12119,12 @@ def run_mcp_facade_sequence(harness: Harness, sequence: str) -> str:
         if not script.is_file():
             raise HarnessFailure(f"the replay script is missing: {script}")
         completed = subprocess.run(
-            [
-                sys.executable,
-                str(script),
-                "--base-url",
-                base_url,
-                "--ca",
-                ca_file,
-                "--admin-token",
-                admin_token,
-            ],
+            mcp_facade_sequence_argv(
+                script,
+                base_url=base_url,
+                ca_file=ca_file,
+                admin_token=admin_token,
+            ),
             cwd=str(ROOT),
             env=harness.env,
             capture_output=True,

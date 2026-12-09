@@ -570,7 +570,13 @@ SEQUENCES = {
 }
 
 
-def main(argv: list[str] | None = None, sequence: str | None = None) -> int:
+def build_parser(sequence: str | None = None) -> argparse.ArgumentParser:
+    """The parser one replay script reads its invocation with.
+
+    Exposed so a caller can prove a credential it hands to a script is read back
+    unchanged, instead of discovering at run time that argparse took a value for
+    an option.
+    """
     parser = argparse.ArgumentParser(description="Replay one MCP auth-facade refresh sequence")
     if sequence is None:
         parser.add_argument("sequence", choices=sorted(SEQUENCES))
@@ -581,7 +587,11 @@ def main(argv: list[str] | None = None, sequence: str | None = None) -> int:
         default=os.environ.get("MCP_EXAMPLE_ADMIN_TOKEN", ""),
         help="the run's MCP_EXAMPLE_ADMIN_TOKEN, required by the /_state seam",
     )
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None, sequence: str | None = None) -> int:
+    args = build_parser(sequence).parse_args(argv)
     chosen = sequence or args.sequence
     try:
         client = FacadeClient(args.base_url, args.ca, args.admin_token)
