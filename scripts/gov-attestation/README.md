@@ -84,8 +84,8 @@ state described below, and never for a candidate that could be verified.
 ## The bootstrap state is narrow and self-removing
 
 Contract invariant 6 says a candidate cannot make its own new verifier or trust
-policy authoritative for itself. The first pull request that introduces this
-lane is therefore reviewed **review-only**:
+policy authoritative for itself. The first pull request that introduced this
+lane was therefore reviewed **review-only**:
 
 * the execution really runs, on the candidate's exact head and tree, with the
   isolation facts probed and recorded;
@@ -99,6 +99,20 @@ lane is therefore reviewed **review-only**:
 Once the lane is merged, the protected job checks out the protected ref for its
 verifier code, the attester emits the protected class, and the consumer demands
 merge eligibility. The tolerance disappears without a follow-up change.
+
+## Workflow identities are resolved, not declared
+
+`producerWorkflow` and `protectedVerifierWorkflow` are
+`<workflow path>#<job id>`, and both halves are resolved against the real
+workflow file rather than compared with each other: the job must be declared
+under that file's `jobs:` block, the emitted `producer.job_id` must be the job in
+`producer.workflow`, and in a protected run the job must be the one that invokes
+this lane. A policy that names a job nothing runs is refused with
+`workflow-identity-unresolvable`, a missing workflow file with
+`workflow-identity-missing`, and a malformed identity with
+`workflow-identity-invalid`. The verifier itself is named by content
+(`apptheory-attestation-lane@protected:sha256:…`), so the name is bound to the
+file set that decided the verdict, not to a commit or job name.
 
 ## Known limits of this version
 

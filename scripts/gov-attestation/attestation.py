@@ -52,10 +52,10 @@ VERIFIER_FILES = (
     "plan/attestation-reference.json",
 )
 PROTECTED_VERIFIER_RE = re.compile(
-    r"^apptheory-attestation-attestor@protected:sha256:[a-f0-9]{64}$"
+    r"^apptheory-attestation-lane@protected:sha256:[a-f0-9]{64}$"
 )
 CANDIDATE_VERIFIER_RE = re.compile(
-    r"^apptheory-attestation-attestor@candidate-not-trusted:sha256:[a-f0-9]{64}$"
+    r"^apptheory-attestation-lane@candidate-not-trusted:sha256:[a-f0-9]{64}$"
 )
 PULL_HEAD_REF_RE = re.compile(r"^refs/pull/[0-9]+/head$")
 SHA_RE = re.compile(r"^[a-f0-9]{40}$")
@@ -213,6 +213,106 @@ def verifier_file_set_digest(root: Path) -> str:
     return "sha256:" + hashlib.sha256(
         "\n".join(f"{name}\x00{digest}" for name, digest in entries).encode("utf-8")
     ).hexdigest()
+
+
+# A workflow identity is `<workflow path>#<job id>`: the file the platform runs
+# and the job key inside it. Both halves are resolved against the real workflow
+# file, because an identity that is only internally consistent is still a name
+# for something that does not exist (THE-3780 R3-1b).
+WORKFLOW_IDENTITY_RE = re.compile(
+    r"^(?P<path>\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml)#(?P<job>[A-Za-z0-9][A-Za-z0-9_-]*)$"
+)
+JOB_KEY_RE = re.compile(r"^  (?P<job>[A-Za-z0-9][A-Za-z0-9_-]*):\s*$")
+# Where this module's repository root is: the directory two levels above
+# scripts/gov-attestation. A caller that validates a document about another
+# checkout passes its own root instead of relying on this one.
+DEFAULT_WORKFLOW_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def parse_workflow_identity(identity: str) -> tuple[str, str]:
+    """Split an encoded `<workflow path>#<job id>` identity, or refuse it."""
+    match = WORKFLOW_IDENTITY_RE.fullmatch(str(identity))
+    if match is None:
+        raise ContractError(
+            "workflow-identity-invalid",
+            f"{identity!r} is not <path under .github/workflows>#<job id>",
+        )
+    return match.group("path"), match.group("job")
+
+
+def workflow_job_ids(workflow_text: str) -> tuple[str, ...]:
+    """The job keys a workflow file actually declares under its `jobs:` block."""
+    jobs: list[str] = []
+    in_jobs = False
+    for line in workflow_text.splitlines():
+        if not in_jobs:
+            if line.startswith("jobs:"):
+                in_jobs = True
+            continue
+        if line.strip() and not line.startswith(" "):
+            break
+        match = JOB_KEY_RE.match(line)
+        if match is not None:
+            jobs.append(match.group("job"))
+    return tuple(jobs)
+
+
+def workflow_job_block(workflow_text: str, job: str) -> str:
+    """The text of one job's block, so a caller can inspect what the job runs."""
+    lines = workflow_text.splitlines()
+    try:
+        start = next(
+            index
+            for index, line in enumerate(lines)
+            if (match := JOB_KEY_RE.match(line)) is not None and match.group("job") == job
+        )
+    except StopIteration:
+        return ""
+    block = [lines[start]]
+    for line in lines[start + 1 :]:
+        if line.strip() and not line.startswith("    "):
+            break
+        block.append(line)
+    return "\n".join(block)
+
+
+def workflow_identity_errors(policy: TrustPolicy, root: Path) -> list[str]:
+    """Resolve every workflow identity the policy names against the real file.
+
+    Fail closed on all three states: an unparseable identity, a workflow file
+    that does not exist at `root`, and a job the file does not declare. A policy
+    that names a job nothing runs is a claim about a pipeline that does not
+    exist, and every document it authorises inherits that claim.
+    """
+    errors: list[str] = []
+    root = Path(root)
+    for label, identity in (
+        ("producerWorkflow", policy.producer_workflow),
+        ("protectedVerifierWorkflow", policy.protected_verifier_workflow),
+    ):
+        try:
+            relative, job = parse_workflow_identity(identity)
+        except ContractError as exc:
+            errors.append(f"{label}: {exc.code}: {exc.message}")
+            continue
+        workflow = root / relative
+        try:
+            text = workflow.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            errors.append(
+                f"{label}: workflow-identity-missing: {relative} does not exist under {root}"
+            )
+            continue
+        except OSError as exc:
+            errors.append(f"{label}: workflow-identity-unreadable: {relative}: {exc}")
+            continue
+        jobs = workflow_job_ids(text)
+        if job not in jobs:
+            errors.append(
+                f"{label}: workflow-identity-unresolvable: {relative} declares no job {job!r} "
+                f"(declared: {', '.join(jobs) or 'none'})"
+            )
+    return errors
 
 
 def _require_keys(obj: Any, keys: Iterable[str], label: str) -> None:
@@ -614,6 +714,20 @@ def semantic_errors(doc: dict[str, Any], policy: TrustPolicy) -> list[str]:
         )
     if producer["workflow"] not in {policy.producer_workflow, policy.protected_verifier_workflow}:
         errors.append("$.producer.workflow: is not a workflow the encoded policy names")
+    # The identity a document emits must be one identity: the job it names is
+    # the job in the workflow it names, and both halves resolve. A document that
+    # says job A ran workflow file job B is naming a pipeline that does not
+    # exist (THE-3780 R3-1b).
+    try:
+        _, workflow_job = parse_workflow_identity(str(producer["workflow"]))
+    except ContractError as exc:
+        errors.append(f"$.producer.workflow: {exc.message}")
+    else:
+        if str(producer["job_id"]) != workflow_job:
+            errors.append(
+                "$.producer.job_id: does not match the job id in producer.workflow "
+                f"({producer['job_id']!r} != {workflow_job!r})"
+            )
 
     # Contract invariant 6: the candidate cannot verify itself, and the verifier
     # must descend from a protected ref with an explicit ancestry readback.
@@ -676,7 +790,7 @@ def semantic_errors(doc: dict[str, Any], policy: TrustPolicy) -> list[str]:
             errors.append(
                 "$.attestation.verification.verifier: a merge-eligible attestation must name the "
                 "protected attestor's verifier file-set pin "
-                "(apptheory-attestation-attestor@protected:sha256:<digest>)"
+                "(apptheory-attestation-lane@protected:sha256:<digest>)"
             )
 
     # Contract invariant 4: real, ordered timestamps and a positive run id.

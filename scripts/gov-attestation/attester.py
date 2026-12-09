@@ -186,10 +186,10 @@ def build_document(
         "created_at": now,
         "producer": {
             "repo": "theory-cloud/AppTheory",
-            "workflow": ".github/workflows/ci.yml#attestation-attestor",
+            "workflow": ".github/workflows/ci.yml#attestation-lane",
             "run_id": str(readback["run_id"]),
             "run_attempt": int(readback["run_attempt"]),
-            "job_id": "attestation-attestor",
+            "job_id": "attestation-lane",
             "trust_class": "protected_attestation_workflow" if protected else "isolated_local",
         },
         "source": dict(source),
@@ -207,9 +207,9 @@ def build_document(
                 # the protected checkout (AT1391-R0-F2). A commit name alone
                 # would let a candidate substitute the code behind it.
                 "verifier": (
-                    "apptheory-attestation-attestor@protected:" + verifier_pin
+                    "apptheory-attestation-lane@protected:" + verifier_pin
                     if protected
-                    else "apptheory-attestation-attestor@candidate-not-trusted:" + verifier_pin
+                    else "apptheory-attestation-lane@candidate-not-trusted:" + verifier_pin
                 ),
                 "verified_at": now,
                 "verification_log_sha256": document_in["inputs"]["manifest_sha256"],

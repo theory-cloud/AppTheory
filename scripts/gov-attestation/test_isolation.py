@@ -576,10 +576,10 @@ class ProducerAttesterEndToEndTests(unittest.TestCase):
         verifier = document["attestation"]["verification"]["verifier"]
         self.assertEqual(
             verifier,
-            "apptheory-attestation-attestor@protected:"
+            "apptheory-attestation-lane@protected:"
             + attestation.verifier_file_set_digest(HERE),
         )
-        self.assertRegex(verifier, r"^apptheory-attestation-attestor@protected:sha256:[a-f0-9]{64}$")
+        self.assertRegex(verifier, r"^apptheory-attestation-lane@protected:sha256:[a-f0-9]{64}$")
 
     def test_repro_a_substituted_artifact_manifest_is_refused_before_attestation(self) -> None:
         self.assertEqual(self._produce()[0], 0)

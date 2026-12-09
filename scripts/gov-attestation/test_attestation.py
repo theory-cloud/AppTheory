@@ -17,6 +17,7 @@ from __future__ import annotations
 import copy
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -45,10 +46,10 @@ def base_document() -> dict:
         "created_at": "2026-12-09T10:00:10Z",
         "producer": {
             "repo": "theory-cloud/AppTheory",
-            "workflow": ".github/workflows/ci.yml#attestation-attestor",
+            "workflow": ".github/workflows/ci.yml#attestation-lane",
             "run_id": "20000000001",
             "run_attempt": 2,
-            "job_id": "attestation-attestor",
+            "job_id": "attestation-lane",
             "trust_class": "protected_attestation_workflow",
         },
         "source": {
@@ -101,7 +102,7 @@ def base_document() -> dict:
             "bundle_uri": "attestation://apptheory/exec_apptheory_1700000000_111111111111/attested.json",
             "verification": {
                 "verified": True,
-                "verifier": "apptheory-attestation-attestor@protected:" + VERIFIER_PIN,
+                "verifier": "apptheory-attestation-lane@protected:" + VERIFIER_PIN,
                 "verified_at": "2026-12-09T10:00:10Z",
                 "verification_log_sha256": MANIFEST,
                 "verifier_checkout_sha": VERIFIER,
@@ -141,12 +142,12 @@ def base_document() -> dict:
 def review_only_document() -> dict:
     """The executable-on-this-PR shape: candidate verifier, review only."""
     document = base_document()
-    document["producer"]["workflow"] = ".github/workflows/ci.yml#attestation-execution"
+    document["producer"]["workflow"] = ".github/workflows/ci.yml#attestation-lane"
     document["producer"]["trust_class"] = "isolated_local"
     document["execution"]["runner"]["kind"] = "isolated_local_container"
     verification = document["attestation"]["verification"]
     verification["verified"] = False
-    verification["verifier"] = "apptheory-attestation-attestor@candidate-not-trusted:" + VERIFIER_PIN
+    verification["verifier"] = "apptheory-attestation-lane@candidate-not-trusted:" + VERIFIER_PIN
     document["acceptance"]["merge_eligible"] = False
     document["acceptance"]["reason"] = "Review-only: the verifier was the candidate's own code"
     return document
@@ -155,7 +156,7 @@ def review_only_document() -> dict:
 def forged_self_attested_document() -> dict:
     """A hand-written PASS that claims the protected class without a producer."""
     document = base_document()
-    document["producer"]["workflow"] = ".github/workflows/ci.yml#attestation-execution"
+    document["producer"]["workflow"] = ".github/workflows/ci.yml#attestation-lane"
     verification = document["attestation"]["verification"]
     verification["verifier_checkout_sha"] = HEAD  # the candidate verified itself
     return document
@@ -357,21 +358,21 @@ def mutations() -> list[tuple[str, str, dict]]:
         "eligible-without-verifier-file-set-pin",
         "must name the protected attestor's verifier file-set pin",
         lambda d: d["attestation"]["verification"].__setitem__(
-            "verifier", "apptheory-attestation-attestor@protected"
+            "verifier", "apptheory-attestation-lane@protected"
         ),
     )
     case(
         "eligible-with-candidate-verifier-pin",
         "must name the protected attestor's verifier file-set pin",
         lambda d: d["attestation"]["verification"].__setitem__(
-            "verifier", "apptheory-attestation-attestor@candidate-not-trusted:" + VERIFIER_PIN
+            "verifier", "apptheory-attestation-lane@candidate-not-trusted:" + VERIFIER_PIN
         ),
     )
     case(
         "eligible-with-unrelated-verifier-name",
         "must name the protected attestor's verifier file-set pin",
         lambda d: d["attestation"]["verification"].__setitem__(
-            "verifier", "apptheory-attestation-attestor@protected:" + "sha256:" + "=" * 64
+            "verifier", "apptheory-attestation-lane@protected:" + "sha256:" + "=" * 64
         ),
     )
 
@@ -591,6 +592,94 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(policy.merge_eligible_credential_mode, "none")
         self.assertIn("none", policy.credential_modes)
 
+
+class WorkflowIdentityTests(unittest.TestCase):
+    """THE-3780 R3-1b: a workflow identity is a pipeline, not a name.
+
+    The pre-adoption policy named `.github/workflows/ci.yml#attestation-execution`
+    and `#attestation-attestor`; the workflow declares exactly one job,
+    `attestation-lane`. Both halves of every encoded identity are now resolved
+    against the real workflow file, so the phantom pair is refused instead of
+    being believed by a contract that only compared the document with the policy.
+    """
+
+    ROOT = HERE.parent.parent
+
+    def setUp(self) -> None:
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+
+    def _policy_with(self, **identities: str) -> attestation.TrustPolicy:
+        raw = json.loads((HERE / "attestation-policy.json").read_text(encoding="utf-8"))
+        raw.update(identities)
+        path = Path(self._dir.name) / "policy.json"
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        return attestation.load_policy(path)
+
+    def test_control_the_tracked_policy_identities_resolve_against_the_real_workflow(self) -> None:
+        policy = attestation.load_policy()
+        self.assertEqual(policy.producer_workflow, ".github/workflows/ci.yml#attestation-lane")
+        self.assertEqual(policy.protected_verifier_workflow, policy.producer_workflow)
+        self.assertEqual(attestation.workflow_identity_errors(policy, self.ROOT), [])
+        # The one job the workflow declares is what both roles name: the lane job
+        # executes the plan and attests the run in the same job.
+        text = (self.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertEqual(attestation.workflow_job_ids(text).count("attestation-lane"), 1)
+
+    def test_repro_the_pre_adoption_identities_are_refused_as_unresolvable(self) -> None:
+        for label, identity in (
+            ("producer", ".github/workflows/ci.yml#attestation-execution"),
+            ("verifier", ".github/workflows/ci.yml#attestation-attestor"),
+        ):
+            with self.subTest(identity=identity):
+                key = "producerWorkflow" if label == "producer" else "protectedVerifierWorkflow"
+                policy = self._policy_with(**{key: identity})
+                errors = attestation.workflow_identity_errors(policy, self.ROOT)
+                self.assertTrue(
+                    any("workflow-identity-unresolvable" in error for error in errors), errors
+                )
+                # The refusal names the jobs that do exist, so a reviewer can see
+                # what the policy should have said.
+                self.assertTrue(any("attestation-lane" in error for error in errors), errors)
+
+    def test_repro_a_nonexistent_workflow_file_is_refused(self) -> None:
+        policy = self._policy_with(
+            producerWorkflow=".github/workflows/absent.yml#attestation-lane"
+        )
+        errors = attestation.workflow_identity_errors(policy, self.ROOT)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("workflow-identity-missing", errors[0])
+
+    def test_repro_an_unparseable_identity_is_refused(self) -> None:
+        for identity in (
+            "ci.yml#attestation-lane",
+            ".github/workflows/ci.yml",
+            ".github/workflows/ci.yml#",
+            "scripts/gov-attestation/run-lane.sh#attestation-lane",
+            ".github/workflows/ci.yml#attestation lane",
+        ):
+            with self.subTest(identity=identity):
+                policy = self._policy_with(producerWorkflow=identity)
+                errors = attestation.workflow_identity_errors(policy, self.ROOT)
+                self.assertTrue(
+                    any("workflow-identity-invalid" in error for error in errors), errors
+                )
+
+    def test_control_the_lane_job_is_the_job_that_invokes_the_lane(self) -> None:
+        text = (self.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        block = attestation.workflow_job_block(text, "attestation-lane")
+        self.assertIn("scripts/gov-attestation/run-lane.sh", block)
+        self.assertNotIn("rubric:", block)
+        self.assertEqual(attestation.workflow_job_block(text, "attestation-attestor"), "")
+
+    def test_repro_a_document_naming_another_job_than_its_workflow_is_refused(self) -> None:
+        document = base_document()
+        document["producer"]["job_id"] = "attestation-attestor"
+        errors = attestation.document_errors(document, attestation.load_policy())
+        self.assertTrue(
+            any("does not match the job id in producer.workflow" in error for error in errors),
+            errors,
+        )
 
 class LogBindingTests(unittest.TestCase):
     """AT1391-R0-F3, protected-lane half: a log digest must describe its content.
