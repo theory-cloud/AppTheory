@@ -219,6 +219,23 @@ PY
 expect_blocked "an unsupported declared cap fails closed" "is not one of" premain
 cp "${max_bump_saved}" "${fixture}/.github/release-lane.json"
 
+# --- THE-3780 row 51: an override is only cut for a release-driving range -----
+# release-please ships feat/fix/perf. A range whose only conventional commit is
+# `docs:` builds no release pull request, so an override computed from it forces
+# a version the range never asked for.
+# A freshly tagged cycle boundary, so the range above it holds only what this
+# scenario commits.
+git -C "${fixture}" tag v7.9.0-rc
+write_manifests 7.9.0 7.9.0-rc
+commit "docs(readme): tidy the quickstart" >/dev/null
+expect_blocked "a range with no release-driving commit is not overridden" "no release-driving commit" premain
+echo "release-line-version: PASS (an override is not emitted for a docs-only range)"
+
+# The ordinary success path: the same cycle with one release-driving commit in
+# the range still advances the counter.
+commit "fix(runtime): keep the reuse window measured from the response" >/dev/null
+expect_version "a range with a release-driving commit still advances the RC counter" premain 7.9.0-rc.1
+
 # The premise of the whole test: no commit in the modelled release history needed
 # a Release-As trailer, and none may creep in.
 if git -C "${fixture}" log --format=%B | grep -Fq "Release-As"; then
