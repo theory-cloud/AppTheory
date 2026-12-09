@@ -24,6 +24,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import attestation  # noqa: E402
+import isolation  # noqa: E402
+import producer  # noqa: E402
 
 HEAD = "1" * 40
 TREE = "2" * 40
@@ -588,6 +590,60 @@ class PolicyTests(unittest.TestCase):
         policy = attestation.load_policy()
         self.assertEqual(policy.merge_eligible_credential_mode, "none")
         self.assertIn("none", policy.credential_modes)
+
+
+class LogBindingTests(unittest.TestCase):
+    """AT1391-R0-F3, protected-lane half: a log digest must describe its content.
+
+    The producer writes one capture per command into the bundle it publishes and
+    records its sha256 in the manifest and in the per-gate record. Before this
+    control the digest was never compared with the bytes that travelled, so a
+    record could name content the bundle did not carry -- the same defect the
+    committed local records had, in the lane that is meant to be the stronger
+    class. Each case below drives the real check the producer runs.
+    """
+
+    class Command:
+        def __init__(self, gate: str, profile: str, digest: str) -> None:
+            self.gate = gate
+            self.profile = profile
+            self.log_sha256 = digest
+
+    def setUp(self) -> None:
+        import tempfile
+
+        self.logs = Path(tempfile.mkdtemp(prefix="producer-logs."))
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.logs, ignore_errors=True))
+
+    def write_log(self, gate: str, profile: str, content: bytes) -> str:
+        (self.logs / f"{gate}-{profile}.log").write_bytes(content)
+        return isolation.digest_bytes(content)
+
+    def test_control_a_bound_bundle_passes(self) -> None:
+        digest = self.write_log("unit", "default", b"go test ./...\nok\n")
+        command = self.Command("unit", "default", digest)
+        self.assertIsNone(producer.verify_log_bindings([command], self.logs))
+
+    def test_repro_a_missing_log_is_refused(self) -> None:
+        command = self.Command("unit", "default", "sha256:" + "ab" * 32)
+        reason = producer.verify_log_bindings([command], self.logs)
+        self.assertIsNotNone(reason, "a record naming a log the bundle does not carry was accepted")
+        self.assertIn("log-binding-missing", reason or "")
+
+    def test_repro_a_log_that_contradicts_its_digest_is_refused(self) -> None:
+        digest = self.write_log("unit", "default", b"real content\n")
+        (self.logs / "unit-default.log").write_bytes(b"swapped content\n")
+        command = self.Command("unit", "default", digest)
+        reason = producer.verify_log_bindings([command], self.logs)
+        self.assertIsNotNone(reason, "a log contradicting its own digest was accepted")
+        self.assertIn("log-binding-mismatch", reason or "")
+
+    def test_control_every_record_declares_its_log_reach(self) -> None:
+        """The declaration is what stops an ephemeral digest reading as checkable."""
+        self.assertEqual(producer.LOG_AUTHORITY, "run-ephemeral")
+        source = (HERE / "producer.py").read_text(encoding="utf-8")
+        self.assertIn('"logAuthority": LOG_AUTHORITY', source)
+        self.assertIn('"log_authority": LOG_AUTHORITY', source)
 
 
 if __name__ == "__main__":

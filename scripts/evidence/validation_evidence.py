@@ -112,7 +112,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 SCHEMA_VERSION = 1
@@ -125,6 +125,8 @@ EXIT_INTERRUPTED = 130
 EXIT_TERMINATED = 143
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 GATE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+# The capture file name the collector writes: <gate>-<command>-<UTC>-<pid>.log.
+CAPTURE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*-[0-9]{8}T[0-9]{6}Z-[0-9]+\.log$")
 PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
 ENVIRONMENT_DIMENSIONS = ("go", "node", "python", "platform")
 ENVIRONMENT_ALIASES = {
@@ -198,10 +200,29 @@ COMMAND_KEYS = {
     "durationSeconds",
     "logDigest",
     "logRef",
+    "logAuthority",
     "inputsDigest",
     "executed",
     "reused",
 }
+
+# A `logDigest` is a claim about log content, so the record has to say where that
+# content lives and therefore whether anybody but the producing host can check it
+# (AT1391-R0-F3). Two authorities are possible here:
+#
+#   durable    -- the log is carried by the commit, so every consumer of the
+#                 record can recompute the digest from the verified root;
+#   host-local -- the log stays on the producing host because the capture
+#                 directory is git-ignored on purpose (build output is tens of
+#                 megabytes per run and a re-collection adds another file). The
+#                 digest stays as honest provenance for the run that produced it
+#                 and is explicitly *not* a checkable claim.
+#
+# The distinction is recorded, never inferred at verification time: inference is
+# how an unverifiable digest keeps looking checkable.
+LOG_AUTHORITY_DURABLE = "durable"
+LOG_AUTHORITY_HOST_LOCAL = "host-local"
+LOG_AUTHORITY_VALUES = (LOG_AUTHORITY_DURABLE, LOG_AUTHORITY_HOST_LOCAL)
 
 
 class EvidenceError(Exception):
@@ -278,6 +299,183 @@ def sha256_bytes(data: bytes) -> str:
 
 def canonical_json(value: Any) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def commit_carries_path(root: Path, relative_path: str) -> bool:
+    """True when the commit checked out at ``root`` actually carries this path.
+
+    A digest is only checkable by a consumer if the content it describes travels
+    with the commit. ``git cat-file -e HEAD:<path>`` answers exactly that
+    question: it reads the commit's tree, not the working tree and not the index,
+    so an uncommitted or ignored file is never mistaken for durable content. Any
+    inability to answer (no git, no checkout, no HEAD) is reported as "not
+    carried", because an unprovable durable claim must fail closed rather than
+    inherit trust from the absence of an answer.
+    """
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(root), "cat-file", "-e", f"HEAD:{relative_path}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return False
+    return completed.returncode == 0
+
+
+def log_authority_for(root: Path, relative_path: str) -> str:
+    """Classify where a captured log lives, at collection time.
+
+    The collector asks the commit, not the collector: a log that the commit
+    already carries is ``durable``, and everything else is honestly
+    ``host-local``. A log that is committed later keeps the weaker declaration it
+    was written with; that direction only ever weakens the claim, so it can never
+    turn an unrecomputable digest into an apparently checkable one.
+    """
+    if commit_carries_path(root, relative_path):
+        return LOG_AUTHORITY_DURABLE
+    return LOG_AUTHORITY_HOST_LOCAL
+
+
+def is_capture_reference(log_ref: str, gate_id: str, local_log_directory: str) -> bool:
+    """True when ``log_ref`` names a capture this collector could have written.
+
+    The collector writes ``<local_log_directory>/<gate>-<command>-<UTC>-<pid>.log``.
+    Requiring that shape keeps a ``host-local`` declaration from being a place to
+    park an arbitrary path with an arbitrary digest: the reference must at least
+    be one the collector's own writer produces, under the registry's declared
+    capture directory.
+    """
+    directory = local_log_directory.strip("/")
+    if not directory:
+        return False
+    prefix = directory + "/"
+    if not log_ref.startswith(prefix):
+        return False
+    name = log_ref[len(prefix) :]
+    if "/" in name or not name.startswith(f"{gate_id}-"):
+        return False
+    return bool(CAPTURE_NAME_RE.fullmatch(name))
+
+
+def resolve_log_path(root: Path, log_ref: str) -> Path:
+    """Resolve a record's ``logRef`` inside the verified root, or refuse it.
+
+    A record may not reach outside the tree it is verified against: an absolute
+    reference or a ``..`` segment is how a log digest would point at content the
+    verifier was never asked about.
+    """
+    candidate = PurePosixPath(log_ref)
+    if not log_ref or candidate.is_absolute() or ".." in candidate.parts:
+        raise EvidenceError(f"recorded logRef {log_ref!r} is not a path inside the verified tree")
+    return (root / Path(*candidate.parts)).resolve()
+
+
+def verify_command_log(
+    root: Path,
+    command: dict[str, Any],
+    gate_id: str,
+    local_log_directory: str,
+) -> dict[str, Any]:
+    """Bind one command entry to the log content it names, or refuse the claim.
+
+    Returns the audit note describing what could actually be checked. Raises
+    ``EvidenceError`` on every shape that would let a record claim more than it
+    can prove:
+
+    * no ``logAuthority`` declaration -- an undeclared digest is exactly the
+      defect this rule exists for, because it reads as checkable while nothing
+      establishes that it is;
+    * an unknown authority -- a value this verifier does not implement is not a
+      permission slip;
+    * a ``durable`` log the commit does not carry, or one that is absent from the
+      checkout;
+    * a ``host-local`` reference that is not a capture the collector could have
+      written -- anything outside the declared capture directory, or an
+      off-convention name, would let a hand-written digest point at content that
+      no run ever produced;
+    * any present log whose bytes disagree with the recorded digest, under either
+      authority. A present log that contradicts its own record is a forgery
+      signal, not a retention detail.
+
+    What this cannot do, stated plainly: a ``host-local`` digest for a
+    plausible-shaped capture that is absent from this host is unprovable, because
+    the content was never committed. That is why the authority is recorded and
+    surfaced in CI instead of being inferred from a digest that looks
+    authoritative.
+    """
+    command_id = str(command.get("id", ""))
+    log_ref = str(command.get("logRef") or "")
+    log_digest = str(command.get("logDigest") or "")
+    authority = command.get("logAuthority")
+    if not log_ref or not log_digest:
+        raise EvidenceError(f"recorded command {command_id!r} names no log")
+    if authority is None:
+        raise EvidenceError(
+            f"recorded command {command_id!r} declares no logAuthority "
+            "(durable|host-local); a log digest without a declared authority "
+            "claims a reach nobody has established"
+        )
+    if authority not in LOG_AUTHORITY_VALUES:
+        raise EvidenceError(
+            f"recorded command {command_id!r} declares unknown logAuthority {authority!r}"
+        )
+    if authority == LOG_AUTHORITY_HOST_LOCAL and not is_capture_reference(
+        log_ref, gate_id, local_log_directory
+    ):
+        raise EvidenceError(
+            f"log-reference-not-a-capture: {log_ref} (gate {gate_id}) is declared "
+            f"host-local but is not a capture under {local_log_directory} that this "
+            "collector could have written"
+        )
+    log_path = resolve_log_path(root, log_ref)
+    carried = commit_carries_path(root, log_ref)
+    present = log_path.is_file()
+    if authority == LOG_AUTHORITY_DURABLE and not carried:
+        raise EvidenceError(
+            f"log-durable-not-committed: {log_ref} is declared durable but the "
+            f"commit at the verified root does not carry it (gate {gate_id})"
+        )
+    if authority == LOG_AUTHORITY_DURABLE and not present:
+        raise EvidenceError(
+            f"log-durable-missing: {log_ref} is declared durable but absent from "
+            f"the verified root (gate {gate_id})"
+        )
+    if present:
+        actual = sha256_bytes(log_path.read_bytes())
+        if actual != log_digest:
+            raise EvidenceError(
+                f"log-digest-mismatch: {log_ref} records {log_digest} but its "
+                f"present content hashes to {actual} (gate {gate_id})"
+            )
+        # The digest is reproduced from content that exists right here. That is a
+        # real cross-check, but it is only a *consumer-recomputable* claim when the
+        # content travels with the commit.
+        return {
+            "gate": gate_id,
+            "command": command_id,
+            "authority": authority,
+            "logRef": log_ref,
+            "recomputable": authority == LOG_AUTHORITY_DURABLE,
+            "checked": (
+                "digest reproduced from the committed log content"
+                if authority == LOG_AUTHORITY_DURABLE
+                else "digest reproduced from the log present on this host; the "
+                "commit does not carry that log, so its consumers cannot check it"
+            ),
+        }
+    return {
+        "gate": gate_id,
+        "command": command_id,
+        "authority": authority,
+        "logRef": log_ref,
+        "recomputable": False,
+        "checked": (
+            "declared host-local: retained on the producing host only, so the "
+            "digest is provenance and makes no checkable claim"
+        ),
+    }
 
 
 def environment_dimensions(gate: dict[str, Any], gate_id: str) -> list[str]:
@@ -1635,6 +1833,11 @@ def reusable_command_results(
             continue
         if not DIGEST_RE.fullmatch(str(entry.get("logDigest", ""))):
             continue
+        # Reuse only an entry whose log claim is already declared, so a reused
+        # entry can never carry an undeclared or unknown authority into a record
+        # that verification would then have to refuse (AT1391-R0-F3).
+        if entry.get("logAuthority") not in LOG_AUTHORITY_VALUES:
+            continue
         reusable[command["id"]] = dict(entry)
     return reusable
 
@@ -1898,6 +2101,7 @@ def execute_command(
     if cancel.is_set():
         raise RunCancelled()
     finished = utc_now()
+    log_ref = str(log_path.relative_to(root))
     result: dict[str, Any] = {
         "id": command["id"],
         "argv": command["argv"],
@@ -1906,7 +2110,11 @@ def execute_command(
         "finishedAt": format_timestamp(finished),
         "durationSeconds": round((finished - started).total_seconds(), 3),
         "logDigest": sha256_bytes(log_path.read_bytes()),
-        "logRef": str(log_path.relative_to(root)),
+        "logRef": log_ref,
+        # Declared from the commit's own contents, never assumed: see
+        # log_authority_for. This is what keeps a host-local digest from being
+        # read as a checkable claim later (AT1391-R0-F3).
+        "logAuthority": log_authority_for(root, log_ref),
         "executed": True,
         "reused": False,
     }
@@ -2594,6 +2802,8 @@ def validate_record_shape(
     gate: dict[str, Any],
     record: Any,
     profile_id: str,
+    root: Path,
+    log_notes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     if not isinstance(record, dict):
         raise EvidenceError("record must be a JSON object")
@@ -2683,6 +2893,13 @@ def validate_record_shape(
         finished = parse_timestamp(recorded.get("finishedAt"), f"command {expected['id']} finishedAt")
         if finished < started:
             raise EvidenceError(f"recorded command {expected['id']!r} finished before it started")
+        # The log claim is part of the record's shape: an undeclared authority, an
+        # unknown one, a "durable" log the commit does not carry, or content that
+        # contradicts its own digest all fail closed here, so no consumer can be
+        # handed a digest that looks checkable and is not (AT1391-R0-F3).
+        note = verify_command_log(root, recorded, gate_id, registry.local_log_directory)
+        if log_notes is not None:
+            log_notes.append(note)
 
     recorded_at = parse_timestamp(record["recordedAt"], "recordedAt")
     now = utc_now()
@@ -2752,7 +2969,27 @@ def verify(args: argparse.Namespace) -> int:
         record = json.loads(record_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise EvidenceError(f"malformed evidence record: {exc}") from exc
-    record = validate_record_shape(registry, gate_id, gate, record, profile_id)
+    log_notes: list[dict[str, Any]] = []
+    record = validate_record_shape(
+        registry, gate_id, gate, record, profile_id, root, log_notes
+    )
+    # Printed on every verification, pass or fail path, so the reach of the log
+    # claim is visible in CI instead of being inferred from a digest that looks
+    # authoritative (AT1391-R0-F3).
+    for note in log_notes:
+        if note["recomputable"]:
+            print(
+                f"validation-evidence: log {note['logRef']} (gate {note['gate']}, "
+                f"command {note['command']}) is consumer-recomputable: {note['checked']}",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"validation-evidence: log {note['logRef']} (gate {note['gate']}, "
+                f"command {note['command']}) is {note['authority']}, not a checkable "
+                f"claim: {note['checked']}",
+                file=sys.stderr,
+            )
 
     snapshot = load_snapshot(root, registry)
     dimensions = environment_dimensions(gate, gate_id)
@@ -2811,6 +3048,7 @@ def verify(args: argparse.Namespace) -> int:
             dependency_gate,
             json.loads(dependency_record_path.read_text(encoding="utf-8")),
             dependency_profile,
+            root,
         )
         dependency_scope, _ = scope_digest(
             snapshot, [str(item) for item in dependency_gate.get("paths", [])]
@@ -3094,7 +3332,12 @@ def finalize(args: argparse.Namespace) -> int:
         if not record_path.is_file():
             continue
         record = validate_record_shape(
-            registry, gate_id, gate, json.loads(record_path.read_text(encoding="utf-8")), profile_id
+            registry,
+            gate_id,
+            gate,
+            json.loads(record_path.read_text(encoding="utf-8")),
+            profile_id,
+            root,
         )
         existing = {(item.get("ref"), item.get("kind")) for item in record.get("reviews", []) if isinstance(item, dict)}
         for ref in args.review_ref:

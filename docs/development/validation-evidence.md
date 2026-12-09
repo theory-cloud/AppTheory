@@ -555,6 +555,7 @@ ignored; the record carries only their digest and a reference.
       "durationSeconds": 2700.0,
       "logDigest": "sha256:…",
       "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-….log",
+      "logAuthority": "host-local",
       "inputsDigest": "sha256:…",
       "executed": true,
       "reused": false
@@ -578,6 +579,25 @@ the profile and the environment are validated strictly. Records with unknown
 keys, unapproved commands, an unsupported profile, non-zero exits, malformed
 digests or a `FAIL` verdict are never reused. The collector retains a failed
 record honestly and exits non-zero.
+
+`commands[].logAuthority` states how far the log digest reaches, because a
+digest is only checkable when the content it names travels with the commit:
+
+- `durable` — the commit carries the log. Verification requires the content to
+  be present at `logRef` and carried by the commit, and recomputes the digest;
+  a missing, uncommitted or contradicting log fails the record.
+- `host-local` — the capture stays on the producing host. The capture directory
+  is git-ignored on purpose (a run's log is tens of megabytes and every
+  re-collection adds another), so the digest is provenance for the run that
+  produced it and explicitly not a checkable claim. Verification still requires
+  `logRef` to name a capture this collector could have written under
+  `localLogDirectory`, still refuses present content that contradicts the digest,
+  and prints in CI that its consumers cannot check the value.
+
+A record with no `logAuthority`, an authority this verifier does not implement,
+or a `durable` claim without committed content fails closed. Recording the
+authority instead of inferring it is the whole point: an inferred reach is how an
+unverifiable digest keeps looking checkable.
 
 ### A gate that could not run is BLOCKED, not FAIL
 

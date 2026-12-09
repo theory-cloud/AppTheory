@@ -11,6 +11,7 @@
       "finishedAt": "2026-12-09T20:09:23Z",
       "id": "cdk-go-drift",
       "inputsDigest": "sha256:bf8d15aca78aaff259d19dce79d85c461788d525f3229cd68d4537d903258489",
+      "logAuthority": "host-local",
       "logDigest": "sha256:44b9bbf0158578e478e5108f17a76e3dd2846977e0ad3662f4d36f7498a3ecbf",
       "logRef": "gov-infra/evidence/proportionate/local/cdk-go-drift-cdk-go-drift-20261209T200901Z-84925.log",
       "reused": false,

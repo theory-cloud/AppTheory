@@ -11,6 +11,7 @@
       "finishedAt": "2026-12-09T20:23:03Z",
       "id": "rubric",
       "inputsDigest": "sha256:b35572d2b8059de2561dd8c9405a0141c5b35c1ec61fb61bcdf9c8dacc6c1d40",
+      "logAuthority": "host-local",
       "logDigest": "sha256:62f0bb0f07c4714b28020c2aaca5674aa586f72053a498bad575d85b849fc511",
       "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261209T201214Z-89270.log",
       "reused": false,

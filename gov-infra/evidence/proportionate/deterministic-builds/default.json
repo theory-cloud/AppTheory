@@ -11,6 +11,7 @@
       "finishedAt": "2026-12-09T16:10:38Z",
       "id": "deterministic-builds",
       "inputsDigest": "sha256:017c311ee6a670616c0c50224f865594fbbf6cda39cd5add114f63dc4b399079",
+      "logAuthority": "host-local",
       "logDigest": "sha256:dd4bcc996a4d7e1fbf5610180e7f70158608d74f6fbe9642f8ab99e8ad9ae32a",
       "logRef": "gov-infra/evidence/proportionate/local/deterministic-builds-deterministic-builds-20261209T160931Z-43229.log",
       "reused": false,

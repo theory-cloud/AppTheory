@@ -11,6 +11,7 @@
       "finishedAt": "2026-12-09T16:53:10Z",
       "id": "unit",
       "inputsDigest": "sha256:7d9a07bdd0038aa932924a71253aa6ec74359659228e3ec0354733755cb50d3a",
+      "logAuthority": "host-local",
       "logDigest": "sha256:3d739a2d5a7fd6b60cbf358d01a85f12320715cd74aaed6c2af316f158624402",
       "logRef": "gov-infra/evidence/proportionate/local/unit-unit-20261209T165210Z-56730.log",
       "reused": false,

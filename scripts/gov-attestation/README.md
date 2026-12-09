@@ -59,6 +59,22 @@ the enforced probe, the post-run probe and the mechanisms tried, and each record
 names the mechanism its command actually executed under. Because the manifest is
 digest-bound into the attestation, the probe evidence is bound to the run too.
 
+## A log digest declares how far it reaches
+
+Every command's capture is written into the bundle as
+`logs/<gate>-<profile>.log` and recorded as a `sha256`. That digest is only
+honest if it is tied to the content that travels with it, so the producer
+recomputes each one from the bundle's own bytes and refuses the run with
+`log-binding-missing` or `log-binding-mismatch` when a record names a log the
+bundle does not carry, or carries content that contradicts it.
+
+The bundle is a run-scoped directory: it lives for the duration of the job and
+is not published. Each record therefore declares `logAuthority:
+"run-ephemeral"` rather than letting the digest read as something a reviewer can
+check after the run. The declaration is the point — an unrecomputable digest
+labelled honestly is provenance, and the same digest presented without a label is
+a claim nobody can discharge.
+
 ## Exit codes
 
 `scripts/verify-attestation.sh` and every module use `0` PASS, `1` FAIL, `2`

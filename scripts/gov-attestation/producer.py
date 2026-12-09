@@ -35,6 +35,14 @@ import isolation  # noqa: E402
 
 CONTRACT = attestation.CONTRACT
 
+# Where this lane's command captures live, declared rather than assumed. The
+# bundle is a run-scoped directory under the runner's temp root: the logs exist
+# while the job runs and are not published, so a `log_sha256` here is provenance
+# for this execution and makes no post-run checkable claim (AT1391-R0-F3). The
+# binding check below still proves the digest describes the bytes this bundle
+# actually carries, so the claim is never separated from its content.
+LOG_AUTHORITY = "run-ephemeral"
+
 
 def git(repo: Path, *args: str) -> str:
     import subprocess
@@ -99,6 +107,11 @@ def build_manifest(bundle: isolation.ExecutionBundle) -> dict[str, Any]:
                 "log_sha256": command.log_sha256,
                 "log_bytes": command.log_bytes,
                 "log_ref": f"logs/{command.gate}-{command.profile}.log",
+                # This lane's capture lives for the duration of the run and is
+                # not published, so the digest is provenance for the job that
+                # produced it and not a claim anyone can check afterwards
+                # (AT1391-R0-F3). Declared, never assumed.
+                "log_authority": LOG_AUTHORITY,
             }
             for command in bundle.commands
         ],
@@ -107,6 +120,34 @@ def build_manifest(bundle: isolation.ExecutionBundle) -> dict[str, Any]:
 
 def manifest_digest(manifest: dict[str, Any]) -> str:
     return isolation.digest_bytes(isolation.canonical_json(manifest))
+
+
+def verify_log_bindings(commands: list[Any], logs_dir: Path) -> str | None:
+    """Refuse a record whose digest does not describe the log this bundle carries.
+
+    Returns ``None`` when every recorded ``log_sha256`` recomputes from
+    ``logs/<gate>-<profile>.log``, or the refusal reason. A missing log is not a
+    retention detail here: the record names a digest, so the content behind it has
+    to exist in the same artifact or the digest is a claim with nothing under it
+    (AT1391-R0-F3). The authority every record declares -- ``run-ephemeral`` --
+    says how long that content survives, not whether it existed.
+    """
+    for command in commands:
+        target = logs_dir / f"{command.gate}-{command.profile}.log"
+        if not target.is_file():
+            return (
+                f"log-binding-missing: {command.gate}/{command.profile} records "
+                f"{command.log_sha256} but the bundle carries no "
+                f"logs/{command.gate}-{command.profile}.log"
+            )
+        actual = isolation.digest_bytes(target.read_bytes())
+        if actual != command.log_sha256:
+            return (
+                f"log-binding-mismatch: {command.gate}/{command.profile} records "
+                f"{command.log_sha256} but logs/{command.gate}-{command.profile}.log "
+                f"hashes to {actual}"
+            )
+    return None
 
 
 def write_records(bundle: isolation.ExecutionBundle, out_dir: Path) -> list[dict[str, Any]]:
@@ -128,6 +169,7 @@ def write_records(bundle: isolation.ExecutionBundle, out_dir: Path) -> list[dict
             "startedAt": command.started_at,
             "finishedAt": command.completed_at,
             "logDigest": command.log_sha256,
+            "logAuthority": LOG_AUTHORITY,
             "source": {"sha": bundle.source_sha, "tree": bundle.source_tree},
             "executionId": bundle.execution_id,
         }
@@ -418,6 +460,12 @@ def main(argv: list[str] | None = None) -> int:
         target = logs_dir / f"{command.gate}-{command.profile}.log"
         if command.log_path.exists():
             target.write_bytes(command.log_path.read_bytes())
+    # Bind every recorded digest to the content this bundle ships, so a claim is
+    # never separated from its evidence.
+    broken = verify_log_bindings(bundle.commands, logs_dir)
+    if broken is not None:
+        print(f"producer: FAIL ({broken})", file=sys.stderr)
+        return 1
     manifest["artifact"] = {
         "manifest_sha256": manifest_sha256,
         "attestation": "attestation.json",

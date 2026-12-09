@@ -11,6 +11,7 @@
       "finishedAt": "2026-12-09T04:30:15Z",
       "id": "py-build",
       "inputsDigest": "sha256:c64943469fe6af23c8bbb119b1feaea1e37cc960d284cf06feef8b4ac5221a22",
+      "logAuthority": "host-local",
       "logDigest": "sha256:152248e5769675a4aeb4b40198c1f62eedb24bc3174375f504b1a14e989bc037",
       "logRef": "gov-infra/evidence/proportionate/local/py-py-build-20261209T043011Z-60987.log",
       "reused": false,

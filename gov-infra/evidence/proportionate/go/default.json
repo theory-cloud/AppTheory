@@ -11,6 +11,7 @@
       "finishedAt": "2026-12-09T16:52:09Z",
       "id": "go-test-vet",
       "inputsDigest": "sha256:6726dde9c7f6c086131f20726ba1a21f0b8be39e74a0a9cb56c410b310de9b07",
+      "logAuthority": "host-local",
       "logDigest": "sha256:f31e811379b5560e8a9e14a5cb58aa04cac9bc776f95e8bd4abe8319b3df30b3",
       "logRef": "gov-infra/evidence/proportionate/local/go-go-test-vet-20261209T165142Z-54921.log",
       "reused": false,
