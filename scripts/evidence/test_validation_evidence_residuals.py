@@ -852,6 +852,12 @@ class ConsumedProfileIdentityTests(unittest.TestCase):
 
 # --- NI4: the fingerprint is a fact about the commit, not the recording host ---
 
+# The host modes these controls write are private to the recording user -- the
+# temp repository is the only place they exist -- and each maps to one of the two
+# modes a commit can represent (0644 without the executable bit, 0755 with it).
+GROUP_READABLE_MODE = 0o640
+OWNER_EXECUTABLE_MODE = 0o700
+
 
 class InputFingerprintReproducibilityTests(unittest.TestCase):
     """A recorded digest must be reproducible from a clean checkout of the tree.
@@ -903,9 +909,10 @@ class InputFingerprintReproducibilityTests(unittest.TestCase):
         collected = self.collect(registry)
         self.assertEqual(collected.returncode, 0, combined(collected))
 
-        # The checkout gives the same bytes a normal mode. Nothing a commit
-        # carries changed, so the record must still describe this tree.
-        os.chmod(self.input_path, 0o644)
+        # A checkout gives the same bytes group-readable rather than owner-only.
+        # Neither mode is the executable one, so nothing a commit carries
+        # changed and the record must still describe this tree.
+        os.chmod(self.input_path, GROUP_READABLE_MODE)
         sameness = subprocess.run(
             ["git", "status", "--porcelain", "--", "src.txt"],
             cwd=self.root,
@@ -928,9 +935,9 @@ class InputFingerprintReproducibilityTests(unittest.TestCase):
         collected = self.collect(registry)
         self.assertEqual(collected.returncode, 0, combined(collected))
 
-        # 0o755 is the one permission fact a commit does carry. It must not be
-        # flattened away with the rest.
-        os.chmod(self.input_path, 0o755)
+        # The executable bit is the one permission fact a commit does carry. It
+        # must not be flattened away with the rest.
+        os.chmod(self.input_path, OWNER_EXECUTABLE_MODE)
         verified = self.verify(registry)
         self.assertNotEqual(
             verified.returncode,
