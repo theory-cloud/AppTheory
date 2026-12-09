@@ -9,10 +9,17 @@
 #     merge-eligible attestation;
 #   * when the protected ref does not yet carry it (the pull request that
 #     introduces the lane), the candidate's own attester runs and can only
-#     produce review-only evidence, and the consumer reports BLOCKED for the
-#     pending protected policy. BLOCKED is never a pass.
+#     produce review-only evidence: the consumer is asked for exactly that
+#     class, and it fails closed if the document it is handed claims any
+#     eligibility at all.
 #
-# Exit codes: 0 PASS, 1 FAIL, 2 BLOCKED. Only the bootstrap state returns 2.
+# Review-only is a truthful classification, not a tolerated failure: the lane
+# exits 0 only after a real isolated execution was read back and bound, and the
+# document it accepted says `merge_eligible: false`. A merge decision is a
+# different demand (--require merge-eligible) and is refused unless the verifier
+# came from the protected ref.
+#
+# Exit codes: 0 PASS, 1 FAIL, 2 BLOCKED.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -24,6 +31,7 @@ attested="${APPTHEORY_ATTESTATION_ATTESTED:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/appt
 protected_dir="${APPTHEORY_ATTESTATION_PROTECTED_DIR:-}"
 readback_file="${APPTHEORY_ATTESTATION_READBACK:-}"
 local_readback=""
+self_test=""
 source_ref="${APPTHEORY_ATTESTATION_REF:-}"
 source_event="${APPTHEORY_ATTESTATION_EVENT:-}"
 protected_ref="${APPTHEORY_ATTESTATION_PROTECTED_REF:-refs/heads/staging}"
@@ -46,6 +54,7 @@ while [[ $# -gt 0 ]]; do
     --event) source_event="$2"; shift 2 ;;
     --protected-ref) protected_ref="$2"; shift 2 ;;
     --runner-kind) runner_kind="$2"; shift 2 ;;
+    --self-test) self_test="1"; shift ;;
     *) echo "lane: FAIL (unknown argument $1)" >&2; exit 1 ;;
   esac
 done
@@ -60,6 +69,84 @@ blocked() {
   echo "lane: BLOCKED ($1)"
   exit 2
 }
+
+# lane_verdict <verifier-trust> <consumer-status>: the lane's whole decision
+# table, in one place so it can be pinned without executing a plan.
+#
+#   0  the consumer accepted the document it was handed
+#   1  the lane refuses to report a verdict (never a pass)
+#
+# A candidate verifier is asked for review-only evidence and may only produce a
+# pass that claims no authority. A protected verifier is asked for a
+# merge-eligible attestation and cannot fall back to anything weaker: BLOCKED
+# under that demand means the protected ref has not adopted the policy, which is
+# a refusal for a lane that is supposed to be authoritative, not a review result.
+lane_verdict() {
+  local trust="$1" status="$2"
+  case "${trust}:${status}" in
+    candidate:0 | protected:0) return 0 ;;
+    candidate:2)
+      echo "lane: FAIL (a review-only demand cannot be answered with BLOCKED; the consumer refused to decide)" >&2
+      return 1
+      ;;
+    protected:2)
+      echo "lane: FAIL (a protected verifier demand was answered with BLOCKED; the count is not authoritative)" >&2
+      return 1
+      ;;
+    *)
+      echo "lane: FAIL (the consumer did not accept the attestation)" >&2
+      return 1
+      ;;
+  esac
+}
+
+# candidate_verifier_allowed <protected-policy-present>: a candidate verifier is
+# tolerated only while the protected ref has not adopted the policy. Once the
+# policy is on the protected ref, its own verifier is the only authoritative one.
+candidate_verifier_allowed() {
+  [[ "$1" != "yes" ]]
+}
+
+run_self_test() {
+  local failures=0
+  local case_name trust status expected actual
+  while IFS='|' read -r case_name trust status expected; do
+    [[ -n "${case_name}" ]] || continue
+    set +e
+    lane_verdict "${trust}" "${status}" >/dev/null 2>&1
+    actual=$?
+    set -e
+    if [[ "${actual}" != "${expected}" ]]; then
+      echo "lane self-test: FAIL (${case_name}: expected exit ${expected}, got ${actual})" >&2
+      failures=$((failures + 1))
+    fi
+  done <<'CASES'
+review-only-accepted|candidate|0|0
+protected-eligible-accepted|protected|0|0
+review-only-cannot-be-blocked|candidate|2|1
+protected-cannot-be-blocked|protected|2|1
+review-only-refuses-a-failure|candidate|1|1
+protected-refuses-a-failure|protected|1|1
+CASES
+  if candidate_verifier_allowed yes; then
+    echo "lane self-test: FAIL (a candidate verifier ran while the protected ref carries the policy)" >&2
+    failures=$((failures + 1))
+  fi
+  if ! candidate_verifier_allowed no; then
+    echo "lane self-test: FAIL (a candidate verifier was refused while the protected ref carries no policy)" >&2
+    failures=$((failures + 1))
+  fi
+  if [[ "${failures}" -ne 0 ]]; then
+    echo "lane self-test: FAIL (${failures} case(s))" >&2
+    exit 1
+  fi
+  echo "lane self-test: PASS (review-only is a class, not a red result; only a protected verifier may be merge-eligible)"
+}
+
+if [[ -n "${self_test}" ]]; then
+  run_self_test
+  exit 0
+fi
 
 head_sha="$(git rev-parse HEAD)"
 tree_sha="$(git rev-parse "HEAD^{tree}")"
@@ -190,19 +277,25 @@ consumer_args=(
   --expect-manifest "${manifest_sha256}"
   --expect-verifier "${protected_head}"
   --expect-protected-ref "${protected_ref}"
-  --require merge-eligible
 )
 if [[ "${verifier_trust}" == "candidate" ]]; then
-  # `protected_head` is the commit this lane took the verifier from, so it is the
-  # tree whose policy state decides whether the bootstrap is still open. Observe
-  # it directly: a pull request checkout has no local branch for the protected
-  # ref, and treating "no such local branch" as "policy not observed" turned a
-  # genuine bootstrap into a FAIL.
-  consumer_args+=(
-    --bootstrap-ref "${protected_ref}"
-    --protected-commit "${protected_head}"
-    --repo "${repo_root}"
-  )
+  # A candidate verifier cannot authorize a merge (contract invariant 6), so the
+  # lane asks for the review-only class explicitly instead of demanding an
+  # eligibility this verifier can never produce. The consumer refuses a
+  # merge-eligible document under this demand, which is the guard that keeps a
+  # self-attested PASS from being reported as a satisfied gate.
+  #
+  # If the protected commit already carries the trust policy, the protected ref
+  # has adopted the lane and its own verifier should have run: observing the
+  # policy on a candidate-verified run is an inconsistent state, not a
+  # bootstrap, and it fails closed here rather than reporting review-only for it.
+  bootstrap_policy_path="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["bootstrap"]["requiresMissingPath"])' "scripts/gov-attestation/attestation-policy.json")"
+  if git -C "${repo_root}" cat-file -e "${protected_head}:${bootstrap_policy_path}" 2>/dev/null; then
+    fail "protected-policy-present-but-verifier-candidate: ${protected_ref} at ${protected_head} carries ${bootstrap_policy_path}, so this lane must run the protected verifier"
+  fi
+  consumer_args+=(--require review-only)
+else
+  consumer_args+=(--require merge-eligible)
 fi
 
 set +e
@@ -211,13 +304,13 @@ consumer_status=$?
 set -e
 echo "${consumer_output}"
 
-case "${consumer_status}" in
-  0) echo "lane: PASS (attestation eligible for ${head_sha})" ;;
-  2)
-    if [[ "${verifier_trust}" == "candidate" ]]; then
-      blocked "protected-policy-pending: review-only evidence for ${head_sha}; the lane is not merge-eligible"
-    fi
-    fail "unexpected-blocked: a protected verifier cannot return BLOCKED"
-    ;;
-  *) fail "attestation-not-accepted: ${consumer_output}" ;;
-esac
+if ! lane_verdict "${verifier_trust}" "${consumer_status}"; then
+  fail "attestation-not-accepted: ${consumer_output}"
+fi
+if [[ "${verifier_trust}" == "candidate" ]]; then
+  # Real execution, really read back, accepted only because it claims no
+  # authority: the document the consumer passed says merge_eligible false.
+  echo "lane: PASS (review-only evidence for ${head_sha}; merge_eligible=false)"
+else
+  echo "lane: PASS (protected attestation eligible for ${head_sha})"
+fi

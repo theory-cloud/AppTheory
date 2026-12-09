@@ -96,7 +96,11 @@ jobs:
     # pull request's own head. It is not a required check yet: merging the lane
     # is what makes its verifier code protected, and only then can an
     # attestation be merge-eligible. Until that merge the lane attests in the
-    # review-only class and reports BLOCKED, which is never a pass.
+    # review-only class: it exits 0 only after a real isolated execution was
+    # read back and bound, and the document it accepted says merge_eligible
+    # false. Review-only is a class, not a tolerated failure; once the protected
+    # ref carries the trust policy this lane demands a protected verifier and
+    # fails closed if it is still running the candidate's.
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
     timeout-minutes: 20

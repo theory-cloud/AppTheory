@@ -52,4 +52,12 @@ then
   exit 1
 fi
 
+# The lane's decision table: review-only is a class a real execution can satisfy,
+# and only a protected verifier may ever answer a merge-eligible demand.
+if ! bash scripts/gov-attestation/run-lane.sh --self-test >/dev/null 2>&1; then
+  echo "attestation: FAIL (run-lane decision table)" >&2
+  bash scripts/gov-attestation/run-lane.sh --self-test 2>&1 | tail -n 20 >&2 || true
+  exit 1
+fi
+
 echo "attestation: PASS (contract, consumer and isolation controls; review-only lane)"
