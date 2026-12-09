@@ -547,7 +547,7 @@ type CodeBuildProjectSpec struct {
 	// SourceType is the project's Source.Type, for example NO_SOURCE.
 	SourceType string `json:"sourceType,omitempty"`
 	// EnvironmentVariables are the project's literal Environment.Variables.
-	// They may hold a resolved SSM parameter or an intrinsic, so a serialised plan
+	// They may hold a resolved SSM parameter or an intrinsic, so a serialized plan
 	// publishes only RedactedEnvironmentVariables, the names (THE-3780 row 26).
 	EnvironmentVariables         map[string]string `json:"environmentVariables,omitempty"`
 	RedactedEnvironmentVariables []string          `json:"redactedEnvironmentVariables,omitempty"`

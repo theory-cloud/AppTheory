@@ -571,7 +571,9 @@ func TestPreflightParsesProbeOutput(t *testing.T) {
 // not carry an origin-lock header value or a CodeBuild environment value that can
 // resolve an SSM parameter.
 func TestPlanJSONNeverPublishesASecretBearingValue(t *testing.T) {
-	const originLockSecret = "tms-front-door-secret-0123456789-abcdefghij"
+	// Synthetic canaries, not credentials: each is the value the redaction must
+	// keep out of the document.
+	const originLockSecret = "tms-front-door-secret-0123456789-abcdefghij" //nolint:gosec // a synthetic canary
 	const resolvedParameter = "{{resolve:ssm:/theorycloud/canary/origin-lock}}"
 
 	base := testBase(t)

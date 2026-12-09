@@ -60,11 +60,11 @@ func TestRepro_AT05_a_private_write_never_follows_a_destination_symlink(t *testi
 	if err != nil {
 		t.Fatalf("open the destination the legacy way: %v", err)
 	}
-	if _, err := legacy.Write([]byte("legacy")); err != nil {
-		t.Fatalf("write the legacy way: %v", err)
+	if _, writeErr := legacy.Write([]byte("legacy")); writeErr != nil {
+		t.Fatalf("write the legacy way: %v", writeErr)
 	}
-	if err := legacy.Close(); err != nil {
-		t.Fatalf("close the legacy write: %v", err)
+	if closeErr := legacy.Close(); closeErr != nil {
+		t.Fatalf("close the legacy write: %v", closeErr)
 	}
 	truncated, err := os.ReadFile(target) //nolint:gosec // a test fixture
 	if err != nil {
@@ -79,8 +79,8 @@ func TestRepro_AT05_a_private_write_never_follows_a_destination_symlink(t *testi
 	if moveErr != nil {
 		t.Fatalf("clear the reproduced link: %v", moveErr)
 	}
-	if err := os.WriteFile(target, []byte("keep me"), 0o600); err != nil { //nolint:gosec // a test fixture
-		t.Fatalf("restore the unrelated file: %v", err)
+	if restoreErr := os.WriteFile(target, []byte("keep me"), 0o600); restoreErr != nil { //nolint:gosec // a test fixture
+		t.Fatalf("restore the unrelated file: %v", restoreErr)
 	}
 	replantErr := os.Symlink(target, path)
 	if replantErr != nil {

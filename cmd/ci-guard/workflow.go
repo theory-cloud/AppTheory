@@ -507,7 +507,7 @@ func (wf *workflowFile) parseTriggers(node *yaml.Node) error {
 }
 
 // parseTrigger records one `on:` entry. Every trigger the classifier does not
-// model is an error, so an unmodelled trigger fails closed rather than being
+// model is an error, so an unmodeled trigger fails closed rather than being
 // ignored.
 func (wf *workflowFile) parseTrigger(name string, value *yaml.Node) error {
 	switch name {
@@ -550,7 +550,7 @@ func (wf *workflowFile) parseTrigger(name string, value *yaml.Node) error {
 // The event supports no branch filter. A `branches:` key here was previously
 // recorded as if it scoped the lane, which is exactly the wrong conclusion: an
 // unsupported key is either rejected with the whole workflow (no check reports
-// at all) or silently ignored (the lane runs on bases nobody modelled). The
+// at all) or silently ignored (the lane runs on bases nobody modeled). The
 // filter is therefore refused, and the base scoping must be expressed where
 // GitHub evaluates it -- in each job's `if:` over
 // `github.event.pull_request.base.ref` (THE-3780 rows 66 and 67).
@@ -1134,26 +1134,7 @@ func classifyJob(ctx triggerContext, job workflowJob) (*jobClass, bool, error) {
 		prReviewBases: map[string]bool{},
 	}
 	if !job.hasIf {
-		if ctx.hasPush {
-			class.pushRefs = append([]string{}, ctx.pushBranches...)
-		}
-		if ctx.hasPullRequest {
-			for _, base := range baseDomain {
-				if !pullRequestTargetsBase(ctx.prBranches, base) {
-					continue
-				}
-				class.prBases[base] = true
-			}
-			class.prAny = len(ctx.prBranches) == 0
-		}
-		if ctx.hasPullRequestReview {
-			// The review trigger carries no branch filter, so an unconditional
-			// job reports on a review of every base.
-			for _, base := range baseDomain {
-				class.prReviewBases[base] = true
-			}
-		}
-		class.dispatch = ctx.hasDispatch
+		classifyUnconditional(ctx, class)
 		return class, false, nil
 	}
 
@@ -1161,28 +1142,60 @@ func classifyJob(ctx triggerContext, job workflowJob) (*jobClass, bool, error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("job %q: %w", job.id, err)
 	}
-	hasAlways := containsAlways(condition)
+	if err := classifyConditional(ctx, class, condition, job); err != nil {
+		return nil, false, err
+	}
+	return class, containsAlways(condition), nil
+}
+
+// classifyUnconditional records what a job without an if: runs on: every state of
+// every trigger the workflow declares, narrowed only by a pull_request branch
+// filter. The review trigger carries no branch filter, so an unconditional job
+// reports on a review of every base.
+func classifyUnconditional(ctx triggerContext, class *jobClass) {
 	if ctx.hasPush {
-		if class.pushRefs, err = classifyPush(condition, ctx.pushBranches, job.id); err != nil {
-			return nil, false, err
+		class.pushRefs = append([]string{}, ctx.pushBranches...)
+	}
+	if ctx.hasPullRequest {
+		for _, base := range baseDomain {
+			if pullRequestTargetsBase(ctx.prBranches, base) {
+				class.prBases[base] = true
+			}
 		}
+		class.prAny = len(ctx.prBranches) == 0
+	}
+	if ctx.hasPullRequestReview {
+		for _, base := range baseDomain {
+			class.prReviewBases[base] = true
+		}
+	}
+	class.dispatch = ctx.hasDispatch
+}
+
+// classifyConditional evaluates one job's if: expression under each trigger the
+// workflow declares.
+func classifyConditional(ctx triggerContext, class *jobClass, condition expr, job workflowJob) error {
+	if ctx.hasPush {
+		refs, err := classifyPush(condition, ctx.pushBranches, job.id)
+		if err != nil {
+			return err
+		}
+		class.pushRefs = refs
 	}
 	if ctx.hasPullRequest {
 		if err := classifyPullRequest(condition, class, class.prBases, ctx.prBranches, "pull_request", job.id); err != nil {
-			return nil, false, err
+			return err
 		}
 	}
 	if ctx.hasPullRequestReview {
 		if err := classifyPullRequest(condition, class, class.prReviewBases, nil, "pull_request_review", job.id); err != nil {
-			return nil, false, err
+			return err
 		}
 	}
 	if ctx.hasDispatch {
-		if err := classifyDispatch(condition, class, job); err != nil {
-			return nil, false, err
-		}
+		return classifyDispatch(condition, class, job)
 	}
-	return class, hasAlways, nil
+	return nil
 }
 
 func classifyPush(condition expr, pushBranches []string, jobID string) ([]string, error) {
