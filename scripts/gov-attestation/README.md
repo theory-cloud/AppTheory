@@ -51,6 +51,22 @@ Once the lane is merged, the protected job checks out the protected ref for its
 verifier code, the attester emits the protected class, and the consumer demands
 merge eligibility. The tolerance disappears without a follow-up change.
 
+## Known limits of this version
+
+- The GitHub-hosted runner is not digest-addressable from a workflow, so
+  `execution.runner.image_sha256` binds the toolchain lock set for that class.
+  It is a declared substitution, not an image digest.
+- The manifest digest is recomputed by the protected verifier from the produced
+  bytes and bound to the run through the API's identity, attempt, head and
+  derived tree. An artifact upload/download digest readback needs an action pin
+  reviewed on its own terms and is not wired here.
+- The producer removes every pointer to host authority and probes their
+  absence. It is not a kernel sandbox: the `fresh_ci_container` class is what
+  makes the record enforced isolation.
+- `run-lane.sh --local-readback` exists for reviewer dry runs only. It prints a
+  notice, proves orchestration rather than the run, and the CI job never uses
+  it.
+
 ## What this does not prove
 
 Nothing here proves a deployment, a customer workload, live GitHub ruleset or
