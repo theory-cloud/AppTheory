@@ -19,23 +19,23 @@ func TestControl_AT05_private_file_is_created_at_0600_from_the_first_byte(t *tes
 	if err := writePrivateFile(path, []byte("private")); err != nil {
 		t.Fatalf("write a private file: %v", err)
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat the private file: %v", err)
+	info, statErr := os.Stat(path)
+	if statErr != nil {
+		t.Fatalf("stat the private file: %v", statErr)
 	}
 	if got := info.Mode().Perm(); got != 0o600 {
 		t.Fatalf("private file mode = %o, want 600", got)
 	}
-	contents, err := os.ReadFile(path) //nolint:gosec // a test fixture
-	if err != nil {
-		t.Fatalf("read the private file: %v", err)
+	contents, readErr := os.ReadFile(path) //nolint:gosec // a test fixture
+	if readErr != nil {
+		t.Fatalf("read the private file: %v", readErr)
 	}
 	if string(contents) != "private" {
 		t.Fatalf("private file contents = %q", contents)
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("read the directory: %v", err)
+	entries, dirErr := os.ReadDir(dir)
+	if dirErr != nil {
+		t.Fatalf("read the directory: %v", dirErr)
 	}
 	if len(entries) != 1 {
 		t.Fatalf("the directory keeps %d entries, want only the key", len(entries))
@@ -49,8 +49,9 @@ func TestRepro_AT05_a_private_write_never_follows_a_destination_symlink(t *testi
 		t.Fatalf("write the unrelated file: %v", err)
 	}
 	path := filepath.Join(dir, "ca-key.pem")
-	if err := os.Symlink(target, path); err != nil {
-		t.Fatalf("plant the symlink: %v", err)
+	linkErr := os.Symlink(target, path)
+	if linkErr != nil {
+		t.Fatalf("plant the symlink: %v", linkErr)
 	}
 
 	// The pre-fix shape: open the destination for writing and truncate it. It
@@ -74,17 +75,20 @@ func TestRepro_AT05_a_private_write_never_follows_a_destination_symlink(t *testi
 	}
 
 	// The fixed shape replaces the link instead of writing through it.
-	if err := os.Remove(path); err != nil {
-		t.Fatalf("clear the reproduced link: %v", err)
+	moveErr := os.Remove(path)
+	if moveErr != nil {
+		t.Fatalf("clear the reproduced link: %v", moveErr)
 	}
 	if err := os.WriteFile(target, []byte("keep me"), 0o600); err != nil { //nolint:gosec // a test fixture
 		t.Fatalf("restore the unrelated file: %v", err)
 	}
-	if err := os.Symlink(target, path); err != nil {
-		t.Fatalf("replant the symlink: %v", err)
+	replantErr := os.Symlink(target, path)
+	if replantErr != nil {
+		t.Fatalf("replant the symlink: %v", replantErr)
 	}
-	if err := writePrivateFile(path, []byte("private")); err != nil {
-		t.Fatalf("write a private file: %v", err)
+	privateErr := writePrivateFile(path, []byte("private"))
+	if privateErr != nil {
+		t.Fatalf("write a private file: %v", privateErr)
 	}
 	preserved, err := os.ReadFile(target) //nolint:gosec // a test fixture
 	if err != nil {
