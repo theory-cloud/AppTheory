@@ -87,4 +87,4 @@ if ! bash scripts/gov-attestation/run-lane.sh --self-test >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "attestation: PASS (contract, consumer and isolation controls; encoded workflow identities resolved)"
+echo "attestation: PASS (contract, consumer and isolation controls; protected demand adopted, candidate demand review-only)"

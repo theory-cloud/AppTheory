@@ -90,7 +90,7 @@
     "maximumAgeSeconds": 86400
   },
   "lane": {
-    "protectedDemand": "review-only",
+    "protectedDemand": "merge-eligible",
     "candidateDemand": "review-only"
   },
   "proofLimits": [

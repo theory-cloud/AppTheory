@@ -96,14 +96,17 @@ jobs:
   attestation-lane:
     name: Attestation lane (isolated execution + readback)
     # The reference producer runs on every staging pull request against that
-    # pull request's own head. It is not a required check yet: merging the lane
-    # is what makes its verifier code protected, and only then can an
-    # attestation be merge-eligible. Until that merge the lane attests in the
-    # review-only class: it exits 0 only after a real isolated execution was
-    # read back and bound, and the document it accepted says merge_eligible
-    # false. Review-only is a class, not a tolerated failure; once the protected
-    # ref carries the trust policy this lane demands a protected verifier and
-    # fails closed if it is still running the candidate's.
+    # pull request's own head, with the verifier code of the protected ref. The
+    # encoded policy is adopted: it demands a merge-eligible verdict from the
+    # protected verifier (`lane.protectedDemand`), while a candidate-driven lane
+    # may only ever answer `review-only`. The demand is read from the verifier
+    # checkout, so a pull request that changes this policy cannot make its own
+    # run eligible: its verdict is decided by the policy already on the
+    # protected ref (contract invariant 6, THE-3780 R3-1b). Review-only is a
+    # class, not a tolerated failure — the lane exits 0 only after a real
+    # isolated execution was read back and bound. It is still not a required
+    # check: making the attestation a merge condition is an operator ruleset
+    # action (THE-3780 rows 03/18).
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
     timeout-minutes: 20

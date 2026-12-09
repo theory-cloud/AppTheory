@@ -96,9 +96,25 @@ lane was therefore reviewed **review-only**:
   in git (`git cat-file -e <ref>:<path>`), not from a flag, and the same
   invocation refuses with `bootstrap-closed` the moment the path exists.
 
-Once the lane is merged, the protected job checks out the protected ref for its
-verifier code, the attester emits the protected class, and the consumer demands
-merge eligibility. The tolerance disappears without a follow-up change.
+That lane is merged, so the protected job checks out the protected ref for its
+verifier code and the attester emits the protected class. The verdict it issues
+is an **encoded switch**, not a property of where it happened to run:
+
+* `lane.protectedDemand` is `merge-eligible`: a protected verifier reads the
+  protected policy and answers a merge-eligible demand. Eligibility still
+  requires every condition — a `pull_request` source at `refs/pull/<n>/head`, the
+  protected runner class, credentials `none`, every record `PASS`, the readback
+  bound to the exact head/tree/attempt/manifest, the verifier's own ancestry in
+  the protected ref, and a verifier checkout that is not the candidate;
+* `lane.candidateDemand` stays `review-only`, and the policy loader refuses a
+  policy that says otherwise: a candidate-driven lane can never demand
+  eligibility for itself.
+
+The demand is read from the **verifier** checkout, so the pull request that adds
+or changes this policy still answers `review-only`, and the run says so in its
+log rather than leaving it implicit. This pull request cannot make its own
+attestation merge-eligible; the next one is decided by the policy already on the
+protected ref.
 
 ## Workflow identities are resolved, not declared
 

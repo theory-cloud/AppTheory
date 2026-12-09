@@ -681,6 +681,19 @@ class WorkflowIdentityTests(unittest.TestCase):
             errors,
         )
 
+    def test_control_the_protected_demand_is_adopted_and_the_candidate_demand_is_not(self) -> None:
+        """Contract invariant 6: the switch is adopted without loosening a candidate.
+
+        The demand is read from the *verifier* checkout, so the pull request that
+        adopts it still answers `review-only`; a candidate policy that tries to
+        demand eligibility for its own run is refused by the policy loader (see
+        `test_repro_a_candidate_lane_demand_is_refused_by_the_policy`).
+        """
+        policy = attestation.load_policy()
+        self.assertEqual(policy.protected_lane_demand, "merge-eligible")
+        self.assertEqual(policy.candidate_lane_demand, "review-only")
+
+
 class LogBindingTests(unittest.TestCase):
     """AT1391-R0-F3, protected-lane half: a log digest must describe its content.
 
