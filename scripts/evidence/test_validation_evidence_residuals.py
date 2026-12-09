@@ -908,8 +908,22 @@ class ConsumedProfileIdentityTests(unittest.TestCase):
 # The host modes these controls write are private to the recording user -- the
 # temp repository is the only place they exist -- and each maps to one of the two
 # modes a commit can represent (0644 without the executable bit, 0755 with it).
-GROUP_READABLE_MODE = 0o640
+PRIVATE_MODE = 0o600
 OWNER_EXECUTABLE_MODE = 0o700
+
+
+def checkout_mode() -> int:
+    """The mode a checkout materializes for a file that is not executable.
+
+    A commit carries one permission fact -- the executable bit -- so everything
+    else comes from the recording host's default creation mode. Read that default
+    from the process umask instead of writing it as a constant: a permissive mask
+    written into a chmod call is exactly what the file-permission rule refuses in
+    production code, and this control only needs to reproduce a host difference.
+    """
+    umask = os.umask(0o022)
+    os.umask(umask)
+    return 0o666 & ~umask
 
 
 class InputFingerprintReproducibilityTests(unittest.TestCase):
@@ -964,8 +978,17 @@ class InputFingerprintReproducibilityTests(unittest.TestCase):
 
         # A checkout gives the same bytes group-readable rather than owner-only.
         # Neither mode is the executable one, so nothing a commit carries
-        # changed and the record must still describe this tree.
-        os.chmod(self.input_path, GROUP_READABLE_MODE)
+        # changed and the record must still describe this tree. The control is
+        # only decisive where the two differ, so say so instead of passing on a
+        # host whose own default is already owner-only.
+        materialized = checkout_mode()
+        self.assertNotEqual(
+            PRIVATE_MODE,
+            materialized,
+            "the recording host's umask grants no group or world bits, so this "
+            "control could not reproduce the mode a checkout materializes",
+        )
+        os.chmod(self.input_path, materialized)
         sameness = subprocess.run(
             ["git", "status", "--porcelain", "--", "src.txt"],
             cwd=self.root,
