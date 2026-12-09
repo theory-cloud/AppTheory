@@ -342,7 +342,7 @@ if [[ "${verifier_mode}" == "protected" ]]; then
   # it — are resolved against that file, and the job that will run the verifier
   # must be the job that invokes this script. A policy that names a job nothing
   # runs is refused rather than believed (THE-3780 R3-1b).
-  workflow_binding="$(python3 - "${verifier_root}/scripts/gov-attestation" "${protected_root}" <<'PY'
+  workflow_binding="$(python3 - "${protected_root}/scripts/gov-attestation" "${protected_root}" <<'PY'
 import sys
 from pathlib import Path
 
