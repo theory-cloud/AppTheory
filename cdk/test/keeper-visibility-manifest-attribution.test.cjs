@@ -161,3 +161,89 @@ test("control row 10: the manifest type and naming surface carry one attribution
   );
   assert.equal(platform.namespace, "theorycloud");
 });
+
+// ---- THE-3780 row 01: the reader trust requires the encoded external id ----
+
+function readerTrustStatement(template) {
+  const roles = resourcesOfType(template, "AWS::IAM::Role");
+  const reader = roles.find(
+    (role) => typeof role.Properties?.RoleName === "string" && role.Properties.RoleName.endsWith("-keeper-reader"),
+  );
+  assert.ok(reader, "expected the keeper reader role");
+  const document = JSON.parse(JSON.stringify(reader.Properties.AssumeRolePolicyDocument));
+  return { reader, statement: document.Statement[0] };
+}
+
+test("repro row 01: a stage with no encoded external id fails synthesis", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "Stack", { env: { account: "998115851393", region: "us-east-1" } });
+  const context = hostingContextForUnknownStage(stack);
+  assert.throws(
+    () =>
+      new apptheory.AppTheoryKeeperVisibility(stack, "Visibility", {
+        namingContext: context,
+        readerPrincipalArn: "arn:aws:iam::191637461429:role/cloud-keeper-lab-runtime",
+        rules: { include: ["logs/runtime/*"], exclude: [] },
+      }),
+    /no encoded reader external id for stage "canary"/,
+    "a trust with no external id must not synthesize: an account principal restricted only by aws:PrincipalArn admits any role in that account",
+  );
+});
+
+test("repro row 01: an unusable external id fails synthesis", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "Stack", { env: { account: "998115851393", region: "us-east-1" } });
+  const context = platformContext(stack);
+  assert.throws(
+    () =>
+      new apptheory.AppTheoryKeeperVisibility(stack, "Visibility", {
+        namingContext: context,
+        readerPrincipalArn: "arn:aws:iam::191637461429:role/cloud-keeper-lab-runtime",
+        readerExternalId: "bad value with spaces",
+        rules: { include: ["logs/runtime/*"], exclude: [] },
+      }),
+    /must be 2-122 characters/,
+  );
+});
+
+test("control row 01: the encoded stage value is the trust's default", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "Stack", { env: { account: "998115851393", region: "us-east-1" } });
+  const context = platformContext(stack);
+  new apptheory.AppTheoryKeeperVisibility(stack, "Visibility", {
+    namingContext: context,
+    readerPrincipalArn: "arn:aws:iam::191637461429:role/cloud-keeper-lab-runtime",
+    rules: { include: ["logs/runtime/*"], exclude: [] },
+  });
+  const template = assertions.Template.fromStack(stack).toJSON();
+  const { statement } = readerTrustStatement(template);
+  assert.deepEqual(statement.Condition, {
+    ArnEquals: { "aws:PrincipalArn": "arn:aws:iam::191637461429:role/cloud-keeper-lab-runtime" },
+    StringEquals: { "sts:ExternalId": "apptheory-keeper-reader-lab-v1" },
+  });
+});
+
+test("control row 01: a caller-supplied external id replaces the encoded one", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "Stack", { env: { account: "998115851393", region: "us-east-1" } });
+  const context = platformContext(stack);
+  new apptheory.AppTheoryKeeperVisibility(stack, "Visibility", {
+    namingContext: context,
+    readerPrincipalArn: "arn:aws:iam::191637461429:role/cloud-keeper-lab-runtime",
+    readerExternalId: "coordination-value-2026-12-09",
+    rules: { include: ["logs/runtime/*"], exclude: [] },
+  });
+  const template = assertions.Template.fromStack(stack).toJSON();
+  const { statement } = readerTrustStatement(template);
+  assert.equal(statement.Condition.StringEquals["sts:ExternalId"], "coordination-value-2026-12-09");
+});
+
+function hostingContextForUnknownStage(stack) {
+  return new apptheory.AppTheoryNamingContext(stack, "Naming", {
+    app: "autheory",
+    stage: "canary",
+    account: "998115851393",
+    region: "us-east-1",
+    loggingProfile: apptheory.AppTheoryLoggingProfile.STANDARD,
+  });
+}

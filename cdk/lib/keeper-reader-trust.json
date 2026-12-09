@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "contract": "apptheory_keeper_reader_trust.v1",
+  "purpose": "The encoded stage configuration for the Keeper reader role's sts:ExternalId. Keeper is a third-party consumer, so the reader role is a confused-deputy surface: an account-principal trust with only an aws:PrincipalArn condition admits any role in that account that can satisfy the condition. The external id is the token Keeper's runtime must present, and it is committed here rather than read from an operator environment variable because the trust is part of the deployment contract.",
+  "externalIdPattern": "^[A-Za-z0-9_+=,.@:-]{2,122}$",
+  "stages": {
+    "lab": {
+      "externalId": "apptheory-keeper-reader-lab-v1"
+    },
+    "sandbox": {
+      "externalId": "apptheory-keeper-reader-sandbox-v1"
+    },
+    "staging": {
+      "externalId": "apptheory-keeper-reader-staging-v1"
+    },
+    "production": {
+      "externalId": "apptheory-keeper-reader-production-v1"
+    }
+  }
+}

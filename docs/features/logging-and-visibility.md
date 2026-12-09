@@ -119,16 +119,27 @@ component under an included prefix becomes readable without editing the rule.
 `AppTheoryKeeperVisibility` creates, only when the consumer passes a reader principal and rules:
 
 - the role `{app}-{stage}-keeper-reader`. Its trust policy names the reader's **account** as `Principal` for
-  `sts:AssumeRole`, restricted by an `aws:PrincipalArn` condition:
+  `sts:AssumeRole`, restricted by an `aws:PrincipalArn` condition and the stage's `sts:ExternalId`:
 
   ```json
   {
     "Effect": "Allow",
     "Principal": { "AWS": "arn:aws:iam::191637461429:root" },
     "Action": "sts:AssumeRole",
-    "Condition": { "ArnEquals": { "aws:PrincipalArn": "arn:aws:iam::191637461429:role/cloud-keeper-runtime" } }
+    "Condition": {
+      "ArnEquals": { "aws:PrincipalArn": "arn:aws:iam::191637461429:role/cloud-keeper-runtime" },
+      "StringEquals": { "sts:ExternalId": "apptheory-keeper-reader-production-v1" }
+    }
   }
   ```
+
+  `sts:ExternalId` is what makes the trust a grant to Keeper rather than to the whole reader account: an account
+  principal restricted only by `aws:PrincipalArn` admits any role in that account able to satisfy the condition, which
+  is the confused-deputy shape the external id removes. The value is **encoded per stage** in
+  [`cdk/lib/keeper-reader-trust.json`](../../cdk/lib/keeper-reader-trust.json) — the deployment contract, not an operator
+  environment variable — and the Keeper deployment that assumes the role must present the same value. A stage with no
+  encoded entry, or a `readerExternalId` outside the 2–122 characters of `[A-Za-z0-9_+=,.@:-]` STS accepts, fails
+  synthesis instead of deploying a trust that admits too much or matches nothing.
 
   The account rather than the role ARN is the principal because AWS converts a role ARN in a trust `Principal` into
   the role's unique ID: deleting and recreating Keeper's role would silently break such a trust, while condition-key

@@ -68,6 +68,7 @@ from urllib.parse import urlencode, urlsplit
 # containment before the delete instead of trusting a caller-controlled value
 # (Factory docs/162). `sys.path` already holds this directory because the
 # harness runs as a script and its tests insert it.
+from private_files import copy_private_file  # noqa: E402  (a script sibling next to this file)
 from cleanup_safety import make_scratch, remove_tree  # noqa: E402
 
 try:  # The field-level encryption row decrypts with the real AWS Encryption SDK.
@@ -8607,7 +8608,10 @@ def run_edge_gateway(harness: Harness) -> str:
 
     try:
         fle_public_key, fle_public_private = generate_rsa_keypair(scratch)
-        fle_private_key.write_bytes(fle_public_private.read_bytes())
+        # The generated key is 0600; a plain copy would widen it to the umask
+        # default for the whole write, so the isolated copy keeps its mode from
+        # the first byte.
+        copy_private_file(fle_public_private, fle_private_key)
         fle_public_base64 = base64.b64encode(fle_public_key.read_bytes()).decode("ascii")
         fle_private_pem = fle_private_key.read_bytes()
 

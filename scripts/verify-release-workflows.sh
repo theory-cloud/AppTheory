@@ -218,6 +218,33 @@ for workflow in (".github/workflows/prerelease.yml", ".github/workflows/release.
         "concurrency:\n  group: release-publisher-${{ github.repository }}\n  cancel-in-progress: false",
         "release publisher workflows must share one non-cancelling concurrency group",
     )
+
+# THE-3780 rows 04 and 68: a publisher must not create a tag or an asset for a
+# tree whose reviewed records are absent or stale. The stable lane keeps its own
+# step name so the guard can pin it before release-please runs at all.
+require_order(
+    ".github/workflows/release.yml",
+    "Verify the release commit's recorded evidence (stable release preflight)",
+    "Release Please (Stable)",
+    "a stable release must verify the released tree's recorded evidence before release-please can tag it",
+)
+require_order(
+    ".github/workflows/prerelease.yml",
+    "Verify the release commit's recorded evidence (release preflight)",
+    "Release Please (Prerelease)",
+    "a prerelease must verify the released tree's recorded evidence before release-please can tag it",
+)
+for workflow, step in (
+    (".github/workflows/release.yml", "Verify the release commit's recorded evidence (stable release preflight)"),
+    (".github/workflows/prerelease.yml", "Verify the release commit's recorded evidence (release preflight)"),
+):
+    for gate in ("rubric", "deterministic-builds", "security-refresh"):
+        require_step_contains(
+            workflow,
+            step,
+            f"--gate {gate} --profile default",
+            f"{step} must verify the {gate} record for the released tree",
+        )
     require_not_contains(
         workflow,
         "cancel-in-progress: true",
@@ -270,10 +297,16 @@ for workflow, snippet in release_pr_concurrency.items():
         "jobs:",
         "generated release PR concurrency must be declared before jobs so PR sync is serialized",
     )
+# The review trigger carries no branch filter (pull_request_review supports none),
+# so each required context names the bases it reports on in its own if:. The
+# draft release-please guard keeps its exact clause; it is the leading base
+# predicate that keeps a staging review from reporting the context a second time.
 release_please_draft_guard = (
-    "if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || "
+    "if: (github.event_name == 'pull_request' || github.event.pull_request.base.ref == 'premain' || "
+    "github.event.pull_request.base.ref == 'main') && "
+    "(github.event_name != 'pull_request' || github.event.pull_request.draft == false || "
     "(github.event.pull_request.head.ref != 'release-please--branches--premain' && "
-    "github.event.pull_request.head.ref != 'release-please--branches--main')"
+    "github.event.pull_request.head.ref != 'release-please--branches--main'))"
 )
 product_guard = "if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'"
 require_job_contains(
@@ -847,8 +880,14 @@ require_not_contains(
 )
 require_contains(
     ".github/workflows/ci.yml",
-    "  pull_request_review:\n    types: [submitted]\n    branches: [premain, main]",
+    "  pull_request_review:\n    types: [submitted]\n",
     "CI must report the release contexts on the code-owner review of premain and main pull requests",
+)
+require_not_contains(
+    ".github/workflows/ci.yml",
+    "  pull_request_review:\n    types: [submitted]\n    branches:",
+    "the review trigger must carry no branch filter: pull_request_review supports none, so the bases "
+    "each required context reports on belong in that job's if:",
 )
 require_contains(
     ".github/workflows/ci.yml",
@@ -910,10 +949,25 @@ require_contains(
     "ref: refs/heads/staging",
     "release train promotion verifier must run from trusted protected release gate code",
 )
-require_not_contains(
+# The ban on checking out the pull request head is scoped to the jobs that run
+# protected verifier code: those must never execute candidate content. The
+# attestation lane is the opposite case by design — it executes the candidate
+# plan in an isolated workspace precisely so the run can be attested — and it
+# must name the head explicitly, because the platform default checkout is the
+# merge ref, which is not a `refs/pull/<number>/head` source and is not the tree
+# a reviewer saw.
+for protected_job in ("release-train-promotion", "release-security-gates", "version-alignment"):
+    require_job_not_contains(
+        ".github/workflows/ci.yml",
+        protected_job,
+        "ref: ${{ github.event.pull_request.head.sha }}",
+        f"{protected_job} must not execute verifier code from the untrusted PR head",
+    )
+require_job_contains(
     ".github/workflows/ci.yml",
+    "attestation-lane",
     "ref: ${{ github.event.pull_request.head.sha }}",
-    "release train promotion verifier must not execute verifier code from the untrusted PR head",
+    "the attestation lane must execute and attest the pull request head, never the platform merge ref",
 )
 require_not_contains(
     ".github/workflows/ci.yml",
@@ -1472,10 +1526,21 @@ require_order_after(
     "scripts/update-cdk-generated.sh",
     "stable premain manifest reset must happen before regenerating artifacts",
 )
-require_contains(
+require_not_contains(
     "scripts/sync-release-pr-generated.sh",
     "git add -A",
-    "stable release PR sync must commit the premain manifest reset with generated release artifacts",
+    "stable release PR sync must stage the enumerated artifact paths, never a directory: `git add -A` "
+    "over cdk/lib and cdk-go/apptheorycdk commits whatever the generation step left there",
+)
+require_contains(
+    "scripts/sync-release-pr-generated.sh",
+    'git add -- "${addition_paths[@]}"',
+    "stable release PR sync must stage exactly the paths the artifact plan enumerates",
+)
+require_contains(
+    "scripts/sync-release-pr-generated.sh",
+    "the staged set does not equal the enumerated artifact plan",
+    "stable release PR sync must fail closed when the staged set differs from the plan",
 )
 for generated_path in (
     ".release-please-manifest.premain.json",

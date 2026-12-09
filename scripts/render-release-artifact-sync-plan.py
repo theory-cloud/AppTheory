@@ -11,6 +11,25 @@ import sys
 from pathlib import Path
 
 
+# The plan publishes artifact bytes base64-encoded, so credential material that
+# reached a generated file would be published with it. The markers are the shapes
+# of material that is already the secret: an inline private key block and an AWS
+# access key id.
+#
+# A CloudFormation dynamic reference (`{{resolve:ssm:...}}`) is deliberately NOT a
+# marker. It is a pointer CloudFormation resolves at deploy time, not a secret, and
+# the jsii assembly under `cdk/.jsii` carries such references as documentation --
+# refusing them would fail every release for a file that leaks nothing. The
+# exposure that is real -- a value that has been resolved -- is what the runtime
+# plan JSON redacts, where the values actually appear (THE-3780 rows 26 and 84).
+FORBIDDEN_ARTIFACT_MARKERS = (
+    b"-----BEGIN ",
+    b"PRIVATE KEY-----",
+    b"AKIA",
+    b"ASIA",
+)
+
+
 ARTIFACT_PATHS = (
     ".release-please-manifest.premain.json",
     "cdk/.jsii",
@@ -127,10 +146,20 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
+        contents = path.read_bytes()
+        marker = next((item for item in FORBIDDEN_ARTIFACT_MARKERS if item in contents), None)
+        if marker is not None:
+            print(
+                "sync-release-pr-generated: FAIL "
+                f"(artifact {relative} contains secret material ({marker.decode('ascii')}); "
+                "the plan would publish it)",
+                file=sys.stderr,
+            )
+            return 1
         additions.append(
             {
                 "path": relative,
-                "contents": base64.b64encode(path.read_bytes()).decode("ascii"),
+                "contents": base64.b64encode(contents).decode("ascii"),
             }
         )
 

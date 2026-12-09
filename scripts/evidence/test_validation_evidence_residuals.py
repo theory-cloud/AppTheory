@@ -23,6 +23,19 @@ keeps a positive control beside its negative one so a passing suite cannot mean
   this run's selection. The repro pins a dependency proof produced under a
   profile the consumer's selection cannot name, and the control keeps the
   ordinary same-profile case planning exactly as before.
+* NI4 -- the input fingerprint must be reproducible from a clean checkout. The
+  repro records a gate whose input was created 0o600 and verifies it after a
+  checkout-style 0o644, which is how PR #1391's Go record failed a green tree.
+  The control keeps the executable bit meaningful, because that is the one
+  permission fact a commit actually carries.
+* AT1391-R0-F3 -- a log digest is a claim about log content, so the record must
+  say where that content lives. The repro is the committed shape this repository
+  shipped: every record's `logDigest` named a file under the git-ignored capture
+  directory, and the verifier accepted a fabricated digest pointing at a path no
+  run ever produced. The controls pin the four reachable states -- present and
+  matching, present and contradictory, absent under a declared host-local
+  authority, absent under a claimed durable one -- plus the ordinary collection
+  and verification path, which must keep passing unchanged.
 
 Every case drives the real modules; nothing is stubbed except the docker probe
 in the scripts/local suite. Run with ``python3`` (no third-party imports).
@@ -844,6 +857,388 @@ class ConsumedProfileIdentityTests(unittest.TestCase):
         verified = self.verify(registry, "--gate", "composed")
         self.assertEqual(verified.returncode, 0, combined(verified))
 
+    def test_repro_a_record_without_consumed_attribution_is_refused(self) -> None:
+        """THE-3780 row 53: a dropped attribution asserted a proof it lost.
+
+        A composed record has to say what it consumed. The verifier only walked
+        the entries that were present, so deleting the key (or the entry) from a
+        re-recorded unit proof dropped its Go dependency and still verified: the
+        record then claimed the Go proof without naming it.
+        """
+        registry = self.build_registry(["default"])
+        collected_dependency = self.collect(registry, "--gate", "dependency", "--profile", "default")
+        self.assertEqual(collected_dependency.returncode, 0, combined(collected_dependency))
+        composed = self.collect(
+            registry, "--gate", "composed", env=self.leaf_environment(registry, "default")
+        )
+        self.assertEqual(composed.returncode, 0, combined(composed))
+
+        record_path = self.root / "evidence/composed/default.json"
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        self.assertEqual([item["gate"] for item in record["consumed"]], ["dependency"])
+        del record["consumed"]
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        commit_all(self.root, "fix: re-record the composed proof without its attribution")
+
+        refused = self.verify(registry, "--gate", "composed")
+        self.assertNotEqual(
+            refused.returncode,
+            0,
+            "a composed record that names no consumed proof must not verify;\n"
+            f"{combined(refused)}",
+        )
+        self.assertIn("consumed", combined(refused))
+
+    def test_control_an_empty_attribution_still_verifies(self) -> None:
+        """The ordinary success path: present, and legitimately empty.
+
+        A leaf gate whose dependency has no record for the profile ran for real
+        and records `consumed: []`. The requirement is attribution, not
+        consumption, so that record must keep verifying.
+        """
+        registry = self.build_registry(["default"])
+        leaf = self.collect(registry, "--gate", "dependency", "--profile", "default")
+        self.assertEqual(leaf.returncode, 0, combined(leaf))
+        record_path = self.root / "evidence/dependency/default.json"
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        self.assertEqual(record["consumed"], [])
+
+        verified = self.verify(registry, "--gate", "dependency")
+        self.assertEqual(
+            verified.returncode,
+            0,
+            f"a leaf record with an empty attribution must verify;\n{combined(verified)}",
+        )
+
+
+# --- NI4: the fingerprint is a fact about the commit, not the recording host ---
+
+# The host modes these controls write are private to the recording user -- the
+# temp repository is the only place they exist -- and each maps to one of the two
+# modes a commit can represent (0644 without the executable bit, 0755 with it).
+PRIVATE_MODE = 0o600
+OWNER_EXECUTABLE_MODE = 0o700
+
+
+def checkout_mode() -> int:
+    """The mode a checkout materializes for a file that is not executable.
+
+    A commit carries one permission fact -- the executable bit -- so everything
+    else comes from the recording host's default creation mode. Read that default
+    from the process umask instead of writing it as a constant: a permissive mask
+    written into a chmod call is exactly what the file-permission rule refuses in
+    production code, and this control only needs to reproduce a host difference.
+    """
+    umask = os.umask(0o022)
+    os.umask(umask)
+    return 0o666 & ~umask
+
+
+class InputFingerprintReproducibilityTests(unittest.TestCase):
+    """A recorded digest must be reproducible from a clean checkout of the tree.
+
+    Reproduced on PR #1391: ``internal/localrunner/at_row05_private_files_test.go``
+    was created 0o600 on the recording host and checks out 0o644, so the Go record
+    carried ``sha256:21fa7af0...`` for a tree whose clean candidate fingerprint is
+    ``sha256:df01e71c...`` and CI refused a green, byte-identical tree. The
+    fingerprint included permission bits that a commit cannot represent, which
+    makes local proof unreproducible rather than strict.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="evidence-fingerprint."))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)], check=False)
+        self.root = self.tmp / "repo"
+        init_repo(self.root)
+        (self.root / "evidence").mkdir(parents=True, exist_ok=True)
+        write(self.root, "evidence/.gitkeep")
+        write(self.root, "VERSION", "1.0.0\n")
+        self.input_path = write(self.root, "src.txt", "one\n")
+        os.chmod(self.input_path, 0o600)
+        commit_all(self.root, "fix: seed the mode-fingerprint fixture")
+
+    def build_registry(self) -> Path:
+        registry = base_registry()
+        registry["nonProductPaths"] = ["docs/", "VERSION"]
+        registry["proofProfiles"] = {"default": {"environment": live_profile_environment()}}
+        registry["gates"] = {
+            "fingerprint": {
+                "kind": "source",
+                "environment": "toolchain",
+                "resource": "cpu",
+                "profiles": ["default"],
+                "paths": ["src.txt"],
+                "commands": [{"id": "fingerprint", "argv": ["true"]}],
+            },
+        }
+        return write_registry(self.tmp / "registry.json", registry)
+
+    def collect(self, registry: Path):
+        return run_evidence(registry, "collect", "--gate", "fingerprint", root=self.root)
+
+    def verify(self, registry: Path):
+        return run_evidence(registry, "verify", "--gate", "fingerprint", root=self.root)
+
+    def test_repro_a_private_mode_does_not_change_the_fingerprint(self) -> None:
+        registry = self.build_registry()
+        collected = self.collect(registry)
+        self.assertEqual(collected.returncode, 0, combined(collected))
+
+        # A checkout gives the same bytes group-readable rather than owner-only.
+        # Neither mode is the executable one, so nothing a commit carries
+        # changed and the record must still describe this tree. The control is
+        # only decisive where the two differ, so say so instead of passing on a
+        # host whose own default is already owner-only.
+        materialized = checkout_mode()
+        self.assertNotEqual(
+            PRIVATE_MODE,
+            materialized,
+            "the recording host's umask grants no group or world bits, so this "
+            "control could not reproduce the mode a checkout materializes",
+        )
+        os.chmod(self.input_path, materialized)
+        sameness = subprocess.run(
+            ["git", "status", "--porcelain", "--", "src.txt"],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(sameness.stdout.strip(), "", "the mode change must not be a content change")
+
+        verified = self.verify(registry)
+        self.assertEqual(
+            verified.returncode,
+            0,
+            "a record produced on a host whose umask differs from the checkout's must "
+            f"still verify against that checkout;\n{combined(verified)}",
+        )
+
+    def test_control_the_executable_bit_still_changes_the_fingerprint(self) -> None:
+        registry = self.build_registry()
+        collected = self.collect(registry)
+        self.assertEqual(collected.returncode, 0, combined(collected))
+
+        # The executable bit is the one permission fact a commit does carry. It
+        # must not be flattened away with the rest.
+        os.chmod(self.input_path, OWNER_EXECUTABLE_MODE)
+        verified = self.verify(registry)
+        self.assertNotEqual(
+            verified.returncode,
+            0,
+            "the executable bit is representable in a commit, so changing it must "
+            "invalidate the record",
+        )
+        self.assertIn("gate-scope-inputs-changed", combined(verified))
+
+    def test_the_fingerprint_mode_is_the_mode_a_commit_can_carry(self) -> None:
+        cases = {
+            0o100600: 0o644,
+            0o100644: 0o644,
+            0o100640: 0o644,
+            0o100664: 0o644,
+            0o100700: 0o755,
+            0o100755: 0o755,
+            0o100775: 0o755,
+        }
+        for mode, expected in cases.items():
+            self.assertEqual(evidence.committable_mode(mode), expected, oct(mode))
+        # A symlink is a distinct entry in a commit and never an ordinary file.
+        self.assertEqual(evidence.committable_mode(0o120777), 0o777)
+
+
+# --- AT1391-R0-F3: a log digest declares its own reach -----------------------
+
+
+class LogDigestAuthorityTests(unittest.TestCase):
+    """A recorded log digest must say whether anyone but the host can check it.
+
+    Reproduced before the fix on the committed records of this repository: each
+    ``commands[].logDigest`` named a file under
+    ``gov-infra/evidence/proportionate/local/`` -- git-ignored on purpose, because
+    a run's capture is tens of megabytes and every re-collection adds another --
+    so no consumer of the commit could recompute a single one. The verifier never
+    looked, which meant a record could carry an invented digest for a path no run
+    ever produced and still verify.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="evidence-log-authority."))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)], check=False)
+        self.root = self.tmp / "repo"
+        init_repo(self.root)
+        (self.root / "evidence").mkdir(parents=True, exist_ok=True)
+        write(self.root, "evidence/.gitkeep")
+        write(self.root, "VERSION", "1.0.0\n")
+        write(self.root, "src.txt", "one\n")
+        commit_all(self.root, "fix: seed the log-authority fixture")
+        self.record_path = self.root / "evidence" / "capture" / "default.json"
+
+    def build_registry(self) -> Path:
+        registry = base_registry()
+        registry["nonProductPaths"] = ["docs/", "VERSION"]
+        registry["proofProfiles"] = {"default": {"environment": live_profile_environment()}}
+        registry["gates"] = {
+            "capture": {
+                "kind": "source",
+                "environment": "toolchain",
+                "resource": "cpu",
+                "profiles": ["default"],
+                "paths": ["src.txt"],
+                "commands": [{"id": "capture", "argv": ["true"]}],
+            },
+        }
+        return write_registry(self.tmp / "registry.json", registry)
+
+    # -- fixture plumbing -----------------------------------------------------
+
+    def collect(self, registry: Path) -> subprocess.CompletedProcess:
+        result = run_evidence(registry, "collect", "--gate", "capture", root=self.root)
+        self.assertEqual(result.returncode, 0, combined(result))
+        return result
+
+    def verify(self, registry: Path) -> subprocess.CompletedProcess:
+        return run_evidence(registry, "verify", "--gate", "capture", root=self.root)
+
+    def record(self) -> dict[str, Any]:
+        return json.loads(self.record_path.read_text(encoding="utf-8"))
+
+    def rewrite(self, record: dict[str, Any]) -> None:
+        self.record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    def command(self, record: dict[str, Any]) -> dict[str, Any]:
+        return record["commands"][0]
+
+    def log_path(self, record: dict[str, Any]) -> Path:
+        return self.root / self.command(record)["logRef"]
+
+    # -- repro ----------------------------------------------------------------
+
+    def test_repro_an_undeclared_log_digest_is_refused(self) -> None:
+        """The shipped shape: a digest with no statement of what can check it."""
+        registry = self.build_registry()
+        self.collect(registry)
+        record = self.record()
+        self.assertEqual(self.command(record)["logAuthority"], "host-local")
+        self.command(record).pop("logAuthority")
+        self.rewrite(record)
+
+        verified = self.verify(registry)
+        self.assertNotEqual(
+            verified.returncode, 0, f"an undeclared log digest was accepted;\n{combined(verified)}"
+        )
+        self.assertIn("logAuthority", combined(verified))
+
+    def test_repro_an_off_convention_log_reference_is_refused(self) -> None:
+        """A record may not park an arbitrary path behind a host-local digest.
+
+        What is refused here is reach, not content: the reference has to name a
+        capture this collector's own writer produces. A hand-written digest for a
+        plausible capture name that is absent remains unprovable -- the content
+        was never committed -- which is exactly why that case has to *declare*
+        host-local and is reported as no checkable claim rather than passing as
+        one (see the absent-capture control).
+        """
+        registry = self.build_registry()
+        self.collect(registry)
+        record = self.record()
+        self.command(record).update(
+            logRef="evidence/local/never-written.log", logDigest="sha256:" + "de" * 32
+        )
+        self.rewrite(record)
+        verified = self.verify(registry)
+        self.assertNotEqual(
+            verified.returncode, 0, f"an off-convention capture path was accepted;\n{combined(verified)}"
+        )
+        self.assertIn("log-reference-not-a-capture", combined(verified))
+
+        record = self.record()
+        self.command(record).update(logRef="src.txt", logDigest="sha256:" + "de" * 32)
+        self.rewrite(record)
+        verified = self.verify(registry)
+        self.assertNotEqual(
+            verified.returncode, 0, f"a log reference outside the capture directory was accepted;\n{combined(verified)}"
+        )
+        self.assertIn("log-reference-not-a-capture", combined(verified))
+
+    # -- controls -------------------------------------------------------------
+
+    def test_control_present_log_content_must_match_its_digest(self) -> None:
+        """Present content that contradicts the record is a forgery signal."""
+        registry = self.build_registry()
+        self.collect(registry)
+        record = self.record()
+        self.assertTrue(self.log_path(record).is_file(), "the fixture must present a real capture")
+        self.command(record)["logDigest"] = "sha256:" + "cd" * 32
+        self.rewrite(record)
+
+        verified = self.verify(registry)
+        self.assertNotEqual(
+            verified.returncode, 0, f"a log contradicting its own digest verified;\n{combined(verified)}"
+        )
+        self.assertIn("log-digest-mismatch", combined(verified))
+
+    def test_control_a_durable_log_is_checkable_and_must_be_committed(self) -> None:
+        """Declaring durable raises the bar: the commit has to carry the content."""
+        registry = self.build_registry()
+        self.collect(registry)
+        record = self.record()
+        self.command(record)["logAuthority"] = "durable"
+        self.rewrite(record)
+
+        uncommitted = self.verify(registry)
+        self.assertNotEqual(
+            uncommitted.returncode,
+            0,
+            "a durable claim over a log the commit does not carry verified; a digest "
+            f"nobody can recompute must not read as checkable;\n{combined(uncommitted)}",
+        )
+        self.assertIn("log-durable-not-committed", combined(uncommitted))
+
+        # Commit the captured log: now the claim is true, and verification says so
+        # in the terms a consumer cares about.
+        subprocess.run(["git", "add", "-f", str(self.log_path(record).relative_to(self.root))],
+                       cwd=self.root, check=True, capture_output=True)
+        commit_all(self.root, "fix: carry the capture with the commit")
+        committed = self.verify(registry)
+        self.assertEqual(
+            committed.returncode,
+            0,
+            f"a durable log carried by the commit did not verify;\n{combined(committed)}",
+        )
+        self.assertIn("consumer-recomputable", combined(committed))
+
+    def test_control_an_absent_host_local_capture_is_the_declared_state(self) -> None:
+        """host-local means the content stayed behind; its absence is not a failure."""
+        registry = self.build_registry()
+        self.collect(registry)
+        record = self.record()
+        capture = self.log_path(record)
+        capture.unlink()
+
+        verified = self.verify(registry)
+        self.assertEqual(
+            verified.returncode,
+            0,
+            "a declared host-local capture that is absent must still verify, because "
+            f"the record makes no checkable claim about it;\n{combined(verified)}",
+        )
+        self.assertIn("not a checkable claim", combined(verified))
+
+    def test_control_ordinary_collection_still_verifies_unchanged(self) -> None:
+        """The ordinary authorized path keeps working and reports the honest reach."""
+        registry = self.build_registry()
+        self.collect(registry)
+        verified = self.verify(registry)
+        self.assertEqual(
+            verified.returncode, 0, f"the ordinary collection path broke;\n{combined(verified)}"
+        )
+        # The capture is present on the recording host, so its digest is
+        # reproduced here -- and the message still refuses to call that a
+        # consumer-checkable claim, because the commit does not carry the log.
+        self.assertIn("digest reproduced from the log present on this host", combined(verified))
+        self.assertIn("consumers cannot check it", combined(verified))
+
 
 def main() -> int:
     loader = unittest.TestLoader()
@@ -854,6 +1249,8 @@ def main() -> int:
         JsiiTarballTrustTests,
         RealPackScaleTests,
         ConsumedProfileIdentityTests,
+        InputFingerprintReproducibilityTests,
+        LogDigestAuthorityTests,
     ):
         suite.addTests(loader.loadTestsFromTestCase(case))
     result = unittest.TextTestRunner(verbosity=2).run(suite)

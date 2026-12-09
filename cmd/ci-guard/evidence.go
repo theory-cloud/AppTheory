@@ -54,6 +54,7 @@ var evidenceWiring = []evidenceWiringRequirement{
 	{workflow: ciWorkflowPath, job: "consumer-install", gates: []string{"consumer-install"}},
 	{workflow: ciWorkflowPath, job: "security-refresh", gates: []string{"security-refresh"}},
 	{workflow: ciWorkflowPath, job: "release-delta", gates: []string{"release-delta"}, forced: true},
+	{workflow: ciWorkflowPath, job: "promotion-gates", gates: []string{"rubric", "deterministic-builds", "security-refresh"}},
 	{workflow: ciWorkflowPath, job: "runtime-floor-matrix", gates: []string{"ts", "py", "contract-tests"}},
 	{workflow: ciWorkflowPath, job: "cdk-floor-matrix", gates: []string{"cdk-go-drift"}},
 	{workflow: ".github/workflows/examples-local.yml", job: "examples-local", gates: []string{"examples-local"}},

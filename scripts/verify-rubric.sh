@@ -67,6 +67,11 @@ bash ./scripts/test-verify-cdk-packaging.sh
 bash ./scripts/test-cleanup-safety.sh
 python3 ./scripts/evidence/check-policy.py
 bash ./scripts/verify-ci-evidence-wiring.sh
+# The reference evidence lane must fail closed on a forged, stale or mismatched
+# attestation and accept the ordinary authorized case. Its controls run here
+# (contract, consumer, isolation, readback), so a lane that stops refusing the
+# documents it exists to refuse fails the rubric instead of the merge.
+bash ./scripts/verify-attestation.sh
 # The release-lane guard proves the generated release pull request's required
 # contexts come from the code-owner review of that pull request: the trigger,
 # the payload reads, the producers' ready hand-off, and that no workflow runs on

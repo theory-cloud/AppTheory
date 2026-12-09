@@ -273,6 +273,11 @@ if not version:
     breaking = 0
     features = 0
     conventional = 0
+    # release-please ships feat/fix/perf and their breaking variants, and nothing
+    # else. A range whose only conventional commits are docs/test/chore/refactor
+    # builds no release pull request, so an override computed from it forces a
+    # version the range never asked for (THE-3780 row 51).
+    releasable = 0
     for entry in log.stdout.split("\x1e"):
         entry = entry.strip("\n")
         if not entry:
@@ -282,10 +287,18 @@ if not version:
         if match is None:
             continue
         conventional += 1
+        if match.group("type").lower() in ("feat", "feature", "fix", "perf"):
+            releasable += 1
         if match.group("breaking") or BREAKING_FOOTER_RE.search(body):
             breaking += 1
         elif match.group("type").lower() in ("feat", "feature"):
             features += 1
+
+    if releasable == 0:
+        blocked(
+            f"no release-driving commit (feat:/fix:/perf:) in {commit_range}; "
+            "release-please ships nothing else, so the lane must not emit an override"
+        )
 
     bump = "major" if breaking else "minor" if features else "patch"
     capped_rank = min(CAP_RANK[bump], CAP_RANK[max_bump])
@@ -309,7 +322,7 @@ if not version:
 
     print(
         f"release-line: {channel} base={base} range={commit_range} "
-        f"conventional={conventional} breaking={breaking} features={features} "
+        f"conventional={conventional} releasable={releasable} breaking={breaking} features={features} "
         f"bump={bump} cap={max_bump} -> {version}",
         file=sys.stderr,
     )

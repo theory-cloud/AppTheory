@@ -1,0 +1,650 @@
+#!/usr/bin/env python3
+"""Fail-closed controls for the v0.1 execution-attestation implementation.
+
+Every negative case here is a *mutation* of a document this repository's own
+producer can emit, so the refusal is proved against the shape the lane will
+really see. Each mutation names the reason code it must be refused with; a
+refusal for any other reason fails the test, because "refused" is not the same
+as "refused for the right reason".
+
+`LegacyShapeOnlyVerifierTests` keeps the R3-4 old-versus-new control honest: it
+reproduces the pre-R3-1 acceptance predicate (content shape and digests, no
+provenance) inside the test file, shows it accepts the forged and unsafe
+documents, and shows this implementation refuses them.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import sys
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import attestation  # noqa: E402
+import isolation  # noqa: E402
+import producer  # noqa: E402
+
+HEAD = "1" * 40
+TREE = "2" * 40
+VERIFIER = "3" * 40
+PROTECTED_HEAD = "4" * 40
+MANIFEST = "sha256:" + "5" * 64
+# The verifier file-set digest a protected lane pins; a merge-eligible document
+# names it, so a commit name alone is never accepted as a verifier.
+VERIFIER_PIN = "sha256:" + "c" * 64
+
+
+def base_document() -> dict:
+    """A document in the shape the protected producer emits for a good run."""
+    return {
+        "contract": attestation.CONTRACT,
+        "execution_id": "exec_apptheory_1700000000_111111111111",
+        "created_at": "2026-12-09T10:00:10Z",
+        "producer": {
+            "repo": "theory-cloud/AppTheory",
+            "workflow": ".github/workflows/ci.yml#attestation-attestor",
+            "run_id": "20000000001",
+            "run_attempt": 2,
+            "job_id": "attestation-attestor",
+            "trust_class": "protected_attestation_workflow",
+        },
+        "source": {
+            "repo": "theory-cloud/AppTheory",
+            "sha": HEAD,
+            "tree": TREE,
+            "ref": "refs/pull/1391/head",
+            "event_name": "pull_request",
+        },
+        "inputs": {
+            "manifest_sha256": MANIFEST,
+            "command_plan_sha256": "sha256:" + "6" * 64,
+            "toolchain_lock_sha256": "sha256:" + "7" * 64,
+        },
+        "execution": {
+            "started_at": "2026-12-09T10:00:00Z",
+            "completed_at": "2026-12-09T10:00:05Z",
+            "runner": {
+                "kind": "fresh_ci_container",
+                "image_sha256": "sha256:" + "8" * 64,
+                "fresh_workspace": True,
+                "credentials": "none",
+                "network_egress": "restricted",
+                "host_socket_mounted": False,
+                "host_home_mounted": False,
+            },
+            "commands": [
+                {
+                    "gate": "attestation-contract",
+                    "profile": "default",
+                    "argv_sha256": "sha256:" + "9" * 64,
+                    "exit_code": 0,
+                    "log_sha256": "sha256:" + "a" * 64,
+                }
+            ],
+        },
+        "records": [
+            {
+                "gate": "attestation-contract",
+                "profile": "default",
+                "status": "PASS",
+                "record_sha256": "sha256:" + "b" * 64,
+                "artifact_uri": "evidence://apptheory/exec_apptheory_1700000000_111111111111/"
+                "attestation-contract-default.json",
+            }
+        ],
+        "attestation": {
+            "issuer": "https://github.com/theory-cloud/AppTheory/actions",
+            "subject": "repo:theory-cloud/AppTheory:run:20000000001:attempt:2",
+            "bundle_uri": "attestation://apptheory/exec_apptheory_1700000000_111111111111/attested.json",
+            "verification": {
+                "verified": True,
+                "verifier": "apptheory-attestation-attestor@protected:" + VERIFIER_PIN,
+                "verified_at": "2026-12-09T10:00:10Z",
+                "verification_log_sha256": MANIFEST,
+                "verifier_checkout_sha": VERIFIER,
+                "protected_ref": "refs/heads/staging",
+                "protected_ref_readback": {
+                    "ref": "refs/heads/staging",
+                    "observed_head_sha": PROTECTED_HEAD,
+                    "verifier_checkout_ancestor": True,
+                },
+                "run_readback": {
+                    "head_sha": HEAD,
+                    "tree_sha": TREE,
+                    "run_attempt": 2,
+                    "artifact_manifest_sha256": MANIFEST,
+                },
+            },
+        },
+        "acceptance": {
+            "merge_eligible": True,
+            "reason": "Protected producer read back the exact run, attempt, head, tree and artifact manifest.",
+            "post_merge_recheck_required": True,
+        },
+        "proof": {
+            "execution_observed": True,
+            "source_bound": True,
+            "does_not_prove": [
+                "deployment",
+                "customer_workload",
+                "live_github_enforcement",
+                "cloud_configuration",
+                "red_team_result",
+            ],
+        },
+    }
+
+
+def review_only_document() -> dict:
+    """The executable-on-this-PR shape: candidate verifier, review only."""
+    document = base_document()
+    document["producer"]["workflow"] = ".github/workflows/ci.yml#attestation-execution"
+    document["producer"]["trust_class"] = "isolated_local"
+    document["execution"]["runner"]["kind"] = "isolated_local_container"
+    verification = document["attestation"]["verification"]
+    verification["verified"] = False
+    verification["verifier"] = "apptheory-attestation-attestor@candidate-not-trusted:" + VERIFIER_PIN
+    document["acceptance"]["merge_eligible"] = False
+    document["acceptance"]["reason"] = "Review-only: the verifier was the candidate's own code"
+    return document
+
+
+def forged_self_attested_document() -> dict:
+    """A hand-written PASS that claims the protected class without a producer."""
+    document = base_document()
+    document["producer"]["workflow"] = ".github/workflows/ci.yml#attestation-execution"
+    verification = document["attestation"]["verification"]
+    verification["verifier_checkout_sha"] = HEAD  # the candidate verified itself
+    return document
+
+
+def mutations() -> list[tuple[str, str, dict]]:
+    cases: list[tuple[str, str, dict]] = []
+
+    def case(label: str, code: str, mutate) -> None:
+        document = base_document()
+        mutate(document)
+        cases.append((label, code, document))
+
+    case(
+        "forged-pass-is-refused",
+        "candidate cannot verify itself",
+        lambda d: d["attestation"]["verification"].__setitem__("verifier_checkout_sha", HEAD),
+    )
+
+    def head_mismatch(d: dict) -> None:
+        d["attestation"]["verification"]["run_readback"]["head_sha"] = "0" * 40
+
+    case("head-mismatch", "does not match source.sha", head_mismatch)
+
+    def tree_mismatch(d: dict) -> None:
+        d["attestation"]["verification"]["run_readback"]["tree_sha"] = "0" * 40
+
+    case("tree-mismatch", "does not match source.tree", tree_mismatch)
+
+    def stale_attempt(d: dict) -> None:
+        d["attestation"]["verification"]["run_readback"]["run_attempt"] = 1
+
+    case("stale-attempt", "does not match producer run_attempt", stale_attempt)
+
+    def manifest_mismatch(d: dict) -> None:
+        d["attestation"]["verification"]["run_readback"]["artifact_manifest_sha256"] = (
+            "sha256:" + "0" * 64
+        )
+
+    case("manifest-mismatch", "does not match input manifest", manifest_mismatch)
+
+    case(
+        "dispatch-event-eligible",
+        "only pull_request evidence can authorize a candidate merge",
+        lambda d: d["source"].__setitem__("event_name", "workflow_dispatch"),
+    )
+
+    case(
+        "branch-ref-with-pull-request-event",
+        "must use refs/pull/<number>/head",
+        lambda d: d["source"].__setitem__("ref", "refs/heads/feature"),
+    )
+
+    case(
+        "host-socket-mounted",
+        "host_socket_mounted: must be",
+        lambda d: d["execution"]["runner"].__setitem__("host_socket_mounted", True),
+    )
+
+    case(
+        "host-home-mounted",
+        "host_home_mounted: must be",
+        lambda d: d["execution"]["runner"].__setitem__("host_home_mounted", True),
+    )
+
+    case(
+        "execution-credentials",
+        "credentials: must be one of",
+        lambda d: d["execution"]["runner"].__setitem__("credentials", "inherit"),
+    )
+
+    case(
+        "fail-marked-eligible",
+        "FAIL/BLOCKED records are ineligible",
+        lambda d: (
+            d["records"][0].__setitem__("status", "FAIL"),
+            d["execution"]["commands"][0].__setitem__("exit_code", 1),
+        ),
+    )
+
+    case(
+        "zero-exit-with-fail-record",
+        "zero exit requires PASS",
+        lambda d: d["records"][0].__setitem__("status", "BLOCKED"),
+    )
+
+    case(
+        "unprotected-verifier-lineage",
+        "verifier_checkout_ancestor: must be true",
+        lambda d: d["attestation"]["verification"]["protected_ref_readback"].__setitem__(
+            "verifier_checkout_ancestor", False
+        ),
+    )
+
+    case(
+        "review-only-protected-missing-lineage",
+        "required for every verified protected producer",
+        lambda d: d["attestation"]["verification"].pop("protected_ref_readback"),
+    )
+
+    case(
+        "lineage-ref-disagrees-with-protected-ref",
+        "must match protected_ref",
+        lambda d: d["attestation"]["verification"]["protected_ref_readback"].__setitem__(
+            "ref", "refs/heads/main"
+        ),
+    )
+
+    case(
+        "temporal-inversion",
+        "must not precede execution completion",
+        lambda d: d["attestation"]["verification"].__setitem__("verified_at", "2026-12-09T09:00:00Z"),
+    )
+
+    case(
+        "created-before-verification",
+        "must not precede attestation verification",
+        lambda d: d.__setitem__("created_at", "2026-12-09T10:00:06Z"),
+    )
+
+    case(
+        "zero-run-id",
+        "must be a positive integer string",
+        lambda d: d["producer"].__setitem__("run_id", "0"),
+    )
+
+    case(
+        "impossible-date",
+        "must be a valid RFC3339 date-time",
+        lambda d: d["execution"].__setitem__("started_at", "2026-12-09T25:00:00Z"),
+    )
+
+    case(
+        "local-claimed-protected",
+        "local evidence cannot be merge-eligible",
+        lambda d: (
+            d["source"].__setitem__("event_name", "local"),
+            d["source"].__setitem__("ref", "local/review"),
+        ),
+    )
+
+    case(
+        "credential-shaped-content",
+        "credential-shaped content is forbidden",
+        lambda d: d.__setitem__(
+            "execution_id", "exec_apptheory_ghp_" + "a" * 30
+        ),
+    )
+
+    case(
+        "synthetic-canary",
+        "synthetic canary content is forbidden",
+        lambda d: d["proof"].__setitem__(
+            "does_not_prove",
+            d["proof"]["does_not_prove"] + ["SYNTHETICCANA6RY-leak"],
+        ),
+    )
+
+    case(
+        "personal-email",
+        "personal email is forbidden",
+        lambda d: d["attestation"].__setitem__("subject", "someone@example.com"),
+    )
+
+    case(
+        "unknown-field-fails-closed",
+        "unexpected field",
+        lambda d: d.__setitem__("approved_by", "self"),
+    )
+
+    case(
+        "unknown-producer-workflow",
+        "is not a workflow the encoded policy names",
+        lambda d: d["producer"].__setitem__("workflow", "unreviewed-lane.yml"),
+    )
+
+    case(
+        "lease-without-credentials",
+        "inert lease references are forbidden",
+        lambda d: d["execution"]["runner"].__setitem__("lease_ref", "lease://synthetic-lease"),
+    )
+
+    case(
+        "duplicate-record",
+        "duplicate gate/profile record",
+        lambda d: d["records"].append(copy.deepcopy(d["records"][0])),
+    )
+
+    case(
+        "record-for-a-gate-that-did-not-run",
+        "must exactly match executed commands",
+        lambda d: d["records"][0].__setitem__("gate", "rubric"),
+    )
+
+    # AT1391-R0-F2: a commit name is not a verifier. An eligible document must
+    # name the verifier file-set digest the protected lane observed, and a
+    # candidate verifier can never carry an eligible verdict.
+    case(
+        "eligible-without-verifier-file-set-pin",
+        "must name the protected attestor's verifier file-set pin",
+        lambda d: d["attestation"]["verification"].__setitem__(
+            "verifier", "apptheory-attestation-attestor@protected"
+        ),
+    )
+    case(
+        "eligible-with-candidate-verifier-pin",
+        "must name the protected attestor's verifier file-set pin",
+        lambda d: d["attestation"]["verification"].__setitem__(
+            "verifier", "apptheory-attestation-attestor@candidate-not-trusted:" + VERIFIER_PIN
+        ),
+    )
+    case(
+        "eligible-with-unrelated-verifier-name",
+        "must name the protected attestor's verifier file-set pin",
+        lambda d: d["attestation"]["verification"].__setitem__(
+            "verifier", "apptheory-attestation-attestor@protected:" + "sha256:" + "=" * 64
+        ),
+    )
+
+    return cases
+
+
+class ContractRefusalTests(unittest.TestCase):
+    """Each mutation is refused, and refused for the intended reason."""
+
+    def setUp(self) -> None:
+        self.policy = attestation.load_policy()
+        self.schema = attestation.load_schema(policy=self.policy)
+
+    def test_control_a_valid_protected_attestation_is_accepted(self) -> None:
+        document = base_document()
+        self.assertEqual(attestation.document_errors(document, self.policy, self.schema), [])
+        summary = attestation.summarize(document)
+        self.assertTrue(summary["merge_eligible"])
+        self.assertEqual(summary["trust_class"], "protected_attestation_workflow")
+
+    def test_control_a_valid_review_only_attestation_is_accepted(self) -> None:
+        document = review_only_document()
+        self.assertEqual(attestation.document_errors(document, self.policy, self.schema), [])
+        self.assertFalse(attestation.summarize(document)["merge_eligible"])
+
+    def test_repro_every_mutation_is_refused_for_its_intended_reason(self) -> None:
+        for label, expected, document in mutations():
+            with self.subTest(mutation=label):
+                errors = attestation.document_errors(document, self.policy, self.schema)
+                self.assertTrue(errors, f"{label}: mutation was accepted")
+                joined = " | ".join(errors)
+                self.assertIn(expected, joined, f"{label}: refused for the wrong reason: {joined}")
+
+    def test_repro_unsafe_documents_cannot_be_summarized_as_eligible(self) -> None:
+        for label, _expected, document in mutations():
+            with self.subTest(mutation=label):
+                with self.assertRaises(attestation.ContractError):
+                    attestation.require_valid(document, self.policy, self.schema)
+
+
+class LegacyShapeOnlyVerifierTests(unittest.TestCase):
+    """The R3-4 old-versus-new control.
+
+    `legacy_accepts` reproduces the pre-R3-1 acceptance predicate of the tracked
+    evidence lane: required keys present, digests well formed, verdict PASS. It
+    is a test-local replica, never a shipped verifier, and it exists so the
+    difference this assignment makes is observable rather than asserted.
+    """
+
+    REQUIRED = {"contract", "execution_id", "created_at", "producer", "source", "records", "acceptance"}
+
+    def legacy_accepts(self, document: dict) -> bool:
+        if set(document) != self.REQUIRED | {
+            "inputs",
+            "execution",
+            "attestation",
+            "proof",
+        }:
+            return False
+        if document.get("contract") != attestation.CONTRACT:
+            return False
+        digests = [
+            document["inputs"]["manifest_sha256"],
+            document["inputs"]["command_plan_sha256"],
+            document["inputs"]["toolchain_lock_sha256"],
+        ]
+        if not all(attestation.SHA256_RE.fullmatch(value) for value in digests):
+            return False
+        statuses = [record["status"] for record in document["records"]]
+        if not statuses or any(status != "PASS" for status in statuses):
+            return False
+        return True
+
+    def test_repro_legacy_verifier_accepts_what_this_verifier_refuses(self) -> None:
+        policy = attestation.load_policy()
+        schema = attestation.load_schema(policy=policy)
+        refused: list[str] = []
+        for label, _expected, document in mutations():
+            if not self.legacy_accepts(document):
+                continue
+            refused.append(label)
+            self.assertIsInstance(document["acceptance"]["merge_eligible"], bool)
+            with self.subTest(mutation=label):
+                self.assertTrue(
+                    attestation.document_errors(document, policy, schema),
+                    f"{label}: both verifiers accepted the document",
+                )
+        # The old predicate really is blind to provenance, not merely to one case.
+        for required in (
+            "forged-pass-is-refused",
+            "credential-shaped-content",
+            "head-mismatch",
+            "dispatch-event-eligible",
+            "eligible-without-verifier-file-set-pin",
+            "eligible-with-candidate-verifier-pin",
+        ):
+            self.assertIn(required, refused)
+
+    def test_control_the_legacy_verifier_accepts_the_honest_document(self) -> None:
+        self.assertTrue(self.legacy_accepts(base_document()))
+
+
+class VerifierFileSetTests(unittest.TestCase):
+    """AT1391-R0-F2: the verifier is bound by content, and bound completely."""
+
+    def test_control_the_file_set_digest_is_stable_and_complete(self) -> None:
+        first = attestation.verifier_file_set_digest(HERE)
+        self.assertRegex(first, r"^sha256:[a-f0-9]{64}$")
+        self.assertEqual(first, attestation.verifier_file_set_digest(HERE))
+        self.assertIn("run-lane.sh", attestation.VERIFIER_FILES)
+
+    def test_repro_a_missing_verifier_file_has_no_digest(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in attestation.VERIFIER_FILES:
+                target = Path(tmp) / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text((HERE / name).read_text(encoding="utf-8"), encoding="utf-8")
+            (Path(tmp) / "consumer.py").unlink()
+            with self.assertRaises(attestation.ContractError) as caught:
+                attestation.verifier_file_set_digest(Path(tmp))
+        self.assertEqual(caught.exception.code, "verifier-incomplete")
+
+    def test_repro_one_changed_verifier_byte_changes_the_pin(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in attestation.VERIFIER_FILES:
+                target = Path(tmp) / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text((HERE / name).read_text(encoding="utf-8"), encoding="utf-8")
+            baseline = attestation.verifier_file_set_digest(Path(tmp))
+            self.assertEqual(baseline, attestation.verifier_file_set_digest(HERE))
+            with (Path(tmp) / "attester.py").open("a", encoding="utf-8") as handle:
+                handle.write("# a candidate edit\n")
+            self.assertNotEqual(attestation.verifier_file_set_digest(Path(tmp)), baseline)
+
+    def test_repro_a_candidate_lane_demand_is_refused_by_the_policy(self) -> None:
+        import tempfile
+
+        raw = json.loads((HERE / "attestation-policy.json").read_text(encoding="utf-8"))
+        raw["lane"]["candidateDemand"] = "merge-eligible"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "policy.json"
+            path.write_text(json.dumps(raw), encoding="utf-8")
+            with self.assertRaises(attestation.ContractError) as caught:
+                attestation.load_policy(path)
+        self.assertEqual(caught.exception.code, "policy-invalid")
+        self.assertIn("candidateDemand must be review-only", caught.exception.message)
+
+
+class SchemaFailClosedTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.policy = attestation.load_policy()
+        self.schema = attestation.load_schema(policy=self.policy)
+
+    def test_control_the_encoded_schema_pin_matches_the_vendored_schema(self) -> None:
+        self.assertEqual(
+            self.policy.schema_sha256,
+            "sha256:57ac8722ef534e35de9263c08a0984f02ca5572a1130de37d51c749bb8568bd1",
+        )
+
+    def test_repro_an_unknown_schema_keyword_is_refused_not_ignored(self) -> None:
+        probe = {"const": attestation.CONTRACT, "futureKeyword": True}
+        errors = attestation.schema_errors(attestation.CONTRACT, probe)
+        self.assertTrue(any("unsupported JSON Schema keyword futureKeyword" in error for error in errors))
+
+    def test_repro_a_foreign_schema_file_is_refused_by_the_pin(self) -> None:
+        import tempfile
+
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
+            json.dump(self.schema, handle)
+            handle.write(" ")
+            altered = Path(handle.name)
+        try:
+            with self.assertRaises(attestation.ContractError) as caught:
+                attestation.load_schema(altered, self.policy)
+            self.assertEqual(caught.exception.code, "schema-digest-mismatch")
+        finally:
+            altered.unlink()
+
+
+class PolicyTests(unittest.TestCase):
+    def test_repro_an_undeclared_policy_key_is_refused(self) -> None:
+        import tempfile
+
+        raw = json.loads((HERE / "attestation-policy.json").read_text(encoding="utf-8"))
+        raw["allowUnsignedRecords"] = True
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
+            json.dump(raw, handle)
+            path = Path(handle.name)
+        try:
+            with self.assertRaises(attestation.ContractError) as caught:
+                attestation.load_policy(path)
+            self.assertEqual(caught.exception.code, "policy-unknown-key")
+        finally:
+            path.unlink()
+
+    def test_repro_a_policy_that_admits_a_host_home_mount_is_refused(self) -> None:
+        import tempfile
+
+        raw = json.loads((HERE / "attestation-policy.json").read_text(encoding="utf-8"))
+        raw["isolation"]["hostHomeMounted"] = True
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
+            json.dump(raw, handle)
+            path = Path(handle.name)
+        try:
+            with self.assertRaises(attestation.ContractError) as caught:
+                attestation.load_policy(path)
+            self.assertEqual(caught.exception.code, "policy-invalid")
+        finally:
+            path.unlink()
+
+    def test_control_merge_eligibility_requires_the_encoded_credential_mode(self) -> None:
+        policy = attestation.load_policy()
+        self.assertEqual(policy.merge_eligible_credential_mode, "none")
+        self.assertIn("none", policy.credential_modes)
+
+
+class LogBindingTests(unittest.TestCase):
+    """AT1391-R0-F3, protected-lane half: a log digest must describe its content.
+
+    The producer writes one capture per command into the bundle it publishes and
+    records its sha256 in the manifest and in the per-gate record. Before this
+    control the digest was never compared with the bytes that travelled, so a
+    record could name content the bundle did not carry -- the same defect the
+    committed local records had, in the lane that is meant to be the stronger
+    class. Each case below drives the real check the producer runs.
+    """
+
+    class Command:
+        def __init__(self, gate: str, profile: str, digest: str) -> None:
+            self.gate = gate
+            self.profile = profile
+            self.log_sha256 = digest
+
+    def setUp(self) -> None:
+        import tempfile
+
+        self.logs = Path(tempfile.mkdtemp(prefix="producer-logs."))
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.logs, ignore_errors=True))
+
+    def write_log(self, gate: str, profile: str, content: bytes) -> str:
+        (self.logs / f"{gate}-{profile}.log").write_bytes(content)
+        return isolation.digest_bytes(content)
+
+    def test_control_a_bound_bundle_passes(self) -> None:
+        digest = self.write_log("unit", "default", b"go test ./...\nok\n")
+        command = self.Command("unit", "default", digest)
+        self.assertIsNone(producer.verify_log_bindings([command], self.logs))
+
+    def test_repro_a_missing_log_is_refused(self) -> None:
+        command = self.Command("unit", "default", "sha256:" + "ab" * 32)
+        reason = producer.verify_log_bindings([command], self.logs)
+        self.assertIsNotNone(reason, "a record naming a log the bundle does not carry was accepted")
+        self.assertIn("log-binding-missing", reason or "")
+
+    def test_repro_a_log_that_contradicts_its_digest_is_refused(self) -> None:
+        digest = self.write_log("unit", "default", b"real content\n")
+        (self.logs / "unit-default.log").write_bytes(b"swapped content\n")
+        command = self.Command("unit", "default", digest)
+        reason = producer.verify_log_bindings([command], self.logs)
+        self.assertIsNotNone(reason, "a log contradicting its own digest was accepted")
+        self.assertIn("log-binding-mismatch", reason or "")
+
+    def test_control_every_record_declares_its_log_reach(self) -> None:
+        """The declaration is what stops an ephemeral digest reading as checkable."""
+        self.assertEqual(producer.LOG_AUTHORITY, "run-ephemeral")
+        source = (HERE / "producer.py").read_text(encoding="utf-8")
+        self.assertIn('"logAuthority": LOG_AUTHORITY', source)
+        self.assertIn('"log_authority": LOG_AUTHORITY', source)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

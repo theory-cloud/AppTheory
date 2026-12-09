@@ -163,6 +163,18 @@ def script_refs(block: str) -> set[str]:
     return {match.group(0) for match in SCRIPT_REF.finditer(block)}
 
 
+def duplicate_job_names(workflow: str) -> dict[str, int]:
+    """Job display names that a workflow declares more than once."""
+    path = workflows / workflow
+    if not path.is_file():
+        return {}
+    counts: dict[str, int] = {}
+    for match in re.finditer(r"(?m)^    name:[ \t]*(.+?)[ \t]*$", read(path)):
+        name = match.group(1).strip().strip("'\"")
+        counts[name] = counts.get(name, 0) + 1
+    return {name: count for name, count in counts.items() if count > 1}
+
+
 def review_trigger_block(text: str) -> str | None:
     """The body of the `pull_request_review:` trigger entry, or None."""
     lines = text.splitlines()
@@ -179,12 +191,12 @@ def review_trigger_block(text: str) -> str | None:
     return "\n".join(collected) if inside else None
 
 
-def review_trigger_branches(trigger: str) -> set[str]:
-    """The base branches a `pull_request_review` trigger is filtered to.
+def review_trigger_branches(trigger: str) -> set[str] | None:
+    """The base branches a `pull_request_review` trigger claims to be filtered to.
 
-    An absent `branches:` filter means every base branch, which covers both
-    release branches. The flow form (`branches: [a, b]`) and the block form are
-    both read, so a narrowed filter cannot pass as a substring match.
+    `pull_request_review` supports no branch filter, so this should only ever be
+    None: a `branches:` key here scopes nothing GitHub evaluates (THE-3780 row
+    67). The reader stays so the check can refuse the key rather than ignore it.
     """
     lines = trigger.splitlines()
     for index, line in enumerate(lines):
@@ -201,7 +213,7 @@ def review_trigger_branches(trigger: str) -> set[str]:
                 break
             branches.add(item.group(1).strip().strip("'\""))
         return branches
-    return {"premain", "main"}
+    return None
 
 
 def review_trigger_types(trigger: str) -> set[str] | None:
@@ -432,8 +444,13 @@ def context_checks(base: str, item: dict) -> None:
                 f"{workflow} does not subscribe the pull_request_review trigger to exactly "
                 f"the submitted activity (found {found})"
             )
-        if base not in review_trigger_branches(trigger):
-            report(f"{workflow} does not cover the {base} base in its pull_request_review trigger")
+        trigger_branches = review_trigger_branches(trigger)
+        if trigger_branches is not None:
+            report(
+                f"{workflow} filters its pull_request_review trigger to "
+                f"{', '.join(sorted(trigger_branches))}; the event supports no branch filter, so the "
+                f"filter scopes nothing GitHub evaluates"
+            )
     if not job:
         report(f"required context {context} declares no job id")
         return
@@ -526,6 +543,30 @@ for entry in producers:
         continue
     if not any(item.get("rulesetRequired") for item in required):
         report(f"{base} declares no ruleset-required context")
+    # GitHub counts a context once per head commit and reads the latest run for
+    # it. Two declarations of the same name -- in the lane record or as two jobs
+    # with the same name: -- mean one of them can fail while the other reports
+    # green, and the required check is satisfied by whichever finished last
+    # (THE-3780 row 14).
+    seen: dict[str, str] = {}
+    for item in required:
+        context = str(item.get("context") or "")
+        if context in seen:
+            report(
+                f"{base} declares required context {context!r} twice "
+                f"(jobs {seen[context]!r} and {str(item.get('job') or '')!r}); GitHub counts the "
+                f"context once, so a duplicate success can mask a failing run"
+            )
+        else:
+            seen[context] = str(item.get("job") or "")
+    for context_workflow in sorted({str(item.get("workflow") or "") for item in required}):
+        for context, count in duplicate_job_names(context_workflow).items():
+            if context not in seen:
+                continue
+            report(
+                f"{context_workflow} declares {count} jobs named {context!r}; the required context is "
+                f"counted once, so a duplicate success can mask a failing run"
+            )
     for item in required:
         context_checks(base, item)
 
@@ -682,12 +723,55 @@ PY
   expect_fixture_failure "a review trigger widened to a superset fails" \
     "does not subscribe the pull_request_review trigger to exactly the submitted activity" "${fixture}"
 
-  # 4. The review trigger narrowed away from a release branch.
-  fixture="$(new_fixture review-trigger-omits-main)"
-  sed -i.bak 's|    branches: \[premain, main\]|    branches: [premain]|' "${fixture}/.github/workflows/ci.yml"
+  # 4. The review trigger carrying the branch filter the event does not support
+  #    (THE-3780 row 67). It scopes nothing GitHub evaluates, so it is refused.
+  fixture="$(new_fixture review-trigger-branch-filter)"
+  sed -i.bak 's|    types: \[submitted\]|    types: [submitted]\n    branches: [premain, main]|' "${fixture}/.github/workflows/ci.yml"
   rm -f "${fixture}/.github/workflows/ci.yml.bak"
-  expect_fixture_failure "a review trigger that omits main fails" \
-    "does not cover the main base" "${fixture}"
+  expect_fixture_failure "a review trigger carrying an unsupported branch filter fails" \
+    "the event supports no branch filter" "${fixture}"
+
+  # 4b. A required context declared twice. GitHub counts the context once and
+  #     reads the latest run for it, so a duplicate green can mask a failing twin
+  #     (THE-3780 row 14).
+  fixture="$(new_fixture duplicate-required-context)"
+  python3 - "${fixture}/.github/release-lane.json" <<'DUPLICATE_CONTEXT'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+document = json.loads(path.read_text(encoding="utf-8"))
+for contexts in document["requiredContexts"].values():
+    if not isinstance(contexts, list) or not contexts:
+        continue
+    contexts.append(dict(contexts[0]))
+    break
+path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+DUPLICATE_CONTEXT
+  expect_fixture_failure "a required context declared twice fails" \
+    "declares required context" "${fixture}"
+
+  # 4c. Two jobs reporting the same context name. The ruleset counts one context,
+  #     so the second job is a duplicate success surface.
+  fixture="$(new_fixture duplicate-job-name)"
+  python3 - "${fixture}/.github/workflows/ci.yml" <<'DUPLICATE_JOB'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+twin = (
+    "  release-security-gates-copy:\n"
+    "    name: Release/security gates\n"
+    "    runs-on: ubuntu-latest\n"
+    "    steps:\n"
+    "      - run: echo ok\n"
+)
+path.write_text(text.rstrip("\n") + "\n" + twin, encoding="utf-8")
+DUPLICATE_JOB
+  expect_fixture_failure "a duplicate job name for a required context fails" \
+    "declares 2 jobs named 'Release/security gates'" "${fixture}"
 
   # 5. A required context whose job id no longer matches the declaration would
   #    never report that context.

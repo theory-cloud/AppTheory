@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import subprocess
@@ -37,6 +38,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Callable
 
 from cleanup_safety import UnsafeCleanup, owned_root, owned_work_root, remove_tree  # noqa: E402
 
@@ -357,10 +359,37 @@ def host_port(name: str) -> int:
         raise AssetFailure(f"{name}: unexpected published port {result.stdout.strip()!r}") from exc
 
 
-def invoke(name: str, port: int, case: AssetCase) -> dict:
-    deadline = time.monotonic() + READY_TIMEOUT
+# These are the ways a container that is still binding its port answers, and the
+# loop below exists to retry them until READY_TIMEOUT. A reset while the response
+# head is read arrives as `http.client.RemoteDisconnected` -- an HTTPException,
+# not a URLError -- and used to escape this loop as a traceback, so a woken
+# runtime was reported as a broken asset instead of a retried attempt.
+RETRYABLE_INVOKE_ERRORS: tuple[type[BaseException], ...] = (
+    urllib.error.URLError,
+    TimeoutError,
+    ConnectionError,
+    http.client.HTTPException,
+    json.JSONDecodeError,
+)
+
+
+def invoke(
+    name: str,
+    port: int,
+    case: AssetCase,
+    *,
+    opener: Callable[..., Any] | None = None,
+    monotonic: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
+    log_reader: Callable[[], object] | None = None,
+) -> dict:
+    opener = urllib.request.urlopen if opener is None else opener
+    monotonic = time.monotonic if monotonic is None else monotonic
+    sleep = time.sleep if sleep is None else sleep
+    log_reader = (lambda: run(["docker", "logs", name], timeout=60)) if log_reader is None else log_reader
+    deadline = monotonic() + READY_TIMEOUT
     last_error = ""
-    while time.monotonic() < deadline:
+    while monotonic() < deadline:
         request = urllib.request.Request(
             f"http://127.0.0.1:{port}{INVOCATION_PATH}",
             data=event_body(case),
@@ -368,15 +397,14 @@ def invoke(name: str, port: int, case: AssetCase) -> dict:
             headers={"content-type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=INVOKE_TIMEOUT) as response:
+            with opener(request, timeout=INVOKE_TIMEOUT) as response:
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             last_error = f"HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')}"
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-            last_error = str(exc)
-        time.sleep(0.5)
-    logs = run(["docker", "logs", name], timeout=60)
-    raise AssetFailure(f"{case.name}: runtime never answered ({last_error})", combined(logs))
+        except RETRYABLE_INVOKE_ERRORS as exc:
+            last_error = f"{type(exc).__name__}: {exc}"
+        sleep(0.5)
+    raise AssetFailure(f"{case.name}: runtime never answered ({last_error})", combined(log_reader()))
 
 
 def assert_invocation(case: AssetCase, result: dict) -> None:

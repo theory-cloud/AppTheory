@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Purpose: verify the reference isolated-execution/protected-attestation lane.
+#
+# Runs the lane's own controls offline: the contract implementation, the
+# fail-closed consumer, and the isolation producer/attester. Nothing here reads
+# the network, a cloud API or a home directory credential; the protected lane
+# itself only runs in CI, where the workflow supplies the run readback.
+#
+# Exit codes: 0 PASS, 1 FAIL, 2 BLOCKED (a required control could not run).
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "attestation: BLOCKED (python3 is required for the attestation controls)" >&2
+  exit 2
+fi
+
+suites=(
+  "scripts/gov-attestation/test_attestation.py"
+  "scripts/gov-attestation/test_consumer.py"
+  "scripts/gov-attestation/test_isolation.py"
+  "scripts/gov-attestation/test_readback.py"
+)
+
+for suite in "${suites[@]}"; do
+  if ! PYTHONDONTWRITEBYTECODE=1 python3 "${suite}" >/dev/null 2>&1; then
+    echo "attestation: FAIL (${suite})" >&2
+    PYTHONDONTWRITEBYTECODE=1 python3 "${suite}" 2>&1 | tail -n 40 >&2 || true
+    exit 1
+  fi
+done
+
+# The encoded policy must accept exactly the tracked reference plan: a plan the
+# policy does not cover, or a policy the plan outgrows, is drift.
+if ! PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "scripts/gov-attestation")
+import attestation
+import isolation
+
+policy = attestation.load_policy()
+attestation.load_schema(policy=policy)
+plan = isolation.load_plan(Path("scripts/gov-attestation/plan/attestation-reference.json"))
+gates = sorted(command["gate"] for command in plan["commands"])
+print("attestation: plan " + ",".join(gates))
+PY
+then
+  echo "attestation: FAIL (the encoded policy or the tracked plan is not consistent)" >&2
+  exit 1
+fi
+
+# The lane's decision table: review-only is a class a real execution can satisfy,
+# and only a protected verifier may ever answer a merge-eligible demand.
+if ! bash scripts/gov-attestation/run-lane.sh --self-test >/dev/null 2>&1; then
+  echo "attestation: FAIL (run-lane decision table)" >&2
+  bash scripts/gov-attestation/run-lane.sh --self-test 2>&1 | tail -n 20 >&2 || true
+  exit 1
+fi
+
+echo "attestation: PASS (contract, consumer and isolation controls; review-only lane)"
