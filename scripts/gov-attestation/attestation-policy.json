@@ -1,0 +1,39 @@
+{
+  "policyVersion": 1,
+  "contract": "theorycloud_execution_attestation.v0.1",
+  "contractSchema": {
+    "path": "scripts/gov-attestation/attestation.schema.json",
+    "sha256": "sha256:57ac8722ef534e35de9263c08a0984f02ca5572a1130de37d51c749bb8568bd1"
+  },
+  "protectedRefs": ["refs/heads/staging", "refs/heads/premain", "refs/heads/main"],
+  "protectedVerifierWorkflow": ".github/workflows/ci.yml#attestation-attestor",
+  "producerWorkflow": ".github/workflows/ci.yml#attestation-execution",
+  "candidateEvent": {
+    "event": "pull_request",
+    "refPattern": "^refs/pull/[0-9]+/head$"
+  },
+  "maxAttestationAgeSeconds": 86400,
+  "maxClockSkewSeconds": 300,
+  "isolation": {
+    "protectedRunnerKind": "fresh_ci_container",
+    "localRunnerKind": "isolated_local_container",
+    "credentialModes": ["none"],
+    "mergeEligibleCredentialMode": "none",
+    "networkEgress": ["none", "restricted"],
+    "hostHomeMounted": false,
+    "hostSocketMounted": false,
+    "freshWorkspace": true
+  },
+  "bootstrap": {
+    "allowPendingProtectedPolicyForRefs": ["refs/heads/staging"],
+    "requiresMissingPath": "scripts/gov-attestation/attestation-policy.json",
+    "maximumAgeSeconds": 86400
+  },
+  "proofLimits": [
+    "deployment",
+    "customer_workload",
+    "live_github_enforcement",
+    "cloud_configuration",
+    "red_team_result"
+  ]
+}
