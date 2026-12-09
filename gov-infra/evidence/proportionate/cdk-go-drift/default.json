@@ -5,16 +5,16 @@
         "bash",
         "scripts/verify-cdk-go-drift.sh"
       ],
-      "durationSeconds": 19.866,
+      "durationSeconds": 22.293,
       "executed": true,
-      "exitCode": 1,
-      "finishedAt": "2026-12-09T15:30:37Z",
+      "exitCode": 0,
+      "finishedAt": "2026-12-09T16:53:33Z",
       "id": "cdk-go-drift",
-      "inputsDigest": "sha256:1df7c8ca80a728f6346fa8ed9e758038cce90d9ba3361eee2da8b77745894772",
-      "logDigest": "sha256:65a5c5b94bf61c8375da7ad6a2bb623da9f727e024959694e1d5d3cabaaa79c1",
-      "logRef": "gov-infra/evidence/proportionate/local/cdk-go-drift-cdk-go-drift-20261209T153017Z-94020.log",
+      "inputsDigest": "sha256:52288938e0c2c9992e63e87b57920993fba5dfa69440977cfed77f94803ddca9",
+      "logDigest": "sha256:44b9bbf0158578e478e5108f17a76e3dd2846977e0ad3662f4d36f7498a3ecbf",
+      "logRef": "gov-infra/evidence/proportionate/local/cdk-go-drift-cdk-go-drift-20261209T165311Z-57435.log",
       "reused": false,
-      "startedAt": "2026-12-09T15:30:17Z"
+      "startedAt": "2026-12-09T16:53:11Z"
     }
   ],
   "consumed": [],
@@ -35,18 +35,18 @@
     "tool": "scripts/evidence/validation_evidence.py"
   },
   "profile": "default",
-  "reason": "command failed: cdk-go-drift exit=1",
-  "recordedAt": "2026-12-09T15:30:37Z",
+  "reason": "",
+  "recordedAt": "2026-12-09T16:53:33Z",
   "releaseOnly": {
-    "digest": "sha256:373b553076542dae1ad95bf7449fdc31f75a9f43925aff8fbcaec44a126a3294",
-    "fileCount": 565,
-    "normalizedDigest": "sha256:6448df10fe32817f3856e6432cccd2fd3d20ff5e452748cfa5447dfd34078e80",
+    "digest": "sha256:de0f492fdb9b74b96f852731026fc94256f2092331db61992b0c64732e28d96a",
+    "fileCount": 566,
+    "normalizedDigest": "sha256:2da1bfe31b98052ce501681a7402bd81e891f0495cf08270ee5c0262e557c350",
     "version": "7.7.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:4d060e59ecb008bbcb78319c1bbebca7c23ac680533eccdd0276e74435b97b44",
+    "digest": "sha256:f656854a5bfed65dacd951c62401479298ff20da4cc002421777bbaef5b89388",
     "fileCount": 691,
     "paths": [
       "cdk/",
@@ -59,8 +59,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:204d9630e4cfdd52e8332e9f1622aa8e377625cb44c81bf8dcb2cd61993aa934",
-    "fileCount": 2971
+    "digest": "sha256:695c1c0eaa5b60d3e2517ef86a62168d1495707ebdf57adf227abcddcf665af9",
+    "fileCount": 2970
   },
-  "verdict": "FAIL"
+  "verdict": "PASS"
 }
