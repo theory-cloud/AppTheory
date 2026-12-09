@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
@@ -3637,6 +3638,123 @@ class McpFacadeCredentialArgumentTests(unittest.TestCase):
                     admin_token="-leading",
                 )
                 self.assertEqual("-leading", self.replay_parser(sequence).parse_args(argv[2:]).admin_token)
+
+
+class LambdaAssetInvokeRetryTests(unittest.TestCase):
+    """The asset invocation retries a runtime that is still binding its port.
+
+    ``verify-lambda-assets.py`` invokes every built asset in its official runtime
+    image, and the loop that waits for the runtime to answer is the retry policy:
+    a container that has just started resets the connection instead of answering.
+    A reset while the response head is read arrives as
+    ``http.client.RemoteDisconnected``, which is an ``HTTPException`` and not a
+    ``URLError``, so it escaped the loop as a traceback and reported a woken
+    runtime as a broken asset. That is exactly what happened twice in one
+    collection pass (hello-world-py, then the same case again).
+
+    The retry must never become a pass: the control keeps a runtime that never
+    answers and requires the recorded failure, with the runtime's logs attached.
+    """
+
+    def module(self):
+        spec = importlib.util.spec_from_file_location(
+            "verify_lambda_assets", HERE / "verify-lambda-assets.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["verify_lambda_assets"] = module
+        spec.loader.exec_module(module)
+        return module
+
+    @staticmethod
+    def clock():
+        """A monotonic clock the case advances, so no retry waits in real time."""
+        now = [0.0]
+        return now, (lambda: now[0]), (lambda seconds: now.__setitem__(0, now[0] + seconds))
+
+    @staticmethod
+    def response(payload: bytes):
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return payload
+
+        return Response()
+
+    def test_a_reset_while_the_response_head_is_read_is_retried(self):
+        module = self.module()
+        now, monotonic, sleep = self.clock()
+        attempts = []
+        # The class the reset arrives as, pinned by name: a retry list that only
+        # names URLError, TimeoutError and JSONDecodeError never saw it.
+        self.assertTrue(
+            any(issubclass(http.client.RemoteDisconnected, error) for error in module.RETRYABLE_INVOKE_ERRORS),
+            module.RETRYABLE_INVOKE_ERRORS,
+        )
+
+        def opener(request, timeout):
+            attempts.append(timeout)
+            if len(attempts) == 1:
+                raise http.client.RemoteDisconnected("Remote end closed connection without response")
+            return self.response(b'{"statusCode": 200}')
+
+        result = module.invoke(
+            "apptheory-lambda-assets-test-hello-world-py",
+            8151,
+            module.CASES[0],
+            opener=opener,
+            monotonic=monotonic,
+            sleep=sleep,
+            log_reader=lambda: subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr=""),
+        )
+        self.assertEqual({"statusCode": 200}, result)
+        self.assertEqual(2, len(attempts), "the reset must cost one retry, not the row")
+
+    def test_a_reset_off_the_retry_list_is_not_swallowed(self):
+        module = self.module()
+        _now, monotonic, sleep = self.clock()
+
+        def opener(request, timeout):
+            raise RuntimeError("the handler answered with a body the client cannot parse")
+
+        with self.assertRaises(RuntimeError):
+            module.invoke(
+                "apptheory-lambda-assets-test-hello-world-py",
+                8151,
+                module.CASES[0],
+                opener=opener,
+                monotonic=monotonic,
+                sleep=sleep,
+                log_reader=lambda: subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr=""),
+            )
+
+    def test_a_runtime_that_never_answers_still_fails_with_its_logs(self):
+        module = self.module()
+        _now, monotonic, sleep = self.clock()
+
+        def opener(request, timeout):
+            raise http.client.RemoteDisconnected("Remote end closed connection without response")
+
+        logs = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="START RequestId: abc\nREPORT RequestId: abc\n", stderr=""
+        )
+        with self.assertRaises(module.AssetFailure) as raised:
+            module.invoke(
+                "apptheory-lambda-assets-test-hello-world-py",
+                8151,
+                module.CASES[0],
+                opener=opener,
+                monotonic=monotonic,
+                sleep=lambda seconds: sleep(61.0),
+                log_reader=lambda: logs,
+            )
+        self.assertIn("runtime never answered", raised.exception.message)
+        self.assertIn("RemoteDisconnected", raised.exception.message)
+        self.assertIn("START RequestId: abc", raised.exception.output)
 
 
 if __name__ == "__main__":
