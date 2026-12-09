@@ -83,6 +83,12 @@ FORBIDDEN_ENV_PREFIXES = (
 
 SOCKET_PATHS = ("/var/run/docker.sock", "/run/docker.sock", "/run/podman/podman.sock")
 
+# The permission bits an exported tree keeps. A git archive member carries one of
+# the two modes a commit can represent (0644 or 0755) plus directory bits; the
+# mask keeps the executed bytes and the listing honest without letting an
+# archive widen a file into something a commit could not have carried.
+FILE_MODE_MASK = 0o777
+
 SHELL_PROGRAMS = {"sh", "bash", "dash", "zsh", "ksh", "csh", "fish", "cmd", "powershell", "pwsh"}
 
 HOST_HOME_SENTINEL = ".apptheory-attestation-host-home-sentinel"
@@ -350,12 +356,14 @@ def export_tree(repo: Path, head_sha: str, destination: Path) -> None:
     )
     tar_path = destination / ".source.tar"
     tar_path.write_bytes(archive.stdout)
+    root = destination.resolve()
     try:
         with tarfile.open(tar_path) as handle:
-            for member in handle.getmembers():
+            members = handle.getmembers()
+            for member in members:
                 target = (destination / member.name).resolve()
                 require(
-                    str(target).startswith(str(destination.resolve())),
+                    str(target).startswith(str(root)),
                     "source-unbound",
                     f"archive member escapes the workspace: {member.name}",
                 )
@@ -364,7 +372,29 @@ def export_tree(repo: Path, head_sha: str, destination: Path) -> None:
                     "source-unbound",
                     f"archive member is not a regular file or directory: {member.name}",
                 )
-            handle.extractall(destination)
+            # Write each validated member explicitly instead of handing the whole
+            # archive to an extract-all call: a member name is attacker-influenced
+            # input (it comes from a commit), and the refusal above is only worth
+            # anything if the bytes are written by the path that performed it.
+            for member in members:
+                target = destination / member.name
+                if member.isdir():
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                source = handle.extractfile(member)
+                require(
+                    source is not None,
+                    "source-unbound",
+                    f"archive member could not be read: {member.name}",
+                )
+                with source, target.open("wb") as sink:
+                    while True:
+                        chunk = source.read(1 << 16)
+                        if not chunk:
+                            break
+                        sink.write(chunk)
+                target.chmod(member.mode & FILE_MODE_MASK)
     finally:
         tar_path.unlink(missing_ok=True)
 

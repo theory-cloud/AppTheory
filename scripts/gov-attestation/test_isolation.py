@@ -231,6 +231,44 @@ class WorkspaceTests(unittest.TestCase):
             isolation.export_tree(self.repo, "main", self.root / "dest")
         self.assertEqual(caught.exception.code, "source-unbound")
 
+    def test_control_the_export_keeps_the_executable_bit(self) -> None:
+        """The exported bytes keep the one mode fact a commit carries.
+
+        A member is written by the loop that validated it, so the executable bit
+        has to survive that loop rather than being assumed from an extract-all.
+        """
+        script = self.repo / "run.sh"
+        script.write_text("#!/bin/sh\ntrue\n", encoding="utf-8")
+        script.chmod(0o755)
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-am", "add an executable")
+        head = git(self.repo, "rev-parse", "HEAD")
+        destination = self.root / "exec-export"
+        destination.mkdir()
+        isolation.export_tree(self.repo, head, destination)
+        exported = destination / "run.sh"
+        self.assertTrue(exported.is_file())
+        self.assertTrue(os.access(exported, os.X_OK), oct(exported.stat().st_mode))
+        self.assertEqual(exported.read_text(encoding="utf-8"), "#!/bin/sh\ntrue\n")
+
+    def test_repro_an_archive_member_that_is_a_link_is_refused(self) -> None:
+        """A member name is commit-controlled input; only files and directories pass.
+
+        The refusal is what lets the export write each member explicitly, so a
+        link entry must never be followed into the workspace.
+        """
+        (self.repo / "target.txt").write_text("outside\n", encoding="utf-8")
+        os.symlink("target.txt", self.repo / "link.txt")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-am", "add a symlink")
+        head = git(self.repo, "rev-parse", "HEAD")
+        destination = self.root / "link-export"
+        destination.mkdir()
+        with self.assertRaises(isolation.IsolationError) as caught:
+            isolation.export_tree(self.repo, head, destination)
+        self.assertEqual(caught.exception.code, "source-unbound")
+        self.assertIn("not a regular file or directory", caught.exception.message)
+
 
 class ProducerAttesterEndToEndTests(unittest.TestCase):
     def setUp(self) -> None:
