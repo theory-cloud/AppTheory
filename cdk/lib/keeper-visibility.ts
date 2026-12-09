@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { Annotations, Aspects, IAspect, Lazy, Stack, Token } from "aws-cdk-lib";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as logs from "aws-cdk-lib/aws-logs";
@@ -33,6 +36,54 @@ const MANIFEST_VALUE_LIMIT: { [tier: string]: number } = {
 };
 
 /**
+ * The encoded stage configuration for the reader role's `sts:ExternalId`.
+ *
+ * Keeper is a third-party consumer of the reader role, so the trust is a
+ * confused-deputy surface: an account principal restricted only by
+ * `aws:PrincipalArn` admits any role in that account able to satisfy the
+ * condition. The external id is the token Keeper's runtime must present, and it
+ * is committed in `cdk/keeper-reader-trust.json` rather than read from an
+ * operator environment variable, because the deployment contract is the one place
+ * a trust decision belongs (THE-3780 row 01).
+ */
+interface KeeperReaderTrustConfig {
+  readonly schemaVersion: number;
+  readonly contract: string;
+  readonly externalIdPattern: string;
+  readonly stages: { [stage: string]: { readonly externalId: string } };
+}
+
+const KEEPER_READER_TRUST_CONTRACT = "apptheory_keeper_reader_trust.v1";
+const KEEPER_READER_TRUST_PATH = join(__dirname, "..", "keeper-reader-trust.json");
+
+let cachedKeeperReaderTrust: KeeperReaderTrustConfig | undefined;
+
+function keeperReaderTrust(stage: string): string {
+  cachedKeeperReaderTrust ??= JSON.parse(
+    readFileSync(KEEPER_READER_TRUST_PATH, "utf8"),
+  ) as KeeperReaderTrustConfig;
+  const config = cachedKeeperReaderTrust;
+  if (config.schemaVersion !== 1 || config.contract !== KEEPER_READER_TRUST_CONTRACT) {
+    throw new Error(
+      `AppTheoryKeeperVisibility requires the encoded ${KEEPER_READER_TRUST_CONTRACT} configuration; ${KEEPER_READER_TRUST_PATH} declares contract ${JSON.stringify(config.contract)} at schemaVersion ${config.schemaVersion}`,
+    );
+  }
+  const entry = config.stages[stage];
+  if (entry === undefined) {
+    throw new Error(
+      `AppTheoryKeeperVisibility has no encoded reader external id for stage ${JSON.stringify(stage)}; add it to ${KEEPER_READER_TRUST_PATH} and coordinate the value with the Keeper deployment that assumes this role. A trust without an external id admits any role in the reader account that satisfies aws:PrincipalArn`,
+    );
+  }
+  const pattern = new RegExp(config.externalIdPattern);
+  if (!pattern.test(entry.externalId)) {
+    throw new Error(
+      `AppTheoryKeeperVisibility encoded external id for stage ${JSON.stringify(stage)} does not match the configured pattern; sts:ExternalId values are 2-122 characters of [A-Za-z0-9_+=,.@:-]`,
+    );
+  }
+  return entry.externalId;
+}
+
+/**
  * Properties for an `AppTheoryKeeperVisibility`.
  */
 export interface AppTheoryKeeperVisibilityProps {
@@ -63,6 +114,14 @@ export interface AppTheoryKeeperVisibilityProps {
    * @default AppTheoryVisibilityManifestTier.STANDARD
    */
   readonly manifestTier?: AppTheoryVisibilityManifestTier;
+
+  /**
+   * The `sts:ExternalId` Keeper's runtime must present when it assumes the reader
+   * role. Omit it to use the value encoded for this naming context's stage in
+   * `cdk/keeper-reader-trust.json`; a stage with no encoded value fails synthesis.
+   * @default the encoded value for `namingContext.stage`
+   */
+  readonly readerExternalId?: string;
 }
 
 /**
@@ -96,6 +155,10 @@ export class AppTheoryKeeperVisibility extends Construct {
     const policyJson = AppTheoryResourceNaming.compileVisibilityPolicyJson(context.values(), rules);
     const document = iam.PolicyDocument.fromJson(JSON.parse(policyJson) as { [key: string]: unknown });
     const readerAccount = readerAccountFromArn(props.readerPrincipalArn);
+    const readerExternalId = requireExternalId(
+      props.readerExternalId ?? keeperReaderTrust(context.stage),
+      context.stage,
+    );
 
     this.readerRole = new iam.Role(this, "ReaderRole", {
       roleName: context.physicalName("iam_role", "keeper-reader").name,
@@ -105,7 +168,7 @@ export class AppTheoryKeeperVisibility extends Construct {
       // when Keeper deletes and recreates its role. The condition key is not
       // rewritten, so the trust survives that cycle and deploys before Keeper's
       // role exists.
-      assumedBy: new ReaderRolePrincipal(readerAccount, props.readerPrincipalArn),
+      assumedBy: new ReaderRolePrincipal(readerAccount, props.readerPrincipalArn, readerExternalId),
       description: `Keeper reader role for ${context.app}/${context.stage}`,
       inlinePolicies: { Visibility: document },
     });
@@ -206,7 +269,11 @@ class ReaderRolePrincipal implements iam.IAssumeRolePrincipal {
   public readonly principalAccount: string;
   private readonly delegate: iam.ArnPrincipal;
 
-  constructor(account: string, private readonly principalArn: string) {
+  constructor(
+    account: string,
+    private readonly principalArn: string,
+    private readonly externalId: string,
+  ) {
     this.principalAccount = account;
     // The literal `arn:aws:iam::{account}:root` matches the contract's
     // `Principal: {"AWS": ...}` shape rather than a partition token.
@@ -230,13 +297,35 @@ class ReaderRolePrincipal implements iam.IAssumeRolePrincipal {
       new iam.PolicyStatement({
         actions: [this.assumeRoleAction],
         principals: [this.delegate],
-        conditions: { ArnEquals: { "aws:PrincipalArn": this.principalArn } },
+        // The external id is what makes this trust a grant to Keeper rather than
+        // to the reader account: `ArnEquals` on `aws:PrincipalArn` alone admits
+        // any role in that account satisfying the condition, which is the
+        // confused-deputy shape the external id exists to remove.
+        conditions: {
+          ArnEquals: { "aws:PrincipalArn": this.principalArn },
+          StringEquals: { "sts:ExternalId": this.externalId },
+        },
       }),
     );
   }
 }
 
 const READER_PRINCIPAL_ARN_RE = /^arn:aws:iam::([0-9]{12}):role\/.+$/;
+const READER_EXTERNAL_ID_RE = /^[A-Za-z0-9_+=,.@:-]{2,122}$/;
+
+/**
+ * Validate a caller-supplied external id. STS accepts 2-122 characters of
+ * `[A-Za-z0-9_+=,.@:-]`, so a value outside that set is silently unusable at run
+ * time and has to be refused at synthesis instead.
+ */
+function requireExternalId(externalId: string, stage: string): string {
+  if (!READER_EXTERNAL_ID_RE.test(externalId)) {
+    throw new Error(
+      `AppTheoryKeeperVisibility readerExternalId for stage ${JSON.stringify(stage)} must be 2-122 characters of [A-Za-z0-9_+=,.@:-]; sts:ExternalId is compared as a literal, so a value outside that set never matches`,
+    );
+  }
+  return externalId;
+}
 
 /**
  * Parse the reader account from Keeper's runtime role ARN. The trust policy

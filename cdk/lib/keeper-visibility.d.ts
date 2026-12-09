@@ -43,6 +43,13 @@ export interface AppTheoryKeeperVisibilityProps {
      * @default AppTheoryVisibilityManifestTier.STANDARD
      */
     readonly manifestTier?: AppTheoryVisibilityManifestTier;
+    /**
+     * The `sts:ExternalId` Keeper's runtime must present when it assumes the reader
+     * role. Omit it to use the value encoded for this naming context's stage in
+     * `cdk/keeper-reader-trust.json`; a stage with no encoded value fails synthesis.
+     * @default the encoded value for `namingContext.stage`
+     */
+    readonly readerExternalId?: string;
 }
 /**
  * The reader role, compiled policy and manifest a consumer shares with Keeper.

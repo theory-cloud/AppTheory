@@ -1088,7 +1088,10 @@ test("AppTheoryKeeperVisibility compiles the policy, role and manifest", () => {
   assert.ok(reader, "expected the keeper reader role");
   // r3 (contract section 6): the principal is the reader account, and the
   // role ARN is an `aws:PrincipalArn` condition so the trust survives Keeper
-  // deleting and recreating its role.
+  // deleting and recreating its role. THE-3780 row 01: the statement also
+  // requires the external id encoded for this stage, so the trust is a grant to
+  // Keeper rather than to any role in the reader account that satisfies the
+  // condition.
   assert.deepEqual(JSON.parse(JSON.stringify(reader.Properties.AssumeRolePolicyDocument)), {
     Version: "2012-10-17",
     Statement: [
@@ -1096,7 +1099,10 @@ test("AppTheoryKeeperVisibility compiles the policy, role and manifest", () => {
         Effect: "Allow",
         Principal: { AWS: "arn:aws:iam::191637461429:root" },
         Action: "sts:AssumeRole",
-        Condition: { ArnEquals: { "aws:PrincipalArn": "arn:aws:iam::191637461429:role/cloud-keeper-lab-runtime" } },
+        Condition: {
+          ArnEquals: { "aws:PrincipalArn": "arn:aws:iam::191637461429:role/cloud-keeper-lab-runtime" },
+          StringEquals: { "sts:ExternalId": "apptheory-keeper-reader-lab-v1" },
+        },
       },
     ],
   });

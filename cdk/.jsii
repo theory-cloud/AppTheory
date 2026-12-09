@@ -17430,7 +17430,7 @@
       "initializer": {
         "locationInModule": {
           "filename": "lib/keeper-visibility.ts",
-          "line": 87
+          "line": 146
         },
         "parameters": [
           {
@@ -17456,7 +17456,7 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/keeper-visibility.ts",
-        "line": 74
+        "line": 133
       },
       "methods": [
         {
@@ -17465,7 +17465,7 @@
           },
           "locationInModule": {
             "filename": "lib/keeper-visibility.ts",
-            "line": 173
+            "line": 236
           },
           "name": "preview",
           "returns": {
@@ -17484,7 +17484,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/keeper-visibility.ts",
-            "line": 83
+            "line": 142
           },
           "name": "manifestParameter",
           "type": {
@@ -17498,7 +17498,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/keeper-visibility.ts",
-            "line": 78
+            "line": 137
           },
           "name": "readerRole",
           "type": {
@@ -17518,7 +17518,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/keeper-visibility.ts",
-        "line": 38
+        "line": 89
       },
       "name": "AppTheoryKeeperVisibilityProps",
       "properties": [
@@ -17531,7 +17531,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/keeper-visibility.ts",
-            "line": 42
+            "line": 93
           },
           "name": "namingContext",
           "type": {
@@ -17546,7 +17546,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/keeper-visibility.ts",
-            "line": 47
+            "line": 98
           },
           "name": "readerPrincipalArn",
           "type": {
@@ -17561,7 +17561,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/keeper-visibility.ts",
-            "line": 52
+            "line": 103
           },
           "name": "rules",
           "type": {
@@ -17577,12 +17577,30 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/keeper-visibility.ts",
-            "line": 65
+            "line": 116
           },
           "name": "manifestTier",
           "optional": true,
           "type": {
             "fqn": "@theory-cloud/apptheory-cdk.AppTheoryVisibilityManifestTier"
+          }
+        },
+        {
+          "abstract": true,
+          "docs": {
+            "default": "the encoded value for `namingContext.stage`",
+            "remarks": "Omit it to use the value encoded for this naming context's stage in\n`cdk/keeper-reader-trust.json`; a stage with no encoded value fails synthesis.",
+            "summary": "The `sts:ExternalId` Keeper's runtime must present when it assumes the reader role."
+          },
+          "immutable": true,
+          "locationInModule": {
+            "filename": "lib/keeper-visibility.ts",
+            "line": 124
+          },
+          "name": "readerExternalId",
+          "optional": true,
+          "type": {
+            "primitive": "string"
           }
         },
         {
@@ -17595,7 +17613,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/keeper-visibility.ts",
-            "line": 59
+            "line": 110
           },
           "name": "sources",
           "optional": true,
@@ -34561,7 +34579,7 @@
       "kind": "enum",
       "locationInModule": {
         "filename": "lib/keeper-visibility.ts",
-        "line": 18
+        "line": 21
       },
       "members": [
         {
@@ -36334,5 +36352,5 @@
     }
   },
   "version": "7.7.0",
-  "fingerprint": "1W1iv0VevTRIvb8Nt8/QkZ7b3zUW7EHiUy7MbfxiNfA="
+  "fingerprint": "kXtuhjWJL9aqXr/ApZTLMAlfCZ8Jn2fAkWta4OZPWsY="
 }
