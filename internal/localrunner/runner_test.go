@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/theory-cloud/apptheory/v7/internal/localcloudfront"
 )
 
 type syncBuffer struct {
@@ -561,5 +563,59 @@ func TestPreflightParsesProbeOutput(t *testing.T) {
 	if _, err := runner.Preflight(context.Background(), "net", nil); err == nil ||
 		!strings.Contains(err.Error(), "aws hostname resolved") {
 		t.Fatalf("a failed probe must report its reason: %v", err)
+	}
+}
+
+// TestPlanJSONNeverPublishesASecretBearingValue pins THE-3780 rows 26 and 84: the
+// plan document is what a machine (and a person reading a CI log) sees, so it must
+// not carry an origin-lock header value or a CodeBuild environment value that can
+// resolve an SSM parameter.
+func TestPlanJSONNeverPublishesASecretBearingValue(t *testing.T) {
+	const originLockSecret = "tms-front-door-secret-0123456789-abcdefghij"
+	const resolvedParameter = "{{resolve:ssm:/theorycloud/canary/origin-lock}}"
+
+	base := testBase(t)
+	runner := newTestRunner(t, base)
+	spec := &Spec{
+		CodeBuildProjects: []CodeBuildProjectSpec{
+			{
+				LogicalID:            "Project",
+				EnvironmentVariables: map[string]string{"ORIGIN_LOCK": resolvedParameter},
+			},
+		},
+		CloudFront: []*localcloudfront.Distribution{
+			{
+				LogicalID: "Distribution",
+				Origins: []*localcloudfront.DistributionOrigin{
+					{
+						ID:            "origin",
+						CustomHeaders: map[string]string{"x-origin-lock": originLockSecret},
+					},
+				},
+			},
+		},
+	}
+	document, err := runner.PlanJSON(spec)
+	if err != nil {
+		t.Fatalf("plan json: %v", err)
+	}
+	rendered := string(document)
+	for _, secret := range []string{originLockSecret, resolvedParameter} {
+		if strings.Contains(rendered, secret) {
+			t.Fatalf("the plan published a secret-bearing value %q:\n%s", secret, rendered)
+		}
+	}
+	// The names stay, so a reader can still understand the surface.
+	for _, name := range []string{"redactedCustomHeaders", "x-origin-lock", "redactedEnvironmentVariables", "ORIGIN_LOCK"} {
+		if !strings.Contains(rendered, name) {
+			t.Fatalf("the plan dropped %q; the redaction must keep the name:\n%s", name, rendered)
+		}
+	}
+	// Redaction is a view: the caller's spec is unchanged.
+	if got := spec.CloudFront[0].Origins[0].CustomHeaders["x-origin-lock"]; got != originLockSecret {
+		t.Fatalf("redaction mutated the caller's spec: %q", got)
+	}
+	if got := spec.CodeBuildProjects[0].EnvironmentVariables["ORIGIN_LOCK"]; got != resolvedParameter {
+		t.Fatalf("redaction mutated the caller's spec: %q", got)
 	}
 }

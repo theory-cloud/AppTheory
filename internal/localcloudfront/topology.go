@@ -182,8 +182,12 @@ type DistributionOrigin struct {
 	Custom              *CustomOrigin     `json:"customOrigin,omitempty"`
 	S3                  *S3Origin         `json:"s3Origin,omitempty"`
 	CustomHeaders       map[string]string `json:"customHeaders,omitempty"`
-	Reported            []string          `json:"reported,omitempty"`
-	Refusals            []string          `json:"refusals,omitempty"`
+	// RedactedCustomHeaders lists the header names a plan may publish. The
+	// values deliver an origin-lock secret, so a serialised plan carries the
+	// names and never the values (THE-3780 row 84).
+	RedactedCustomHeaders []string `json:"redactedCustomHeaders,omitempty"`
+	Reported              []string `json:"reported,omitempty"`
+	Refusals              []string `json:"refusals,omitempty"`
 }
 
 // OriginKind names what the origin points at.

@@ -1772,6 +1772,13 @@ func (r *Runner) Down(ctx context.Context) (int, error) {
 
 // PlanJSON renders the derived surface for machines (the examples harness and
 // future tooling).
+//
+// The plan is a diagnostic document, not an input to a run, so it never carries a
+// secret-bearing value: a CloudFront origin custom header is where an origin-lock
+// secret is delivered, and a CodeBuild project's Environment.Variables is where a
+// resolved SSM parameter or an intrinsic lands. Both are redacted to their names,
+// which is what a reader needs to understand the surface and is not enough to
+// replay it (THE-3780 rows 26 and 84).
 func (r *Runner) PlanJSON(spec *Spec) ([]byte, error) {
 	listeners, err := r.PublicSurfacePlans(spec)
 	if err != nil {
@@ -1781,8 +1788,59 @@ func (r *Runner) PlanJSON(spec *Spec) ([]byte, error) {
 		*Spec
 		RuntimeMode string              `json:"runtimeMode"`
 		Listeners   []PublicSurfacePlan `json:"listeners"`
-	}{Spec: spec, RuntimeMode: r.RuntimeMode(), Listeners: listeners}
+	}{Spec: redactSecrets(spec), RuntimeMode: r.RuntimeMode(), Listeners: listeners}
 	return json.MarshalIndent(document, "", "  ")
+}
+
+// redactSecrets returns a copy of spec whose secret-bearing values are replaced by
+// their names. The copy shares nothing that is mutated, so a caller's spec is
+// unchanged.
+func redactSecrets(spec *Spec) *Spec {
+	if spec == nil {
+		return nil
+	}
+	clone := *spec
+	if spec.CodeBuildProjects != nil {
+		projects := make([]CodeBuildProjectSpec, 0, len(spec.CodeBuildProjects))
+		for _, project := range spec.CodeBuildProjects {
+			copied := project
+			if len(project.EnvironmentVariables) > 0 {
+				copied.RedactedEnvironmentVariables = sortedKeys(project.EnvironmentVariables)
+				copied.EnvironmentVariables = nil
+			}
+			projects = append(projects, copied)
+		}
+		clone.CodeBuildProjects = projects
+	}
+	if spec.CloudFront != nil {
+		distributions := make([]*localcloudfront.Distribution, 0, len(spec.CloudFront))
+		for _, distribution := range spec.CloudFront {
+			if distribution == nil {
+				distributions = append(distributions, nil)
+				continue
+			}
+			copied := *distribution
+			if len(distribution.Origins) > 0 {
+				origins := make([]*localcloudfront.DistributionOrigin, 0, len(distribution.Origins))
+				for _, origin := range distribution.Origins {
+					if origin == nil {
+						origins = append(origins, nil)
+						continue
+					}
+					originCopy := *origin
+					if len(origin.CustomHeaders) > 0 {
+						originCopy.RedactedCustomHeaders = sortedKeys(origin.CustomHeaders)
+						originCopy.CustomHeaders = nil
+					}
+					origins = append(origins, &originCopy)
+				}
+				copied.Origins = origins
+			}
+			distributions = append(distributions, &copied)
+		}
+		clone.CloudFront = distributions
+	}
+	return &clone
 }
 
 // RuntimeMode names the transport the run uses for its function containers.

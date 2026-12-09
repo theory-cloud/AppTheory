@@ -143,6 +143,98 @@ run_sync_secret_material_self_test() {
   echo "sync-release-pr-generated self-test: PASS signing-material-policy"
 }
 
+run_plan_secret_scrub_self_test() {
+  # THE-3780 rows 26 and 84: the plan publishes artifact bytes, so a generated file
+  # that carries an SSM reference or private key must refuse the plan rather than
+  # base64 it into the payload a release branch is built from.
+  local repo_root
+  repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  local fixture_dir
+  fixture_dir="$(mktemp -d "${TMPDIR:-/tmp}/apptheory-artifact-canary.XXXXXX")"
+  local baseline_root="${fixture_dir}/baseline"
+  local worktree_root="${fixture_dir}/worktree"
+  local payload_file="${fixture_dir}/payload.json"
+  local summary_file="${fixture_dir}/summary.json"
+
+  mkdir -p "${baseline_root}/cdk/lib" "${worktree_root}/cdk/lib"
+  printf '%s\n' "export const lock = 'unset';" >"${baseline_root}/cdk/lib/origin.js"
+
+  # A synthetic canary, not a real secret: the canary is what proves the scrub
+  # exists, and it must never appear in the payload or the summary.
+  local canary='{{resolve:ssm:/theorycloud/canary/row26}}'
+  printf '%s\n' "export const lock = '${canary}';" >"${worktree_root}/cdk/lib/origin.js"
+
+  set +e
+  (
+    cd "${worktree_root}" || exit 1
+    python3 "${repo_root}/scripts/render-release-artifact-sync-plan.py" \
+      --branch release-please--branches--premain \
+      --expected-head 0000000000000000000000000000000000000000 \
+      --repository theory-cloud/AppTheory \
+      --message "${artifact_sync_commit_message}" \
+      --body "${artifact_sync_commit_body}" \
+      --mode self-test \
+      --payload-file "${payload_file}" \
+      --summary-file "${summary_file}" \
+      --baseline-root "${baseline_root}"
+  ) >"${fixture_dir}/stdout.txt" 2>"${fixture_dir}/stderr.txt"
+  local status=$?
+  set -e
+
+  if [[ "${status}" -eq 0 ]]; then
+    echo "sync-release-pr-generated self-test: FAIL (a plan carrying an SSM reference was accepted)" >&2
+    rm -rf "${fixture_dir}"
+    exit 1
+  fi
+  if ! grep -Fq "contains secret material" "${fixture_dir}/stderr.txt"; then
+    echo "sync-release-pr-generated self-test: FAIL (the refusal did not name the secret material)" >&2
+    cat "${fixture_dir}/stderr.txt" >&2
+    rm -rf "${fixture_dir}"
+    exit 1
+  fi
+  if [[ -f "${payload_file}" ]]; then
+    if grep -Fq "${canary}" "${payload_file}" || grep -Fq "$(printf '%s' "${canary}" | base64)" "${payload_file}"; then
+      echo "sync-release-pr-generated self-test: FAIL (the canary reached the payload)" >&2
+      rm -rf "${fixture_dir}"
+      exit 1
+    fi
+    echo "sync-release-pr-generated self-test: FAIL (a payload was written for a refused plan)" >&2
+    rm -rf "${fixture_dir}"
+    exit 1
+  fi
+
+  # The ordinary success path: the same fixture with the canary removed plans and
+  # publishes normally.
+  printf '%s\n' "export const lock = 'set-at-deploy-time';" >"${worktree_root}/cdk/lib/origin.js"
+  (
+    cd "${worktree_root}" || exit 1
+    python3 "${repo_root}/scripts/render-release-artifact-sync-plan.py" \
+      --branch release-please--branches--premain \
+      --expected-head 0000000000000000000000000000000000000000 \
+      --repository theory-cloud/AppTheory \
+      --message "${artifact_sync_commit_message}" \
+      --body "${artifact_sync_commit_body}" \
+      --mode self-test \
+      --payload-file "${payload_file}" \
+      --summary-file "${summary_file}" \
+      --baseline-root "${baseline_root}"
+  ) >/dev/null 2>"${fixture_dir}/stderr2.txt" || {
+    echo "sync-release-pr-generated self-test: FAIL (a plan without secret material was refused)" >&2
+    cat "${fixture_dir}/stderr2.txt" >&2
+    rm -rf "${fixture_dir}"
+    exit 1
+  }
+  if [[ ! -f "${payload_file}" ]]; then
+    echo "sync-release-pr-generated self-test: FAIL (the ordinary plan wrote no payload)" >&2
+    rm -rf "${fixture_dir}"
+    exit 1
+  fi
+
+  rm -rf "${fixture_dir}"
+  echo "sync-release-pr-generated self-test: PASS artifact-secret-scrub"
+}
+
+
 run_staged_paths_self_test() {
   # THE-3780 row 64: the local signed sync staged whole directories, so anything
   # the generation step left under cdk/lib or cdk-go/apptheorycdk rode into the
@@ -944,6 +1036,7 @@ if [[ "${1:-}" == "--self-test" ]]; then
   run_sync_secret_material_self_test
   run_artifact_plan_self_test
   run_staged_paths_self_test
+  run_plan_secret_scrub_self_test
   run_read_classifier_self_test
   exit 0
 fi
