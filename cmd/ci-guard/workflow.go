@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -301,6 +302,7 @@ func evaluateWorkflowFile(root, rel string) fileResult {
 	result.failures = append(result.failures, checkPremainMainShape(wf, jobs)...)
 	if result.isCI {
 		result.failures = append(result.failures, checkNoGatingPush(wf)...)
+		result.failures = append(result.failures, checkConcurrencyCap(root, rel)...)
 		result.failures = append(result.failures, checkNoDeadJobs(jobs)...)
 		result.failures = append(result.failures, checkRequiredReleaseContexts(jobs)...)
 		result.failures = append(result.failures, checkExactConditions(jobs)...)
@@ -310,6 +312,44 @@ func evaluateWorkflowFile(root, rel string) fileResult {
 	}
 	return result
 }
+
+// checkConcurrencyCap requires the CI workflow to bound how many runs one
+// event source can create (THE-3780 rows 13 and 14, F9). A submitted review on
+// a release pull request starts the whole CI workflow, and without a group and a
+// cancellation policy every review stacks another full run on the release
+// runners. The group must be discriminated by event and ref, so a review run
+// cannot cancel an unrelated pull request's verdict.
+func checkConcurrencyCap(root, rel string) []string {
+	full := filepath.Join(root, filepath.FromSlash(rel))
+	raw, err := os.ReadFile(full) //nolint:gosec // a tracked workflow in this repository
+	if err != nil {
+		return []string{fmt.Sprintf("%s: %v", rel, err)}
+	}
+	text := string(raw)
+	var failures []string
+	group := concurrencyGroupLine.FindStringSubmatch(text)
+	if group == nil {
+		return []string{fmt.Sprintf("%s must declare a top-level concurrency group so review and pull request runs cannot stack", rel)}
+	}
+	value := group[1]
+	for _, discriminator := range []string{"github.event", "github.workflow"} {
+		if !strings.Contains(value, discriminator) {
+			failures = append(failures, fmt.Sprintf("%s concurrency group %q must be discriminated by %s", rel, value, discriminator))
+		}
+	}
+	if !strings.Contains(value, "pull_request.number") && !strings.Contains(value, "github.ref") {
+		failures = append(failures, fmt.Sprintf("%s concurrency group %q must distinguish the pull request or ref it belongs to", rel, value))
+	}
+	if concurrencyCancel.FindStringSubmatch(text) == nil {
+		failures = append(failures, fmt.Sprintf("%s must declare cancel-in-progress so a superseded run is not left consuming a release runner", rel))
+	}
+	return failures
+}
+
+var (
+	concurrencyGroupLine = regexp.MustCompile(`(?m)^concurrency:\n[ \t]+group:[ \t]*(.+)$`)
+	concurrencyCancel    = regexp.MustCompile(`(?m)^[ \t]+cancel-in-progress:[ \t]*\S+`)
+)
 
 func checkPublisherExemptionsExist(seen map[string]bool) []string {
 	var failures []string

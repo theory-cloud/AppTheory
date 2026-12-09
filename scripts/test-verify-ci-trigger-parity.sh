@@ -223,6 +223,23 @@ elif mode == "add_yaml_smuggling":
 elif mode == "add_push_trigger":
     text = text.replace("  pull_request:\n",
                         "  push:\n    branches: [staging, premain, main]\n  pull_request:\n", 1)
+elif mode == "drop_concurrency":
+    # The F9 defect: a submitted review starts the whole workflow, and without a
+    # concurrency group and cancellation every review stacks another full run.
+    lines = [line for line in text.splitlines(keepends=True) if not line.startswith("concurrency:")]
+    index = 0
+    while index < len(lines):
+        if lines[index].startswith("concurrency:"):
+            index += 1
+            while index < len(lines) and lines[index].startswith((" ", "\t")):
+                index += 1
+            continue
+        index += 1
+    text = "".join(lines)
+elif mode == "drop_concurrency_cancel":
+    text = "".join(
+        line for line in text.splitlines(keepends=True) if "cancel-in-progress:" not in line
+    )
 elif mode == "add_pull_request_trigger":
     text = text.replace("  push:\n    branches: [staging]\n",
                         "  push:\n    branches: [staging]\n  pull_request:\n    types: [opened, synchronize]\n", 1)
@@ -499,7 +516,18 @@ reset_fixture
 mutate pages.yml add_pull_request_trigger
 expect_fail "exempted publisher gained a pull_request trigger" "must be classified"
 
-# K. A new job that executes the evidence lane on the staging pull request
+# K. The CI workflow must bound review-triggered runs: a review starts the whole
+# workflow on a release pull request, so a missing group or cancellation stacks
+# full runs on the release runners (THE-3780 rows 13 and 14, F9).
+reset_fixture
+mutate ci.yml drop_concurrency
+expect_fail "ci.yml without a concurrency group" "must declare a top-level concurrency group"
+
+reset_fixture
+mutate ci.yml drop_concurrency_cancel
+expect_fail "ci.yml without cancel-in-progress" "must declare cancel-in-progress"
+
+# L. A new job that executes the evidence lane on the staging pull request
 # without being a recorded execution lane fails: the only jobs allowed to run
 # there are the recorded fast checks, the recorded evidence-aware jobs, and the
 # two recorded execution-lane jobs whose reasons are pinned in cmd/ci-guard.
@@ -512,11 +540,11 @@ mutate ci.yml append "  unreviewed-lane:
       - run: bash scripts/gov-attestation/run-lane.sh"
 expect_fail "unrecorded execution lane on the staging pull request" "neither verifies a recorded gate result"
 
-# L. Positive control: the shipped wiring is green again.
+# M. Positive control: the shipped wiring is green again.
 reset_fixture
 expect_pass "restored shipped wiring"
 
-# M. The wrapper runs the real workflow directory in the real tree.
+# N. The wrapper runs the real workflow directory in the real tree.
 if ! bash "${repo_root}/scripts/verify-ci-trigger-parity.sh" >"${out}" 2>&1; then
   cat "${out}" >&2
   echo "test-verify-ci-trigger-parity: FAIL (the guard must PASS on the real tree)" >&2

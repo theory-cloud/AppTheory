@@ -24,6 +24,15 @@ permissions:
   contents: read
   pull-requests: read
 
+# One event source cannot stack runs on the release runners. A submitted review
+# on a release pull request starts this workflow, so reviews share the pull
+# request's group; a superseded run is cancelled so the newest verdict is the
+# one that reports, and a review run never shares a group with another pull
+# request (THE-3780 rows 13 and 14, F9).
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   release-train-promotion:
     name: Release train promotion gate
