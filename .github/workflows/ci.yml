@@ -107,9 +107,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The run head is the executed source; the protected ref is fetched
-          # explicitly below, so no candidate history is required.
+          # The executed and attested source is the pull request head, never the
+          # platform's merge commit: a merge ref is not a `refs/pull/<n>/head`
+          # source, and attesting it would name a tree the reviewer never saw.
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 1
+      - name: Bind the executable source to the pull request head
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse HEAD)"
+          if [[ "${head}" != "${PR_HEAD_SHA}" ]]; then
+            echo "attestation: FAIL (checked-out source ${head} is not the pull request head ${PR_HEAD_SHA})" >&2
+            exit 1
+          fi
+          echo "attestation: source ${head} tree $(git rev-parse 'HEAD^{tree}')"
       - name: Run the reference evidence lane
         env:
           GH_TOKEN: ${{ github.token }}
