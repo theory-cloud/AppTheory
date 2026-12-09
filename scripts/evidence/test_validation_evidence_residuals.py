@@ -723,7 +723,11 @@ class ConsumedProfileIdentityTests(unittest.TestCase):
         write(self.root, "src.txt", "one\n")
         write(self.root, "VERSION", "1.0.0\n")
         write(self.root, "consume.sh", CONSUME_LEAF)
-        os.chmod(self.root / "consume.sh", 0o755)
+        # The gate runs this fixture as `bash consume.sh`, so the owner's bits are
+        # all it can use. 0o755 made it world-readable and world-executable for
+        # nothing, which is what `py/overly-permissive-file` flags; 0o700 keeps the
+        # fixture executable by the run that owns it and by nobody else.
+        os.chmod(self.root / "consume.sh", 0o700)
         commit_all(self.root, "fix: seed the consumed-profile fixture")
 
     def build_registry(self, dependency_profiles: list[str]) -> Path:
