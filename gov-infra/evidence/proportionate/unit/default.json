@@ -5,23 +5,23 @@
         "bash",
         "scripts/verify-unit.sh"
       ],
-      "durationSeconds": 61.803,
+      "durationSeconds": 59.54,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-09T15:33:49Z",
+      "finishedAt": "2026-12-09T16:53:10Z",
       "id": "unit",
-      "inputsDigest": "sha256:5559b2d079d0931a881709246e6cb84639b5dde497bef01c2c4875a3a043aced",
-      "logDigest": "sha256:02d5b7e0ae3a74e5836702444fd55cd9510351bae010427532c4a26580512ef6",
-      "logRef": "gov-infra/evidence/proportionate/local/unit-unit-20261209T153248Z-3607.log",
+      "inputsDigest": "sha256:7d9a07bdd0038aa932924a71253aa6ec74359659228e3ec0354733755cb50d3a",
+      "logDigest": "sha256:3d739a2d5a7fd6b60cbf358d01a85f12320715cd74aaed6c2af316f158624402",
+      "logRef": "gov-infra/evidence/proportionate/local/unit-unit-20261209T165210Z-56730.log",
       "reused": false,
-      "startedAt": "2026-12-09T15:32:48Z"
+      "startedAt": "2026-12-09T16:52:10Z"
     }
   ],
   "consumed": [
     {
-      "digest": "sha256:8dda6b82098147957f40ff9929f09708f6b8144173830d0f198c24178c932b6d",
+      "digest": "sha256:d5280d3760c97a1a7314020e7978ed17186d8fc76572fd5d0c87b21afa873bb6",
       "gate": "go",
-      "recordedAt": "2026-12-09T15:24:40Z"
+      "recordedAt": "2026-12-09T16:52:09Z"
     }
   ],
   "description": "Cross-language unit tests (Go unit selection, TypeScript tests, Python tests) composed with the Go gate",
@@ -42,17 +42,17 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-09T15:33:49Z",
+  "recordedAt": "2026-12-09T16:53:10Z",
   "releaseOnly": {
-    "digest": "sha256:373b553076542dae1ad95bf7449fdc31f75a9f43925aff8fbcaec44a126a3294",
-    "fileCount": 565,
-    "normalizedDigest": "sha256:6448df10fe32817f3856e6432cccd2fd3d20ff5e452748cfa5447dfd34078e80",
+    "digest": "sha256:de0f492fdb9b74b96f852731026fc94256f2092331db61992b0c64732e28d96a",
+    "fileCount": 566,
+    "normalizedDigest": "sha256:2da1bfe31b98052ce501681a7402bd81e891f0495cf08270ee5c0262e557c350",
     "version": "7.7.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:476a431fdc1442bd05170436bbb75359a3d92b940f7681b5310d7e88270077e1",
+    "digest": "sha256:ce4b34d5867e3a9094a839de338ac29e76447d67125dc87acd1c5ec8ce24f25d",
     "fileCount": 1913,
     "paths": [
       "go.mod",
@@ -75,8 +75,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:204d9630e4cfdd52e8332e9f1622aa8e377625cb44c81bf8dcb2cd61993aa934",
-    "fileCount": 2971
+    "digest": "sha256:695c1c0eaa5b60d3e2517ef86a62168d1495707ebdf57adf227abcddcf665af9",
+    "fileCount": 2970
   },
   "verdict": "PASS"
 }
