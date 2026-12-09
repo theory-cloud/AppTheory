@@ -39,11 +39,14 @@ TCP connection and the run still reported `PASS` beside `restricted`
    probe can never read as an isolated lane, and it records the loopback control
    and every target's error class.
 2. **Enforce.** If the host has egress, the collector tries the encoded
-   mechanisms in order (`unshare --user --map-root-user --net`,
-   `unshare --net`, macOS `sandbox-exec` deny-network) and *qualifies* each one
-   by re-running the same probe inside it. Only a mechanism that measures closed
-   is used, it is prepended to every plan command, and the property is measured
-   again after the last command.
+   mechanisms in order and *qualifies* each one by re-running the same probe
+   inside it:
+   `unshare --user --map-root-user --net`, `unshare --net`, a seccomp filter the
+   child installs before `exec` (denying `connect`, `sendto`, `sendmsg` and
+   `sendmmsg`; the one that works on a GitHub-hosted runner, where unprivileged
+   user namespaces are restricted), and macOS `sandbox-exec` deny-network. Only
+   a mechanism that measures closed is used, it is applied to every plan command,
+   and the property is measured again after the last command.
 3. **Refuse.** If the host has egress and no encoded mechanism removed it, the
    producer raises `egress-not-restricted` and produces no record and no
    attestation. There is no substitution mode in which unrestricted egress is
@@ -96,6 +99,11 @@ merge eligibility. The tolerance disappears without a follow-up change.
   different, and stronger: it is measured rather than claimed, the plan runs
   inside the measured mechanism, and a host where no encoded mechanism removes
   egress produces a refusal instead of a record (`egress-not-restricted`).
+- The seccomp mechanism restricts egress, not the filesystem: a command keeps
+  the file access its workspace gives it. Its filter is deny-by-syscall, so a
+  command can still create a socket and simply cannot reach anything through it;
+  an architecture whose syscall numbers are not encoded is killed rather than
+  allowed, which surfaces as an unqualified mechanism and therefore a refusal.
 - The encoded probe targets are three public HTTPS endpoints. A host that
   blocks exactly those addresses while allowing other egress would be measured
   as closed; the per-target error classes are recorded so a reviewer can see

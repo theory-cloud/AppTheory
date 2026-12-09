@@ -727,6 +727,74 @@ class NetworkEgressTests(unittest.TestCase):
                 isolation.probe_sentinels(root, root, root, env)
         self.assertEqual(caught.exception.code, "egress-unobserved")
 
+    def test_control_the_seccomp_program_denies_only_outbound_flow(self) -> None:
+        """The filter is reviewed as data: what it loads, compares and returns."""
+        for machine, arch in (
+            ("x86_64", isolation.AUDIT_ARCH["x86_64"]),
+            ("aarch64", isolation.AUDIT_ARCH["aarch64"]),
+        ):
+            with self.subTest(machine=machine):
+                program = isolation.seccomp_program(machine)
+                # 1. It reads the architecture, and an unexpected one is killed.
+                self.assertEqual(program[0], (isolation.BPF_LD | isolation.BPF_W | isolation.BPF_ABS, 0, 0, 4))
+                code, jt, jf, comparison = program[1]
+                self.assertEqual((code, comparison), (isolation.BPF_JMP | isolation.BPF_JEQ | isolation.BPF_K, arch))
+                self.assertEqual(program[1 + 1 + jf][3], isolation.SECCOMP_RET_KILL_PROCESS)
+                # 2. Every denied syscall returns EPERM rather than killing, so a
+                #    command fails instead of dying without a diagnostic.
+                denied = isolation.DENIED_SYSCALLS[machine]
+                numbers = [entry[3] for entry in program if entry[0] == isolation.BPF_JMP | isolation.BPF_JEQ | isolation.BPF_K]
+                self.assertEqual(numbers, [arch, *denied])
+                errno_entries = [
+                    entry[3] for entry in program if entry[0] == isolation.BPF_RET | isolation.BPF_K
+                ]
+                self.assertIn(isolation.SECCOMP_RET_ALLOW, errno_entries)
+                self.assertEqual(
+                    errno_entries.count(isolation.SECCOMP_RET_ERRNO | isolation.ERRNO_EPERM), len(denied)
+                )
+                # 3. Nothing else is touched: one ALLOW, one KILL, and no other
+                #    return class.
+                other = [
+                    value
+                    for value in errno_entries
+                    if value
+                    not in {
+                        isolation.SECCOMP_RET_ALLOW,
+                        isolation.SECCOMP_RET_KILL_PROCESS,
+                        isolation.SECCOMP_RET_ERRNO | isolation.ERRNO_EPERM,
+                    }
+                ]
+                self.assertEqual(other, [])
+        with self.assertRaises(isolation.IsolationError) as caught:
+            isolation.seccomp_program("sparc64")
+        self.assertEqual(caught.exception.code, "egress-mechanism-unsupported")
+
+    def test_control_the_preexec_mechanism_is_encoded_exactly_once(self) -> None:
+        raw = json.loads((HERE / "attestation-policy.json").read_text(encoding="utf-8"))
+        kinds = [
+            sorted(key for key in ("argv", "preexec") if key in mechanism)
+            for mechanism in raw["isolation"]["egressMechanisms"]
+        ]
+        self.assertTrue(all(len(entry) == 1 for entry in kinds), kinds)
+        self.assertIn(["preexec"], kinds)
+
+        def refused(mutate) -> str:
+            candidate = json.loads(json.dumps(raw))
+            mutate(candidate["isolation"]["egressMechanisms"][0])
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "policy.json"
+                path.write_text(json.dumps(candidate), encoding="utf-8")
+                with self.assertRaises(attestation.ContractError) as caught:
+                    attestation.load_policy(path)
+            return caught.exception.code
+
+        self.assertEqual(refused(lambda entry: entry.__setitem__("preexec", "seccomp-network-deny")), "policy-invalid")
+        self.assertEqual(
+            refused(lambda entry: entry.__setitem__("preexec", "unencoded-filter")), "policy-invalid"
+        )
+        self.assertEqual(refused(lambda entry: entry.pop("argv")), "policy-invalid")
+        self.assertEqual(refused(lambda entry: entry.__setitem__("allowlist", [])), "policy-unknown-key")
+
     def test_control_the_probe_targets_and_mechanisms_are_encoded(self) -> None:
         policy = attestation.load_policy()
         config = isolation.egress_probe_config(policy)

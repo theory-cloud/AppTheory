@@ -34,6 +34,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -183,6 +184,131 @@ print(json.dumps(result, sort_keys=True))
 # reports no egress from the executing context.
 EGRESS_RESTRICTED = "restricted"
 
+# A kernel-level mechanism that needs no privilege at all: a seccomp filter
+# installed by the child immediately before exec, denying the syscalls that can
+# start an outbound flow. This is what makes the property enforceable on a
+# GitHub-hosted runner, where unprivileged user namespaces are restricted
+# (`/proc/self/uid_map: Operation not permitted`) and there is no macOS sandbox.
+#
+# The filter is deny-by-syscall, not deny-by-address: `connect`, `sendto`,
+# `sendmsg` and `sendmmsg` return EPERM, so a socket can be created but nothing
+# can be reached through it. An architecture whose syscall numbers this module
+# does not know is killed rather than allowed, so an unrecognised host can only
+# fail closed.
+SECCOMP_PREEXEC = "seccomp-network-deny"
+PR_SET_NO_NEW_PRIVS = 38
+PR_SET_SECCOMP = 22
+SECCOMP_MODE_FILTER = 2
+SECCOMP_RET_ALLOW = 0x7FFF0000
+SECCOMP_RET_ERRNO = 0x00050000
+SECCOMP_RET_KILL_PROCESS = 0x80000000
+AUDIT_ARCH = {"x86_64": 0xC000003E, "amd64": 0xC000003E, "aarch64": 0xC00000B7, "arm64": 0xC00000B7}
+DENIED_SYSCALLS = {
+    # connect, sendto, sendmsg, sendmmsg
+    "x86_64": (42, 44, 46, 307),
+    "amd64": (42, 44, 46, 307),
+    "aarch64": (203, 206, 211, 269),
+    "arm64": (203, 206, 211, 269),
+}
+BPF_LD = 0x00
+BPF_W = 0x00
+BPF_ABS = 0x20
+BPF_JMP = 0x05
+BPF_JEQ = 0x10
+BPF_K = 0x00
+BPF_RET = 0x06
+ERRNO_EPERM = 1
+
+
+def seccomp_program(machine: str) -> list[tuple[int, int, int, int]]:
+    """The BPF program: deny the outbound-flow syscalls, kill an unknown arch.
+
+    Returned as (code, jt, jf, k) tuples so the shape is testable without a
+    kernel. Offsets are relative to the *next* instruction, which is what the
+    classic BPF encoding means.
+    """
+    key = machine.lower()
+    require(
+        key in AUDIT_ARCH and key in DENIED_SYSCALLS,
+        "egress-mechanism-unsupported",
+        f"no encoded seccomp filter for architecture {machine!r}; the host cannot be measured, "
+        "so it is not labelled",
+    )
+    arch = AUDIT_ARCH[key]
+    program: list[tuple[int, int, int, int]] = [
+        (BPF_LD | BPF_W | BPF_ABS, 0, 0, 4),  # A = seccomp_data.arch
+    ]
+    # Jump to the final KILL for any architecture this filter was not built for.
+    kill_index = 0  # patched below once the program length is known
+    program.append((BPF_JMP | BPF_JEQ | BPF_K, 0, 0, arch))
+    program.append((BPF_LD | BPF_W | BPF_ABS, 0, 0, 0))  # A = seccomp_data.nr
+    for number in DENIED_SYSCALLS[key]:
+        program.append((BPF_JMP | BPF_JEQ | BPF_K, 0, 1, number))
+        program.append((BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ERRNO | ERRNO_EPERM))
+    program.append((BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW))
+    kill_index = len(program)
+    program.append((BPF_RET | BPF_K, 0, 0, SECCOMP_RET_KILL_PROCESS))
+    # Patch the architecture check's "not equal" branch to the KILL instruction.
+    code, jt, _jf, k = program[1]
+    program[1] = (code, jt, kill_index - 2, k)
+    return program
+
+
+def network_deny_preexec(machine: str | None = None):
+    """A child-side callable that installs the egress filter, then returns.
+
+    It is passed to `subprocess` as `preexec_fn`, so the filter is in place before
+    the plan's own `exec`: the executed program inherits it and cannot drop it
+    (no_new_privs is set first, so a filter cannot be escaped by gaining
+    privilege later either).
+    """
+    import traceback
+
+    program = seccomp_program(machine or platform.machine())
+
+    def install() -> None:
+        try:
+            import ctypes
+
+            class SockFilter(ctypes.Structure):
+                _fields_ = [
+                    ("code", ctypes.c_uint16),
+                    ("jt", ctypes.c_uint8),
+                    ("jf", ctypes.c_uint8),
+                    ("k", ctypes.c_uint32),
+                ]
+
+            class SockFprog(ctypes.Structure):
+                _fields_ = [
+                    ("len", ctypes.c_ushort),
+                    ("filter", ctypes.POINTER(SockFilter)),
+                ]
+
+            filters = (SockFilter * len(program))(
+                *(SockFilter(code, jt, jf, k) for code, jt, jf, k in program)
+            )
+            fprog = SockFprog(len(program), filters)
+            libc = ctypes.CDLL(None, use_errno=True)
+            libc.prctl.argtypes = [
+                ctypes.c_int,
+                ctypes.c_ulong,
+                ctypes.c_ulong,
+                ctypes.c_ulong,
+                ctypes.c_ulong,
+            ]
+            libc.prctl.restype = ctypes.c_int
+            if libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
+                raise OSError(ctypes.get_errno(), "PR_SET_NO_NEW_PRIVS failed")
+            if libc.prctl(
+                PR_SET_SECCOMP, SECCOMP_MODE_FILTER, ctypes.addressof(fprog), 0, 0
+            ) != 0:
+                raise OSError(ctypes.get_errno(), "PR_SET_SECCOMP failed")
+        except Exception:  # noqa: BLE001 - the parent must see why the child refused
+            print("egress-guard: " + traceback.format_exc().strip(), file=sys.stderr)
+            raise
+
+    return install
+
 # The permission bits an exported tree keeps. A git archive member carries one of
 # the two modes a commit can represent (0644 or 0755) plus directory bits; the
 # mask keeps the executed bytes and the listing honest without letting an
@@ -287,6 +413,7 @@ class EgressObservation:
     baseline: dict[str, Any]
     enforced: dict[str, Any]
     mechanisms_tried: tuple[dict[str, str], ...]
+    preexec: bool = False
 
     def sentinels(self) -> dict[str, Any]:
         return {
@@ -294,6 +421,7 @@ class EgressObservation:
             "networkEgressEnforcement": self.enforcement,
             "networkEgressMechanism": self.mechanism,
             "networkEgressCommand": list(self.command),
+            "networkEgressPreexec": bool(self.preexec),
             "networkEgressProbe": {
                 "host": self.baseline,
                 "enforced": self.enforced,
@@ -329,6 +457,7 @@ def run_egress_probe(
     *,
     interpreter: str | None = None,
     runner: Any = None,
+    preexec: bool = False,
 ) -> dict[str, Any] | None:
     """Measure egress from `prefix`'s execution context; None when it cannot run.
 
@@ -349,8 +478,12 @@ def run_egress_probe(
             timeout=budget,
             check=False,
             stdin=subprocess.DEVNULL,
+            preexec_fn=network_deny_preexec() if preexec else None,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
+        # A preexec mechanism that cannot install itself makes the context
+        # unmeasurable, which is a refusal: `SubprocessError` is also how the
+        # parent learns that the child-side filter refused to install.
         return {"egress": "unrunnable", "error": f"{type(exc).__name__}: {exc}"}
     if completed.returncode != 0:
         detail = completed.stderr.decode("utf-8", "replace").strip().splitlines()
@@ -414,11 +547,20 @@ def observe_egress(
     tried: list[dict[str, str]] = []
     for candidate in config["mechanisms"]:
         name = str(candidate["name"])
-        command = [str(item) for item in candidate["argv"]]
-        if which(command[0]) is None:
-            tried.append({"name": name, "outcome": "unavailable", "detail": f"{command[0]} is not installed"})
-            continue
-        inside = run_egress_probe(command, config, interpreter=interpreter, runner=runner)
+        if candidate.get("preexec"):
+            command: list[str] = []
+            preexec = True
+        else:
+            command = [str(item) for item in candidate["argv"]]
+            preexec = False
+            if which(command[0]) is None:
+                tried.append(
+                    {"name": name, "outcome": "unavailable", "detail": f"{command[0]} is not installed"}
+                )
+                continue
+        inside = run_egress_probe(
+            command, config, interpreter=interpreter, runner=runner, preexec=preexec
+        )
         if not isinstance(inside, dict) or inside.get("egress") in {"unrunnable", "unknown"}:
             tried.append(
                 {
@@ -432,12 +574,13 @@ def observe_egress(
             tried.append({"name": name, "outcome": "enforced"})
             return EgressObservation(
                 mode=EGRESS_RESTRICTED,
-                enforcement="namespace",
+                enforcement="seccomp" if preexec else "namespace",
                 mechanism=name,
                 command=tuple(command),
                 baseline=baseline,
                 enforced=inside,
                 mechanisms_tried=tuple(tried),
+                preexec=preexec,
             )
         tried.append(
             {
@@ -462,9 +605,15 @@ def verify_egress_still_enforced(
     runner: Any = None,
 ) -> dict[str, Any]:
     """Read the property back after execution, from the same context."""
-    if not observation.command:
+    if not observation.command and not observation.preexec:
         return observation.enforced
-    after = run_egress_probe(observation.command, config, interpreter=interpreter, runner=runner)
+    after = run_egress_probe(
+        observation.command,
+        config,
+        interpreter=interpreter,
+        runner=runner,
+        preexec=observation.preexec,
+    )
     require(
         isinstance(after, dict) and after.get("egress") == "closed",
         "egress-enforcement-lost",
@@ -796,6 +945,7 @@ def execute_plan(
     log_dir: Path,
     host_home: Path,
     egress_command: Sequence[str] = (),
+    egress_preexec: bool = False,
 ) -> list[CommandResult]:
     """Run every plan command inside the observed egress context.
 
@@ -826,6 +976,7 @@ def execute_plan(
                 stderr=subprocess.STDOUT,
                 timeout=timeout,
                 check=False,
+                preexec_fn=network_deny_preexec() if egress_preexec else None,
             )
         finished = utc_timestamp()
         data = log_path.read_bytes()
@@ -840,7 +991,11 @@ def execute_plan(
                 log_path=log_path,
                 log_sha256=digest_bytes(data),
                 log_bytes=len(data),
-                egress_mechanism=" ".join(prefix) if prefix else "inherited-network-context",
+                egress_mechanism=(
+                    " ".join(prefix)
+                    if prefix
+                    else (SECCOMP_PREEXEC if egress_preexec else "inherited-network-context")
+                ),
             )
         )
     return results

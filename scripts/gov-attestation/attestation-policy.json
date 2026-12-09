@@ -69,6 +69,10 @@
         ]
       },
       {
+        "name": "seccomp-network-deny",
+        "preexec": "seccomp-network-deny"
+      },
+      {
         "name": "sandbox-exec-deny-network",
         "argv": [
           "sandbox-exec",

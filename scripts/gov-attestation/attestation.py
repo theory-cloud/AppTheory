@@ -145,7 +145,8 @@ ISOLATION_KEYS = {
 }
 NETWORK_PROBE_KEYS = {"targets", "timeoutMs"}
 PROBE_TARGET_KEYS = {"host", "port"}
-EGRESS_MECHANISM_KEYS = {"name", "argv"}
+EGRESS_MECHANISM_KEYS = {"name", "argv", "preexec"}
+EGRESS_PREEXEC_KINDS = {"seccomp-network-deny"}
 IPV4_RE = re.compile(r"^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$")
 BOOTSTRAP_KEYS = {"allowPendingProtectedPolicyForRefs", "requiresMissingPath", "maximumAgeSeconds"}
 LANE_KEYS = {"protectedDemand", "candidateDemand"}
@@ -314,18 +315,48 @@ def load_policy(path: Path | None = None) -> TrustPolicy:
         raise ContractError("policy-invalid", "isolation.egressMechanisms must be a nonempty array")
     seen_mechanisms: set[str] = set()
     for mechanism in mechanisms:
-        _require_keys(mechanism, EGRESS_MECHANISM_KEYS, "isolation.egressMechanisms[]")
+        # A mechanism entry has one required key and exactly one kind, so the
+        # all-keys form of _require_keys does not fit: unknown keys are still
+        # refused, and a missing name is refused too.
+        unknown_mechanism = set(mechanism) - EGRESS_MECHANISM_KEYS
+        if unknown_mechanism:
+            raise ContractError(
+                "policy-unknown-key",
+                f"isolation.egressMechanisms[] carries undeclared keys {sorted(unknown_mechanism)}",
+            )
+        if "name" not in mechanism:
+            raise ContractError("policy-missing-key", "isolation.egressMechanisms[] is missing ['name']")
         name = str(mechanism["name"])
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", name):
             raise ContractError("policy-invalid", "isolation.egressMechanisms[].name must be a lowercase identifier")
         if name in seen_mechanisms:
             raise ContractError("policy-invalid", f"isolation.egressMechanisms names {name} twice")
         seen_mechanisms.add(name)
-        argv = mechanism["argv"]
-        if not isinstance(argv, list) or not argv or not all(isinstance(item, str) and item for item in argv):
+        # Exactly one mechanism kind: an external program (argv) or a filter this
+        # collector installs in the child before exec (preexec). Two kinds on one
+        # entry would leave the qualified context ambiguous.
+        kinds = [key for key in ("argv", "preexec") if key in mechanism]
+        if len(kinds) != 1:
             raise ContractError(
-                "policy-invalid", "isolation.egressMechanisms[].argv must be a nonempty string array"
+                "policy-invalid",
+                "isolation.egressMechanisms[] must declare exactly one of argv or preexec",
             )
+        if "preexec" in mechanism and mechanism["preexec"] not in EGRESS_PREEXEC_KINDS:
+            raise ContractError(
+                "policy-invalid",
+                f"isolation.egressMechanisms[].preexec {mechanism['preexec']!r} is not an encoded kind",
+            )
+        if "argv" in mechanism:
+            argv = mechanism["argv"]
+            if (
+                not isinstance(argv, list)
+                or not argv
+                or not all(isinstance(item, str) and item for item in argv)
+            ):
+                raise ContractError(
+                    "policy-invalid",
+                    "isolation.egressMechanisms[].argv must be a nonempty string array",
+                )
     return TrustPolicy(
         version=1,
         contract=raw["contract"],
@@ -348,7 +379,12 @@ def load_policy(path: Path | None = None) -> TrustPolicy:
             "timeoutMs": int(timeout_ms),
         },
         egress_mechanisms=tuple(
-            {"name": str(item["name"]), "argv": [str(arg) for arg in item["argv"]]} for item in mechanisms
+            (
+                {"name": str(item["name"]), "preexec": str(item["preexec"])}
+                if "preexec" in item
+                else {"name": str(item["name"]), "argv": [str(arg) for arg in item["argv"]]}
+            )
+            for item in mechanisms
         ),
         host_home_mounted=bool(isolation["hostHomeMounted"]),
         host_socket_mounted=bool(isolation["hostSocketMounted"]),

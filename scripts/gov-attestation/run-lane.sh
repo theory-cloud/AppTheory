@@ -199,7 +199,7 @@ PY
 }
 
 policy_demand_of() {
-  python3 - "$1" "$2" <<'PY'
+  python3 - "$1" "$2" "$3" <<'PY'
 import sys
 from pathlib import Path
 
@@ -241,7 +241,14 @@ fi
 
 # The protected ref commit the verifier is pinned to.
 if [[ -n "${protected_dir}" ]]; then
+  [[ -d "${protected_dir}" ]] \
+    || fail "protected-checkout-unavailable: ${protected_dir} is not a directory"
   protected_root="$(cd "${protected_dir}" && pwd -P)"
+  # A directory is not a protected verifier until it is a checkout of a commit
+  # that carries one. Refusing here is what makes a hand-written "protected"
+  # directory useless (AT1391-R0-F2).
+  git -C "${protected_root}" rev-parse --verify HEAD >/dev/null 2>&1 \
+    || fail "protected-checkout-unavailable: ${protected_root} is not a git checkout"
   protected_head="$(git -C "${protected_root}" rev-parse HEAD)"
   carries_repo="${protected_root}"
 else
@@ -280,6 +287,11 @@ case "${verifier_mode}" in
       || fail "candidate-lane-for-protected-verifier: the protected ref carries the verifier, so only its own copy (${protected_root}) may run it, not ${script_root}"
     ;;
   bootstrap)
+    # A bootstrap run trusts nothing, so it may not be handed a verifier
+    # directory either: the protected ref's head is read from the remote, never
+    # from a directory the caller chose.
+    [[ -z "${protected_dir}" ]] \
+      || fail "protected-dir-in-bootstrap: a candidate-driven run may not name the protected verifier; the protected ref is observed from the remote"
     # The refusal that makes the protected verifier authoritative in practice:
     # once the protected ref carries this lane, a candidate copy may not run it.
     candidate_lane_allowed "${protected_carries}" \
@@ -303,6 +315,19 @@ if [[ "${verifier_mode}" == "protected" ]]; then
     [[ "${tracked}" == "${on_disk}" ]] \
       || fail "verifier-content-mismatch: scripts/gov-attestation/${relative} differs from ${protected_head}"
   done
+  # The verifier must be the protected ref itself, not merely a commit that
+  # carries lane-shaped files. When the remote is observable, its protected head
+  # is the authority; when it is not, the lane says so instead of implying it.
+  remote_head=""
+  git -C "${content_root}" fetch --no-tags --depth=1 origin \
+    "+${protected_ref}:refs/remotes/protected/${protected_ref##*/}" >/dev/null 2>&1 || true
+  remote_head="$(git -C "${content_root}" rev-parse "refs/remotes/protected/${protected_ref##*/}" 2>/dev/null || true)"
+  if [[ -n "${remote_head}" ]]; then
+    [[ "${remote_head}" == "${protected_head}" ]] \
+      || fail "protected-ref-mismatch: the verifier is ${protected_head} but ${protected_ref} is ${remote_head}"
+  else
+    echo "lane: NOTICE (${protected_ref} is not observable from the content checkout; the verifier is bound to the checked-out commit only)"
+  fi
   untracked="$(git -C "${protected_root}" status --porcelain --untracked-files=all -- scripts/gov-attestation)"
   [[ -z "${untracked}" ]] \
     || fail "verifier-content-unbound: the protected verifier directory carries untracked or modified files: ${untracked}"

@@ -386,6 +386,7 @@ def main(argv: list[str] | None = None) -> int:
             log_dir=log_dir,
             host_home=host_home,
             egress_command=egress.command,
+            egress_preexec=egress.preexec,
         )
         enforced = isolation.verify_egress_still_enforced(
             egress, isolation.egress_probe_config(policy)
