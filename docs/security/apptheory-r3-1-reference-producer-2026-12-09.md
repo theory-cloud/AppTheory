@@ -57,7 +57,7 @@ ordinary authorized-success control.
 | 14 | duplicate success masks a failed check | `scripts/verify-release-pr-check-lane.sh` | duplicated record entry, duplicated job name, unsupported trigger filter |
 | 18 | unsigned evidence bypasses runtime-floor gates | shared primitive: the attestation lane | see the enforcement note below |
 | 25 | branch globs bypass trigger parity | `cmd/ci-guard/workflow.go` `requireExactBranchNames` | four pattern spellings refused, exact names still classify |
-| 26 | plan JSON exposes SSM through CodeBuild intrinsics | `render-release-artifact-sync-plan.py` marker refusal; `PlanJSON` redacts `Environment.Variables` | canary reference refuses the plan, payload never written; names kept, values dropped |
+| 26 | plan JSON exposes SSM through CodeBuild intrinsics | `render-release-artifact-sync-plan.py` refuses credential material; `PlanJSON` redacts `Environment.Variables` to their names | credential canary refuses the plan and no payload is written; the plan JSON keeps the variable names and drops the value |
 | 51 | release override forces a version | `scripts/compute-release-line-version.sh` | docs-only range blocks; one fix in the same cycle still advances the counter |
 | 53 | re-recorded unit proof drops its Go dependency | `scripts/evidence/validation_evidence.py` requires `consumed` | deleted attribution refused; empty attribution still verifies |
 | 54 | published fixes satisfy fresh-release eligibility | `scripts/verify-release-eligibility.sh` excludes tagged history | published fix no longer drives; shallow clone blocks; never-released repository still accepts a fix |
