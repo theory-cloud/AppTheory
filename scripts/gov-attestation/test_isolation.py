@@ -55,7 +55,14 @@ class PlanValidationTests(unittest.TestCase):
         self.assertGreaterEqual(len(plan["commands"]), 3)
         gates = {command["gate"] for command in plan["commands"]}
         self.assertIn("attestation-contract", gates)
-        self.assertIn("evidence-policy", gates)
+        self.assertIn("run-readback", gates)
+        # The plan must stay self-contained: the exported workspace has no git
+        # metadata, no network and no home directory to consult.
+        for command in plan["commands"]:
+            self.assertFalse(
+                any("evidence/check-policy" in item or "verify-gate" in item for item in command["argv"]),
+                f"{command['gate']}: the plan must not depend on repository metadata",
+            )
 
     def test_repro_an_undeclared_plan_key_is_refused(self) -> None:
         plan = json.loads((HERE / "plan" / "attestation-reference.json").read_text())

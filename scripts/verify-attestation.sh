@@ -20,6 +20,7 @@ suites=(
   "scripts/gov-attestation/test_attestation.py"
   "scripts/gov-attestation/test_consumer.py"
   "scripts/gov-attestation/test_isolation.py"
+  "scripts/gov-attestation/test_readback.py"
 )
 
 for suite in "${suites[@]}"; do

@@ -1,7 +1,7 @@
 {
   "planVersion": 1,
   "id": "attestation-reference",
-  "description": "The reference isolated execution: the contract controls, the consumer controls, the isolation controls and the tracked evidence policy. Cheap, deterministic and independent of any network, cloud or home directory.",
+  "description": "The reference isolated execution: the contract controls, the consumer controls, the isolation controls and the run-readback shaping controls. Every command is self-contained and needs no network, cloud, home directory or git metadata, because the exported workspace deliberately has none.",
   "toolchainLock": [
     "go.mod",
     "ts/package-lock.json",
@@ -13,25 +13,37 @@
     {
       "gate": "attestation-contract",
       "profile": "default",
-      "argv": ["python3", "scripts/gov-attestation/test_attestation.py"],
+      "argv": [
+        "python3",
+        "scripts/gov-attestation/test_attestation.py"
+      ],
       "timeoutSeconds": 600
     },
     {
       "gate": "attestation-consumer",
       "profile": "default",
-      "argv": ["python3", "scripts/gov-attestation/test_consumer.py"],
+      "argv": [
+        "python3",
+        "scripts/gov-attestation/test_consumer.py"
+      ],
       "timeoutSeconds": 600
     },
     {
       "gate": "execution-isolation",
       "profile": "default",
-      "argv": ["python3", "scripts/gov-attestation/test_isolation.py"],
+      "argv": [
+        "python3",
+        "scripts/gov-attestation/test_isolation.py"
+      ],
       "timeoutSeconds": 900
     },
     {
-      "gate": "evidence-policy",
+      "gate": "run-readback",
       "profile": "default",
-      "argv": ["python3", "scripts/evidence/check-policy.py"],
+      "argv": [
+        "python3",
+        "scripts/gov-attestation/test_readback.py"
+      ],
       "timeoutSeconds": 600
     }
   ]

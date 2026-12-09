@@ -192,7 +192,9 @@ class ConsumerTests(unittest.TestCase):
         (repo / "README.md").write_text("base\n", encoding="utf-8")
         self._git(repo, "add", "README.md")
         self._git(repo, "commit", "-q", "-m", "base")
-        before = self._run(review_only_document(), bootstrap_ref="refs/heads/staging")
+        before = self._run(
+            review_only_document(), bootstrap_ref="refs/heads/staging", repo=str(repo)
+        )
         self.assertEqual(before[0], consumer.EXIT_BLOCKED, before[1])
         self.assertIn("protected-policy-pending", before[1])
         policy_path = repo / attestation.load_policy().bootstrap_requires_missing_path
