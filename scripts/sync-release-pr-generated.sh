@@ -160,8 +160,10 @@ run_plan_secret_scrub_self_test() {
   printf '%s\n' "export const lock = 'unset';" >"${baseline_root}/cdk/lib/origin.js"
 
   # A synthetic canary, not a real secret: the canary is what proves the scrub
-  # exists, and it must never appear in the payload or the summary.
-  local canary='{{resolve:ssm:/theorycloud/canary/row26}}'
+  # exists, and it must never appear in the payload or the summary. The shape is
+  # credential material (an inline private key block), because a dynamic reference
+  # is a pointer rather than a secret and must not fail a release.
+  local canary='-----BEGIN RSA PRIVATE KEY-----'
   printf '%s\n' "export const lock = '${canary}';" >"${worktree_root}/cdk/lib/origin.js"
 
   set +e

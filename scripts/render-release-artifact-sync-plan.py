@@ -11,17 +11,22 @@ import sys
 from pathlib import Path
 
 
-# The plan publishes artifact bytes base64-encoded, so a secret that reached a
-# generated file would be published with it. These markers are the shapes a
-# synthesized template carries when it references a parameter or embeds material:
-# a dynamic SSM or Secrets Manager reference, an access key id, or an inline
-# private key (THE-3780 rows 26 and 84). Harmless prose that mentions a parameter
-# is not a marker -- the refusal is about the resolved or resolvable secret.
+# The plan publishes artifact bytes base64-encoded, so credential material that
+# reached a generated file would be published with it. The markers are the shapes
+# of material that is already the secret: an inline private key block and an AWS
+# access key id.
+#
+# A CloudFormation dynamic reference (`{{resolve:ssm:...}}`) is deliberately NOT a
+# marker. It is a pointer CloudFormation resolves at deploy time, not a secret, and
+# the jsii assembly under `cdk/.jsii` carries such references as documentation --
+# refusing them would fail every release for a file that leaks nothing. The
+# exposure that is real -- a value that has been resolved -- is what the runtime
+# plan JSON redacts, where the values actually appear (THE-3780 rows 26 and 84).
 FORBIDDEN_ARTIFACT_MARKERS = (
-    b"{{resolve:ssm",
-    b"{{resolve:secretsmanager",
     b"-----BEGIN ",
     b"PRIVATE KEY-----",
+    b"AKIA",
+    b"ASIA",
 )
 
 
