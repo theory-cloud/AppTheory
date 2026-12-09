@@ -849,6 +849,59 @@ class ConsumedProfileIdentityTests(unittest.TestCase):
         verified = self.verify(registry, "--gate", "composed")
         self.assertEqual(verified.returncode, 0, combined(verified))
 
+    def test_repro_a_record_without_consumed_attribution_is_refused(self) -> None:
+        """THE-3780 row 53: a dropped attribution asserted a proof it lost.
+
+        A composed record has to say what it consumed. The verifier only walked
+        the entries that were present, so deleting the key (or the entry) from a
+        re-recorded unit proof dropped its Go dependency and still verified: the
+        record then claimed the Go proof without naming it.
+        """
+        registry = self.build_registry(["default"])
+        collected_dependency = self.collect(registry, "--gate", "dependency", "--profile", "default")
+        self.assertEqual(collected_dependency.returncode, 0, combined(collected_dependency))
+        composed = self.collect(
+            registry, "--gate", "composed", env=self.leaf_environment(registry, "default")
+        )
+        self.assertEqual(composed.returncode, 0, combined(composed))
+
+        record_path = self.root / "evidence/composed/default.json"
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        self.assertEqual([item["gate"] for item in record["consumed"]], ["dependency"])
+        del record["consumed"]
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        commit_all(self.root, "fix: re-record the composed proof without its attribution")
+
+        refused = self.verify(registry, "--gate", "composed")
+        self.assertNotEqual(
+            refused.returncode,
+            0,
+            "a composed record that names no consumed proof must not verify;\n"
+            f"{combined(refused)}",
+        )
+        self.assertIn("consumed", combined(refused))
+
+    def test_control_an_empty_attribution_still_verifies(self) -> None:
+        """The ordinary success path: present, and legitimately empty.
+
+        A leaf gate whose dependency has no record for the profile ran for real
+        and records `consumed: []`. The requirement is attribution, not
+        consumption, so that record must keep verifying.
+        """
+        registry = self.build_registry(["default"])
+        leaf = self.collect(registry, "--gate", "dependency", "--profile", "default")
+        self.assertEqual(leaf.returncode, 0, combined(leaf))
+        record_path = self.root / "evidence/dependency/default.json"
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        self.assertEqual(record["consumed"], [])
+
+        verified = self.verify(registry, "--gate", "dependency")
+        self.assertEqual(
+            verified.returncode,
+            0,
+            f"a leaf record with an empty attribution must verify;\n{combined(verified)}",
+        )
+
 
 # --- NI4: the fingerprint is a fact about the commit, not the recording host ---
 

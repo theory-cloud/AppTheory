@@ -1564,6 +1564,11 @@ def record_applicable(
         return False, f"record is for proof profile {record.get('profile')!r}, not {profile_id!r}"
     if record.get("verdict") != "PASS":
         return False, f"recorded verdict is {record.get('verdict')}"
+    if not isinstance(record.get("consumed"), list):
+        # Present, not necessarily non-empty: a leaf gate with no same-profile
+        # dependency record ran for real, and its empty list says so. A missing
+        # key says nothing, so it is not applicable.
+        return False, "record has no consumed coverage attribution (recollect)"
     if record_tainted(record):
         return False, "record was tainted by a during-run edit"
     recorded_scope = record.get("scope")
@@ -2604,6 +2609,11 @@ def validate_record_shape(
         "source",
         "releaseOnly",
         "commands",
+        # The coverage attribution is a required fact, not an optional one. A
+        # composed record that omits it asserts a dependency it never names, and
+        # an absent key is exactly how a re-recorded proof drops the leaf it
+        # claims to have consumed (THE-3780 row 53).
+        "consumed",
     } - set(record)
     if extra:
         raise EvidenceError(f"record has unknown keys: {', '.join(sorted(extra))}")
