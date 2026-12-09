@@ -42,7 +42,7 @@ const MANIFEST_VALUE_LIMIT: { [tier: string]: number } = {
  * confused-deputy surface: an account principal restricted only by
  * `aws:PrincipalArn` admits any role in that account able to satisfy the
  * condition. The external id is the token Keeper's runtime must present, and it
- * is committed in `cdk/keeper-reader-trust.json` rather than read from an
+ * is committed in `cdk/lib/keeper-reader-trust.json` rather than read from an
  * operator environment variable, because the deployment contract is the one place
  * a trust decision belongs (THE-3780 row 01).
  */
@@ -54,7 +54,11 @@ interface KeeperReaderTrustConfig {
 }
 
 const KEEPER_READER_TRUST_CONTRACT = "apptheory_keeper_reader_trust.v1";
-const KEEPER_READER_TRUST_PATH = join(__dirname, "..", "keeper-reader-trust.json");
+// Inside `lib` on purpose: `cdk/package.json` publishes `lib`, so the encoded
+// configuration ships with the construct. A file beside `package.json` is not in
+// the published package, and synthesis through the generated Go/Python bindings
+// reads the packument's copy, where it would be missing.
+const KEEPER_READER_TRUST_PATH = join(__dirname, "keeper-reader-trust.json");
 
 let cachedKeeperReaderTrust: KeeperReaderTrustConfig | undefined;
 
@@ -71,7 +75,7 @@ function keeperReaderTrust(stage: string): string {
   const entry = config.stages[stage];
   if (entry === undefined) {
     throw new Error(
-      `AppTheoryKeeperVisibility has no encoded reader external id for stage ${JSON.stringify(stage)}; add it to ${KEEPER_READER_TRUST_PATH} and coordinate the value with the Keeper deployment that assumes this role. A trust without an external id admits any role in the reader account that satisfies aws:PrincipalArn`,
+      `AppTheoryKeeperVisibility has no encoded reader external id for stage ${JSON.stringify(stage)}; add it to cdk/lib/keeper-reader-trust.json and coordinate the value with the Keeper deployment that assumes this role. A trust without an external id admits any role in the reader account that satisfies aws:PrincipalArn`,
     );
   }
   const pattern = new RegExp(config.externalIdPattern);

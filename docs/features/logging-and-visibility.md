@@ -136,7 +136,7 @@ component under an included prefix becomes readable without editing the rule.
   `sts:ExternalId` is what makes the trust a grant to Keeper rather than to the whole reader account: an account
   principal restricted only by `aws:PrincipalArn` admits any role in that account able to satisfy the condition, which
   is the confused-deputy shape the external id removes. The value is **encoded per stage** in
-  [`cdk/keeper-reader-trust.json`](../../cdk/keeper-reader-trust.json) — the deployment contract, not an operator
+  [`cdk/lib/keeper-reader-trust.json`](../../cdk/lib/keeper-reader-trust.json) — the deployment contract, not an operator
   environment variable — and the Keeper deployment that assumes the role must present the same value. A stage with no
   encoded entry, or a `readerExternalId` outside the 2–122 characters of `[A-Za-z0-9_+=,.@:-]` STS accepts, fails
   synthesis instead of deploying a trust that admits too much or matches nothing.
