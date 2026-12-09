@@ -6,16 +6,16 @@
         "scripts/verify-consumer-install.sh",
         "ts"
       ],
-      "durationSeconds": 11.908,
+      "durationSeconds": 10.261,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-09T15:31:23Z",
+      "finishedAt": "2026-12-09T16:10:49Z",
       "id": "consumer-install-ts",
-      "inputsDigest": "sha256:adc5b0f0f9a9e1f29e5f4357a582560b5d92845bc1003dc0039c3de84c20043b",
+      "inputsDigest": "sha256:56a09f73ab5422fbcaf31e3f99acb3add604041a24c2559fa6e32b081a3adb76",
       "logDigest": "sha256:f8d4d54f53d04ccc4d4bc847c25f1b923b381de2922b4f853ae55747765148e5",
-      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-ts-20261209T153111Z-95120.log",
+      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-ts-20261209T161039Z-44104.log",
       "reused": false,
-      "startedAt": "2026-12-09T15:31:11Z"
+      "startedAt": "2026-12-09T16:10:39Z"
     },
     {
       "argv": [
@@ -23,16 +23,16 @@
         "scripts/verify-consumer-install.sh",
         "py"
       ],
-      "durationSeconds": 13.244,
+      "durationSeconds": 11.332,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-09T15:31:36Z",
+      "finishedAt": "2026-12-09T16:11:01Z",
       "id": "consumer-install-py",
-      "inputsDigest": "sha256:2a6815ffa6d507b37f18335960d6ebcd8376b82e5b62fc2a580c57f148dcacaa",
+      "inputsDigest": "sha256:c603da7584c484c0f818fb304ad178c85522927c68fab33b85ca22c5539ba91b",
       "logDigest": "sha256:eefb03bac77fe7bd2eeac38fdf26f3bb386b5dea2bf26bc081d8c80ba5acf53a",
-      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-py-20261209T153123Z-95120.log",
+      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-py-20261209T161049Z-44104.log",
       "reused": false,
-      "startedAt": "2026-12-09T15:31:23Z"
+      "startedAt": "2026-12-09T16:10:49Z"
     },
     {
       "argv": [
@@ -40,16 +40,16 @@
         "scripts/verify-consumer-install.sh",
         "cdk"
       ],
-      "durationSeconds": 39.582,
+      "durationSeconds": 31.757,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-09T15:32:16Z",
+      "finishedAt": "2026-12-09T16:11:33Z",
       "id": "consumer-install-cdk",
-      "inputsDigest": "sha256:0e7428a231dca53fa35a1af19e30e0805075f2f8d2c4b82476bb5373bfcab142",
-      "logDigest": "sha256:099e297a274cd3cd80ebb9961199e72942f59aae664c7c9f798ab951eb9ca3e5",
-      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-cdk-20261209T153136Z-95120.log",
+      "inputsDigest": "sha256:7f6ba0487bf1519fc93d265b9ec1094dbfee6cc420298b2051f0d15167e0b8d4",
+      "logDigest": "sha256:aeb55d96ab184d177fb5bdcebd8b4acf4233f4b410abc8730e2aae9c4fa402b6",
+      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-cdk-20261209T161101Z-44104.log",
       "reused": false,
-      "startedAt": "2026-12-09T15:31:36Z"
+      "startedAt": "2026-12-09T16:11:01Z"
     }
   ],
   "consumed": [],
@@ -71,17 +71,17 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-09T15:32:16Z",
+  "recordedAt": "2026-12-09T16:11:33Z",
   "releaseOnly": {
-    "digest": "sha256:373b553076542dae1ad95bf7449fdc31f75a9f43925aff8fbcaec44a126a3294",
-    "fileCount": 565,
-    "normalizedDigest": "sha256:6448df10fe32817f3856e6432cccd2fd3d20ff5e452748cfa5447dfd34078e80",
+    "digest": "sha256:de0f492fdb9b74b96f852731026fc94256f2092331db61992b0c64732e28d96a",
+    "fileCount": 566,
+    "normalizedDigest": "sha256:2da1bfe31b98052ce501681a7402bd81e891f0495cf08270ee5c0262e557c350",
     "version": "7.7.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:dc24f97b04ce7b928dd77c30c1544879a093f4c5def28bf18f4cf4efc6638746",
+    "digest": "sha256:068280034ce68e9111ec3182d51829b5d1d9d589c9d9cde6f0e1574950e6c016",
     "fileCount": 1015,
     "paths": [
       "VERSION",
@@ -97,8 +97,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:204d9630e4cfdd52e8332e9f1622aa8e377625cb44c81bf8dcb2cd61993aa934",
-    "fileCount": 2971
+    "digest": "sha256:35a3c7eb2574a2d4b54144620d2556c7611d63c9fa6f632e7ffe27c7a794d75a",
+    "fileCount": 2970
   },
   "verdict": "PASS"
 }
