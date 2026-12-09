@@ -28,19 +28,13 @@ sys.path.insert(0, str(HERE))
 
 import isolation  # noqa: E402
 
-RUN_KEYS = {
-    "id",
-    "run_attempt",
-    "event",
-    "head_sha",
-    "head_branch",
-    "head_repository",
-    "status",
-    "conclusion",
-    "path",
-    "pull_requests",
-}
-PULL_REQUEST_KEYS = {"number", "head", "base"}
+# The run payload is a foreign, versioned document: it is expected to carry
+# fields this lane does not use, and refusing it for that would make the lane
+# break every time GitHub adds one. What is refused is a *missing or malformed
+# field this lane depends on*, and any contradiction between them. Documents
+# this repository owns (the attestation, the plan, the policy, the readback JSON
+# this module writes) keep the stricter unknown-key rule.
+REQUIRED_RUN_FIELDS = ("id", "run_attempt", "event", "head_sha")
 Transport = Callable[[str, str], tuple[int, bytes]]
 
 
@@ -127,9 +121,9 @@ def build_readback(
     verifier_checkout_sha: str,
     run_id: str,
 ) -> dict[str, Any]:
-    unknown = set(run) - RUN_KEYS
+    missing = [field for field in REQUIRED_RUN_FIELDS if field not in run]
     isolation.require(
-        not unknown, "readback-unknown-key", f"the run payload carries unexpected keys {sorted(unknown)}"
+        not missing, "readback-incomplete", f"the run payload is missing {missing}"
     )
     isolation.require(
         str(run.get("id")) == str(run_id),
@@ -151,9 +145,9 @@ def build_readback(
     pulls = run.get("pull_requests") or []
     for pull in pulls:
         isolation.require(
-            isinstance(pull, dict) and set(pull) <= PULL_REQUEST_KEYS,
+            isinstance(pull, dict) and isinstance(pull.get("number"), int),
             "readback-invalid",
-            "each pull request entry must be an object of number, head and base",
+            "each pull request entry must be an object naming its number",
         )
     return {
         "repo": "theory-cloud/AppTheory",

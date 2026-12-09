@@ -86,10 +86,32 @@ class ReadbackShapingTests(unittest.TestCase):
             self._build(run_payload(pull_requests=[]))
         self.assertEqual(caught.exception.code, "ref-unresolvable")
 
-    def test_repro_an_unexpected_payload_key_is_refused(self) -> None:
+    def test_control_a_realistically_large_run_payload_is_accepted(self) -> None:
+        """The run payload is a foreign document; unused fields are not a refusal."""
+        shaped = self._build(
+            run_payload(
+                actor={"login": "someone"},
+                artifacts_url="https://api.example/x",
+                check_suite_id=99,
+                head_commit={"id": HEAD, "message": "a commit"},
+                repository={"full_name": "theory-cloud/AppTheory"},
+                triggering_actor={"login": "someone"},
+            )
+        )
+        self.assertEqual(shaped["head_sha"], HEAD)
+        self.assertEqual(shaped["ref"], "refs/pull/1391/head")
+
+    def test_repro_a_payload_missing_a_required_field_is_refused(self) -> None:
+        payload = run_payload()
+        payload.pop("run_attempt")
         with self.assertRaises(isolation.IsolationError) as caught:
-            self._build(run_payload(approved=True))
-        self.assertEqual(caught.exception.code, "readback-unknown-key")
+            self._build(payload)
+        self.assertEqual(caught.exception.code, "readback-incomplete")
+
+    def test_repro_a_pull_request_entry_without_its_number_is_refused(self) -> None:
+        with self.assertRaises(isolation.IsolationError) as caught:
+            self._build(run_payload(pull_requests=[{"head": {"ref": "x"}, "base": {"ref": "y"}}]))
+        self.assertEqual(caught.exception.code, "readback-invalid")
 
     def test_repro_a_non_positive_attempt_is_refused(self) -> None:
         with self.assertRaises(isolation.IsolationError) as caught:
