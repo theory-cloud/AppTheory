@@ -102,6 +102,7 @@ import os
 import platform
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -426,6 +427,22 @@ def repo_files(root: Path) -> list[str]:
     return sorted({path for path in completed.stdout.decode("utf-8", "surrogateescape").split("\0") if path})
 
 
+def committable_mode(st_mode: int) -> int:
+    """The mode a commit can actually carry for this entry.
+
+    Git records exactly one permission fact about a regular file -- whether it
+    is executable -- and none about its owner, group or world bits. The
+    fingerprint has to say the same thing, or a proof recorded on a host whose
+    umask (or a tool that created the file 0o600) differs from the checkout's
+    would carry a digest that no clean checkout can ever reproduce. That is not
+    a stricter check, it is a false one: it fails a green tree, and it fails in
+    the direction that teaches people to re-collect until it goes green.
+    """
+    if stat.S_ISLNK(st_mode):
+        return 0o777
+    return 0o755 if st_mode & 0o111 else 0o644
+
+
 def read_input_bytes(root: Path, relative: str) -> tuple[int, bytes]:
     path = root / relative
     try:
@@ -433,11 +450,11 @@ def read_input_bytes(root: Path, relative: str) -> tuple[int, bytes]:
     except FileNotFoundError as exc:
         raise EvidenceError(f"relevant input is missing from the working tree: {relative}") from exc
     if os.path.islink(path):
-        return metadata.st_mode & 0o7777, b"symlink:" + os.readlink(path).encode("utf-8", "surrogateescape")
+        return committable_mode(metadata.st_mode), b"symlink:" + os.readlink(path).encode("utf-8", "surrogateescape")
     if not os.path.isfile(path):
         raise EvidenceError(f"relevant input is not a regular file: {relative}")
     try:
-        return metadata.st_mode & 0o7777, path.read_bytes()
+        return committable_mode(metadata.st_mode), path.read_bytes()
     except OSError as exc:
         raise EvidenceError(f"cannot read relevant input {relative}: {exc}") from exc
 

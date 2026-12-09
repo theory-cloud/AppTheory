@@ -23,6 +23,11 @@ keeps a positive control beside its negative one so a passing suite cannot mean
   this run's selection. The repro pins a dependency proof produced under a
   profile the consumer's selection cannot name, and the control keeps the
   ordinary same-profile case planning exactly as before.
+* NI4 -- the input fingerprint must be reproducible from a clean checkout. The
+  repro records a gate whose input was created 0o600 and verifies it after a
+  checkout-style 0o644, which is how PR #1391's Go record failed a green tree.
+  The control keeps the executable bit meaningful, because that is the one
+  permission fact a commit actually carries.
 
 Every case drives the real modules; nothing is stubbed except the docker probe
 in the scripts/local suite. Run with ``python3`` (no third-party imports).
@@ -845,6 +850,112 @@ class ConsumedProfileIdentityTests(unittest.TestCase):
         self.assertEqual(verified.returncode, 0, combined(verified))
 
 
+# --- NI4: the fingerprint is a fact about the commit, not the recording host ---
+
+
+class InputFingerprintReproducibilityTests(unittest.TestCase):
+    """A recorded digest must be reproducible from a clean checkout of the tree.
+
+    Reproduced on PR #1391: ``internal/localrunner/at_row05_private_files_test.go``
+    was created 0o600 on the recording host and checks out 0o644, so the Go record
+    carried ``sha256:21fa7af0...`` for a tree whose clean candidate fingerprint is
+    ``sha256:df01e71c...`` and CI refused a green, byte-identical tree. The
+    fingerprint included permission bits that a commit cannot represent, which
+    makes local proof unreproducible rather than strict.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="evidence-fingerprint."))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)], check=False)
+        self.root = self.tmp / "repo"
+        init_repo(self.root)
+        (self.root / "evidence").mkdir(parents=True, exist_ok=True)
+        write(self.root, "evidence/.gitkeep")
+        write(self.root, "VERSION", "1.0.0\n")
+        self.input_path = write(self.root, "src.txt", "one\n")
+        os.chmod(self.input_path, 0o600)
+        commit_all(self.root, "fix: seed the mode-fingerprint fixture")
+
+    def build_registry(self) -> Path:
+        registry = base_registry()
+        registry["nonProductPaths"] = ["docs/", "VERSION"]
+        registry["proofProfiles"] = {"default": {"environment": live_profile_environment()}}
+        registry["gates"] = {
+            "fingerprint": {
+                "kind": "source",
+                "environment": "toolchain",
+                "resource": "cpu",
+                "profiles": ["default"],
+                "paths": ["src.txt"],
+                "commands": [{"id": "fingerprint", "argv": ["true"]}],
+            },
+        }
+        return write_registry(self.tmp / "registry.json", registry)
+
+    def collect(self, registry: Path):
+        return run_evidence(registry, "collect", "--gate", "fingerprint", root=self.root)
+
+    def verify(self, registry: Path):
+        return run_evidence(registry, "verify", "--gate", "fingerprint", root=self.root)
+
+    def test_repro_a_private_mode_does_not_change_the_fingerprint(self) -> None:
+        registry = self.build_registry()
+        collected = self.collect(registry)
+        self.assertEqual(collected.returncode, 0, combined(collected))
+
+        # The checkout gives the same bytes a normal mode. Nothing a commit
+        # carries changed, so the record must still describe this tree.
+        os.chmod(self.input_path, 0o644)
+        sameness = subprocess.run(
+            ["git", "status", "--porcelain", "--", "src.txt"],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(sameness.stdout.strip(), "", "the mode change must not be a content change")
+
+        verified = self.verify(registry)
+        self.assertEqual(
+            verified.returncode,
+            0,
+            "a record produced on a host whose umask differs from the checkout's must "
+            f"still verify against that checkout;\n{combined(verified)}",
+        )
+
+    def test_control_the_executable_bit_still_changes_the_fingerprint(self) -> None:
+        registry = self.build_registry()
+        collected = self.collect(registry)
+        self.assertEqual(collected.returncode, 0, combined(collected))
+
+        # 0o755 is the one permission fact a commit does carry. It must not be
+        # flattened away with the rest.
+        os.chmod(self.input_path, 0o755)
+        verified = self.verify(registry)
+        self.assertNotEqual(
+            verified.returncode,
+            0,
+            "the executable bit is representable in a commit, so changing it must "
+            "invalidate the record",
+        )
+        self.assertIn("gate-scope-inputs-changed", combined(verified))
+
+    def test_the_fingerprint_mode_is_the_mode_a_commit_can_carry(self) -> None:
+        cases = {
+            0o100600: 0o644,
+            0o100644: 0o644,
+            0o100640: 0o644,
+            0o100664: 0o644,
+            0o100700: 0o755,
+            0o100755: 0o755,
+            0o100775: 0o755,
+        }
+        for mode, expected in cases.items():
+            self.assertEqual(evidence.committable_mode(mode), expected, oct(mode))
+        # A symlink is a distinct entry in a commit and never an ordinary file.
+        self.assertEqual(evidence.committable_mode(0o120777), 0o777)
+
+
 def main() -> int:
     loader = unittest.TestLoader()
     suite = unittest.TestSuite()
@@ -854,6 +965,7 @@ def main() -> int:
         JsiiTarballTrustTests,
         RealPackScaleTests,
         ConsumedProfileIdentityTests,
+        InputFingerprintReproducibilityTests,
     ):
         suite.addTests(loader.loadTestsFromTestCase(case))
     result = unittest.TextTestRunner(verbosity=2).run(suite)
