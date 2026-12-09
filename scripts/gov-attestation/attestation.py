@@ -34,6 +34,29 @@ POLICY_PATH = Path(__file__).resolve().parent / "attestation-policy.json"
 SCHEMA_PATH = Path(__file__).resolve().parent / "attestation.schema.json"
 
 PROTECTED_REF_RE = re.compile(r"^refs/heads/(staging|premain|main)$")
+# The verifier file set: everything that decides a verdict. Its digest is what
+# binds an attestation to the verifier *content* and not only to a commit name
+# (AT1391-R0-F2). The list is canonical and ordered; the lane computes it from
+# the protected checkout, the attester computes it from its own directory, and
+# they must agree before anything is issued.
+VERIFIER_FILES = (
+    "attestation-policy.json",
+    "attestation.schema.json",
+    "attestation.py",
+    "attester.py",
+    "consumer.py",
+    "isolation.py",
+    "producer.py",
+    "readback.py",
+    "run-lane.sh",
+    "plan/attestation-reference.json",
+)
+PROTECTED_VERIFIER_RE = re.compile(
+    r"^apptheory-attestation-attestor@protected:sha256:[a-f0-9]{64}$"
+)
+CANDIDATE_VERIFIER_RE = re.compile(
+    r"^apptheory-attestation-attestor@candidate-not-trusted:sha256:[a-f0-9]{64}$"
+)
 PULL_HEAD_REF_RE = re.compile(r"^refs/pull/[0-9]+/head$")
 SHA_RE = re.compile(r"^[a-f0-9]{40}$")
 SHA256_RE = re.compile(r"^sha256:[a-f0-9]{64}$")
@@ -102,6 +125,7 @@ POLICY_KEYS = {
     "maxClockSkewSeconds",
     "isolation",
     "bootstrap",
+    "lane",
     "proofLimits",
 }
 ISOLATION_KEYS = {
@@ -124,6 +148,8 @@ PROBE_TARGET_KEYS = {"host", "port"}
 EGRESS_MECHANISM_KEYS = {"name", "argv"}
 IPV4_RE = re.compile(r"^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$")
 BOOTSTRAP_KEYS = {"allowPendingProtectedPolicyForRefs", "requiresMissingPath", "maximumAgeSeconds"}
+LANE_KEYS = {"protectedDemand", "candidateDemand"}
+LANE_DEMANDS = {"review-only": "review-only", "merge-eligible": "merge-eligible"}
 
 
 class ContractError(Exception):
@@ -161,7 +187,31 @@ class TrustPolicy:
     bootstrap_refs: tuple[str, ...]
     bootstrap_requires_missing_path: str
     bootstrap_maximum_age_seconds: int
+    protected_lane_demand: str
+    candidate_lane_demand: str
     proof_limits: tuple[str, ...]
+
+
+def verifier_file_set_digest(root: Path) -> str:
+    """The digest of the verifier file set rooted at `root`, or a refusal.
+
+    A missing file is a refusal, not a zero: a verifier that cannot account for
+    every file that decides its verdict has no digest to pin.
+    """
+    import hashlib
+
+    root = Path(root)
+    entries: list[tuple[str, str]] = []
+    for relative in VERIFIER_FILES:
+        path = root / relative
+        if not path.is_file():
+            raise ContractError(
+                "verifier-incomplete", f"the verifier file set is missing {relative} under {root}"
+            )
+        entries.append((relative, "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()))
+    return "sha256:" + hashlib.sha256(
+        "\n".join(f"{name}\x00{digest}" for name, digest in entries).encode("utf-8")
+    ).hexdigest()
 
 
 def _require_keys(obj: Any, keys: Iterable[str], label: str) -> None:
@@ -211,6 +261,22 @@ def load_policy(path: Path | None = None) -> TrustPolicy:
     _require_keys(isolation, ISOLATION_KEYS, "isolation")
     bootstrap = raw["bootstrap"]
     _require_keys(bootstrap, BOOTSTRAP_KEYS, "bootstrap")
+    lane = raw["lane"]
+    _require_keys(lane, LANE_KEYS, "lane")
+    # A candidate-driven lane can never demand a merge-eligible verdict: that
+    # demand only an independently trusted verifier may answer (contract
+    # invariant 6). The protected demand is the adoption switch and is reviewed
+    # with the policy, not inferred from where the lane happens to run.
+    if lane["candidateDemand"] != "review-only":
+        raise ContractError(
+            "policy-invalid",
+            "lane.candidateDemand must be review-only: a candidate-driven lane cannot demand a "
+            "merge-eligible verdict",
+        )
+    if lane["protectedDemand"] not in LANE_DEMANDS:
+        raise ContractError("policy-invalid", "lane.protectedDemand must name a known demand")
+    if lane["candidateDemand"] not in LANE_DEMANDS:
+        raise ContractError("policy-invalid", "lane.candidateDemand must name a known demand")
     for key in ("maxAttestationAgeSeconds", "maxClockSkewSeconds"):
         value = raw[key]
         if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
@@ -293,6 +359,8 @@ def load_policy(path: Path | None = None) -> TrustPolicy:
         ),
         bootstrap_requires_missing_path=str(bootstrap["requiresMissingPath"]),
         bootstrap_maximum_age_seconds=int(bootstrap["maximumAgeSeconds"]),
+        protected_lane_demand=str(lane["protectedDemand"]),
+        candidate_lane_demand=str(lane["candidateDemand"]),
         proof_limits=_string_tuple(raw["proofLimits"], "proofLimits"),
     )
 
@@ -568,6 +636,12 @@ def semantic_errors(doc: dict[str, Any], policy: TrustPolicy) -> list[str]:
             errors.append("$.acceptance.merge_eligible: protected runner kind required")
         if attestation.get("issuer") in {"", "unknown"}:
             errors.append("$.attestation.issuer: must name the protected issuer")
+        if not PROTECTED_VERIFIER_RE.fullmatch(str(verification.get("verifier", ""))):
+            errors.append(
+                "$.attestation.verification.verifier: a merge-eligible attestation must name the "
+                "protected attestor's verifier file-set pin "
+                "(apptheory-attestation-attestor@protected:sha256:<digest>)"
+            )
 
     # Contract invariant 4: real, ordered timestamps and a positive run id.
     if not POSITIVE_INTEGER_RE.fullmatch(str(producer["run_id"])) or int(producer["run_id"]) < 1:

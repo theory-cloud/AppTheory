@@ -29,6 +29,7 @@ from test_attestation import (  # noqa: E402
     MANIFEST,
     TREE,
     VERIFIER,
+    VERIFIER_PIN,
     base_document,
     forged_self_attested_document,
     review_only_document,
@@ -65,6 +66,10 @@ class ConsumerTests(unittest.TestCase):
             VERIFIER,
             "--expect-protected-ref",
             "refs/heads/staging",
+            # The verifier file-set digest the protected lane observed. A
+            # merge-eligible demand without it is refused (AT1391-R0-F2).
+            "--expect-verifier-files",
+            VERIFIER_PIN,
         ]
         for key, value in overrides.items():
             argv.extend([f"--{key.replace('_', '-')}", value])
@@ -120,6 +125,8 @@ class ConsumerTests(unittest.TestCase):
                     VERIFIER,
                     "--expect-protected-ref",
                     "refs/heads/staging",
+                    "--expect-verifier-files",
+                    VERIFIER_PIN,
                     flag,
                     value,
                 ]
@@ -129,6 +136,46 @@ class ConsumerTests(unittest.TestCase):
                 output = stdout.getvalue() + stderr.getvalue()
                 self.assertEqual(code, consumer.EXIT_FAIL, f"{label}: {output}")
                 self.assertIn(label, output, f"{label}: refused for the wrong reason: {output}")
+
+    def test_repro_merge_eligibility_without_a_verifier_pin_is_refused(self) -> None:
+        """A commit pin is not a verifier pin (AT1391-R0-F2)."""
+        document = base_document()
+        path = self._write(document)
+        argv = [
+            "--attestation",
+            str(path),
+            "--expect-head",
+            HEAD,
+            "--expect-tree",
+            TREE,
+            "--expect-run",
+            "20000000001",
+            "--expect-attempt",
+            "2",
+            "--expect-manifest",
+            MANIFEST,
+            "--expect-verifier",
+            VERIFIER,
+            "--expect-protected-ref",
+            "refs/heads/staging",
+        ]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = consumer.main(argv)
+        output = stdout.getvalue() + stderr.getvalue()
+        self.assertEqual(code, consumer.EXIT_FAIL, output)
+        self.assertIn("verifier-pin-required", output)
+
+    def test_repro_a_substituted_verifier_file_set_is_refused(self) -> None:
+        code, output = self._run(
+            base_document(), expect_verifier_files="sha256:" + "e" * 64
+        )
+        self.assertEqual(code, consumer.EXIT_FAIL, output)
+        self.assertIn("verifier-content-mismatch", output)
+
+    def test_control_the_observed_verifier_file_set_is_accepted(self) -> None:
+        code, output = self._run(base_document(), expect_verifier_files=VERIFIER_PIN)
+        self.assertEqual(code, consumer.EXIT_PASS, output)
 
     def test_repro_a_stale_attestation_is_refused(self) -> None:
         document = base_document()

@@ -111,15 +111,30 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Verifier code comes from the protected staging lane, never from the pull
+      # request it verifies: the same two-checkout shape the promotion gates use.
+      # While staging does not yet carry the lane the step falls through to the
+      # candidate's copy, which the lane itself accepts only in bootstrap mode
+      # (AT1391-R0-F2).
+      - name: Checkout the protected verifier code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          ref: refs/heads/staging
+          path: verifier
+      # The executed and attested source is the pull request head, never the
+      # platform's merge commit: a merge ref is not a `refs/pull/<n>/head`
+      # source, and attesting it would name a tree the reviewer never saw.
+      - name: Checkout the pull request head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The executed and attested source is the pull request head, never the
-          # platform's merge commit: a merge ref is not a `refs/pull/<n>/head`
-          # source, and attesting it would name a tree the reviewer never saw.
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 1
+          path: content
       - name: Bind the executable source to the pull request head
+        working-directory: content
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
@@ -146,8 +161,23 @@ jobs:
           APPTHEORY_ATTESTATION_RUNNER_KIND: fresh_ci_container
         run: |
           set -euo pipefail
-          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
-          bash scripts/gov-attestation/run-lane.sh
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}/verifier"
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}/content"
+          if [[ -f verifier/scripts/gov-attestation/run-lane.sh ]]; then
+            # The protected ref carries the lane: its own copy drives the run and
+            # is the only thing that may answer the encoded demand.
+            bash verifier/scripts/gov-attestation/run-lane.sh \
+              --content-dir "${GITHUB_WORKSPACE}/content" \
+              --protected-dir "${GITHUB_WORKSPACE}/verifier" \
+              --verifier-mode protected
+          else
+            # Bootstrap: staging does not carry the lane yet, so the candidate's
+            # copy runs it in the review-only class and refuses as soon as the
+            # protected ref carries a verifier.
+            bash content/scripts/gov-attestation/run-lane.sh \
+              --content-dir "${GITHUB_WORKSPACE}/content" \
+              --verifier-mode bootstrap
+          fi
 
   promotion-gates:
     name: Promotion gate evidence

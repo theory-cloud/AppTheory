@@ -128,7 +128,9 @@ def build_document(
     document_in: dict[str, Any],
     readback: dict[str, Any],
     verifier_trust: str,
+    verifier_pin: str,
     repo: Path | None,
+    policy: attestation.TrustPolicy,
 ) -> dict[str, Any]:
     protected = verifier_trust == "protected"
     ancestor = ancestry_holds(
@@ -150,23 +152,33 @@ def build_document(
         readback["event_name"] == "pull_request"
         and __import__("re").fullmatch(r"refs/pull/[0-9]+/head", str(readback["ref"])) is not None
     )
+    # Adoption is an encoded switch, not a side effect of the verifier's origin:
+    # a protected verifier issues a merge-eligible verdict only once the trust
+    # policy says the protected lane may demand one. Until then the protected run
+    # is a truthful review-only document, which is exactly the state R3-1a
+    # delivers and R3-1b adopts (AT1391-R0-F2).
+    adoption = policy.protected_lane_demand == "merge-eligible"
     eligible = bool(
         protected
+        and adoption
         and all_pass
         and candidate_event
         and ancestor
         and readback["verifier_checkout_sha"] != source["sha"]
     )
-    reason = (
-        "Protected producer read back the exact run, attempt, head, tree and artifact manifest."
-        if eligible
-        else "Review-only: "
-        + (
-            "the verifier was the candidate's own code"
-            if not protected
-            else "not every condition for merge eligibility held"
+    if not protected:
+        reason = "Review-only: the verifier was the candidate's own code"
+    elif not adoption:
+        reason = (
+            "Review-only: the protected verifier ran, but the encoded policy does not yet "
+            "permit a merge-eligible verdict (lane.protectedDemand is review-only)"
         )
-    )
+    elif eligible:
+        reason = (
+            "Protected producer read back the exact run, attempt, head, tree and artifact manifest."
+        )
+    else:
+        reason = "Review-only: a condition for merge eligibility did not hold"
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     return {
         "contract": attestation.CONTRACT,
@@ -190,10 +202,14 @@ def build_document(
             "bundle_uri": f"attestation://apptheory/{document_in['execution_id']}/attested.json",
             "verification": {
                 "verified": protected,
+                # The verifier is named by *content*: the file-set digest the
+                # protected attestor measured on itself and the lane measured on
+                # the protected checkout (AT1391-R0-F2). A commit name alone
+                # would let a candidate substitute the code behind it.
                 "verifier": (
-                    "apptheory-attestation-attestor@protected"
+                    "apptheory-attestation-attestor@protected:" + verifier_pin
                     if protected
-                    else "apptheory-attestation-attestor@candidate-not-trusted"
+                    else "apptheory-attestation-attestor@candidate-not-trusted:" + verifier_pin
                 ),
                 "verified_at": now,
                 "verification_log_sha256": document_in["inputs"]["manifest_sha256"],
@@ -243,6 +259,22 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--out", required=True, help="directory for the attestation")
     parser.add_argument("--repo", default=None, help="checkout used for ancestry checks")
+    parser.add_argument(
+        "--policy",
+        default=None,
+        help=(
+            "encoded trust policy to apply; defaults to this checkout's policy. A policy that "
+            "adopts the non-default lane demand is a reviewed change, so tests point at a copy"
+        ),
+    )
+    parser.add_argument(
+        "--verifier-pin",
+        default="",
+        help=(
+            "the verifier file-set digest the lane observed from the protected ref; the attester "
+            "recomputes it over its own directory and refuses a mismatch"
+        ),
+    )
     args = parser.parse_args(argv)
 
     bundle_dir = Path(args.bundle).resolve()
@@ -250,19 +282,38 @@ def main(argv: list[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     repo = Path(args.repo).resolve() if args.repo else None
     try:
-        policy = attestation.load_policy()
+        policy = attestation.load_policy(Path(args.policy) if args.policy else None)
         schema = attestation.load_schema(policy=policy)
         bundle = json.loads((bundle_dir / "execution.json").read_text(encoding="utf-8"))
         document_in = json.loads((bundle_dir / "attestation.json").read_text(encoding="utf-8"))
         readback = load_readback(Path(args.readback))
         errors = readback_errors(readback, bundle, policy)
         isolation.require(not errors, "readback-mismatch", "; ".join(errors))
+        # Self-measurement, not self-assertion: the digest is recomputed over the
+        # files that decide this verdict and must equal the one the lane observed
+        # from the protected ref.
+        observed = attestation.verifier_file_set_digest(HERE)
+        if args.verifier_trust == "protected":
+            isolation.require(
+                args.verifier_pin != "",
+                "verifier-pin-missing",
+                "the attester requires --verifier-pin so its verifier content is bound to the "
+                "protected ref it was invoked from",
+            )
+            isolation.require(
+                args.verifier_pin == observed,
+                "verifier-pin-mismatch",
+                f"the lane observed verifier file set {args.verifier_pin or 'none'} but this "
+                f"attester's own files digest to {observed}",
+            )
         document = build_document(
             bundle=bundle,
             document_in=document_in,
             readback=readback,
             verifier_trust=args.verifier_trust,
+            verifier_pin=observed,
             repo=repo,
+            policy=policy,
         )
         attestation.require_valid(document, policy, schema)
     except (isolation.IsolationError, attestation.ContractError) as exc:

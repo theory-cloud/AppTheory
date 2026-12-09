@@ -95,6 +95,23 @@ def evaluate(args: argparse.Namespace) -> tuple[int, str]:
     eligible = document["acceptance"]["merge_eligible"] is True
     if args.require == "merge-eligible":
         if eligible:
+            # A commit name is not a verifier: the demand also names the
+            # verifier file-set digest the caller observed from the protected
+            # ref, and the document must carry that exact pin (AT1391-R0-F2).
+            # Without it this verifier cannot tell which code decided the
+            # verdict, so an otherwise eligible document is refused.
+            if not args.expect_verifier_files:
+                return EXIT_FAIL, (
+                    "verifier-pin-required: a merge-eligible demand must name the verifier "
+                    "file-set digest observed from the protected ref"
+                )
+            claimed = str(document["attestation"]["verification"].get("verifier", ""))
+            if not claimed.endswith(":" + args.expect_verifier_files):
+                return EXIT_FAIL, (
+                    "verifier-content-mismatch: the attestation names "
+                    f"{claimed!r}, not the observed verifier file set "
+                    f"{args.expect_verifier_files!r}"
+                )
             return EXIT_PASS, "protected attestation binds this candidate and is merge-eligible"
         if args.bootstrap_ref:
             if args.protected_path_present in {"yes", "no"}:
@@ -156,6 +173,14 @@ def main(argv: list[str] | None = None) -> int:
         "--protected-commit",
         default="",
         help="commit the lane pinned as the protected ref's provenance; observed when set",
+    )
+    parser.add_argument(
+        "--expect-verifier-files",
+        default="",
+        help=(
+            "the verifier file-set digest observed from the protected ref; required for a "
+            "merge-eligible demand and compared with the verifier pin the attestation names"
+        ),
     )
     parser.add_argument(
         "--protected-path-present",

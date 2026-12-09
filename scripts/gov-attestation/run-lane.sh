@@ -2,34 +2,50 @@
 # Purpose: run the reference evidence lane — isolated execution, protected
 # readback, attestation, and fail-closed verification — in one place.
 #
-# The lane is deliberately explicit about where its verifier code came from:
+# The lane separates two checkouts, because they answer different questions
+# (AT1391-R0-F2):
 #
-#   * when the protected ref carries this lane, the attester and the consumer
-#     are executed from that checkout, and the consumer demands a
-#     merge-eligible attestation;
-#   * when the protected ref does not yet carry it (the pull request that
-#     introduces the lane), the candidate's own attester runs and can only
-#     produce review-only evidence: the consumer is asked for exactly that
-#     class, and it fails closed if the document it is handed claims any
-#     eligibility at all.
+#   * the *content* checkout is the candidate: it is what the plan executes and
+#     what the attestation is about;
+#   * the *verifier* checkout is only ever the protected ref. Its files must be
+#     byte-identical to the blobs at the protected commit, the protected
+#     commit's workflow must still invoke this lane, and the file-set digest it
+#     produces is pinned into the attestation the protected attester issues.
+#
+# Selection is therefore by origin, never by claim:
+#
+#   * `--verifier-mode protected` runs only from the protected checkout, with
+#     verifier content that matches the protected commit exactly. A candidate
+#     copy may not act as the protected verifier, and a writable directory
+#     handed to `--protected-dir` is refused unless its bytes are the protected
+#     commit's bytes;
+#   * `--verifier-mode bootstrap` runs the candidate's own copy of this lane,
+#     and is refused outright once the protected ref carries the verifier. That
+#     refusal is the point: a candidate cannot keep driving the lane after its
+#     verifier has been independently reviewed and merged.
+#
+# The demand — review-only or merge-eligible — is an encoded trust decision
+# (`lane.protectedDemand` / `lane.candidateDemand` in attestation-policy.json),
+# not something a caller chooses. A candidate-driven lane may never demand a
+# merge-eligible verdict, and the policy loader refuses a policy that says
+# otherwise.
 #
 # Review-only is a truthful classification, not a tolerated failure: the lane
 # exits 0 only after a real isolated execution was read back and bound, and the
-# document it accepted says `merge_eligible: false`. A merge decision is a
-# different demand (--require merge-eligible) and is refused unless the verifier
-# came from the protected ref.
+# document it accepted says `merge_eligible: false`.
 #
 # Exit codes: 0 PASS, 1 FAIL, 2 BLOCKED.
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/../.."
-repo_root="$(pwd)"
+script_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 bundle="${APPTHEORY_ATTESTATION_BUNDLE:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/apptheory-attestation/bundle}"
 work_root="${APPTHEORY_ATTESTATION_WORKSPACE_ROOT:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/apptheory-attestation/work}"
 attested="${APPTHEORY_ATTESTATION_ATTESTED:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/apptheory-attestation/attested}"
 protected_dir="${APPTHEORY_ATTESTATION_PROTECTED_DIR:-}"
+content_dir="${APPTHEORY_ATTESTATION_CONTENT_DIR:-}"
 readback_file="${APPTHEORY_ATTESTATION_READBACK:-}"
+verifier_mode="${APPTHEORY_ATTESTATION_VERIFIER_MODE:-}"
 local_readback=""
 self_test=""
 source_ref="${APPTHEORY_ATTESTATION_REF:-}"
@@ -45,6 +61,8 @@ while [[ $# -gt 0 ]]; do
     --workspace-root) work_root="$2"; shift 2 ;;
     --attested) attested="$2"; shift 2 ;;
     --protected-dir) protected_dir="$2"; shift 2 ;;
+    --content-dir) content_dir="$2"; shift 2 ;;
+    --verifier-mode) verifier_mode="$2"; shift 2 ;;
     --readback) readback_file="$2"; shift 2 ;;
     # A reviewer-only dry run: build the readback from this checkout instead of
     # the run API. The CI job never passes this, and it prints a notice, because
@@ -59,38 +77,33 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-mkdir -p "${bundle}" "${attested}" "${work_root}"
-
 fail() {
   echo "lane: FAIL ($1)" >&2
   exit 1
 }
-blocked() {
-  echo "lane: BLOCKED ($1)"
-  exit 2
-}
 
-# lane_verdict <verifier-trust> <consumer-status>: the lane's whole decision
-# table, in one place so it can be pinned without executing a plan.
+# lane_verdict <verifier-origin> <demand> <consumer-status>: the lane's whole
+# decision table, in one place so it can be pinned without executing a plan.
 #
 #   0  the consumer accepted the document it was handed
 #   1  the lane refuses to report a verdict (never a pass)
 #
-# A candidate verifier is asked for review-only evidence and may only produce a
-# pass that claims no authority. A protected verifier is asked for a
-# merge-eligible attestation and cannot fall back to anything weaker: BLOCKED
-# under that demand means the protected ref has not adopted the policy, which is
-# a refusal for a lane that is supposed to be authoritative, not a review result.
+# Only the protected verifier may answer a merge-eligible demand. A
+# candidate-driven lane answers review-only, and any other combination — an
+# unanswered demand, a refused document, or a demand the origin may not carry —
+# is a failure, never a partial pass.
 lane_verdict() {
-  local trust="$1" status="$2"
-  case "${trust}:${status}" in
-    candidate:0 | protected:0) return 0 ;;
-    candidate:2)
-      echo "lane: FAIL (a review-only demand cannot be answered with BLOCKED; the consumer refused to decide)" >&2
+  local origin="$1" demand="$2" status="$3"
+  case "${origin}:${demand}:${status}" in
+    protected:merge-eligible:0) return 0 ;;
+    protected:review-only:0) return 0 ;;
+    candidate:review-only:0) return 0 ;;
+    candidate:merge-eligible:0)
+      echo "lane: FAIL (a candidate-driven lane may not answer a merge-eligible demand)" >&2
       return 1
       ;;
-    protected:2)
-      echo "lane: FAIL (a protected verifier demand was answered with BLOCKED; the count is not authoritative)" >&2
+    *:2)
+      echo "lane: FAIL (the consumer refused to decide; BLOCKED is never a pass)" >&2
       return 1
       ;;
     *)
@@ -100,20 +113,27 @@ lane_verdict() {
   esac
 }
 
-# candidate_verifier_allowed <protected-policy-present>: a candidate verifier is
-# tolerated only while the protected ref has not adopted the policy. Once the
-# policy is on the protected ref, its own verifier is the only authoritative one.
-candidate_verifier_allowed() {
+# candidate_lane_allowed <protected-carries-verifier>: a candidate copy of this
+# lane runs only while the protected ref does not carry the verifier.
+candidate_lane_allowed() {
   [[ "$1" != "yes" ]]
+}
+
+# protected_lane_bound <script-root> <protected-root>: the running script must be
+# the protected checkout's own copy, not a candidate file wearing its name.
+protected_lane_bound() {
+  local running="$1" protected="$2"
+  [[ -d "${running}" && -d "${protected}" ]] || return 1
+  [[ "$(cd "${running}" && pwd -P)" == "$(cd "${protected}" && pwd -P)" ]]
 }
 
 run_self_test() {
   local failures=0
-  local case_name trust status expected actual
-  while IFS='|' read -r case_name trust status expected; do
+  local case_name origin demand status expected actual
+  while IFS='|' read -r case_name origin demand status expected; do
     [[ -n "${case_name}" ]] || continue
     set +e
-    lane_verdict "${trust}" "${status}" >/dev/null 2>&1
+    lane_verdict "${origin}" "${demand}" "${status}" >/dev/null 2>&1
     actual=$?
     set -e
     if [[ "${actual}" != "${expected}" ]]; then
@@ -121,26 +141,44 @@ run_self_test() {
       failures=$((failures + 1))
     fi
   done <<'CASES'
-review-only-accepted|candidate|0|0
-protected-eligible-accepted|protected|0|0
-review-only-cannot-be-blocked|candidate|2|1
-protected-cannot-be-blocked|protected|2|1
-review-only-refuses-a-failure|candidate|1|1
-protected-refuses-a-failure|protected|1|1
+protected-merge-eligible-accepted|protected|merge-eligible|0|0
+protected-review-only-accepted|protected|review-only|0|0
+candidate-review-only-accepted|candidate|review-only|0|0
+candidate-cannot-answer-merge-eligible|candidate|merge-eligible|0|1
+protected-cannot-be-blocked|protected|review-only|2|1
+review-only-cannot-be-blocked|candidate|review-only|2|1
+protected-refuses-a-failure|protected|merge-eligible|1|1
+candidate-refuses-a-failure|candidate|review-only|1|1
 CASES
-  if candidate_verifier_allowed yes; then
-    echo "lane self-test: FAIL (a candidate verifier ran while the protected ref carries the policy)" >&2
+  if candidate_lane_allowed yes; then
+    echo "lane self-test: FAIL (a candidate lane ran while the protected ref carries the verifier)" >&2
     failures=$((failures + 1))
   fi
-  if ! candidate_verifier_allowed no; then
-    echo "lane self-test: FAIL (a candidate verifier was refused while the protected ref carries no policy)" >&2
+  if ! candidate_lane_allowed no; then
+    echo "lane self-test: FAIL (a candidate lane was refused while the protected ref carries no verifier)" >&2
     failures=$((failures + 1))
   fi
+  local one two
+  one="$(mktemp -d)"
+  two="$(mktemp -d)"
+  if protected_lane_bound "${one}" "${two}"; then
+    echo "lane self-test: FAIL (a candidate copy was accepted as the protected verifier)" >&2
+    failures=$((failures + 1))
+  fi
+  if ! protected_lane_bound "${one}" "${one}"; then
+    echo "lane self-test: FAIL (the protected checkout's own copy was refused)" >&2
+    failures=$((failures + 1))
+  fi
+  if protected_lane_bound "${one}" "${one}/does-not-exist"; then
+    echo "lane self-test: FAIL (a nonexistent protected checkout was accepted)" >&2
+    failures=$((failures + 1))
+  fi
+  rmdir "${one}" "${two}" 2>/dev/null || true
   if [[ "${failures}" -ne 0 ]]; then
     echo "lane self-test: FAIL (${failures} case(s))" >&2
     exit 1
   fi
-  echo "lane self-test: PASS (review-only is a class, not a red result; only a protected verifier may be merge-eligible)"
+  echo "lane self-test: PASS (origin decides the class; a candidate copy may not act as the protected verifier)"
 }
 
 if [[ -n "${self_test}" ]]; then
@@ -148,8 +186,39 @@ if [[ -n "${self_test}" ]]; then
   exit 0
 fi
 
-head_sha="$(git rev-parse HEAD)"
-tree_sha="$(git rev-parse "HEAD^{tree}")"
+verifier_pin_of() {
+  python3 - "$1" <<'PY'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import attestation  # noqa: E402
+
+print(attestation.verifier_file_set_digest(Path(sys.argv[1])))
+PY
+}
+
+policy_demand_of() {
+  python3 - "$1" "$2" <<'PY'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import attestation  # noqa: E402
+
+policy = attestation.load_policy(Path(sys.argv[2]))
+print(policy.protected_lane_demand if sys.argv[3] == "protected" else policy.candidate_lane_demand)
+PY
+}
+
+content_root="$(cd "${content_dir:-${script_root}}" && pwd -P)"
+[[ -d "${content_root}/.git" || -f "${content_root}/.git" ]] \
+  || fail "content-not-a-checkout: ${content_root} is not a git checkout"
+
+mkdir -p "${bundle}" "${attested}" "${work_root}"
+
+head_sha="$(git -C "${content_root}" rev-parse HEAD)"
+tree_sha="$(git -C "${content_root}" rev-parse "HEAD^{tree}")"
 if [[ -z "${source_ref}" ]]; then
   if [[ -n "${GITHUB_EVENT_PATH:-}" && -f "${GITHUB_EVENT_PATH}" ]]; then
     source_ref="$(python3 - "${GITHUB_EVENT_PATH}" <<'PY'
@@ -170,16 +239,119 @@ if [[ -z "${source_event}" ]]; then
   esac
 fi
 
-# The protected ref commit the verifier code is pinned to. It must be a real
-# commit in this checkout, and it must not be the candidate head.
-git fetch --no-tags --depth=1 origin "+${protected_ref}:refs/remotes/protected/${protected_ref##*/}" >/dev/null 2>&1 || true
-protected_head="$(git rev-parse "refs/remotes/protected/${protected_ref##*/}" 2>/dev/null || true)"
-[[ -n "${protected_head}" ]] || fail "protected-ref-unresolvable: ${protected_ref} is not observable in this checkout"
+# The protected ref commit the verifier is pinned to.
+if [[ -n "${protected_dir}" ]]; then
+  protected_root="$(cd "${protected_dir}" && pwd -P)"
+  protected_head="$(git -C "${protected_root}" rev-parse HEAD)"
+  carries_repo="${protected_root}"
+else
+  git -C "${content_root}" fetch --no-tags --depth=1 origin \
+    "+${protected_ref}:refs/remotes/protected/${protected_ref##*/}" >/dev/null 2>&1 || true
+  protected_head="$(git -C "${content_root}" rev-parse "refs/remotes/protected/${protected_ref##*/}" 2>/dev/null || true)"
+  [[ -n "${protected_head}" ]] \
+    || fail "protected-ref-unresolvable: ${protected_ref} is not observable in ${content_root}"
+  protected_root="${work_root}/protected"
+  mkdir -p "${protected_root}"
+  if [[ ! -f "${protected_root}/scripts/gov-attestation/run-lane.sh" ]]; then
+    git -C "${content_root}" archive "${protected_head}" | tar -x -C "${protected_root}" \
+      || fail "protected-checkout-unavailable: ${protected_ref} could not be exported"
+  fi
+  carries_repo="${content_root}"
+fi
+
+protected_carries="no"
+if git -C "${carries_repo}" cat-file -e "${protected_head}:scripts/gov-attestation/run-lane.sh" 2>/dev/null; then
+  protected_carries="yes"
+fi
+
+if [[ -z "${verifier_mode}" ]]; then
+  if protected_lane_bound "${script_root}" "${protected_root}"; then
+    verifier_mode="protected"
+  else
+    verifier_mode="bootstrap"
+  fi
+fi
+
+case "${verifier_mode}" in
+  protected)
+    [[ "${protected_carries}" == "yes" ]] \
+      || fail "protected-verifier-missing: ${protected_ref} at ${protected_head} does not carry scripts/gov-attestation/run-lane.sh"
+    protected_lane_bound "${script_root}" "${protected_root}" \
+      || fail "candidate-lane-for-protected-verifier: the protected ref carries the verifier, so only its own copy (${protected_root}) may run it, not ${script_root}"
+    ;;
+  bootstrap)
+    # The refusal that makes the protected verifier authoritative in practice:
+    # once the protected ref carries this lane, a candidate copy may not run it.
+    candidate_lane_allowed "${protected_carries}" \
+      || fail "candidate-controlled-lane: ${protected_ref} at ${protected_head} carries the lane verifier, so a candidate copy may not drive this run"
+    ;;
+  *)
+    fail "verifier-mode-invalid: ${verifier_mode} is not protected or bootstrap"
+    ;;
+esac
+
+# Bind the verifier to the protected commit's bytes: a writable directory whose
+# content is not the protected commit's content is not a protected verifier.
+if [[ "${verifier_mode}" == "protected" ]]; then
+  for relative in $(cd "${protected_root}" && printf '%s\n' \
+    attestation-policy.json attestation.schema.json attestation.py attester.py consumer.py \
+    isolation.py producer.py readback.py run-lane.sh plan/attestation-reference.json); do
+    tracked="$(git -C "${protected_root}" rev-parse "HEAD:scripts/gov-attestation/${relative}" 2>/dev/null || true)"
+    [[ -n "${tracked}" ]] \
+      || fail "verifier-content-unbound: ${relative} is not tracked at ${protected_head}"
+    on_disk="$(git -C "${protected_root}" hash-object -- "scripts/gov-attestation/${relative}")"
+    [[ "${tracked}" == "${on_disk}" ]] \
+      || fail "verifier-content-mismatch: scripts/gov-attestation/${relative} differs from ${protected_head}"
+  done
+  untracked="$(git -C "${protected_root}" status --porcelain --untracked-files=all -- scripts/gov-attestation)"
+  [[ -z "${untracked}" ]] \
+    || fail "verifier-content-unbound: the protected verifier directory carries untracked or modified files: ${untracked}"
+  # The protected ref's workflow content must still invoke this lane, so the
+  # verifier that runs is the verifier the protected pipeline actually selects.
+  workflow_content="$(git -C "${protected_root}" show "HEAD:.github/workflows/ci.yml" 2>/dev/null || true)"
+  [[ -n "${workflow_content}" ]] \
+    || fail "protected-workflow-unbound: ${protected_ref} carries no .github/workflows/ci.yml"
+  grep -q "scripts/gov-attestation/run-lane.sh" <<<"${workflow_content}" \
+    || fail "protected-workflow-unbound: the protected workflow does not invoke the reference lane"
+  grep -q "attestation-lane" <<<"${workflow_content}" \
+    || fail "protected-workflow-unbound: the protected workflow has no attestation-lane job"
+fi
+
+verifier_root="${protected_root}"
+if [[ "${verifier_mode}" == "bootstrap" ]]; then
+  verifier_root="${script_root}"
+fi
+
+verifier_trust="candidate"
+[[ "${verifier_mode}" == "protected" ]] && verifier_trust="protected"
+verifier_pin="$(verifier_pin_of "${verifier_root}/scripts/gov-attestation")" \
+  || fail "verifier-incomplete: ${verifier_root}/scripts/gov-attestation does not carry the whole verifier file set"
+demand="$(policy_demand_of "${verifier_root}/scripts/gov-attestation" \
+  "${verifier_root}/scripts/gov-attestation/attestation-policy.json" "${verifier_trust}")" \
+  || fail "lane-demand-unavailable: the verifier policy did not name a demand"
+case "${demand}" in
+  review-only|merge-eligible) ;;
+  *) fail "lane-demand-invalid: the verifier policy named ${demand}" ;;
+esac
+
+attester="${verifier_root}/scripts/gov-attestation/attester.py"
+consumer="${verifier_root}/scripts/gov-attestation/consumer.py"
+producer="${verifier_root}/scripts/gov-attestation/producer.py"
+readback_tool="${verifier_root}/scripts/gov-attestation/readback.py"
+
+case "${plan}" in
+  /*) plan_path="${plan}" ;;
+  *) plan_path="${content_root}/${plan}" ;;
+esac
+
+echo "lane: verifier=${verifier_trust} pin=${verifier_pin} demand=${demand}"
+echo "lane: content=${content_root}@${head_sha} protected=${protected_ref}@${protected_head}"
 
 # 1. Isolated execution of the digest-bound plan, on the committed candidate tree.
-python3 scripts/gov-attestation/producer.py \
-  --plan "${plan}" \
+python3 "${producer}" \
+  --plan "${plan_path}" \
   --out "${bundle}" \
+  --repo "${content_root}" \
   --workspace-root "${work_root}" \
   --ref "${source_ref}" \
   --event "${source_event}" \
@@ -191,25 +363,7 @@ python3 scripts/gov-attestation/producer.py \
 
 manifest_sha256="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["manifest_sha256"])' "${bundle}/manifest.json")"
 
-# 2. Choose verifier code by origin, never by claim.
-if [[ -z "${protected_dir}" ]]; then
-  protected_dir="${work_root}/protected"
-  mkdir -p "${protected_dir}"
-  if ! git archive "${protected_head}" | tar -x -C "${protected_dir}"; then
-    blocked "protected-checkout-unavailable: ${protected_ref} could not be exported"
-  fi
-fi
-verifier_trust="candidate"
-attester="scripts/gov-attestation/attester.py"
-consumer="scripts/gov-attestation/consumer.py"
-if [[ -f "${protected_dir}/scripts/gov-attestation/attester.py" \
-      && -f "${protected_dir}/scripts/gov-attestation/consumer.py" ]]; then
-  verifier_trust="protected"
-  attester="${protected_dir}/scripts/gov-attestation/attester.py"
-  consumer="${protected_dir}/scripts/gov-attestation/consumer.py"
-fi
-
-# 3. Read the actual run back: identity, attempt, head, event, ref and tree.
+# 2. Read the actual run back: identity, attempt, head, event, ref and tree.
 if [[ -n "${local_readback}" ]]; then
   echo "lane: NOTICE (local readback: this proves orchestration only, never the run)"
   readback_file="${bundle}/readback-local.json"
@@ -245,12 +399,12 @@ elif [[ -n "${readback_file}" ]]; then
 else
   readback_file="${bundle}/readback.json"
   [[ -n "${GITHUB_RUN_ID:-}" ]] || fail "readback-unavailable: no run identity in this environment"
-  python3 scripts/gov-attestation/readback.py \
+  python3 "${readback_tool}" \
     --repo "${GITHUB_REPOSITORY:?}" \
     --run-id "${GITHUB_RUN_ID}" \
     --out "${readback_file}" \
     --api-url "${GITHUB_API_URL:-https://api.github.com}" \
-    --checkout "${repo_root}" \
+    --checkout "${content_root}" \
     --manifest-sha256 "${manifest_sha256}" \
     --protected-ref "${protected_ref}" \
     --protected-ref-head-sha "${protected_head}" \
@@ -258,16 +412,18 @@ else
     || fail "readback-failed: the run API did not read back"
 fi
 
-# 4. Attest the readback. Trust is decided by where the verifier code came from.
+# 3. Attest the readback. Trust is decided by where the verifier code came from,
+#    and the attester must agree with the file-set digest observed here.
 python3 "${attester}" \
   --bundle "${bundle}" \
   --readback "${readback_file}" \
   --verifier-trust "${verifier_trust}" \
+  --verifier-pin "${verifier_pin}" \
   --out "${attested}" \
-  --repo "${repo_root}" \
+  --repo "${content_root}" \
   || fail "attestation-refused: the readback did not match the execution"
 
-# 5. Verify the attestation fail-closed.
+# 4. Verify the attestation fail-closed, under the encoded demand.
 consumer_args=(
   --attestation "${attested}/attestation.json"
   --expect-head "${head_sha}"
@@ -277,26 +433,9 @@ consumer_args=(
   --expect-manifest "${manifest_sha256}"
   --expect-verifier "${protected_head}"
   --expect-protected-ref "${protected_ref}"
+  --expect-verifier-files "${verifier_pin}"
+  --require "${demand}"
 )
-if [[ "${verifier_trust}" == "candidate" ]]; then
-  # A candidate verifier cannot authorize a merge (contract invariant 6), so the
-  # lane asks for the review-only class explicitly instead of demanding an
-  # eligibility this verifier can never produce. The consumer refuses a
-  # merge-eligible document under this demand, which is the guard that keeps a
-  # self-attested PASS from being reported as a satisfied gate.
-  #
-  # If the protected commit already carries the trust policy, the protected ref
-  # has adopted the lane and its own verifier should have run: observing the
-  # policy on a candidate-verified run is an inconsistent state, not a
-  # bootstrap, and it fails closed here rather than reporting review-only for it.
-  bootstrap_policy_path="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["bootstrap"]["requiresMissingPath"])' "scripts/gov-attestation/attestation-policy.json")"
-  if git -C "${repo_root}" cat-file -e "${protected_head}:${bootstrap_policy_path}" 2>/dev/null; then
-    fail "protected-policy-present-but-verifier-candidate: ${protected_ref} at ${protected_head} carries ${bootstrap_policy_path}, so this lane must run the protected verifier"
-  fi
-  consumer_args+=(--require review-only)
-else
-  consumer_args+=(--require merge-eligible)
-fi
 
 set +e
 consumer_output="$(python3 "${consumer}" "${consumer_args[@]}" 2>&1)"
@@ -304,13 +443,11 @@ consumer_status=$?
 set -e
 echo "${consumer_output}"
 
-if ! lane_verdict "${verifier_trust}" "${consumer_status}"; then
+if ! lane_verdict "${verifier_trust}" "${demand}" "${consumer_status}"; then
   fail "attestation-not-accepted: ${consumer_output}"
 fi
-if [[ "${verifier_trust}" == "candidate" ]]; then
-  # Real execution, really read back, accepted only because it claims no
-  # authority: the document the consumer passed says merge_eligible false.
-  echo "lane: PASS (review-only evidence for ${head_sha}; merge_eligible=false)"
+if [[ "${demand}" == "review-only" ]]; then
+  echo "lane: PASS (review-only evidence for ${head_sha} from the ${verifier_trust} verifier; merge_eligible=false)"
 else
-  echo "lane: PASS (protected attestation eligible for ${head_sha})"
+  echo "lane: PASS (protected attestation eligible for ${head_sha}; verifier ${verifier_pin})"
 fi

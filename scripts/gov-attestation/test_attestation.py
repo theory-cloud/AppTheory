@@ -30,6 +30,9 @@ TREE = "2" * 40
 VERIFIER = "3" * 40
 PROTECTED_HEAD = "4" * 40
 MANIFEST = "sha256:" + "5" * 64
+# The verifier file-set digest a protected lane pins; a merge-eligible document
+# names it, so a commit name alone is never accepted as a verifier.
+VERIFIER_PIN = "sha256:" + "c" * 64
 
 
 def base_document() -> dict:
@@ -96,7 +99,7 @@ def base_document() -> dict:
             "bundle_uri": "attestation://apptheory/exec_apptheory_1700000000_111111111111/attested.json",
             "verification": {
                 "verified": True,
-                "verifier": "apptheory-attestation-attestor@protected",
+                "verifier": "apptheory-attestation-attestor@protected:" + VERIFIER_PIN,
                 "verified_at": "2026-12-09T10:00:10Z",
                 "verification_log_sha256": MANIFEST,
                 "verifier_checkout_sha": VERIFIER,
@@ -141,7 +144,7 @@ def review_only_document() -> dict:
     document["execution"]["runner"]["kind"] = "isolated_local_container"
     verification = document["attestation"]["verification"]
     verification["verified"] = False
-    verification["verifier"] = "apptheory-attestation-attestor@candidate-not-trusted"
+    verification["verifier"] = "apptheory-attestation-attestor@candidate-not-trusted:" + VERIFIER_PIN
     document["acceptance"]["merge_eligible"] = False
     document["acceptance"]["reason"] = "Review-only: the verifier was the candidate's own code"
     return document
@@ -345,6 +348,31 @@ def mutations() -> list[tuple[str, str, dict]]:
         lambda d: d["records"][0].__setitem__("gate", "rubric"),
     )
 
+    # AT1391-R0-F2: a commit name is not a verifier. An eligible document must
+    # name the verifier file-set digest the protected lane observed, and a
+    # candidate verifier can never carry an eligible verdict.
+    case(
+        "eligible-without-verifier-file-set-pin",
+        "must name the protected attestor's verifier file-set pin",
+        lambda d: d["attestation"]["verification"].__setitem__(
+            "verifier", "apptheory-attestation-attestor@protected"
+        ),
+    )
+    case(
+        "eligible-with-candidate-verifier-pin",
+        "must name the protected attestor's verifier file-set pin",
+        lambda d: d["attestation"]["verification"].__setitem__(
+            "verifier", "apptheory-attestation-attestor@candidate-not-trusted:" + VERIFIER_PIN
+        ),
+    )
+    case(
+        "eligible-with-unrelated-verifier-name",
+        "must name the protected attestor's verifier file-set pin",
+        lambda d: d["attestation"]["verification"].__setitem__(
+            "verifier", "apptheory-attestation-attestor@protected:" + "sha256:" + "=" * 64
+        ),
+    )
+
     return cases
 
 
@@ -435,11 +463,63 @@ class LegacyShapeOnlyVerifierTests(unittest.TestCase):
             "credential-shaped-content",
             "head-mismatch",
             "dispatch-event-eligible",
+            "eligible-without-verifier-file-set-pin",
+            "eligible-with-candidate-verifier-pin",
         ):
             self.assertIn(required, refused)
 
     def test_control_the_legacy_verifier_accepts_the_honest_document(self) -> None:
         self.assertTrue(self.legacy_accepts(base_document()))
+
+
+class VerifierFileSetTests(unittest.TestCase):
+    """AT1391-R0-F2: the verifier is bound by content, and bound completely."""
+
+    def test_control_the_file_set_digest_is_stable_and_complete(self) -> None:
+        first = attestation.verifier_file_set_digest(HERE)
+        self.assertRegex(first, r"^sha256:[a-f0-9]{64}$")
+        self.assertEqual(first, attestation.verifier_file_set_digest(HERE))
+        self.assertIn("run-lane.sh", attestation.VERIFIER_FILES)
+
+    def test_repro_a_missing_verifier_file_has_no_digest(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in attestation.VERIFIER_FILES:
+                target = Path(tmp) / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text((HERE / name).read_text(encoding="utf-8"), encoding="utf-8")
+            (Path(tmp) / "consumer.py").unlink()
+            with self.assertRaises(attestation.ContractError) as caught:
+                attestation.verifier_file_set_digest(Path(tmp))
+        self.assertEqual(caught.exception.code, "verifier-incomplete")
+
+    def test_repro_one_changed_verifier_byte_changes_the_pin(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in attestation.VERIFIER_FILES:
+                target = Path(tmp) / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text((HERE / name).read_text(encoding="utf-8"), encoding="utf-8")
+            baseline = attestation.verifier_file_set_digest(Path(tmp))
+            self.assertEqual(baseline, attestation.verifier_file_set_digest(HERE))
+            with (Path(tmp) / "attester.py").open("a", encoding="utf-8") as handle:
+                handle.write("# a candidate edit\n")
+            self.assertNotEqual(attestation.verifier_file_set_digest(Path(tmp)), baseline)
+
+    def test_repro_a_candidate_lane_demand_is_refused_by_the_policy(self) -> None:
+        import tempfile
+
+        raw = json.loads((HERE / "attestation-policy.json").read_text(encoding="utf-8"))
+        raw["lane"]["candidateDemand"] = "merge-eligible"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "policy.json"
+            path.write_text(json.dumps(raw), encoding="utf-8")
+            with self.assertRaises(attestation.ContractError) as caught:
+                attestation.load_policy(path)
+        self.assertEqual(caught.exception.code, "policy-invalid")
+        self.assertIn("candidateDemand must be review-only", caught.exception.message)
 
 
 class SchemaFailClosedTests(unittest.TestCase):
