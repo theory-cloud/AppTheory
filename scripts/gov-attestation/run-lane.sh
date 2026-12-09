@@ -193,7 +193,16 @@ consumer_args=(
   --require merge-eligible
 )
 if [[ "${verifier_trust}" == "candidate" ]]; then
-  consumer_args+=(--bootstrap-ref "${protected_ref}" --repo "${repo_root}")
+  # `protected_head` is the commit this lane took the verifier from, so it is the
+  # tree whose policy state decides whether the bootstrap is still open. Observe
+  # it directly: a pull request checkout has no local branch for the protected
+  # ref, and treating "no such local branch" as "policy not observed" turned a
+  # genuine bootstrap into a FAIL.
+  consumer_args+=(
+    --bootstrap-ref "${protected_ref}"
+    --protected-commit "${protected_head}"
+    --repo "${repo_root}"
+  )
 fi
 
 set +e

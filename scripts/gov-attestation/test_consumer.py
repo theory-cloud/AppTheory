@@ -233,6 +233,87 @@ class ConsumerTests(unittest.TestCase):
         self.assertEqual(code, consumer.EXIT_FAIL, stdout.getvalue() + stderr.getvalue())
         self.assertIn("bootstrap-closed", stdout.getvalue() + stderr.getvalue())
 
+    def test_repro_a_pull_request_checkout_observes_the_pinned_protected_commit(self) -> None:
+        """A PR checkout has no local protected branch; the pinned commit is the observation.
+
+        Reproduced in run 48313296983 (PR #1391): the lane had already pinned the
+        protected commit it took the verifier from, but the consumer observed the
+        bare ref name, found no local `refs/heads/staging`, and reported
+        `bootstrap-unverified` for a genuine bootstrap. The authorised end state
+        for an unreviewed trust policy is BLOCKED, not FAIL.
+        """
+        repo = self.dir / "pr-checkout"
+        repo.mkdir()
+        self._git(repo, "init", "-q", "-b", "work")
+        self._git(repo, "config", "user.email", "factory@theorycloud.ai")
+        self._git(repo, "config", "user.name", "theorycloud factory")
+        (repo / "README.md").write_text("base\n", encoding="utf-8")
+        self._git(repo, "add", "README.md")
+        self._git(repo, "commit", "-q", "-m", "the protected ref's head")
+        protected_head = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        # The candidate commit: no local branch refs are created for the protected
+        # ref, exactly as `actions/checkout` leaves a pull request checkout.
+        (repo / "candidate.txt").write_text("candidate\n", encoding="utf-8")
+        self._git(repo, "add", "candidate.txt")
+        self._git(repo, "commit", "-q", "-m", "the candidate")
+
+        unobserved = self._run(
+            review_only_document(), bootstrap_ref="refs/heads/staging", repo=str(repo)
+        )
+        self.assertEqual(unobserved[0], consumer.EXIT_FAIL, unobserved[1])
+        self.assertIn("bootstrap-unverified", unobserved[1])
+
+        observed = self._run(
+            review_only_document(),
+            bootstrap_ref="refs/heads/staging",
+            protected_commit=protected_head,
+            repo=str(repo),
+        )
+        self.assertEqual(observed[0], consumer.EXIT_BLOCKED, observed[1])
+        self.assertIn("protected-policy-pending", observed[1])
+
+    def test_control_the_pinned_commit_closes_the_bootstrap_once_it_carries_policy(self) -> None:
+        repo = self.dir / "closed"
+        repo.mkdir()
+        self._git(repo, "init", "-q", "-b", "work")
+        self._git(repo, "config", "user.email", "factory@theorycloud.ai")
+        self._git(repo, "config", "user.name", "theorycloud factory")
+        policy_path = attestation.load_policy().bootstrap_requires_missing_path
+        target = repo / policy_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("{}\n", encoding="utf-8")
+        self._git(repo, "add", "-A")
+        self._git(repo, "commit", "-q", "-m", "the policy is already protected")
+        protected_head = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        closed = self._run(
+            review_only_document(),
+            bootstrap_ref="refs/heads/staging",
+            protected_commit=protected_head,
+            repo=str(repo),
+        )
+        self.assertEqual(closed[0], consumer.EXIT_FAIL, closed[1])
+        self.assertIn("bootstrap-closed", closed[1])
+
+    def test_repro_an_unresolvable_pinned_commit_still_fails_closed(self) -> None:
+        observed = self._run(
+            review_only_document(),
+            bootstrap_ref="refs/heads/staging",
+            protected_commit="9" * 40,
+            repo=str(self.dir),
+        )
+        self.assertEqual(observed[0], consumer.EXIT_FAIL, observed[1])
+        self.assertIn("bootstrap-unverified", observed[1])
+
     def test_repro_an_absent_attestation_is_refused_not_treated_as_passing(self) -> None:
         stdout, stderr = io.StringIO(), io.StringIO()
         with redirect_stdout(stdout), redirect_stderr(stderr):

@@ -36,17 +36,24 @@ EXIT_FAIL = 1
 EXIT_BLOCKED = 2
 
 
-def protected_path_present(repo: Path, ref: str, path: str) -> bool | None:
-    """Observe, in git, whether the protected ref carries a path."""
+def protected_path_present(repo: Path, revision: str, path: str) -> bool | None:
+    """Observe, in git, whether a revision carries a path.
+
+    `revision` is any commit-ish the caller has already decided represents the
+    protected ref: a branch name where the checkout has one, or -- as in a pull
+    request checkout, which has no local protected branch -- the commit the lane
+    pinned as this verifier's provenance. An unresolvable revision returns
+    `None` so the caller fails closed instead of guessing.
+    """
     commit = subprocess.run(
-        ["git", "-C", str(repo), "rev-parse", "--verify", f"{ref}^{{commit}}"],
+        ["git", "-C", str(repo), "rev-parse", "--verify", f"{revision}^{{commit}}"],
         capture_output=True,
         check=False,
     )
     if commit.returncode != 0:
         return None
     probe = subprocess.run(
-        ["git", "-C", str(repo), "cat-file", "-e", f"{ref}:{path}"],
+        ["git", "-C", str(repo), "cat-file", "-e", f"{revision}:{path}"],
         capture_output=True,
         check=False,
     )
@@ -90,15 +97,18 @@ def evaluate(args: argparse.Namespace) -> tuple[int, str]:
         if eligible:
             return EXIT_PASS, "protected attestation binds this candidate and is merge-eligible"
         if args.bootstrap_ref:
-            present = (
-                args.protected_path_present == "yes"
-                if args.protected_path_present in {"yes", "no"}
-                else protected_path_present(
+            if args.protected_path_present in {"yes", "no"}:
+                present: bool | None = args.protected_path_present == "yes"
+            else:
+                # A pull request checkout carries no local protected branch, so
+                # observing the bare ref name reports "unobserved" and turns a
+                # genuine bootstrap into a FAIL. The lane pinned the protected
+                # commit it took this verifier from; observe that commit.
+                present = protected_path_present(
                     Path(args.repo).resolve() if args.repo else Path.cwd(),
-                    args.bootstrap_ref,
+                    args.protected_commit or args.bootstrap_ref,
                     policy.bootstrap_requires_missing_path,
                 )
-            )
             blocked = attestation.bootstrap_errors(
                 document, policy, ref=args.bootstrap_ref, protected_path_present=present
             )
@@ -141,6 +151,11 @@ def main(argv: list[str] | None = None) -> int:
         "--bootstrap-ref",
         default=None,
         help="protected ref whose pending trust policy may be reported as BLOCKED",
+    )
+    parser.add_argument(
+        "--protected-commit",
+        default="",
+        help="commit the lane pinned as the protected ref's provenance; observed when set",
     )
     parser.add_argument(
         "--protected-path-present",
