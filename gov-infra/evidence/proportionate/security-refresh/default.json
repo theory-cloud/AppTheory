@@ -5,16 +5,16 @@
         "bash",
         "scripts/verify-security-refresh.sh"
       ],
-      "durationSeconds": 37.054,
+      "durationSeconds": 29.745,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-08T08:54:03Z",
+      "finishedAt": "2026-12-09T15:32:47Z",
       "id": "security-refresh",
       "inputsDigest": "sha256:1e6be1dd27f61bda04af9ff26d935932e762c6e28aac8f4133284ea84ce84df0",
-      "logDigest": "sha256:cd47f22fd284ff83b4c61a96d46ae2c116b5e4445de46bbd8ebe35b79feacc78",
-      "logRef": "gov-infra/evidence/proportionate/local/security-refresh-security-refresh-20261208T085326Z-32430.log",
+      "logDigest": "sha256:2743b23c516436abbee4a4c64ae7d8117f263f81cf61e13f1a2d1d0854a7c4cf",
+      "logRef": "gov-infra/evidence/proportionate/local/security-refresh-security-refresh-20261209T153217Z-95839.log",
       "reused": false,
-      "startedAt": "2026-12-08T08:53:26Z"
+      "startedAt": "2026-12-09T15:32:17Z"
     }
   ],
   "consumed": [],
@@ -40,17 +40,17 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-08T08:54:03Z",
+  "recordedAt": "2026-12-09T15:32:47Z",
   "releaseOnly": {
-    "digest": "sha256:dee13a2c56086fee407bda364ed039b0c8a32aeb9562383b77330e7f1cb46399",
-    "fileCount": 562,
-    "normalizedDigest": "sha256:848dc400e2886f0ffc464cfab8072a5d95424b2ce19bf2525eca95b379bcdc92",
+    "digest": "sha256:373b553076542dae1ad95bf7449fdc31f75a9f43925aff8fbcaec44a126a3294",
+    "fileCount": 565,
+    "normalizedDigest": "sha256:6448df10fe32817f3856e6432cccd2fd3d20ff5e452748cfa5447dfd34078e80",
     "version": "7.7.0"
   },
   "reviews": [],
   "scan": {
     "maxAgeSeconds": 86400,
-    "scannedAt": "2026-12-08T08:54:03Z"
+    "scannedAt": "2026-12-09T15:32:47Z"
   },
   "schemaVersion": 1,
   "scope": {
@@ -77,8 +77,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:967e3884772f83488196a6c32ea3513b0f1807d957921df16fe5afe0bbe6e85e",
-    "fileCount": 2920
+    "digest": "sha256:204d9630e4cfdd52e8332e9f1622aa8e377625cb44c81bf8dcb2cd61993aa934",
+    "fileCount": 2971
   },
   "verdict": "PASS"
 }
