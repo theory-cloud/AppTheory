@@ -2,11 +2,11 @@
 
 Assignment `asgn_20261209_at_r3_1_reference_producer` (Linear THE-3780, framework-first
 R3-1), base `staging@f727e0670ebee40511190f3b2c1b5e9e8e79035b`, branch
-`apptheory/r3-1-reference-producer-20261209`.
+`apptheory/r3-1-reference-producer-20261209`, pull request #1391.
 
-This document records what this change implements, what it validates locally, and — with
-equal weight — what it does **not** close. It is deliberately not an adjudication of the
-residual-analysis rows: R3-5 owns the joins, and nothing here rewrites an earlier verdict.
+This document records what this change implements, what it validates, and — with equal
+weight — what it does **not** claim. It is not an adjudication of the residual-analysis
+rows: R3-5 owns the joins, and nothing here rewrites an earlier verdict.
 
 ## What the lane is
 
@@ -21,77 +21,115 @@ contract `contracts/gov-evidence/execution-attestation/v0.1`:
 | Contract and policy | `attestation.py`, `attestation-policy.json`, `attestation.schema.json` | Offline schema evaluation that refuses unknown keywords, the semantic invariants, and the encoded trust policy; a drifted vendored schema fails against its pin. |
 
 `bash scripts/verify-attestation.sh` runs the contract, consumer, isolation and readback
-controls, and it is part of `make rubric`. The CI lane (`ci.yml` job `attestation-lane`)
-executes the tracked plan on every staging pull request and attests its own real run.
+controls plus the lane's own decision table, and it is part of `make rubric`. The CI lane
+(`ci.yml` job `attestation-lane`) executes the tracked plan on every staging pull request
+and attests its own real run.
+
+### Review-only is a class, not a red result
+
+The lane demands a verdict from the consumer according to **where its verifier code came
+from**. A protected verifier is asked for a merge-eligible attestation. A candidate
+verifier — this pull request — is asked for the review-only class, and passes only when
+the document it accepted claims no authority (`merge_eligible: false`). Asking a candidate
+verifier for eligibility produced a red check for work that had actually run, which teaches
+everyone to ignore the lane; a green check with nothing verified would be the opposite
+failure. `lane_verdict()` holds the whole table and `run-lane.sh --self-test` pins it,
+including the refusal of a `BLOCKED` answer to a review-only demand.
+
+The bootstrap closes itself: once the protected commit carries
+`scripts/gov-attestation/attestation-policy.json`, a candidate verifier is refused
+outright (`protected-policy-present-but-verifier-candidate`) instead of reporting
+review-only for a state in which the protected verifier was supposed to run.
 
 ## Row status after this change
 
-Closed in this change, with failing-first controls and an ordinary authorized-success control:
+All nineteen enumerated rows are implemented, each with a failing-first repro and an
+ordinary authorized-success control.
 
-| Row | Class | Where |
-| --- | --- | --- |
-| 05 | F4 atomic credential files | `scripts/local/private_files.py`, `local_clients.py`, `run_examples_local.py`, `internal/localrunner/tls.go`, `codebuild_api.go`; controls in `scripts/local/test_local_clients.py` and `internal/localrunner/at_row05_private_files_test.py` |
-| 09 | F6 require-form coverage | `scripts/require_identity.py`, `verify-scaffold-examples.sh`; controls in `scripts/test-require-identity.py` |
-| 13 | F9 concurrency caps | `ci.yml` concurrency group, `cmd/ci-guard` concurrency policy, two mutations in `scripts/test-verify-ci-trigger-parity.sh` |
+| Row | Class | Where | Controls |
+| --- | --- | --- | --- |
+| 01 | Keeper reader ExternalId | `cdk/lib/keeper-visibility.ts`, encoded `cdk/keeper-reader-trust.json`, `cdk-go` regeneration, `docs/features/logging-and-visibility.md` | unencoded stage fails synthesis; unusable id fails synthesis; encoded default and caller-supplied value both reach the trust |
+| 03 | unauthenticated records bypass product CI | shared primitive: the attestation lane | see the enforcement note below |
+| 04 | release branches ship unvalidated source | evidence preflight in `release.yml` and `prerelease.yml` | `verify-release-workflows.sh` pins each gate invocation and its step order |
+| 05 | credential copy before chmod | `scripts/local/private_files.py`, `internal/localrunner`, `codebuild_api.go` | `TestRepro_AT05_*`, `TestControl_AT05_*`, `PrivateCredentialFileTests` |
+| 09 | spread require forms bypass identity | `scripts/require_identity.py` | `scripts/test-require-identity.py` (12 cases, incl. unclosed directives) |
+| 13 | reviews exhaust release runners | `ci.yml` concurrency group, `cmd/ci-guard` concurrency policy | two mutations in `scripts/test-verify-ci-trigger-parity.sh` |
+| 14 | duplicate success masks a failed check | `scripts/verify-release-pr-check-lane.sh` | duplicated record entry, duplicated job name, unsupported trigger filter |
+| 18 | unsigned evidence bypasses runtime-floor gates | shared primitive: the attestation lane | see the enforcement note below |
+| 25 | branch globs bypass trigger parity | `cmd/ci-guard/workflow.go` `requireExactBranchNames` | four pattern spellings refused, exact names still classify |
+| 26 | plan JSON exposes SSM through CodeBuild intrinsics | `render-release-artifact-sync-plan.py` marker refusal; `PlanJSON` redacts `Environment.Variables` | canary reference refuses the plan, payload never written; names kept, values dropped |
+| 51 | release override forces a version | `scripts/compute-release-line-version.sh` | docs-only range blocks; one fix in the same cycle still advances the counter |
+| 53 | re-recorded unit proof drops its Go dependency | `scripts/evidence/validation_evidence.py` requires `consumed` | deleted attribution refused; empty attribution still verifies |
+| 54 | published fixes satisfy fresh-release eligibility | `scripts/verify-release-eligibility.sh` excludes tagged history | published fix no longer drives; shallow clone blocks; never-released repository still accepts a fix |
+| 63 | promotions skip full security/build gates | `ci.yml` job `promotion-gates` (protected verifier, promoted content) | dropping the dependency-scan record fails the evidence-wiring guard |
+| 64 | global source check stages an unreachable dependency | `scripts/sync-release-pr-generated.sh` stages the enumerated plan | stray file stays untracked; addition+deletion stages both; empty plan refused |
+| 66 | review-event guard accepts mentions, not a branch | `cmd/ci-guard` per-event review base classification | mention-without-coverage refused; both release-branch reviews required for each required context |
+| 67 | unsupported review filter disables CI | `cmd/ci-guard` refuses the filter; `ci.yml` scopes bases in job conditions | filter refused in the guard, the lane check and the rubric pins |
+| 68 | stable releases skip dependency-scan freshness | evidence preflight in `release.yml` (and `prerelease.yml`) | the `security-refresh` step is pinned by name and by gate |
+| 84 | CloudFront plan JSON exposes the origin-lock secret | `internal/localrunner/runner.go` `redactSecrets`, `internal/localcloudfront` | origin-lock canary never serialised; header names kept; caller's spec unchanged |
 
-Delivered as shared primitives with the enforcement step named, not claimed:
+### Rows 03 and 18: primitive delivered, enforcement pending
 
-| Row | Class | State |
-| --- | --- | --- |
-| 03 | unauthenticated records bypass product CI | The attestation lane now produces a bound, verifiable execution attestation for every staging pull request. Product gates still verify committed records; making the attestation a merge condition is a ruleset action (F3/F5 observation) that this assignment does not authorize. |
-| 18 | unsigned evidence bypasses runtime-floor gates | Same primitive; the floor claims keep executing in the required job, so the bypass surface is unchanged until the attestation gates a merge. |
+Both rows are about a record that is accepted without an authenticated execution bound to
+the candidate. The lane now produces that binding for every staging pull request. What it
+cannot do from inside a pull request is make itself a **merge condition**: the staging
+ruleset's required checks are `Rubric (full gate set)`, `Examples (local harness)`,
+`Version alignment` and `Release/security gates`, and neither the individual evidence-aware
+jobs nor `Attestation lane` is among them.
 
-Open, not attempted in this change. Each is recorded here so the next assignment starts
-from the real state rather than from a claim:
-
-| Row | Class | What remains |
-| --- | --- | --- |
-| 01 | Keeper reader ExternalId | Encoded stage configuration and consumer coordination; no exploit or live trust-policy proof may be claimed. |
-| 04 | release branches ship unvalidated source | An evidence/provenance step inside `release.yml` and `prerelease.yml`, pinned by `verify-release-workflows.sh`. |
-| 14 | duplicate success masks a failed release check | Duplicate required-context detection in `verify-release-pr-check-lane.sh` (the concurrency cap reduces exposure only). |
-| 25 / 66 / 67 | F7 branch-condition evaluation | `pull_request_review` branch filters are still parsed as strings by both guards, and `ci.yml` still carries a `branches:` filter the event does not support; the three sites must change together. |
-| 26 / 84 | F8 plan-output secret scrubbing | A scrubbing/refusal path in `render-release-artifact-sync-plan.py` and the CDK plan output, with synthetic canaries. |
-| 51 | release override forces a version | `compute-release-line-version.sh` emits an override for non-release-driving ranges. |
-| 53 | re-recorded unit proof drops its Go dependency | `validation_evidence.py` verifies `consumed` only when present; the attribution is not required. |
-| 54 | published fixes satisfy fresh-release eligibility | `verify-release-eligibility.sh` counts a tagged, already-published commit as a fresh driver by design; the pinned control must flip with the fix. |
-| 63 | promotions skip full security/build gates | Promotion-time gate verification in `verify-release-train-promotion.sh` or a new pinned job. |
-| 64 | global source check stages an unreachable dependency | `git add -A` over directory pathspecs in `sync-release-pr-generated.sh`. |
-| 68 | stable releases skip dependency-scan freshness | The `security-refresh` `if:` excludes the generated release pull request and `release.yml` runs no scan. |
+Dropping the trust-policy file into the protected branch is what makes the lane's verifier
+protected, and it happens by this pull request merging. Turning the attestation into a
+required context is an operator ruleset action that this assignment does not perform and
+does not claim.
 
 ## Proof limits of this change
 
-- **No protected-class attestation exists yet, and none can exist for this pull request.**
-  Contract invariant 6 says a candidate cannot make its own verifier authoritative, so the
-  lane runs here in the review-only class: `trust_class: isolated_local`,
-  `verified: false`, `merge_eligible: false`, and the consumer reports
-  `BLOCKED (protected-policy-pending)`. The tolerance is observed in git
-  (`git cat-file -e refs/heads/staging:scripts/gov-attestation/attestation-policy.json`) and
-  refuses with `bootstrap-closed` the moment the policy is merged. BLOCKED is never a pass.
+- **No protected-class attestation exists for this pull request, and none can.** Contract
+  invariant 6 says a candidate cannot make its own verifier authoritative, so the lane runs
+  here in the review-only class: `trust_class: isolated_local`, `verified: false`,
+  `merge_eligible: false`. The tolerance is observed in git and refuses with
+  `bootstrap-closed` the moment the policy is merged.
 - **The runner image is not digest-addressable from the workflow.** The attestation binds
   the toolchain lock set as `execution.runner.image_sha256` for the GitHub-hosted runner;
   that is a documented substitution, not an image digest.
 - **Artifact-store readback is not wired.** The manifest digest is recomputed by the
   protected verifier from the produced bytes and bound to the run through the API's run
-  identity, attempt, head and derived tree; an upload/download digest readback would need an
-  action pin reviewed on its own terms.
+  identity, attempt, head and derived tree.
 - **The isolation producer removes pointers to host authority and probes their absence.** It
   is not a kernel sandbox: without a container runtime it cannot stop a command from opening
   a host path it guesses. The `fresh_ci_container` class is what turns the record into
   enforced isolation, and the local class can never be merge-eligible.
+- **A staging pull request review re-reports `Release/security gates`.** The review trigger
+  now carries no branch filter (the event supports none), so each job names the bases it
+  reports on. `Release/security gates` is deliberately unconditional —
+  `verify-ci-rubric-enforced.sh` forbids a job-level `if:` on it, because a condition is how
+  a required always-executing gate gets vacated — so a code-owner review of a staging pull
+  request runs it a second time on the same head. The run is deterministic over that head,
+  which is what keeps the two reports equal, and row 14's duplicate-context detection now
+  covers the declaration side of the same class. It remains a duplicate execution surface,
+  recorded here rather than claimed away.
 - **Nothing here observes live GitHub ruleset enforcement or Keeper trust policy.** Those are
   the F3/F5 read-only observations and remain named blockers for the closeout, not assertions
-  made by this change.
+  made by this change. The Keeper `sts:ExternalId` value is coordinated through the encoded
+  stage configuration and the documented consumer contract; no live trust-policy read was
+  performed, because an AWS read is outside this assignment's authority.
 - **No deployment, cloud action, customer-workload or installed-behavior claim.** The
   attestation's own `proof.does_not_prove` carries those limits in every document.
 
 ## Reproduction
 
 ```bash
-bash scripts/verify-attestation.sh                 # contract, consumer, isolation, readback
+bash scripts/verify-attestation.sh                 # contract, consumer, isolation, readback, lane table
+bash scripts/gov-attestation/run-lane.sh --self-test
 bash scripts/gov-attestation/run-lane.sh --local-readback   # reviewer dry run, review-only
-bash scripts/test-require-identity.py              # F6 controls
-python3 scripts/local/test_local_clients.py        # F4 controls
-bash scripts/test-verify-ci-trigger-parity.sh      # F9 controls and the staging job shape
+go test ./cmd/ci-guard/                            # rows 25/63/66/67
+bash scripts/test-verify-ci-trigger-parity.sh      # rows 13/25/66/67
+bash scripts/verify-release-pr-check-lane.sh --self-test   # row 14
+bash scripts/test-release-line-version.sh          # row 51
+bash scripts/verify-release-eligibility.sh --self-test     # row 54
+bash scripts/sync-release-pr-generated.sh --self-test      # rows 26/64/84 (plan side)
+go test ./internal/localrunner/                    # rows 26/84
+cd cdk && npm test                                 # row 01
 ```
 
 `--local-readback` synthesizes the readback from the checkout and prints a notice: it proves
