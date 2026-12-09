@@ -25,6 +25,9 @@
     ]
   },
   "expected": {
+    "namespace": "theorycloud",
+    "app": "autheory",
+    "stage": "lab",
     "rule_version": "ccfcb6ec1e50",
     "matched_now": [
       "logs/runtime/api"

@@ -108,6 +108,8 @@ func TestDefaultRateLimitIdentifier_HashesCredentialHeaders(t *testing.T) {
 				"x-api-key": {"k_secret"},
 			},
 		},
+		// No validated identity: the credential is the only identity source.
+		AuthIdentity: "",
 	}
 	if got := defaultRateLimitIdentifier(apiKeyCtx); got == "k_secret" {
 		t.Fatalf("expected api key identifier to be fingerprinted, got raw value")
@@ -200,5 +202,50 @@ func TestRateLimitMiddleware_DefaultIdentifierStoredInLimiterIsHashed(t *testing
 	}
 	if want := fingerprintRateLimitCredentialIdentifier("api_key", "k_secret"); limiter.lastKey.Identifier != want {
 		t.Fatalf("expected fingerprinted limiter identifier %q, got %q", want, limiter.lastKey.Identifier)
+	}
+}
+
+// TestRepro_AT47_AValidatedIdentityCannotBeEscapedWithAHeader pins scan row 47.
+// The default limiter identity was read from `x-api-key`/`Authorization` before
+// `ctx.AuthIdentity`, so a caller that already carried a validated identity could
+// mint a fresh bucket per request by adding a header it chose — the bucket no
+// longer described the caller the auth hook had resolved.
+func TestRepro_AT47_AValidatedIdentityCannotBeEscapedWithAHeader(t *testing.T) {
+	withHeader := func(identity, header, value string) *Context {
+		return &Context{
+			AuthIdentity: identity,
+			Request:      Request{Headers: map[string][]string{header: {value}}},
+		}
+	}
+
+	// The validated identity wins over a caller-supplied API key and over a
+	// caller-supplied bearer token, so the extra header cannot open a new bucket.
+	for _, header := range []string{"x-api-key", "authorization"} {
+		value := "k_minted"
+		if header == "authorization" {
+			value = "Bearer tok_minted"
+		}
+		first := defaultRateLimitIdentifier(withHeader("user_42", header, value))
+		second := defaultRateLimitIdentifier(withHeader("user_42", header, value+"-other"))
+		if first != "user_42" || second != "user_42" {
+			t.Fatalf("%s escaped the validated identity: %q then %q", header, first, second)
+		}
+		if first != second {
+			t.Fatalf("%s produced two buckets for one identity: %q then %q", header, first, second)
+		}
+	}
+
+	// Negative control: two callers with distinct validated identities keep
+	// distinct buckets, so the fix did not collapse everyone onto one bucket.
+	if a, b := defaultRateLimitIdentifier(withHeader("user_a", "x-api-key", "k")),
+		defaultRateLimitIdentifier(withHeader("user_b", "x-api-key", "k")); a == b {
+		t.Fatalf("distinct validated identities shared bucket %q", a)
+	}
+
+	// Ordinary control: with no validated identity the documented credential
+	// fallback still applies, and it is still fingerprinted.
+	anonymousCredential := &Context{Request: Request{Headers: map[string][]string{"x-api-key": {"k_secret"}}}}
+	if got := defaultRateLimitIdentifier(anonymousCredential); got != fingerprintRateLimitCredentialIdentifier("api_key", "k_secret") {
+		t.Fatalf("the credential fallback must still apply before auth: %q", got)
 	}
 }

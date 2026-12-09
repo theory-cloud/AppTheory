@@ -469,6 +469,10 @@ test("S2: an HTTP API custom domain defaults to TLS 1.2 under a derived context"
 function remoteMcpWithDomain(stack, context, domain = {}) {
   return new apptheory.AppTheoryRemoteMcpServer(stack, "RemoteMcp", {
     handler: handler(stack),
+    // Residual row 48: the transport's authorizer posture is now explicit. These
+    // tests are about the REST domain's security policy, so they take the named
+    // public choice instead of adding an authorizer the templates would carry.
+    publicTransport: true,
     ...(context ? { namingContext: context } : { apiName: "apptheory-live-mcp" }),
     domain: { domainName: "mcp.example.com", certificateArn: CERT_ARN, ...domain },
   });

@@ -273,7 +273,10 @@ class TestLimited(unittest.TestCase):
         self.assertFalse(d3.allowed)
         self.assertEqual(d3.limit, 2)
 
-    def test_check_limit_fail_open(self) -> None:
+    def test_check_limit_fail_open_admits_only_a_throttled_failure(self) -> None:
+        # Row 59: fail_open admits a recognized availability failure and nothing
+        # else. The fake raises a plain error, which is unrecognized, so the
+        # decision must be the internal error rather than an admission.
         now = dt.datetime(2026, 1, 1, 0, 0, 0, tzinfo=dt.UTC)
         clock = ManualClock(now)
         table = FakeTable()
@@ -283,8 +286,8 @@ class TestLimited(unittest.TestCase):
         cfg.fail_open = True
 
         limiter = DynamoRateLimiter(table=table, config=cfg, clock=clock)
-        decision = limiter.check_limit(RateLimitKey(identifier="i1", resource="/r", operation="GET"))
-        self.assertTrue(decision.allowed)
+        with self.assertRaises(RateLimiterError):
+            limiter.check_limit(RateLimitKey(identifier="i1", resource="/r", operation="GET"))
 
     def test_get_usage_reads_minute_and_hour(self) -> None:
         now = dt.datetime(2026, 1, 1, 0, 0, 0, tzinfo=dt.UTC)
@@ -400,7 +403,7 @@ class TestLimited(unittest.TestCase):
         self.assertTrue(decision.allowed)
         self.assertEqual(decision.current_count, expected)
 
-    def test_check_and_increment_fail_open_on_non_condition_error(self) -> None:
+    def test_check_and_increment_fail_open_refuses_an_unrecognized_error(self) -> None:
         now = dt.datetime(2026, 1, 1, 0, 0, 0, tzinfo=dt.UTC)
         clock = ManualClock(now)
 
@@ -414,8 +417,8 @@ class TestLimited(unittest.TestCase):
         cfg.fail_open = True
 
         limiter = DynamoRateLimiter(table=table, config=cfg, clock=clock)
-        out = limiter.check_and_increment(RateLimitKey(identifier="i1", resource="/r", operation="GET"))
-        self.assertTrue(out.allowed)
+        with self.assertRaises(RateLimiterError):
+            limiter.check_and_increment(RateLimitKey(identifier="i1", resource="/r", operation="GET"))
 
         cfg2 = default_config()
         cfg2.fail_open = False
@@ -449,3 +452,22 @@ class TestLimited(unittest.TestCase):
         stats = limiter.get_usage(RateLimitKey(identifier="i1", resource="/r", operation="GET"))
         self.assertEqual(stats.current_minute.limit, 4)
         self.assertEqual(stats.current_hour.limit, 8)
+
+
+class LimiterFailClosedTests(unittest.TestCase):
+    # Row 59: a limiter that could not count must not admit. The default was
+    # fail_open, and fail_open admitted on any error at all.
+    def test_repro_at59_the_default_fails_closed_and_only_a_throttled_failure_admits(self) -> None:
+        from apptheory.limited.limiter import is_availability_failure
+
+        self.assertFalse(default_config().fail_open, "the default must fail closed")
+        self.assertFalse(is_availability_failure(RuntimeError("db down")))
+        self.assertFalse(is_availability_failure(ValueError("misconfigured")))
+        self.assertFalse(is_availability_failure(None))
+        # The authorized success control: TableTheory's own throttled error still
+        # admits when the operator opts in.
+        from tabletheory_py.errors import ThrottledError
+
+        self.assertTrue(
+            is_availability_failure(ThrottledError(message="throttled", reason_codes=("ThrottlingException",)))
+        )

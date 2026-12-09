@@ -8,6 +8,10 @@
       "tenant_id": "tenant-1",
       "namespace": "namespace-1",
       "session_id": "fixture-session",
+      "tenant_claim": "tenant_id",
+      "principal_tenant_id": "tenant-1",
+      "namespace_claim": "namespace_id",
+      "principal_namespace_id": "namespace-1",
       "deployment_defaults": {
         "image_ref": "image-ref",
         "ingress_network_connector_refs": ["ingress-ref", "shell-ingress-ref"],

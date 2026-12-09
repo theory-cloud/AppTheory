@@ -29,6 +29,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 import unittest
@@ -3094,6 +3095,548 @@ class WorkerSchedulerTests(unittest.TestCase):
         plain = harness.Harness(env={}, lease=lease)
         self.assertEqual(lease.http_port, plain.port_base)
         self.assertEqual(lease.aux_port, plain.aux_port)
+
+
+
+
+class DockerArchitecturePreflightTests(unittest.TestCase):
+    """The harness must name the Docker architecture it needs, once.
+
+    Every example row runs arm64 artifacts: the Go handlers are built
+    ``GOOS=linux GOARCH=arm64``, the Lambda runtime images are the
+    ``provided.al2023`` arm64 pins, and the CodeBuild rows map onto the
+    aarch64 Amazon Linux images. On an amd64 Docker daemon those rows fail
+    one by one -- around eighty-five unrelated row failures that say nothing
+    about the Docker host -- so the harness preflights the daemon's
+    architecture and refuses once, before any example runs. The probe is
+    stubbed here (there is no daemon in the self-test): the negative case
+    proves the refusal and its single actionable message, and the positive
+    case proves a matching daemon proceeds.
+    """
+
+    def make_harness(self) -> "harness.Harness":
+        lease = harness.Lease(
+            checkout="t", slot=2, port=8150, project="p", http_port=8151, aux_port=8152
+        )
+        return harness.Harness(env={}, lease=lease)
+
+    def test_an_amd64_daemon_is_refused_once_before_any_example_runs(self) -> None:
+        with mock.patch.object(harness, "docker_server_architecture", return_value="amd64"):
+            with self.assertRaises(harness.HarnessFailure) as caught:
+                harness.require_docker_architecture()
+        message = caught.exception.message
+        self.assertIn("arm64", message, f"the refusal must name the required architecture: {message}")
+        self.assertIn("amd64", message, f"the refusal must name the host architecture: {message}")
+        self.assertNotIn("\n", message, "the refusal must be one actionable message")
+
+    def test_the_refusal_reaches_preflight_before_docker_work(self) -> None:
+        called: list[str] = []
+
+        def refuse(*args, **kwargs):
+            called.append("docker work")
+            raise AssertionError("no docker work may run on an incompatible host")
+
+        with mock.patch.object(harness, "docker_server_architecture", return_value="amd64"):
+            with mock.patch.object(harness, "compose", refuse), mock.patch.object(
+                harness, "_docker_available", refuse
+            ), mock.patch.object(harness, "port_open", refuse):
+                with self.assertRaises(harness.HarnessFailure) as caught:
+                    harness.preflight(self.make_harness(), {"dynamodbLocal": {"image": "x"}}, Path("x.yml"))
+        self.assertEqual([], called, "the architecture preflight must run before any Docker work")
+        self.assertIn("arm64", caught.exception.message)
+
+    def test_a_matching_daemon_proceeds(self) -> None:
+        with mock.patch.object(harness, "docker_server_architecture", return_value="arm64"):
+            harness.require_docker_architecture()
+
+    def test_an_unavailable_daemon_keeps_the_existing_path(self) -> None:
+        # The preflight names a wrong architecture; it never turns "no docker"
+        # into a new failure, which the later checks already report.
+        with mock.patch.object(harness, "docker_server_architecture", return_value=""):
+            harness.require_docker_architecture()
+
+    def test_the_probe_is_read_only_and_never_mutates_the_docker_context(self) -> None:
+        commands: list[list[str]] = []
+
+        class Completed:
+            returncode = 0
+            stdout = "arm64\n"
+            stderr = ""
+
+        def stub(argv, **kwargs):
+            commands.append(list(argv))
+            return Completed()
+
+        with mock.patch.object(harness.subprocess, "run", stub):
+            self.assertEqual("arm64", harness.docker_server_architecture())
+        self.assertTrue(commands, "the probe must ask the daemon")
+        for argv in commands:
+            self.assertEqual("docker", argv[0], argv)
+            # Read-only inspection only: no context switch, no buildx, no tag.
+            self.assertIn(argv[1], ("version", "info", "context"), argv)
+            self.assertNotIn("use", argv, f"the probe must never switch the docker context: {argv}")
+            self.assertNotIn("create", argv, argv)
+            self.assertNotIn("rm", argv, argv)
+
+
+def _slot_claim_path(state_dir: Path, slot: int) -> Path:
+    """The claim file one slot's reservation lives in (row 65's naming key)."""
+    return state_dir / "slots" / f"slot-{slot}.json"
+
+
+class RunIdentityTests(unittest.TestCase):
+    """Row 65: the run identity is part of the project/slot naming key.
+
+    Two checkouts must not be able to address each other's projects, and a slot
+    must be excluded by construction (an atomic claim) instead of by a probe
+    that happens to see the ports free.
+    """
+
+    def setUp(self) -> None:
+        self.profile, _ = harness.load_manifest(harness.MANIFEST_PATH)
+        self.state = Path(tempfile.mkdtemp(prefix="apptheory-run-identity-"))
+        self.addCleanup(shutil.rmtree, self.state, True)
+        patcher = mock.patch.object(harness, "STATE_DIR", self.state)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.live_pids: list[subprocess.Popen] = []
+
+    def tearDown(self) -> None:
+        for process in self.live_pids:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:  # pragma: no cover - defensive
+                process.kill()
+
+    def live_foreign_pid(self) -> int:
+        """A live process that is not this one, standing in for another run."""
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        self.live_pids.append(process)
+        return process.pid
+
+    def claim(self, slot: int, *, checkout: str, lease_id: str, pid: int, port: int = 0) -> Path:
+        path = _slot_claim_path(self.state, slot)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "checkout": checkout,
+                    "leaseId": lease_id,
+                    "slot": slot,
+                    "port": port,
+                    "pid": pid,
+                    "project": f"apptheory-examples-local-{checkout}-{lease_id}-s{slot}",
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        return path
+
+    def test_repro_AT65_a_live_foreign_claim_keeps_its_slot_when_the_ports_are_free(self) -> None:
+        """A slot another checkout claimed is not free just because nothing listens.
+
+        The old exclusion was probe-then-bind: `port_open` said the ports were
+        free, so the run took the slot another checkout had already reserved.
+        """
+        self.claim(0, checkout="feedface", lease_id="aaaaaaaabbbb", pid=self.live_foreign_pid())
+        with mock.patch.object(harness, "port_open", return_value=False):
+            with mock.patch.object(harness, "_project_owns", return_value=False):
+                lease = harness.acquire_lease(self.profile, "00000000", slot=None, port=None, span=1)
+        self.assertNotEqual(0, lease.slot, "another checkout's live claim must keep slot s0")
+
+    def test_control_AT65_a_serial_run_reclaims_this_checkouts_own_slot(self) -> None:
+        """The run identity does not cost the serial reuse path its own container."""
+        recorded = "apptheory-examples-local-00000000-abcdef123456-s0"
+        (self.state / "lease-00000000.json").write_text(
+            json.dumps(
+                {
+                    "checkout": "00000000",
+                    "leaseId": "abcdef123456",
+                    "slot": 0,
+                    "port": harness.slot_ports(self.profile, 0)[0],
+                    "project": recorded,
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        def project_owns(project: str) -> bool:
+            return project == recorded
+
+        with mock.patch.object(harness, "port_open", return_value=True):
+            with mock.patch.object(harness, "_project_owns", side_effect=project_owns):
+                self.assertTrue(
+                    harness._slot_available(self.profile, "00000000", 0, reclaim_owned=True)
+                )
+                self.assertFalse(
+                    harness._slot_available(self.profile, "00000000", 0, reclaim_owned=False)
+                )
+
+    def test_control_AT65_another_process_cannot_take_a_claimed_slot(self) -> None:
+        """The claim holds across processes: a live run keeps its slot from a rival."""
+        script = textwrap.dedent(
+            """
+            import json, sys, time
+            from pathlib import Path
+            sys.path.insert(0, sys.argv[1])
+            import run_examples_local as harness
+
+            harness.STATE_DIR = Path(sys.argv[2])
+            harness.port_open = lambda *args, **kwargs: False
+            harness._project_owns = lambda *args, **kwargs: False
+            profile, _ = harness.load_manifest(harness.MANIFEST_PATH)
+            try:
+                lease = harness.acquire_lease(profile, sys.argv[3], slot=0, port=None, span=1)
+            except harness.HarnessFailure as failure:
+                print(json.dumps({"refused": str(failure)}), flush=True)
+            else:
+                print(json.dumps({"project": lease.project}), flush=True)
+            # Stay alive so the claim is held by a live producer while the rival
+            # tries, exactly as a running harness would.
+            time.sleep(float(sys.argv[4]))
+            """
+        )
+        here = str(harness.HARNESS_DIR)
+        holder = subprocess.Popen(
+            [sys.executable, "-c", script, here, str(self.state), "00000000", "4"],
+            stdout=subprocess.DEVNULL,
+        )
+        self.addCleanup(holder.wait)
+        self.live_pids.append(holder)
+        time.sleep(0.5)
+        rival = subprocess.run(
+            [sys.executable, "-c", script, here, str(self.state), "11111111", "0"],
+            capture_output=True, text=True, timeout=120, check=False,
+        )
+        self.assertEqual(0, rival.returncode, rival.stderr)
+        rival_result = json.loads(rival.stdout.strip().splitlines()[-1])
+        self.assertIn("refused", rival_result, f"the rival took a claimed slot: {rival_result}")
+        self.assertIn("00000000", rival_result["refused"])
+
+    def test_repro_AT65_two_runs_never_share_a_project_key(self) -> None:
+        """The checkout path and the lease id are both part of the project name."""
+        first = harness.acquire_lease(self.profile, "00000000", slot=0, port=None)
+        second = harness.acquire_lease(self.profile, "00000000", slot=0, port=None)
+        self.assertNotEqual(first.project, second.project)
+        for lease in (first, second):
+            self.assertTrue(
+                lease.project.startswith("apptheory-examples-local-00000000-"),
+                f"{lease.project} does not carry the checkout key",
+            )
+            self.assertTrue(lease.project.endswith("-s0"), lease.project)
+            self.assertNotEqual(lease.lease_id, "")
+
+    def test_control_AT65_a_stale_claim_is_reclaimed_and_a_foreign_run_keeps_working(self) -> None:
+        """A claim whose owner is gone is stale: the next checkout takes the slot."""
+        stale = self.claim(0, checkout="feedface", lease_id="aaaaaaaabbbb", pid=999_999)
+        with mock.patch.object(harness, "port_open", return_value=False):
+            with mock.patch.object(harness, "_project_owns", return_value=False):
+                mine = harness.acquire_lease(self.profile, "00000000", slot=0, port=None)
+                other = harness.acquire_lease(self.profile, "11111111", slot=1, port=None)
+        held = json.loads(stale.read_text(encoding="utf-8"))
+        self.assertEqual("00000000", held["checkout"], "the stale claim was not replaced")
+        self.assertEqual(0, mine.slot)
+        self.assertEqual(1, other.slot)
+        self.assertEqual("apptheory-examples-local-11111111-" + other.lease_id + "-s1", other.project)
+
+
+class TeardownOwnershipTests(unittest.TestCase):
+    """NI4: teardown enumerates every owned project and refuses what it does not own."""
+
+    def setUp(self) -> None:
+        self.profile, _ = harness.load_manifest(harness.MANIFEST_PATH)
+        self.state = Path(tempfile.mkdtemp(prefix="apptheory-teardown-"))
+        self.addCleanup(shutil.rmtree, self.state, True)
+        for patcher in (
+            mock.patch.object(harness, "STATE_DIR", self.state),
+            mock.patch.object(harness, "_docker_available", return_value=True),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.compose_file = harness.ROOT / str(self.profile["composeFile"])
+        self.args = harness.build_parser().parse_args(["--down"])
+        self.commands: list[list[str]] = []
+        self.live_pids: list[subprocess.Popen] = []
+
+    def tearDown(self) -> None:
+        for process in self.live_pids:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:  # pragma: no cover - defensive
+                process.kill()
+
+    def live_foreign_pid(self) -> int:
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        self.live_pids.append(process)
+        return process.pid
+
+    def record_lease(self, *, project: str, slot: int, port: int, lease_id: str = "recorded") -> None:
+        (self.state / f"lease-{harness.checkout_identifier(harness.ROOT)}.json").write_text(
+            json.dumps(
+                {
+                    "checkout": harness.checkout_identifier(harness.ROOT),
+                    "leaseId": lease_id,
+                    "slot": slot,
+                    "port": port,
+                    "project": project,
+                    "composeFile": str(self.compose_file),
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+    def record_claim(self, slot: int, *, checkout: str, lease_id: str, pid: int, port: int) -> Path:
+        path = _slot_claim_path(self.state, slot)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "checkout": checkout,
+                    "leaseId": lease_id,
+                    "slot": slot,
+                    "port": port,
+                    "pid": pid,
+                    "project": f"apptheory-examples-local-{checkout}-{lease_id}-s{slot}",
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        return path
+
+    def stopped_projects(self, *, daemon_projects: list[tuple[str, str]] | None = None) -> list[str]:
+        """Run the real teardown with a stubbed daemon.
+
+        The stub answers both the compose stop and the daemon enumeration the
+        teardown performs. ``daemon_projects`` is what the daemon reports as
+        running: ``(compose project label, published ports)`` pairs, so a test can
+        present a project no lease and no claim names, or another checkout's.
+        """
+
+        projects = list(daemon_projects or [])
+
+        class Completed:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        def stub(argv, **_kwargs):
+            self.commands.append(list(argv))
+            if list(argv[:2]) == ["docker", "ps"]:
+                completed = Completed()
+                completed.stdout = "".join(f"{name}\t{ports}\n" for name, ports in projects)
+                return completed
+            return Completed()
+
+        with mock.patch.object(harness.subprocess, "run", stub):
+            status = harness.run_down(self.profile, self.compose_file, self.args)
+        stopped = []
+        for argv in self.commands:
+            if "-p" in argv:
+                stopped.append(argv[argv.index("-p") + 1])
+        return stopped, status
+
+    def test_repro_ATNI4_teardown_stops_every_owned_project_not_only_the_recorded_lease(self) -> None:
+        """Teardown owns every project this checkout named, not one lease's project."""
+        base = harness.slot_ports(self.profile, 2)[0]
+        recorded = f"apptheory-examples-local-{harness.checkout_identifier(harness.ROOT)}-recorded-s2"
+        self.record_lease(project=recorded, slot=2, port=base)
+        leftover = self.record_claim(
+            3,
+            checkout=harness.checkout_identifier(harness.ROOT),
+            lease_id="leftover",
+            pid=999_999,
+            port=harness.slot_ports(self.profile, 3)[0],
+        )
+        stopped, status = self.stopped_projects()
+        self.assertEqual(0, status)
+        self.assertIn(recorded, stopped)
+        self.assertIn(
+            f"apptheory-examples-local-{harness.checkout_identifier(harness.ROOT)}-leftover-s3",
+            stopped,
+            f"the checkout's earlier slot was left running: {stopped}",
+        )
+        self.assertFalse(leftover.exists(), "a stopped slot's claim must be released")
+
+    def test_repro_ATNI4_teardown_stops_a_project_no_lease_or_claim_names(self) -> None:
+        """A killed run leaves a project no file names; the daemon still knows it.
+
+        This is the residue that survived a bare `make examples-local-down`: the
+        run's lease and claim were gone (or overwritten by a later run), so an
+        enumeration built only from those files could not name the project and the
+        container kept its port. The daemon's own compose project label names it,
+        so teardown stops it.
+        """
+        checkout = harness.checkout_identifier(harness.ROOT)
+        port = harness.slot_ports(self.profile, 2)[0]
+        orphan = f"apptheory-examples-local-{checkout}-fcbfc1c33f-s2"
+        stopped, status = self.stopped_projects(daemon_projects=[(orphan, f"127.0.0.1:{port}->8000/tcp")])
+        self.assertEqual(0, status)
+        self.assertIn(
+            orphan,
+            stopped,
+            f"a project no lease or claim names was left running: {stopped}",
+        )
+
+    def test_repro_ATNI4_teardown_never_addresses_a_foreign_daemon_project(self) -> None:
+        """The daemon enumeration is filtered by this checkout's key, not by trust."""
+        checkout = harness.checkout_identifier(harness.ROOT)
+        port = harness.slot_ports(self.profile, 2)[0]
+        foreign = "apptheory-examples-local-deadbeef-foreign-s2"
+        stopped, status = self.stopped_projects(daemon_projects=[(foreign, f"127.0.0.1:{port}->8000/tcp")])
+        self.assertEqual(0, status)
+        self.assertNotIn(
+            foreign,
+            stopped,
+            f"teardown addressed another checkout's project: {stopped}",
+        )
+        self.assertNotIn(foreign, [argv[argv.index("-p") + 1] for argv in self.commands if "-p" in argv])
+
+    def test_repro_ATNI4_teardown_refuses_a_live_producer(self) -> None:
+        """A running harness owns its containers; teardown must refuse to pull them."""
+        base = harness.slot_ports(self.profile, 4)[0]
+        self.record_lease(
+            project=f"apptheory-examples-local-{harness.checkout_identifier(harness.ROOT)}-producer-s4",
+            slot=4,
+            port=base,
+        )
+        pid = self.live_foreign_pid()
+        self.record_claim(
+            4, checkout=harness.checkout_identifier(harness.ROOT), lease_id="producer", pid=pid, port=base
+        )
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            with contextlib.redirect_stdout(io.StringIO()):
+                stopped, status = self.stopped_projects()
+        self.assertEqual(1, status, "teardown must refuse while a producer holds the run")
+        self.assertEqual([], stopped, f"teardown stopped containers anyway: {stopped}")
+        self.assertIn(str(pid), stderr.getvalue())
+
+    def test_repro_ATNI4_teardown_refuses_another_checkouts_project(self) -> None:
+        """A recorded project another checkout named is never stopped."""
+        base = harness.slot_ports(self.profile, 5)[0]
+        foreign = "apptheory-examples-local-deadbeef-foreign-s5"
+        self.record_lease(project=foreign, slot=5, port=base)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            with contextlib.redirect_stdout(io.StringIO()):
+                stopped, status = self.stopped_projects()
+        self.assertEqual(1, status, "a foreign project must be refused, not stopped")
+        self.assertEqual([], stopped, f"teardown addressed another checkout's project: {stopped}")
+        self.assertIn("deadbeef", stderr.getvalue())
+
+    def test_control_ATNI4_teardown_leaves_other_checkouts_alone(self) -> None:
+        """The owned half still tears down while a foreign claim stays untouched."""
+        base = harness.slot_ports(self.profile, 6)[0]
+        mine = f"apptheory-examples-local-{harness.checkout_identifier(harness.ROOT)}-mine-s6"
+        self.record_lease(project=mine, slot=6, port=base)
+        foreign = self.record_claim(
+            7, checkout="deadbeef", lease_id="foreign", pid=999_998, port=harness.slot_ports(self.profile, 7)[0]
+        )
+        stopped, status = self.stopped_projects()
+        self.assertEqual(0, status)
+        self.assertIn(mine, stopped)
+        self.assertNotIn("apptheory-examples-local-deadbeef-foreign-s7", stopped)
+        self.assertTrue(foreign.exists(), "another checkout's claim must not be released")
+        self.assertFalse(
+            (self.state / f"lease-{harness.checkout_identifier(harness.ROOT)}.json").exists(),
+            "the lease record must be released",
+        )
+
+
+class McpFacadeCredentialArgumentTests(unittest.TestCase):
+    """The seam credential must reach a replay script whatever its first byte is.
+
+    ``secrets.token_urlsafe`` draws from an alphabet that includes ``-``, so
+    roughly one row in sixty-four was handed a credential argparse read as an
+    option. The row then failed with ``argument --admin-token: expected one
+    argument`` and exit 2 — a harness failure recorded against the example, on
+    the run that happened to draw it, with nothing wrong with the app.
+    """
+
+    def replay_parser(self, sequence: str = "stale-predecessor"):
+        replay_dir = harness.ROOT / harness.MCP_FACADE_REPLAY_DIR
+        if str(replay_dir) not in sys.path:
+            sys.path.insert(0, str(replay_dir))
+        import replay_lib
+
+        return replay_lib.build_parser(sequence)
+
+    def test_repro_ATNI7_a_dash_leading_credential_is_read_as_a_value(self) -> None:
+        """The repro shape: a credential starting with ``-`` must still parse."""
+        credential = "-fUx2leadingDashCredential"
+        argv = harness.mcp_facade_sequence_argv(
+            Path("stale-predecessor.py"),
+            base_url="https://mcp.localhost:8240",
+            ca_file="/tmp/ca.pem",
+            admin_token=credential,
+        )
+        # Drop the interpreter and the script path: the script's own parser reads
+        # only the arguments after them.
+        parsed = self.replay_parser().parse_args(argv[2:])
+        self.assertEqual(credential, parsed.admin_token)
+        self.assertEqual("https://mcp.localhost:8240", parsed.base_url)
+        self.assertEqual("/tmp/ca.pem", parsed.ca)
+
+    def test_repro_ATNI7_the_two_element_form_is_what_fails(self) -> None:
+        """The defect this pins: the old two-element form is unparseable.
+
+        This is the failing-first half. It keeps the harness from regressing to
+        ``--admin-token`` plus its value, which argparse reads as an option for
+        exactly the credentials that start with ``-``.
+        """
+        credential = "-fUx2leadingDashCredential"
+        parser = self.replay_parser()
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as refused:
+                parser.parse_args(
+                    ["--base-url", "https://mcp.localhost:8240", "--ca", "/tmp/ca.pem", "--admin-token", credential]
+                )
+        self.assertEqual(2, refused.exception.code)
+
+    def test_control_ATNI7_an_ordinary_credential_is_unchanged(self) -> None:
+        """The control: a credential argparse already accepted still arrives intact."""
+        credential = "fUx2ordinaryCredential"
+        argv = harness.mcp_facade_sequence_argv(
+            Path("stale-predecessor.py"),
+            base_url="https://mcp.localhost:8240",
+            ca_file="/tmp/ca.pem",
+            admin_token=credential,
+        )
+        parsed = self.replay_parser().parse_args(argv[2:])
+        self.assertEqual(credential, parsed.admin_token)
+
+    def test_control_ATNI7_every_facade_row_reads_its_credential(self) -> None:
+        """Every registered facade row reads the credential back unchanged."""
+        rows = {
+            name: sequence
+            for name, sequence in harness.MCP_FACADE_SEQUENCES.items()
+            if name.startswith("mcp-facade-")
+        }
+        self.assertEqual(8, len(rows))
+        for name, sequence in rows.items():
+            with self.subTest(row=name):
+                script = Path(sequence).with_suffix(".py")
+                self.assertTrue(
+                    (harness.ROOT / harness.MCP_FACADE_REPLAY_DIR / script.name).is_file(),
+                    f"{name} names a replay script that does not exist: {script}",
+                )
+                argv = harness.mcp_facade_sequence_argv(
+                    script,
+                    base_url="https://mcp.localhost:8240",
+                    ca_file="/tmp/ca.pem",
+                    admin_token="-leading",
+                )
+                self.assertEqual("-leading", self.replay_parser(sequence).parse_args(argv[2:]).admin_token)
 
 
 if __name__ == "__main__":

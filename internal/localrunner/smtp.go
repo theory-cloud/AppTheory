@@ -62,7 +62,7 @@ func (r *Runner) handleSMTP(ctx context.Context, connection net.Conn) {
 	session := &smtpSession{
 		runner:    r,
 		conn:      connection,
-		reader:    bufio.NewReader(connection),
+		reader:    bufio.NewReaderSize(connection, smtpMaxLineBytes),
 		writer:    bufio.NewWriter(connection),
 		host:      mailDefaultHost,
 		tlsConfig: r.mailServerTLSConfig(),
@@ -72,14 +72,16 @@ func (r *Runner) handleSMTP(ctx context.Context, connection net.Conn) {
 	}
 	session.reply("220 %s ESMTP apptheory-local", session.host)
 	for {
-		line, err := session.reader.ReadString('\n')
-		if err != nil {
+		line, lineErr := readSMTPCommandLine(session.reader)
+		if lineErr != nil {
+			if errors.Is(lineErr, errSMTPLineTooLong) {
+				session.reply("500 5.5.2 line too long")
+				continue
+			}
+			if errors.Is(lineErr, errSMTPLineUnbounded) {
+				session.reply("500 5.5.2 line too long")
+			}
 			return
-		}
-		line = strings.TrimRight(line, "\r\n")
-		if len(line) > 998 {
-			session.reply("500 5.5.2 line too long")
-			continue
 		}
 		verb, argument := "", ""
 		if index := strings.IndexByte(line, ' '); index >= 0 {
@@ -112,7 +114,7 @@ func (r *Runner) handleSMTP(ctx context.Context, connection net.Conn) {
 				return
 			}
 			session.conn = tlsConn
-			session.reader = bufio.NewReader(tlsConn)
+			session.reader = bufio.NewReaderSize(tlsConn, smtpMaxLineBytes)
 			session.writer = bufio.NewWriter(tlsConn)
 			session.tlsActive = true
 			session.reset()
@@ -316,6 +318,79 @@ func relaySMTP(ctx context.Context, address, from string, recipients []string, r
 	}
 	_ = reply("QUIT") //nolint:errcheck // the message is already accepted
 	return nil
+}
+
+// smtpMaxLineBytes bounds one SMTP command line. RFC 5321 section 4.5.3.1.4
+// limits a command line to 512 octets including CRLF, and section 4.5.3.1.6
+// limits a text line to 1000; the ingress accepts a line up to the larger text
+// bound so a long-but-legal argument still lands, and refuses anything beyond it
+// while the bytes are still being read.
+//
+// The bound has to be applied by the reader, not to the finished string: a peer
+// that never sends a newline would otherwise grow the read allocation until the
+// connection ended (scan row 21).
+//
+// https://www.rfc-editor.org/rfc/rfc5321#section-4.5.3.1
+const smtpMaxLineBytes = 1000
+
+// smtpMaxDiscardBytes bounds how much of an over-long line the ingress is
+// willing to discard to find its end. A peer that has not produced a newline
+// within this budget is not speaking the protocol, so the connection is closed
+// instead of drained to the message ceiling: the point of the bound is that no
+// peer can make the ingress hold an unbounded line (scan row 21).
+const smtpMaxDiscardBytes = 64 << 10
+
+// errSMTPLineTooLong reports a command line that exceeded smtpMaxLineBytes but
+// whose end was found within smtpMaxDiscardBytes. The caller answers 500 and
+// carries on, which is what SES does for a protocol line it will not parse.
+var errSMTPLineTooLong = errors.New("the SMTP command line is too long")
+
+// errSMTPLineUnbounded reports a line that produced no newline within the
+// discard budget. The caller closes the connection.
+var errSMTPLineUnbounded = errors.New("the SMTP command line never ends")
+
+// readSMTPCommandLine reads one command line without ever buffering more than
+// smtpMaxLineBytes. ReadSlice returns ErrBufferFull when the line does not fit
+// the reader's fixed buffer, so the allocation is bounded by the buffer size no
+// matter what the peer sends; the rest of an over-long line is drained with a
+// fixed-size scratch buffer so the connection can continue.
+func readSMTPCommandLine(reader *bufio.Reader) (string, error) {
+	line, err := reader.ReadSlice('\n')
+	if err == nil {
+		return strings.TrimRight(string(line), "\r\n"), nil
+	}
+	if !errors.Is(err, bufio.ErrBufferFull) {
+		return "", err
+	}
+	_, drainErr := drainSMTPLine(reader)
+	switch {
+	case drainErr == nil:
+		return "", errSMTPLineTooLong
+	case errors.Is(drainErr, errSMTPLineUnbounded):
+		return "", errSMTPLineUnbounded
+	default:
+		return "", drainErr
+	}
+}
+
+// drainSMTPLine discards the remainder of an over-long line, one fixed-size
+// chunk at a time, so discarding cannot allocate without bound either. It gives
+// up once the budget is spent, which is what keeps the recovered line finite.
+func drainSMTPLine(reader *bufio.Reader) (int, error) {
+	discarded := 0
+	for {
+		slice, err := reader.ReadSlice('\n')
+		discarded += len(slice)
+		if err == nil {
+			return discarded, nil
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return discarded, err
+		}
+		if discarded >= smtpMaxDiscardBytes {
+			return discarded, errSMTPLineUnbounded
+		}
+	}
 }
 
 // readSMTPReply reads one (possibly multi-line) SMTP reply.

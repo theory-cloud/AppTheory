@@ -10,7 +10,11 @@ import { createStatefulDynamoDBClient } from "@theory-cloud/tabletheory-ts/testk
 
 import { ManualClock } from "../dist/clock.js";
 import { RateLimiterError } from "../dist/limited/errors.js";
-import { DynamoRateLimiter } from "../dist/limited/limiter.js";
+import {
+  DynamoRateLimiter,
+  defaultConfig,
+  isAvailabilityFailure,
+} from "../dist/limited/limiter.js";
 import { MultiWindowStrategy } from "../dist/limited/strategies.js";
 
 // The shared multi-window cancellation table: one conformance table for how a
@@ -320,7 +324,7 @@ test("the cancellation table is not vacuous", () => {
   );
   assert.ok(
     expected.includes("admitted"),
-    "at least one row expects an admission",
+    "at least one row expects an admission: a throttled table is a recognized availability failure",
   );
   assert.ok(
     expected.includes("internal_error"),
@@ -335,14 +339,20 @@ test("the cancellation table is not vacuous", () => {
 test("every row's expectation follows its own cancellation class", () => {
   // Independent of any runtime: only a genuine condition failure is a soft
   // denial, and every other class (throttle, transaction conflict, ambiguous,
-  // transport) follows the configured failOpen policy. A row whose class and
-  // expectations disagree would make the table judge a conforming runtime
-  // wrongly, so the table is checked against its own classification.
+  // transport) is an internal error under both policies, because none of them is
+  // a recognized availability failure and a limiter that could not count must not
+  // admit. A row whose class and expectations disagree would make the table
+  // judge a conforming runtime wrongly, so the table is checked against its own
+  // classification.
   for (const testCase of CASES) {
     const conditionFailure = testCase.class === "condition_failure";
+    // Only a throttled failure may admit under failOpen: every other
+    // non-condition class is an unrecognized failure, and admitting on one turns
+    // a misconfiguration into an open door.
+    const throttled = testCase.class === "throttle";
     assert.equal(
       testCase.expect?.fail_open,
-      conditionFailure ? "soft_denial" : "admitted",
+      conditionFailure ? "soft_denial" : throttled ? "admitted" : "internal_error",
       `${testCase.id}: expect.fail_open`,
     );
     assert.equal(
@@ -360,3 +370,13 @@ for (const testCase of CASES) {
     });
   }
 }
+
+// Row 59: a limiter that could not count must not admit. The default was
+// failOpen, and failOpen admitted on any error at all.
+test("row 59: the default fails closed and only a throttled failure admits", () => {
+  const defaults = defaultConfig();
+  assert.equal(defaults.failOpen, false, "the default must fail closed");
+  assert.equal(isAvailabilityFailure(new Error("db down")), false);
+  assert.equal(isAvailabilityFailure({ code: "ErrConditionFailed" }), false);
+  assert.equal(isAvailabilityFailure(new TheorydbError("ErrThrottled", "throttled")), true);
+});

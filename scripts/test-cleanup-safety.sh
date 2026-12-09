@@ -601,9 +601,16 @@ else
 fi
 
 # 7. The Go local runner proves ownership before removing run scratch state.
+#
+# The filter names every surface this gate advertises, including the
+# root-admission regression TestOwnedRootRefusesAncestorsAndCheckouts: #1384's
+# standalone filter omitted it, so the one named regression the cleanup work
+# introduced was covered by the full Go gate and hosted CI but not by this gate
+# (ADV-1384-R3-01).
+cleanup_go_tests='TestRemoveOwnedTree|TestNormalizeDataDir|TestOwnedRootRefusesAncestorsAndCheckouts'
 expect_success "the local runner's ownership tests pass" \
   env GOCACHE="${go_cache}" GOMODCACHE="${go_module_cache}" GOPATH="${go_path}" \
-  go test ./internal/localrunner -run 'TestRemoveOwnedTree|TestNormalizeDataDir' -count=1
+  go test ./internal/localrunner -run "${cleanup_go_tests}" -count=1
 
 printf 'cleanup-safety: %d passed, %d failed\n' "${pass_count}" "${failures}"
 if ((failures > 0)); then

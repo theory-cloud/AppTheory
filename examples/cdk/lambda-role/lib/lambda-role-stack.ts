@@ -155,6 +155,16 @@ export class LambdaRoleStack extends cdk.Stack {
                     actions: ["secretsmanager:GetSecretValue"],
                     resources: [`arn:aws:secretsmanager:${this.region}:${this.account}:secret:app/*`],
                 }),
+                // Decrypt for the one secret below this role reads that is
+                // encrypted with the stack's customer managed key
+                // (`GeneratedSecret` names `dataKey`). Exactly `kms:Decrypt` on
+                // exactly that key's ARN: reading a secret never needs the
+                // encrypt, re-encrypt or data-key grants, and a wildcard key
+                // resource would reach every key in the account.
+                new iam.PolicyStatement({
+                    actions: ["kms:Decrypt"],
+                    resources: [dataKey.keyArn],
+                }),
                 // Cognito user pool access
                 new iam.PolicyStatement({
                     actions: ["cognito-idp:DescribeUserPool", "cognito-idp:DescribeUserPoolClient"],
@@ -385,7 +395,15 @@ export class LambdaRoleStack extends cdk.Stack {
             restApiId: authorizedRestApi.restApiId,
             name: "apptheory-local-request",
             type: "REQUEST",
-            identitySource: "method.request.header.X-Tenant, method.request.querystring.scope",
+            // API Gateway caches a REQUEST authorizer's policy under the values
+            // of exactly these identity sources, so every input the authorizer
+            // decides on has to be here. It decides on the Authorization header,
+            // so that header is the first source: without it a caller with a
+            // different credential but the same tenant and scope was served
+            // another caller's cached decision. The authorizer stores a digest of
+            // the credential, never the credential itself.
+            identitySource:
+                "method.request.header.Authorization, method.request.header.X-Tenant, method.request.querystring.scope",
             authorizerResultTtlInSeconds: 60,
             authorizerUri: restAuthorizerUri,
         });

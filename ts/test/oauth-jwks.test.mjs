@@ -176,6 +176,20 @@ function routeContext(pathname) {
   };
 }
 
+/**
+ * Builds a validator for the key-handling cases in this file. They exercise key
+ * resolution, not the audience binding, so an option set that names no audience
+ * declares audience-free validation explicitly; the dedicated row-72 controls
+ * below construct through `newJwksValidator` and assert the fail-closed default.
+ */
+async function newAnyAudienceValidator(options) {
+  const withAudience =
+    options.requiredAudience === undefined
+      ? { ...options, allowAnyAudience: true }
+      : options;
+  return newJwksValidator(withAudience);
+}
+
 function validatorOptions(env, extra = {}) {
   return {
     issuer: env.issuer,
@@ -288,7 +302,7 @@ async function assertRejectedWithReason(validate, token, reason, label) {
 const JWKS_CASE_EXECUTORS = {
   "alg-none-rejected": async (row) => {
     await withEnv({ jwks: () => ({ body: { keys: [KEY_A.jwk] } }) }, async (env) => {
-      const validate = await newJwksValidator(validatorOptions(env));
+      const validate = await newAnyAudienceValidator(validatorOptions(env));
       const token = signToken({
         header: { alg: "none", kid: KEY_A.kid, typ: "JWT" },
         payload: claims(env),
@@ -305,7 +319,7 @@ const JWKS_CASE_EXECUTORS = {
 
   "hs256-rejected": async (row) => {
     await withEnv({ jwks: () => ({ body: { keys: [KEY_A.jwk] } }) }, async (env) => {
-      const validate = await newJwksValidator(validatorOptions(env));
+      const validate = await newAnyAudienceValidator(validatorOptions(env));
       const token = signToken({
         header: { alg: "HS256", kid: KEY_A.kid, typ: "JWT" },
         payload: claims(env),
@@ -329,7 +343,7 @@ const JWKS_CASE_EXECUTORS = {
       };
     };
     await withEnv({ jwks }, async (env) => {
-      const validate = await newJwksValidator(validatorOptions(env));
+      const validate = await newAnyAudienceValidator(validatorOptions(env));
       const result = await validate(
         routeContext("/acme/mcp"),
         rs256Token(env, KEY_B),
@@ -347,7 +361,7 @@ const JWKS_CASE_EXECUTORS = {
 
   "unknown-kid-refresh-is-bounded": async (row) => {
     await withEnv({ jwks: () => ({ body: { keys: [KEY_A.jwk] } }) }, async (env) => {
-      const validate = await newJwksValidator(validatorOptions(env));
+      const validate = await newAnyAudienceValidator(validatorOptions(env));
       // The fixture's bound is per kid: the second token carries the same
       // still-unknown kid inside the refresh cooldown.
       const header = { alg: "RS256", kid: "kid-unknown-1", typ: "JWT" };
@@ -384,7 +398,7 @@ const JWKS_CASE_EXECUTORS = {
       };
     };
     await withEnv({ jwks }, async (env) => {
-      const validate = await newJwksValidator(
+      const validate = await newAnyAudienceValidator(
         validatorOptions(env, { cacheTtlSeconds: 30, refreshCooldownSeconds: 1 }),
       );
       // Warm the cache with the pre-rotation key, then let that entry expire.
@@ -410,7 +424,7 @@ const JWKS_CASE_EXECUTORS = {
 
   "issuer-mismatch-rejected": async (row) => {
     await withEnv({ jwks: () => ({ body: { keys: [KEY_A.jwk] } }) }, async (env) => {
-      const validate = await newJwksValidator(validatorOptions(env));
+      const validate = await newAnyAudienceValidator(validatorOptions(env));
       const token = rs256Token(env, KEY_A, { iss: "https://other.example.com" });
       await assertRejectedWithReason(validate, token, row.reason, row.name);
       assert.equal(
@@ -423,7 +437,7 @@ const JWKS_CASE_EXECUTORS = {
 
   "audience-mismatch-rejected": async (row) => {
     await withEnv({ jwks: () => ({ body: { keys: [KEY_A.jwk] } }) }, async (env) => {
-      const validate = await newJwksValidator(validatorOptions(env));
+      const validate = await newAnyAudienceValidator(validatorOptions(env));
       const token = rs256Token(env, KEY_A, {
         aud: "https://other.example.com/acme/mcp",
       });
@@ -434,7 +448,7 @@ const JWKS_CASE_EXECUTORS = {
 
   "expired-token-rejected": async (row) => {
     await withEnv({ jwks: () => ({ body: { keys: [KEY_A.jwk] } }) }, async (env) => {
-      const validate = await newJwksValidator(validatorOptions(env));
+      const validate = await newAnyAudienceValidator(validatorOptions(env));
       const token = rs256Token(env, KEY_A, {
         exp: Math.floor(env.clock.t / 1000) - 60,
       });
@@ -445,7 +459,7 @@ const JWKS_CASE_EXECUTORS = {
 
   "azp-non-string-rejected": async (row) => {
     await withEnv({ jwks: () => ({ body: { keys: [KEY_A.jwk] } }) }, async (env) => {
-      const validate = await newJwksValidator(
+      const validate = await newAnyAudienceValidator(
         validatorOptions(env, { allowedAzp: ["client-1"] }),
       );
       // The azp is the JSON number 123 while client_id is the allow-listed
@@ -464,7 +478,7 @@ const JWKS_CASE_EXECUTORS = {
   "oversized-kid-refused-without-a-fetch": async (row) => {
     const fixture = loadFixture("jwks-validator.v1.json");
     await withEnv({ jwks: () => ({ body: { keys: [KEY_A.jwk] } }) }, async (env) => {
-      const validate = await newJwksValidator(validatorOptions(env));
+      const validate = await newAnyAudienceValidator(validatorOptions(env));
       const oversizedKid = "k".repeat(fixture.defaults.max_kid_length + 1);
       const token = signToken({
         header: { alg: "RS256", kid: oversizedKid, typ: "JWT" },
@@ -483,7 +497,7 @@ const JWKS_CASE_EXECUTORS = {
   "distinct-attacker-kids-are-globally-bounded": async (row) => {
     const fixture = loadFixture("jwks-validator.v1.json");
     await withEnv({ jwks: () => ({ body: { keys: [KEY_A.jwk] } }) }, async (env) => {
-      const validate = await newJwksValidator(validatorOptions(env));
+      const validate = await newAnyAudienceValidator(validatorOptions(env));
       for (let index = 0; index < row.distinct_kids; index += 1) {
         const token = signToken({
           header: { alg: "RS256", kid: `attacker-kid-${index}`, typ: "JWT" },
@@ -507,7 +521,7 @@ const JWKS_CASE_EXECUTORS = {
 
   "evicted-kid-window-allows-one-refetch": async (row) => {
     await withEnv({ jwks: () => ({ body: { keys: [jwkWithKid(KEY_A, "published")] } }) }, async (env) => {
-      const validate = await newJwksValidator(
+      const validate = await newAnyAudienceValidator(
         validatorOptions(env, { maxWindowEntries: row.max_window_entries }),
       );
       const tokenFor = (kid) =>
@@ -551,7 +565,7 @@ const DISCOVERY_CASE_EXECUTORS = {
       );
       assert.equal(jwksUri, env.jwksUri, `${row.name}: bootstrapped jwks_uri`);
 
-      const validate = await newJwksValidator({
+      const validate = await newAnyAudienceValidator({
         issuer: env.issuer,
         discoveryUrl: env.discoveryUrl,
         fetchImpl: env.fetchImpl,
@@ -647,7 +661,7 @@ test("jwks-validator.v1 pins the RS256 allow-list and refuses every rejected alg
   assert.equal(fixture.defaults.max_refresh_per_kid, 1);
 
   await withEnv({ jwks: () => ({ body: { keys: [KEY_A.jwk] } }) }, async (env) => {
-    const validate = await newJwksValidator(validatorOptions(env));
+    const validate = await newAnyAudienceValidator(validatorOptions(env));
     for (const algorithm of fixture.algorithm.allowed) {
       const result = await validate(
         routeContext("/acme/mcp"),
@@ -730,7 +744,7 @@ test("discovery-bootstrap.v1 executes every fixture case over a loopback server"
 
 test("the JWKS validator enforces the azp/client_id allow-list", async () => {
   await withEnv({ jwks: () => ({ body: { keys: [KEY_A.jwk] } }) }, async (env) => {
-    const validate = await newJwksValidator(
+    const validate = await newAnyAudienceValidator(
       validatorOptions(env, { allowedAzp: ["client-1"] }),
     );
     const ctx = () => routeContext("/acme/mcp");
@@ -829,7 +843,7 @@ test("an RS256 token from OIDC discovery reaches the MCP transport handler", asy
     }),
   };
   await withEnv(documents, async (env) => {
-    const validate = await newJwksValidator({
+    const validate = await newAnyAudienceValidator({
       issuer: env.issuer,
       discoveryUrl: env.discoveryUrl,
       fetchImpl: env.fetchImpl,
@@ -932,7 +946,7 @@ test("the key cache is bounded and evicts the earliest-expiring entries", async 
     jwkWithKid(KEY_A, `doc-key-${index}`),
   );
   await withEnv({ jwks: () => ({ body: { keys: published } }) }, async (env) => {
-    const validate = await newJwksValidator(
+    const validate = await newAnyAudienceValidator(
       validatorOptions(env, { maxKeyEntries: 4 }),
     );
     const tokenFor = (kid) =>
@@ -975,7 +989,7 @@ test("the JWKS document cap is enforced while reading the body", async () => {
     body: { keys: [{ ...KEY_A.jwk, kid: "k".repeat(1.5 * 1024 * 1024) }] },
   });
   await withEnv({ jwks: oversizedJwks }, async (env) => {
-    const validate = await newJwksValidator(validatorOptions(env));
+    const validate = await newAnyAudienceValidator(validatorOptions(env));
     await assert.rejects(
       async () => await validate(routeContext("/acme/mcp"), rs256Token(env, KEY_A)),
       (error) => {
@@ -992,7 +1006,7 @@ test("the JWKS document cap is enforced while reading the body", async () => {
 
 test("a hung upstream fails closed inside the fetch timeout bound", async () => {
   await withEnv({ jwks: () => ({ body: { keys: [KEY_A.jwk] } }) }, async (env) => {
-    const validate = await newJwksValidator(
+    const validate = await newAnyAudienceValidator(
       validatorOptions(env, {
         fetchTimeoutSeconds: 0.2,
         fetchImpl: () => new Promise(() => {}),
@@ -1039,7 +1053,7 @@ test("a body whose cancel never settles cannot hang the validation", async () =>
     },
   });
   await withEnv({ jwks: () => ({ body: { keys: [KEY_A.jwk] } }) }, async (env) => {
-    const validate = await newJwksValidator(
+    const validate = await newAnyAudienceValidator(
       validatorOptions(env, {
         fetchTimeoutSeconds: 0.2,
         fetchImpl: async () => stalledBodyResponse(),
@@ -1082,7 +1096,7 @@ test("a body whose cancel never settles cannot hang the validation", async () =>
 
 test("the shared fetch timeout default leaves the happy path intact", async () => {
   await withEnv({ jwks: () => ({ body: { keys: [KEY_A.jwk] } }) }, async (env) => {
-    const explicit = await newJwksValidator(
+    const explicit = await newAnyAudienceValidator(
       validatorOptions(env, { fetchTimeoutSeconds: 5 }),
     );
     assert.equal(
@@ -1091,7 +1105,7 @@ test("the shared fetch timeout default leaves the happy path intact", async () =
       "an explicit fetch timeout must not disturb validation",
     );
 
-    const defaulted = await newJwksValidator(validatorOptions(env));
+    const defaulted = await newAnyAudienceValidator(validatorOptions(env));
     assert.equal(
       (await defaulted(routeContext("/acme/mcp"), rs256Token(env, KEY_A)))
         .subject,
@@ -1125,7 +1139,7 @@ function guardToken() {
  * is closed, so nothing is ever served however far a call gets.
  */
 async function guardRefusal(jwksUri, extra) {
-  const validate = await newJwksValidator({
+  const validate = await newAnyAudienceValidator({
     issuer: GUARD_ISSUER,
     jwksUri,
     now: () => new Date(BASE_MS),
@@ -1228,7 +1242,7 @@ test("allowPrivateHosts drops the guard and surfaces the connection error instea
 
 test("allowPrivateHosts leaves an injected loopback transport validating", async () => {
   await withEnv({ jwks: () => ({ body: { keys: [KEY_A.jwk] } }) }, async (env) => {
-    const validate = await newJwksValidator(
+    const validate = await newAnyAudienceValidator(
       validatorOptions(env, { allowPrivateHosts: true }),
     );
     const result = await validate(routeContext("/acme/mcp"), rs256Token(env, KEY_A));
@@ -1313,7 +1327,7 @@ function writeStalledHead(response) {
 
 test("a response that stalls after its headers is bounded and cannot stall other validations", async () => {
   await withRawEnv(writeStalledHead, async (env) => {
-    const validate = await newJwksValidator(
+    const validate = await newAnyAudienceValidator(
       validatorOptions(env, { fetchTimeoutSeconds: 0.3 }),
     );
     // The first unknown kid starts the refresh; the upstream answers with
@@ -1375,7 +1389,7 @@ test("a response that trickles after its headers cannot outlive the fetch bound"
     response.on("close", () => clearInterval(trickle));
     response.on("error", () => clearInterval(trickle));
   }, async (env) => {
-    const validate = await newJwksValidator(
+    const validate = await newAnyAudienceValidator(
       validatorOptions(env, { fetchTimeoutSeconds: 1 }),
     );
     const hungStarted = Date.now();
@@ -1427,7 +1441,7 @@ test("a stalled refresh is shared by every unknown-kid validation, not multiplie
       response.end(JSON.stringify({ keys: [KEY_A.jwk] }));
     });
   }, async (env) => {
-    const validate = await newJwksValidator(
+    const validate = await newAnyAudienceValidator(
       validatorOptions(env, { fetchTimeoutSeconds: 5 }),
     );
     const first = validate(
@@ -1463,4 +1477,37 @@ test("a stalled refresh is shared by every unknown-kid validation, not multiplie
     assert.equal(await first, "rejected", "the first validation fails closed");
     assert.equal(await second, "rejected", "the joined validation fails closed");
   });
+});
+
+// Row 72: a bearer validator that requires no audience accepts every token its
+// issuer signed, whichever resource the token was minted for, so two routes on
+// one issuer accept each other's tokens. The pinned contract calls for an exact
+// match against the route-derived audience, so a validator with no audience
+// decision may not be constructed at all.
+test("row 72: a JWKS validator requires an audience decision", async () => {
+  await assert.rejects(
+    () =>
+      newJwksValidator({
+        issuer: "https://issuer.example.com",
+        jwksUri: "https://issuer.example.com/jwks.json",
+      }),
+    /must bound the audience it accepts/,
+    "a validator that would accept every audience must not be constructed",
+  );
+
+  // The authorized positive controls: a route-derived audience and the explicit
+  // audience-free declaration both construct.
+  const routeDerived = await newJwksValidator({
+    issuer: "https://issuer.example.com",
+    jwksUri: "https://issuer.example.com/jwks.json",
+    requiredAudience: "https://issuer.example.com/acme/mcp",
+  });
+  assert.equal(typeof routeDerived, "function");
+
+  const audienceFree = await newJwksValidator({
+    issuer: "https://issuer.example.com",
+    jwksUri: "https://issuer.example.com/jwks.json",
+    allowAnyAudience: true,
+  });
+  assert.equal(typeof audienceFree, "function");
 });

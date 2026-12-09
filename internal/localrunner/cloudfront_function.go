@@ -339,6 +339,19 @@ func (s *functionURLPipeSink) End(_ string, _ []byte) error {
 	if s.decoder.done && s.decoder.Framed() {
 		return nil
 	}
+	// An empty stream is a complete response with no bytes: nothing failed to
+	// read as a Function URL response, so the answer is a 200 with an empty body
+	// — never the decode failure below, which the gateway would serve as a 502.
+	// The runtime's own Content-Type is kept when it declared one outside the
+	// streaming envelope's.
+	if len(s.buffered) == 0 {
+		header := http.Header{}
+		if ctype := strings.TrimSpace(s.ctype); ctype != "" && ctype != streamIntegrationContentType {
+			header.Set("Content-Type", ctype)
+		}
+		s.send(http.StatusOK, header)
+		return nil
+	}
 	// A buffered response: decode it with the same rule as Fetch and emit it as
 	// a complete body. A body the buffered path answers with 502 is a 502 here
 	// too, never a 200 carrying the raw bytes.

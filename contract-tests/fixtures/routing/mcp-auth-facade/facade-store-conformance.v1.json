@@ -4,7 +4,7 @@
     "section": "store-spi",
     "kind": "conformance",
     "status": "M2",
-    "notes": "One conformance table for the five store SPIs of DESIGN §7. Every store (the framework's in-memory reference stores now, an application's durable store later) must pass every row. The rows are executed by the runtime loader tests in Go, TypeScript and Python against the in-memory reference stores; the same rows and outcomes must hold in all three. Scenario names dispatch to each runtime's store methods; `expect` carries the observable outcome. Consume-once and compare-and-swap are required atomic operations, not conventions. The broker lock TTL those rows measure is the framework-mandated 15 seconds (oauthstore.DefaultRouteRefreshLockTTL, TS DEFAULT_ROUTE_REFRESH_LOCK_TTL_SECONDS, py UTC_NOW_LOCK_TTL_SECONDS): the M2.1 hardened upstream HTTP deadline plus a five-second margin, and each runtime's suite pins the table's lock_ttl_seconds to that default so a conforming durable store is judged against the mandated value. The `family_*` rows execute the mandatory transactional family capability: atomic root creation, atomic rotation, tombstone-honoring read/lock/rotate, fail-closed legacy and partially backfilled lineages, both rotation/revocation linearization orders, revocation of families past the removed eight-link budget and past one DynamoDB transaction's 100-action cap, idempotent terminal revocation, and listed-versus-aged-out enumeration. A family-marked handle's Get, AcquireLock, and RotateFamily honor the family tombstone; ListFamily remains the incident surface and lists live members even when family state is missing."
+    "notes": "One conformance table for the five store SPIs of DESIGN \u00a77. Every store (the framework's in-memory reference stores now, an application's durable store later) must pass every row. The rows are executed by the runtime loader tests in Go, TypeScript and Python against the in-memory reference stores; the same rows and outcomes must hold in all three. Scenario names dispatch to each runtime's store methods; `expect` carries the observable outcome. Consume-once and compare-and-swap are required atomic operations, not conventions. The broker lock TTL those rows measure is the framework-mandated 15 seconds (oauthstore.DefaultRouteRefreshLockTTL, TS DEFAULT_ROUTE_REFRESH_LOCK_TTL_SECONDS, py UTC_NOW_LOCK_TTL_SECONDS): the M2.1 hardened upstream HTTP deadline plus a five-second margin, and each runtime's suite pins the table's lock_ttl_seconds to that default so a conforming durable store is judged against the mandated value. The `family_*` rows execute the mandatory transactional family capability: atomic root creation, atomic rotation, tombstone-honoring read/lock/rotate, fail-closed legacy and partially backfilled lineages, both rotation/revocation linearization orders, revocation of families past the removed eight-link budget and past one DynamoDB transaction's 100-action cap, idempotent terminal revocation, and listed-versus-aged-out enumeration. A family-marked handle's Get, AcquireLock, and RotateFamily honor the family tombstone; ListFamily remains the incident surface and lists live members even when family state is missing."
   },
   "clock": {
     "epoch": "2026-01-01T00:00:00Z",
@@ -31,70 +31,116 @@
     "successor_exists": "the rotation successor handle is already stored; a rotation never overwrites a handle",
     "legacy_lineage_unsupported": "a family-less record was presented for ordinary rotation; the lineage is migration or reauthorization, never online normalization",
     "allowed": "the rate-limit check is within the window budget",
-    "limited": "the rate-limit check exceeded the window budget"
+    "limited": "the rate-limit check exceeded the window budget",
+    "capacity_refused": "the store refused to create the record because it would exceed the store's outstanding-record bound for that source or for the store as a whole; nothing was stored"
   },
   "cases": [
     {
       "id": "store.transaction.consume_is_single_use",
       "store": "transaction",
       "scenario": "consume_single_use",
-      "params": { "put": 1, "ttl_seconds": 600 },
-      "expect": { "first": "ok", "second": "not_found" }
+      "params": {
+        "put": 1,
+        "ttl_seconds": 600
+      },
+      "expect": {
+        "first": "ok",
+        "second": "not_found"
+      }
     },
     {
       "id": "store.transaction.consume_unknown_is_not_found",
       "store": "transaction",
       "scenario": "consume_unknown",
       "params": {},
-      "expect": { "consume": "not_found" }
+      "expect": {
+        "consume": "not_found"
+      }
     },
     {
       "id": "store.transaction.consume_after_ttl_is_expired",
       "store": "transaction",
       "scenario": "consume_after_ttl",
-      "params": { "put": 1, "ttl_seconds": 600, "advance_seconds": 601 },
-      "expect": { "consume": "expired" }
+      "params": {
+        "put": 1,
+        "ttl_seconds": 600,
+        "advance_seconds": 601
+      },
+      "expect": {
+        "consume": "expired"
+      }
     },
     {
       "id": "store.transaction.concurrent_consume_exactly_one_winner",
       "store": "transaction",
       "scenario": "concurrent_consume",
-      "params": { "put": 1, "ttl_seconds": 600, "concurrency": 16 },
-      "expect": { "ok": 1, "not_found": 15 }
+      "params": {
+        "put": 1,
+        "ttl_seconds": 600,
+        "concurrency": 16
+      },
+      "expect": {
+        "ok": 1,
+        "not_found": 15
+      }
     },
     {
       "id": "store.authorization_code.consume_is_single_use_then_replayed",
       "store": "authorization_code",
       "scenario": "consume_single_use_then_replay",
-      "params": { "put": 1, "ttl_seconds": 60 },
-      "expect": { "first": "ok", "second": "replayed" }
+      "params": {
+        "put": 1,
+        "ttl_seconds": 60
+      },
+      "expect": {
+        "first": "ok",
+        "second": "replayed"
+      }
     },
     {
       "id": "store.authorization_code.consume_unknown_is_not_found_not_replayed",
       "store": "authorization_code",
       "scenario": "consume_unknown",
       "params": {},
-      "expect": { "consume": "not_found" }
+      "expect": {
+        "consume": "not_found"
+      }
     },
     {
       "id": "store.authorization_code.consume_after_ttl_is_expired",
       "store": "authorization_code",
       "scenario": "consume_after_ttl",
-      "params": { "put": 1, "ttl_seconds": 60, "advance_seconds": 61 },
-      "expect": { "consume": "expired" }
+      "params": {
+        "put": 1,
+        "ttl_seconds": 60,
+        "advance_seconds": 61
+      },
+      "expect": {
+        "consume": "expired"
+      }
     },
     {
       "id": "store.authorization_code.concurrent_consume_exactly_one_winner",
       "store": "authorization_code",
       "scenario": "concurrent_consume",
-      "params": { "put": 1, "ttl_seconds": 60, "concurrency": 16 },
-      "expect": { "ok": 1, "replayed": 15 }
+      "params": {
+        "put": 1,
+        "ttl_seconds": 60,
+        "concurrency": 16
+      },
+      "expect": {
+        "ok": 1,
+        "replayed": 15
+      }
     },
     {
       "id": "store.authorization_code.consume_record_payload_live",
       "store": "authorization_code",
       "scenario": "consume_record_payload",
-      "params": { "put": 1, "ttl_seconds": 60 },
+      "params": {
+        "put": 1,
+        "ttl_seconds": 60
+      },
       "expect": {
         "first": "ok",
         "first_status": "issued",
@@ -108,7 +154,11 @@
       "id": "store.authorization_code.consume_record_payload_expired_burn",
       "store": "authorization_code",
       "scenario": "consume_record_payload",
-      "params": { "put": 1, "ttl_seconds": 60, "advance_seconds": 61 },
+      "params": {
+        "put": 1,
+        "ttl_seconds": 60,
+        "advance_seconds": 61
+      },
       "expect": {
         "first": "expired",
         "first_status": "none",
@@ -123,28 +173,39 @@
       "store": "client",
       "scenario": "put_get_update",
       "params": {},
-      "expect": { "get_version": 1, "update": "ok", "updated_version": 2 }
+      "expect": {
+        "get_version": 1,
+        "update": "ok",
+        "updated_version": 2
+      }
     },
     {
       "id": "store.client.update_with_stale_version_conflicts",
       "store": "client",
       "scenario": "update_stale_version",
       "params": {},
-      "expect": { "update": "version_conflict", "get_version": 2 }
+      "expect": {
+        "update": "version_conflict",
+        "get_version": 2
+      }
     },
     {
       "id": "store.client.get_unknown_is_not_found",
       "store": "client",
       "scenario": "get_unknown",
       "params": {},
-      "expect": { "get": "not_found" }
+      "expect": {
+        "get": "not_found"
+      }
     },
     {
       "id": "store.route_refresh_broker.get_unknown_is_not_found",
       "store": "route_refresh_broker",
       "scenario": "get_unknown",
       "params": {},
-      "expect": { "get": "not_found" }
+      "expect": {
+        "get": "not_found"
+      }
     },
     {
       "id": "store.route_refresh_broker.acquire_lock_is_exclusive_and_expires",
@@ -155,355 +216,704 @@
         "lock_ttl_seconds": 15,
         "advance_seconds": 16
       },
-      "expect": { "first": "ok", "contended": "locked", "after_expiry": "ok" }
+      "expect": {
+        "first": "ok",
+        "contended": "locked",
+        "after_expiry": "ok"
+      }
     },
     {
       "id": "store.route_refresh_broker.compare_and_swap_is_versioned",
       "store": "route_refresh_broker",
       "scenario": "compare_and_swap_versioned",
-      "params": { "put": 1 },
-      "expect": { "acquire_lock": "ok", "swap": "ok", "stale_swap": "version_conflict" }
+      "params": {
+        "put": 1
+      },
+      "expect": {
+        "acquire_lock": "ok",
+        "swap": "ok",
+        "stale_swap": "version_conflict"
+      }
     },
     {
       "id": "store.route_refresh_broker.compare_and_swap_unknown_is_not_found",
       "store": "route_refresh_broker",
       "scenario": "compare_and_swap_unknown",
       "params": {},
-      "expect": { "swap": "not_found" }
+      "expect": {
+        "swap": "not_found"
+      }
     },
     {
       "id": "store.route_refresh_broker.negative_expected_version_conflicts",
       "store": "route_refresh_broker",
       "scenario": "negative_expected_version",
-      "params": { "put": 1 },
-      "expect": { "swap": "version_conflict", "acquire_lock": "version_conflict" }
+      "params": {
+        "put": 1
+      },
+      "expect": {
+        "swap": "version_conflict",
+        "acquire_lock": "version_conflict"
+      }
     },
     {
       "id": "store.route_refresh_broker.revoke_is_idempotent_and_terminal",
       "store": "route_refresh_broker",
       "scenario": "revoke_idempotent",
-      "params": { "put": 1 },
-      "expect": { "revoke": "ok", "revoke_again": "ok", "status": "revoked" }
+      "params": {
+        "put": 1
+      },
+      "expect": {
+        "revoke": "ok",
+        "revoke_again": "ok",
+        "status": "revoked"
+      }
     },
     {
       "id": "store.route_refresh_broker.revoked_record_refuses_lock",
       "store": "route_refresh_broker",
       "scenario": "revoke_then_lock",
-      "params": { "put": 1 },
-      "expect": { "revoke": "ok", "acquire_lock": "revoked" }
+      "params": {
+        "put": 1
+      },
+      "expect": {
+        "revoke": "ok",
+        "acquire_lock": "revoked"
+      }
     },
     {
       "id": "store.route_refresh_broker.concurrent_acquire_lock_exactly_one_winner",
       "store": "route_refresh_broker",
       "scenario": "concurrent_acquire_lock",
-      "params": { "put": 1, "lock_ttl_seconds": 15, "concurrency": 16 },
-      "expect": { "ok": 1, "locked": 15 }
+      "params": {
+        "put": 1,
+        "lock_ttl_seconds": 15,
+        "concurrency": 16
+      },
+      "expect": {
+        "ok": 1,
+        "locked": 15
+      }
     },
     {
       "id": "store.route_refresh_broker.concurrent_revoke_is_idempotent",
       "store": "route_refresh_broker",
       "scenario": "concurrent_revoke",
-      "params": { "put": 1, "concurrency": 16 },
-      "expect": { "ok": 16 }
+      "params": {
+        "put": 1,
+        "concurrency": 16
+      },
+      "expect": {
+        "ok": 16
+      }
     },
     {
       "id": "store.rate_limit.check_and_increment_is_atomic",
       "store": "rate_limit",
       "scenario": "check_and_increment",
-      "params": { "limit": 3, "window_seconds": 60, "checks": 4 },
-      "expect": { "outcomes": ["allowed", "allowed", "allowed", "limited"] }
+      "params": {
+        "limit": 3,
+        "window_seconds": 60,
+        "checks": 4
+      },
+      "expect": {
+        "outcomes": [
+          "allowed",
+          "allowed",
+          "allowed",
+          "limited"
+        ]
+      }
     },
     {
       "id": "store.rate_limit.window_resets_after_ttl",
       "store": "rate_limit",
       "scenario": "window_reset",
-      "params": { "limit": 1, "window_seconds": 60, "advance_seconds": 61 },
-      "expect": { "first": "allowed", "second": "limited", "after_window": "allowed" }
+      "params": {
+        "limit": 1,
+        "window_seconds": 60,
+        "advance_seconds": 61
+      },
+      "expect": {
+        "first": "allowed",
+        "second": "limited",
+        "after_window": "allowed"
+      }
     },
     {
       "id": "store.transaction.expired_consume_then_replay_is_not_found",
       "store": "transaction",
       "scenario": "consume_after_ttl_then_replay",
-      "params": { "put": 1, "ttl_seconds": 600, "advance_seconds": 601 },
-      "expect": { "first": "expired", "second": "not_found" }
+      "params": {
+        "put": 1,
+        "ttl_seconds": 600,
+        "advance_seconds": 601
+      },
+      "expect": {
+        "first": "expired",
+        "second": "not_found"
+      }
     },
     {
       "id": "store.transaction.clock_back_after_consume_is_not_found",
       "store": "transaction",
       "scenario": "clock_back_after_consume",
-      "params": { "put": 1, "ttl_seconds": 600, "clock_back_seconds": 120 },
-      "expect": { "first": "ok", "after_clock_back": "not_found" }
+      "params": {
+        "put": 1,
+        "ttl_seconds": 600,
+        "clock_back_seconds": 120
+      },
+      "expect": {
+        "first": "ok",
+        "after_clock_back": "not_found"
+      }
     },
     {
       "id": "store.transaction.clock_back_after_expired_burn_is_not_found",
       "store": "transaction",
       "scenario": "clock_back_after_expired_consume",
-      "params": { "put": 1, "ttl_seconds": 600, "advance_seconds": 601, "clock_back_seconds": 121 },
-      "expect": { "first": "expired", "after_clock_back": "not_found" }
+      "params": {
+        "put": 1,
+        "ttl_seconds": 600,
+        "advance_seconds": 601,
+        "clock_back_seconds": 121
+      },
+      "expect": {
+        "first": "expired",
+        "after_clock_back": "not_found"
+      }
     },
     {
       "id": "store.authorization_code.expired_consume_then_replay",
       "store": "authorization_code",
       "scenario": "consume_after_ttl_then_replay",
-      "params": { "put": 1, "ttl_seconds": 60, "advance_seconds": 61 },
-      "expect": { "first": "expired", "second": "replayed" }
+      "params": {
+        "put": 1,
+        "ttl_seconds": 60,
+        "advance_seconds": 61
+      },
+      "expect": {
+        "first": "expired",
+        "second": "replayed"
+      }
     },
     {
       "id": "store.authorization_code.clock_back_after_consume_is_replayed",
       "store": "authorization_code",
       "scenario": "clock_back_after_consume",
-      "params": { "put": 1, "ttl_seconds": 60, "clock_back_seconds": 120 },
-      "expect": { "first": "ok", "after_clock_back": "replayed" }
+      "params": {
+        "put": 1,
+        "ttl_seconds": 60,
+        "clock_back_seconds": 120
+      },
+      "expect": {
+        "first": "ok",
+        "after_clock_back": "replayed"
+      }
     },
     {
       "id": "store.authorization_code.clock_back_after_expired_burn_is_replayed",
       "store": "authorization_code",
       "scenario": "clock_back_after_expired_consume",
-      "params": { "put": 1, "ttl_seconds": 60, "advance_seconds": 61, "clock_back_seconds": 121 },
-      "expect": { "first": "expired", "after_clock_back": "replayed" }
+      "params": {
+        "put": 1,
+        "ttl_seconds": 60,
+        "advance_seconds": 61,
+        "clock_back_seconds": 121
+      },
+      "expect": {
+        "first": "expired",
+        "after_clock_back": "replayed"
+      }
     },
     {
       "id": "store.route_refresh_broker.record_present_before_ttl_boundary",
       "store": "route_refresh_broker",
       "scenario": "broker_ttl_boundary",
-      "params": { "put": 1, "advance_seconds": 899 },
-      "expect": { "get": "ok" }
+      "params": {
+        "put": 1,
+        "advance_seconds": 899
+      },
+      "expect": {
+        "get": "ok"
+      }
     },
     {
       "id": "store.route_refresh_broker.record_expired_at_ttl_boundary",
       "store": "route_refresh_broker",
       "scenario": "broker_ttl_boundary",
-      "params": { "put": 1, "advance_seconds": 900 },
-      "expect": { "get": "expired" }
+      "params": {
+        "put": 1,
+        "advance_seconds": 900
+      },
+      "expect": {
+        "get": "expired"
+      }
     },
     {
       "id": "store.route_refresh_broker.expired_record_refuses_lock",
       "store": "route_refresh_broker",
       "scenario": "broker_expired_refuses_lock",
-      "params": { "put": 1, "advance_seconds": 900 },
-      "expect": { "acquire_lock": "expired" }
+      "params": {
+        "put": 1,
+        "advance_seconds": 900
+      },
+      "expect": {
+        "acquire_lock": "expired"
+      }
     },
     {
       "id": "store.route_refresh_broker.expired_record_refuses_swap",
       "store": "route_refresh_broker",
       "scenario": "broker_expired_refuses_swap",
-      "params": { "put": 1, "advance_seconds": 900 },
-      "expect": { "swap": "expired" }
+      "params": {
+        "put": 1,
+        "advance_seconds": 900
+      },
+      "expect": {
+        "swap": "expired"
+      }
     },
     {
       "id": "store.route_refresh_broker.expired_is_distinguishable_from_unknown",
       "store": "route_refresh_broker",
       "scenario": "broker_expired_vs_unknown",
-      "params": { "advance_seconds": 900 },
-      "expect": { "unknown": "not_found", "expired": "expired" }
+      "params": {
+        "advance_seconds": 900
+      },
+      "expect": {
+        "unknown": "not_found",
+        "expired": "expired"
+      }
     },
     {
       "id": "store.route_refresh_broker.list_family_reports_members",
       "store": "route_refresh_broker",
       "scenario": "list_family",
-      "params": { "family_size": 2, "other_family_size": 1 },
-      "expect": { "family_size": 2, "other_family_size": 1 }
+      "params": {
+        "family_size": 2,
+        "other_family_size": 1
+      },
+      "expect": {
+        "family_size": 2,
+        "other_family_size": 1
+      }
     },
     {
       "id": "store.route_refresh_broker.revoke_family_revokes_every_member",
       "store": "route_refresh_broker",
       "scenario": "revoke_family",
-      "params": { "family_size": 3, "other_family_size": 2 },
+      "params": {
+        "family_size": 3,
+        "other_family_size": 2
+      },
       "expect": {
         "revoked_family_size": 3,
-        "family_statuses": ["revoked", "revoked", "revoked"],
-        "other_statuses": ["active", "active"]
+        "family_statuses": [
+          "revoked",
+          "revoked",
+          "revoked"
+        ],
+        "other_statuses": [
+          "active",
+          "active"
+        ]
       }
     },
     {
       "id": "store.route_refresh_broker.revoke_family_unknown_is_empty",
       "store": "route_refresh_broker",
       "scenario": "revoke_family",
-      "params": { "family_size": 0, "other_family_size": 0 },
-      "expect": { "revoked_family_size": 0 }
+      "params": {
+        "family_size": 0,
+        "other_family_size": 0
+      },
+      "expect": {
+        "revoked_family_size": 0
+      }
     },
     {
       "id": "store.route_refresh_broker.revoked_record_refuses_swap",
       "store": "route_refresh_broker",
       "scenario": "revoke_then_swap",
-      "params": { "put": 1 },
-      "expect": { "revoke": "ok", "swap": "revoked" }
+      "params": {
+        "put": 1
+      },
+      "expect": {
+        "revoke": "ok",
+        "swap": "revoked"
+      }
     },
     {
       "id": "store.route_refresh_broker.acquire_lock_bumps_version",
       "store": "route_refresh_broker",
       "scenario": "acquire_lock_bumps_version",
-      "params": { "put": 1 },
-      "expect": { "version_delta": 1 }
+      "params": {
+        "put": 1
+      },
+      "expect": {
+        "version_delta": 1
+      }
     },
     {
       "id": "store.route_refresh_broker.revoke_bumps_version",
       "store": "route_refresh_broker",
       "scenario": "revoke_bumps_version",
-      "params": { "put": 1 },
-      "expect": { "revoke_version_delta": 1, "revoke_again_version_delta": 0 }
+      "params": {
+        "put": 1
+      },
+      "expect": {
+        "revoke_version_delta": 1,
+        "revoke_again_version_delta": 0
+      }
     },
     {
       "id": "store.route_refresh_broker.acquire_lock_sets_refreshing_status",
       "store": "route_refresh_broker",
       "scenario": "acquire_lock_sets_refreshing",
-      "params": { "put": 1 },
-      "expect": { "status": "refreshing" }
+      "params": {
+        "put": 1
+      },
+      "expect": {
+        "status": "refreshing"
+      }
     },
     {
       "id": "store.authorization_code.put_payload_preserves_caller_status_and_version",
       "store": "authorization_code",
       "scenario": "put_payload",
-      "params": { "put_status": "consumed", "put_version": 3, "ttl_seconds": 60 },
-      "expect": { "consume": "ok", "status": "consumed", "version": 3 }
+      "params": {
+        "put_status": "consumed",
+        "put_version": 3,
+        "ttl_seconds": 60
+      },
+      "expect": {
+        "consume": "ok",
+        "status": "consumed",
+        "version": 3
+      }
     },
     {
       "id": "store.route_refresh_broker.put_payload_preserves_caller_status_and_version",
       "store": "route_refresh_broker",
       "scenario": "put_payload",
-      "params": { "put_status": "issued", "put_version": 3 },
-      "expect": { "get": "ok", "status": "issued", "version": 3 }
+      "params": {
+        "put_status": "issued",
+        "put_version": 3
+      },
+      "expect": {
+        "get": "ok",
+        "status": "issued",
+        "version": 3
+      }
     },
     {
       "id": "store.route_refresh_broker.put_payload_empty_status_preserved",
       "store": "route_refresh_broker",
       "scenario": "put_payload",
-      "params": { "put_version": 2 },
-      "expect": { "get": "ok", "status": "", "version": 2 }
+      "params": {
+        "put_version": 2
+      },
+      "expect": {
+        "get": "ok",
+        "status": "",
+        "version": 2
+      }
     },
     {
       "id": "store.transaction.put_version_normalized",
       "store": "transaction",
       "scenario": "put_payload",
-      "params": { "put": 1, "put_version": 0, "ttl_seconds": 600 },
-      "expect": { "consume": "ok", "version": 1 }
+      "params": {
+        "put": 1,
+        "put_version": 0,
+        "ttl_seconds": 600
+      },
+      "expect": {
+        "consume": "ok",
+        "version": 1
+      }
+    },
+    {
+      "id": "store.transaction.capacity_refuses_beyond_the_source_bound",
+      "store": "transaction",
+      "scenario": "capacity_source_bound",
+      "params": {
+        "per_source": 32,
+        "ttl_seconds": 600,
+        "advance_seconds": 601
+      },
+      "expect": {
+        "admitted": 32,
+        "refused_at": 33,
+        "refused": "capacity_refused",
+        "after_sweep": "ok"
+      }
     },
     {
       "id": "store.client.put_forces_version_one",
       "store": "client",
       "scenario": "put_get_update",
-      "params": { "put_version": 5 },
-      "expect": { "get_version": 1, "update": "ok", "updated_version": 2 }
+      "params": {
+        "put_version": 5
+      },
+      "expect": {
+        "get_version": 1,
+        "update": "ok",
+        "updated_version": 2
+      }
     },
     {
       "id": "store.route_refresh_broker.compare_and_swap_inherits_status",
       "store": "route_refresh_broker",
       "scenario": "compare_and_swap_inherits_status",
-      "params": { "put": 1 },
-      "expect": { "status": "refreshing" }
+      "params": {
+        "put": 1
+      },
+      "expect": {
+        "status": "refreshing"
+      }
     },
     {
       "id": "store.route_refresh_broker.family_create_is_atomic",
       "store": "route_refresh_broker",
       "scenario": "family_create",
-      "expect": { "create": "ok", "root_version": 1, "root_generation": 1, "root_family_is_self": true, "second_create": "family_exists", "root_after_second_version": 1, "root_get": "ok" }
+      "expect": {
+        "create": "ok",
+        "root_version": 1,
+        "root_generation": 1,
+        "root_family_is_self": true,
+        "second_create": "family_exists",
+        "root_after_second_version": 1,
+        "root_get": "ok"
+      }
     },
     {
       "id": "store.route_refresh_broker.family_create_requires_generation_one",
       "store": "route_refresh_broker",
       "scenario": "family_create_binding",
-      "params": { "generation": 0 },
-      "expect": { "create": "family_mismatch", "root_get": "not_found" }
+      "params": {
+        "generation": 0
+      },
+      "expect": {
+        "create": "family_mismatch",
+        "root_get": "not_found"
+      }
     },
     {
       "id": "store.route_refresh_broker.family_create_requires_self_family",
       "store": "route_refresh_broker",
       "scenario": "family_create_binding",
-      "params": { "generation": 1, "family_binding": "other" },
-      "expect": { "create": "family_mismatch", "root_get": "not_found" }
+      "params": {
+        "generation": 1,
+        "family_binding": "other"
+      },
+      "expect": {
+        "create": "family_mismatch",
+        "root_get": "not_found"
+      }
     },
     {
       "id": "store.route_refresh_broker.family_rotate_is_atomic",
       "store": "route_refresh_broker",
       "scenario": "family_rotate",
-      "expect": { "rotate": "ok", "successor_get": "ok", "successor_version": 1, "successor_generation": 2, "successor_family_matches": true, "presented_get": "ok", "presented_version": 3, "presented_status": "active", "presented_grace_set": true, "presented_lock_cleared": true }
+      "expect": {
+        "rotate": "ok",
+        "successor_get": "ok",
+        "successor_version": 1,
+        "successor_generation": 2,
+        "successor_family_matches": true,
+        "presented_get": "ok",
+        "presented_version": 3,
+        "presented_status": "active",
+        "presented_grace_set": true,
+        "presented_lock_cleared": true
+      }
     },
     {
       "id": "store.route_refresh_broker.family_rotation_intent_round_trips",
       "store": "route_refresh_broker",
       "scenario": "family_rotation_intent",
-      "expect": { "intent_cas": "ok", "intent_persisted": true, "intent_get": "ok", "rotate": "ok", "presented_unconfirmed_cleared": true }
+      "expect": {
+        "intent_cas": "ok",
+        "intent_persisted": true,
+        "intent_get": "ok",
+        "rotate": "ok",
+        "presented_unconfirmed_cleared": true
+      }
     },
     {
       "id": "store.route_refresh_broker.family_rotate_requires_the_lock_owner",
       "store": "route_refresh_broker",
       "scenario": "family_rotate_wrong_owner",
-      "expect": { "rotate": "locked", "successor_get": "not_found", "presented_version": 2, "presented_status": "refreshing" }
+      "expect": {
+        "rotate": "locked",
+        "successor_get": "not_found",
+        "presented_version": 2,
+        "presented_status": "refreshing"
+      }
     },
     {
       "id": "store.route_refresh_broker.family_rotate_stale_version_conflicts",
       "store": "route_refresh_broker",
       "scenario": "family_rotate_stale_version",
-      "expect": { "rotate": "version_conflict", "successor_get": "not_found" }
+      "expect": {
+        "rotate": "version_conflict",
+        "successor_get": "not_found"
+      }
     },
     {
       "id": "store.route_refresh_broker.family_rotate_rejects_existing_successor",
       "store": "route_refresh_broker",
       "scenario": "family_rotate_existing_successor",
-      "expect": { "rotate": "successor_exists", "successor_status_after": "issued", "successor_version_after": 1, "presented_status_after": "refreshing", "presented_version_after": 2 }
+      "expect": {
+        "rotate": "successor_exists",
+        "successor_status_after": "issued",
+        "successor_version_after": 1,
+        "presented_status_after": "refreshing",
+        "presented_version_after": 2
+      }
     },
     {
       "id": "store.route_refresh_broker.family_rotate_rejects_generation_mismatch",
       "store": "route_refresh_broker",
       "scenario": "family_rotate_generation_mismatch",
-      "expect": { "rotate": "family_mismatch", "successor_get": "not_found" }
+      "expect": {
+        "rotate": "family_mismatch",
+        "successor_get": "not_found"
+      }
     },
     {
       "id": "store.route_refresh_broker.family_rotate_rejects_family_mismatch",
       "store": "route_refresh_broker",
       "scenario": "family_rotate_family_mismatch",
-      "expect": { "rotate": "family_mismatch", "successor_get": "not_found" }
+      "expect": {
+        "rotate": "family_mismatch",
+        "successor_get": "not_found"
+      }
     },
     {
       "id": "store.route_refresh_broker.family_rotate_refuses_legacy_lineage",
       "store": "route_refresh_broker",
       "scenario": "family_rotate_legacy",
-      "expect": { "rotate": "legacy_lineage_unsupported", "successor_get": "not_found", "presented_version": 2, "presented_status": "refreshing" }
+      "expect": {
+        "rotate": "legacy_lineage_unsupported",
+        "successor_get": "not_found",
+        "presented_version": 2,
+        "presented_status": "refreshing"
+      }
     },
     {
       "id": "store.route_refresh_broker.family_missing_state_fails_closed",
       "store": "route_refresh_broker",
       "scenario": "family_missing_state",
-      "expect": { "get": "family_state_unavailable", "lock": "family_state_unavailable", "rotate": "family_state_unavailable", "revoke": "family_state_unavailable", "list": "ok", "listed": 1, "record_status": "none", "successor_get": "not_found" }
+      "expect": {
+        "get": "family_state_unavailable",
+        "lock": "family_state_unavailable",
+        "rotate": "family_state_unavailable",
+        "revoke": "family_state_unavailable",
+        "list": "ok",
+        "listed": 1,
+        "record_status": "none",
+        "successor_get": "not_found"
+      }
     },
     {
       "id": "store.route_refresh_broker.family_mixed_lineage_cannot_detach_suffix",
       "store": "route_refresh_broker",
       "scenario": "family_mixed_lineage",
-      "expect": { "legacy_lock": "ok", "legacy_rotate": "legacy_lineage_unsupported", "list": "ok", "listed": 2, "legacy_listed": false, "successor_get": "ok", "successor_generation": 2 }
+      "expect": {
+        "legacy_lock": "ok",
+        "legacy_rotate": "legacy_lineage_unsupported",
+        "list": "ok",
+        "listed": 2,
+        "legacy_listed": false,
+        "successor_get": "ok",
+        "successor_generation": 2
+      }
     },
     {
       "id": "store.route_refresh_broker.family_tombstone_revokes_more_than_eight_members",
       "store": "route_refresh_broker",
       "scenario": "family_tombstone_every_member",
-      "params": { "rotations": 11 },
-      "expect": { "revoke": "ok", "revoked": 12, "list": "ok", "listed": 12, "all_listed_revoked": true, "head_get": "revoked", "head_lock": "revoked", "head_rotate": "revoked", "late_successor_get": "not_found", "create_again": "family_exists", "revoke_again": "ok", "revoke_again_count": 12 }
+      "params": {
+        "rotations": 11
+      },
+      "expect": {
+        "revoke": "ok",
+        "revoked": 12,
+        "list": "ok",
+        "listed": 12,
+        "all_listed_revoked": true,
+        "head_get": "revoked",
+        "head_lock": "revoked",
+        "head_rotate": "revoked",
+        "late_successor_get": "not_found",
+        "create_again": "family_exists",
+        "revoke_again": "ok",
+        "revoke_again_count": 12
+      }
     },
     {
       "id": "store.route_refresh_broker.family_tombstone_covers_more_than_one_hundred_members",
       "store": "route_refresh_broker",
       "scenario": "family_tombstone_beyond_batch",
-      "params": { "members": 120 },
-      "expect": { "revoke": "ok", "revoked": 121, "list": "ok", "listed": 121, "all_listed_revoked": true, "first_get": "revoked", "last_get": "revoked", "create_again": "family_exists" }
+      "params": {
+        "members": 120
+      },
+      "expect": {
+        "revoke": "ok",
+        "revoked": 121,
+        "list": "ok",
+        "listed": 121,
+        "all_listed_revoked": true,
+        "first_get": "revoked",
+        "last_get": "revoked",
+        "create_again": "family_exists"
+      }
     },
     {
       "id": "store.route_refresh_broker.family_revocation_linearized_before_rotation",
       "store": "route_refresh_broker",
       "scenario": "family_revocation_first",
-      "expect": { "revoke": "ok", "revoked": 1, "rotate": "revoked", "presented_get": "revoked", "successor_get": "not_found", "lock_again": "revoked", "revoke_again": "ok" }
+      "expect": {
+        "revoke": "ok",
+        "revoked": 1,
+        "rotate": "revoked",
+        "presented_get": "revoked",
+        "successor_get": "not_found",
+        "lock_again": "revoked",
+        "revoke_again": "ok"
+      }
     },
     {
       "id": "store.route_refresh_broker.family_rotation_linearized_before_revocation",
       "store": "route_refresh_broker",
       "scenario": "family_rotation_first",
-      "expect": { "revoke": "ok", "revoked": 2, "successor_get": "revoked", "successor_lock": "revoked", "successor_rotate": "revoked", "late_successor_get": "not_found" }
+      "expect": {
+        "revoke": "ok",
+        "revoked": 2,
+        "successor_get": "revoked",
+        "successor_lock": "revoked",
+        "successor_rotate": "revoked",
+        "late_successor_get": "not_found"
+      }
     },
     {
       "id": "store.route_refresh_broker.family_tombstone_survives_member_expiry",
       "store": "route_refresh_broker",
       "scenario": "family_tombstone_survives_expiry",
-      "params": { "advance_seconds": 901 },
-      "expect": { "list": "ok", "listed": 0, "get": "expired", "create_again": "family_exists", "revoke_again": "ok", "revoke_again_count": 0 }
+      "params": {
+        "advance_seconds": 901
+      },
+      "expect": {
+        "list": "ok",
+        "listed": 0,
+        "get": "expired",
+        "create_again": "family_exists",
+        "revoke_again": "ok",
+        "revoke_again_count": 0
+      }
     }
   ]
 }

@@ -117,7 +117,7 @@ type signatureChecker struct {
 //nolint:gocognit,gocyclo // one branch per documented signing element.
 func (c *signatureChecker) verify(request *http.Request, body []byte) (iamPrincipal, error) {
 	now, service := c.now, c.service
-	extracted, err := extractSigV4(request, body)
+	extracted, err := extractSigV4(request, body, service)
 	if err != nil {
 		return iamPrincipal{}, err
 	}
@@ -215,10 +215,10 @@ func (c *signatureChecker) verify(request *http.Request, body []byte) (iamPrinci
 }
 
 // extractSigV4 reads the request's signing elements without verifying them.
-func extractSigV4(request *http.Request, body []byte) (sigV4Request, error) {
+func extractSigV4(request *http.Request, body []byte, service string) (sigV4Request, error) {
 	extracted := sigV4Request{
 		Method:        strings.ToUpper(request.Method),
-		CanonicalURI:  sigV4CanonicalURI(request.URL),
+		CanonicalURI:  sigV4CanonicalURI(request.URL, service),
 		Header:        request.Header,
 		Host:          request.Host,
 		ContentLength: request.ContentLength,
@@ -300,16 +300,39 @@ func sigV4AuthorizationFields(authorization string) (map[string]string, error) {
 	return fields, nil
 }
 
-// sigV4CanonicalURI is the request path as the signer encoded it: each segment
-// URI-encoded once, with no normalization.
+// sigV4CanonicalURI renders the canonical URI.
+//
+// SigV4 double-escapes the path for every service except S3: the client signs the
+// already-escaped request path escaped once more, so a Lambda function named by
+// ARN is signed as `arn%253Aaws%253Alambda…` and not as `arn%3Aaws%3Alambda…`.
+// The paths these fronts serve end in a name, an ARN or a form parameter, and the
+// AWS SDKs URI-encode that segment before signing, so single-escaping it here
+// refuses every encoded call with a signature mismatch.
+//
+// S3 is the documented exception and is why this takes the service: `s3Front`
+// verifies its own requests with `s3CanonicalURI` (encoded exactly once), but it
+// also adopts a run-issued credential through this checker
+// (`s3Front.adoptIssuedSignature`), and an object key containing `=` or a space is
+// encoded in the path. Escaping it a second time there would refuse a request S3
+// signed correctly.
+//
+// A path with nothing to escape is unchanged for every service, which is why a
+// plain name path verifies identically either way.
 //
 // https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-create-signed-request.html
-func sigV4CanonicalURI(parsed *url.URL) string {
+func sigV4CanonicalURI(parsed *url.URL, service string) string {
 	path := parsed.EscapedPath()
 	if path == "" {
 		return "/"
 	}
-	return path
+	if service == "s3" {
+		return path
+	}
+	segments := strings.Split(path, "/")
+	for index, segment := range segments {
+		segments[index] = sigV4Escape(segment)
+	}
+	return strings.Join(segments, "/")
 }
 
 // sigV4CanonicalQuery sorts the query parameters by name and value and encodes
@@ -416,6 +439,55 @@ func sigV4Signature(secret, date, region, service, stringToSign string) []byte {
 func sigV4Hash(value string) []byte {
 	sum := sha256.Sum256([]byte(value))
 	return sum[:]
+}
+
+// The credential pair the runner injects into every container of a run
+// (AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY) and documents for local clients.
+// It is this run's own identity when no IAM plane is in play, and it is not a
+// secret: every client of the run already holds it.
+const (
+	runStaticAccessKeyID = "dummy"
+	runStaticSecret      = "dummy"
+)
+
+// controlCallerCredential resolves an access key for a control front's
+// signature check: a credential this run issued, or the static pair the run
+// injects into its own containers.
+//
+// A co-resident run's credential also resolves here — the check that follows the
+// signature is which run issued it, and only this run's may use its fronts. The
+// static pair resolves as this run's because the run documents and injects it;
+// it carries no run identity of its own, so it can never stand in for another
+// run's credential.
+func (r *Runner) controlCallerCredential(accessKeyID string) (iamCredentialRecord, bool) {
+	if record, ok := r.iamCredential(accessKeyID); ok {
+		return record, true
+	}
+	if accessKeyID == runStaticAccessKeyID {
+		return iamCredentialRecord{
+			Kind:         iamCredentialFileType,
+			AccessKeyID:  runStaticAccessKeyID,
+			Secret:       runStaticSecret,
+			RunID:        r.runID,
+			SessionToken: "",
+		}, true
+	}
+	return iamCredentialRecord{}, false
+}
+
+// verifyControlFrontSignature verifies a request a real client signed — a
+// function container's SDK, an operator's CLI — against the wall clock and the
+// run's own control-front credentials.
+//
+// The 15-minute window bounds replay of a live credential, which is wall-clock
+// semantics: the run clock is a testing facility (`--clock test=2026-01-01T00:00:00Z`,
+// advanced by the harness to test TTLs), so dating a real signature by it would
+// refuse every client for being months away from a virtual instant. Emulator
+// behavior that has to be deterministic still reads the run clock; only the
+// authenticity check of an inbound signature reads the real one.
+func (r *Runner) verifyControlFrontSignature(request *http.Request, body []byte, service string) (iamPrincipal, error) {
+	checker := &signatureChecker{now: time.Now(), service: service, records: r.controlCallerCredential}
+	return checker.verify(request, body)
 }
 
 // verifySigV4SignedRequest verifies a signed form request whose body the

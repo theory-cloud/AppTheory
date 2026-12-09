@@ -23,6 +23,14 @@ import (
 const (
 	demoBearerTokenEnv = "MICROVM_DEMO_BEARER_TOKEN"
 	localProviderID    = "apptheory.local.microvm.fake"
+
+	// demoPrincipalTenantClaim and demoPrincipalNamespaceClaim name the claims the
+	// demo principal resolver puts on the verified principal. The controller route
+	// surface binds every request to those claims: the x-tenant-id / x-namespace-id
+	// headers are only what this demo resolver reads before it vouches for a
+	// principal, never the value the controller authorizes or keys a session under.
+	demoPrincipalTenantClaim    = "tenant_id"
+	demoPrincipalNamespaceClaim = "namespace_id"
 )
 
 func demoBearerAuthorization() (string, error) {
@@ -147,6 +155,7 @@ func buildApp(options ...appOption) (*apptheory.App, error) {
 		microvm.WithControllerClock(opts.clock),
 		microvm.WithControllerIDGenerator(opts.ids),
 		microvm.WithControllerProviderID(localProviderID),
+		microvm.WithControllerNamespaceClaim(demoPrincipalNamespaceClaim),
 		microvm.WithControllerSessionTTL(time.Hour),
 	)
 	if err != nil {
@@ -156,7 +165,8 @@ func buildApp(options ...appOption) (*apptheory.App, error) {
 	app := apptheory.New(
 		apptheory.WithTier(apptheory.TierP1),
 		apptheory.WithClock(opts.clock),
-		apptheory.WithAuthHook(localAuthHook(expectedAuthorization)),
+		apptheory.WithAuthPrincipalHook(demoPrincipalResolver(expectedAuthorization)),
+		apptheory.WithTenantClaim(demoPrincipalTenantClaim),
 	)
 	if _, err := microvm.RegisterControllerRoutes(app, controller); err != nil {
 		return nil, err
@@ -184,6 +194,7 @@ func buildAWSApp(ctx context.Context) (*apptheory.App, error) {
 	controller, err := microvm.NewRealController(
 		provider,
 		registry,
+		microvm.WithControllerNamespaceClaim(demoPrincipalNamespaceClaim),
 		microvm.WithControllerSessionTTL(time.Hour),
 	)
 	if err != nil {
@@ -191,7 +202,8 @@ func buildAWSApp(ctx context.Context) (*apptheory.App, error) {
 	}
 	app := apptheory.New(
 		apptheory.WithTier(apptheory.TierP1),
-		apptheory.WithAuthHook(localAuthHook(expectedAuthorization)),
+		apptheory.WithAuthPrincipalHook(demoPrincipalResolver(expectedAuthorization)),
+		apptheory.WithTenantClaim(demoPrincipalTenantClaim),
 	)
 	if _, err := microvm.RegisterControllerRoutes(app, controller); err != nil {
 		return nil, err
@@ -199,18 +211,31 @@ func buildAWSApp(ctx context.Context) (*apptheory.App, error) {
 	return app, nil
 }
 
-func localAuthHook(expectedAuthorization string) apptheory.AuthHook {
-	return func(ctx *apptheory.Context) (string, error) {
+// demoPrincipalResolver verifies the deployment's demo bearer token and returns
+// the verified principal the controller routes bind to. It is demo-only, as the
+// feature documentation states: a production deployment replaces it with real
+// tenant-bound authorization that resolves the tenant and namespace claims from
+// the verified token rather than from caller headers.
+func demoPrincipalResolver(expectedAuthorization string) apptheory.PrincipalAuthHook {
+	return func(ctx *apptheory.Context) (*apptheory.AuthPrincipal, error) {
 		if ctx == nil {
-			return "", nil
+			return nil, nil
 		}
 		if expectedAuthorization == "" || strings.TrimSpace(ctx.Header("authorization")) != expectedAuthorization {
-			return "", nil
+			return nil, nil
 		}
-		if strings.TrimSpace(ctx.TenantID) == "" || strings.TrimSpace(ctx.Header("x-namespace-id")) == "" {
-			return "", nil
+		tenant := strings.TrimSpace(ctx.Header("x-tenant-id"))
+		namespace := strings.TrimSpace(ctx.Header("x-namespace-id"))
+		if tenant == "" || namespace == "" {
+			return nil, nil
 		}
-		return "local-demo-subject", nil
+		return &apptheory.AuthPrincipal{
+			Identity: "local-demo-subject",
+			Claims: map[string]any{
+				demoPrincipalTenantClaim:    tenant,
+				demoPrincipalNamespaceClaim: namespace,
+			},
+		}, nil
 	}
 }
 

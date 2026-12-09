@@ -514,6 +514,10 @@ func restMockRoute(stack assemblyStack, paths map[string]string, id string, prop
 		}
 		headers[headerName] = unquoteAPIGatewayValue(value)
 	}
+	body, contentType, err := mockResponseBody(stack.Name, id, declared)
+	if err != nil {
+		return Route{}, err
+	}
 	path, ok := paths[resourceKey(props.ResourceID)]
 	if !ok {
 		path = "/"
@@ -522,8 +526,45 @@ func restMockRoute(stack assemblyStack, paths map[string]string, id string, prop
 		Class:  APIRESTV1,
 		Method: strings.ToUpper(props.HTTPMethod),
 		Path:   path,
-		Mock:   &MockResponse{StatusCode: statusCode, Headers: headers},
+		Mock: &MockResponse{
+			StatusCode:  statusCode,
+			Headers:     headers,
+			Body:        body,
+			ContentType: contentType,
+		},
 	}, nil
+}
+
+// mockResponseBody reads the body a MOCK integration response declares.
+//
+// A MOCK integration has no backend and no mapping context, so a declared
+// response template is the body itself: CDK writes a fixed document there
+// (cdk/lib/mcp-protected-resource.ts), and dropping it makes the local endpoint
+// answer 200 with no document at all. A declaration with several templates is
+// answered with the first non-empty body in content-type order, and with the
+// first template otherwise, so the choice is deterministic.
+func mockResponseBody(stack, id string, declared restIntegrationResponse) (string, string, error) {
+	if handling := strings.TrimSpace(declared.ContentHandling); handling != "" && !strings.EqualFold(handling, "CONVERT_TO_TEXT") {
+		// The local transport answers a Go string; a binary mock would be
+		// mis-served, so it is reported instead of silently answered as text.
+		return "", "", unsupported(stack+"/"+id, "MOCK integration ContentHandling %q is not CONVERT_TO_TEXT", handling)
+	}
+	if len(declared.ResponseTemplates) == 0 {
+		return "", "", nil
+	}
+	contentTypes := make([]string, 0, len(declared.ResponseTemplates))
+	for contentType := range declared.ResponseTemplates {
+		contentTypes = append(contentTypes, contentType)
+	}
+	sort.Strings(contentTypes)
+	chosen := contentTypes[0]
+	for _, contentType := range contentTypes {
+		if strings.TrimSpace(declared.ResponseTemplates[contentType]) != "" {
+			chosen = contentType
+			break
+		}
+	}
+	return declared.ResponseTemplates[chosen], chosen, nil
 }
 
 // unquoteAPIGatewayValue removes the single quotes API Gateway uses around

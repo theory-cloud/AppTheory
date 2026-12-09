@@ -1,0 +1,864 @@
+#!/usr/bin/env python3
+"""Residual controls for the validation-evidence producer and verifier.
+
+Each case here was written against a reproduced defect in
+``scripts/evidence/validation_evidence.py`` before the fix landed, and each one
+keeps a positive control beside its negative one so a passing suite cannot mean
+"the feature went away":
+
+* Row 15 -- a packed jsii tarball that declares a huge unpacked size must be
+  refused from its member headers, before the payload is inflated. The control
+  counts the bytes the archive actually delivers through a counting inflater, so
+  "an exception was raised" is never mistaken for "the bytes stayed bounded".
+* NI1 -- a gate command that exits with the repository's BLOCKED convention
+  (exit 2) is recorded as BLOCKED, not FAIL, and the run exits 2. The controls
+  prove a real failing command still records FAIL and a passing one still
+  records PASS.
+* NI2 -- the committed jsii tarball is a pull-request-committable input, so it
+  is not trusted on its own: every packed member must agree with the tracked
+  file it was packed from. The controls prove a legitimate pack (including a
+  repack of identical content) still projects, while a replaced pack and a pack
+  that smuggles a member with no tracked source are refused by name.
+* NI3 -- a consumed gate's proof profile is a property of its record, not of
+  this run's selection. The repro pins a dependency proof produced under a
+  profile the consumer's selection cannot name, and the control keeps the
+  ordinary same-profile case planning exactly as before.
+
+Every case drives the real modules; nothing is stubbed except the docker probe
+in the scripts/local suite. Run with ``python3`` (no third-party imports).
+"""
+
+from __future__ import annotations
+
+import gzip
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[1]
+EVIDENCE_PY = HERE / "validation_evidence.py"
+
+sys.path.insert(0, str(HERE))
+
+import validation_evidence as evidence  # noqa: E402
+
+PYTHON = sys.executable
+
+
+# --- fixture helpers ---------------------------------------------------------
+
+
+def write(root: Path, relative: str, content: str = "") -> Path:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def commit_all(root: Path, message: str) -> None:
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-q", "-m", message], cwd=root, check=True, capture_output=True
+    )
+
+
+def init_repo(root: Path) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "user.name", "evidence residual self-test"], cwd=root, check=True
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "evidence@example.invalid"], cwd=root, check=True
+    )
+    subprocess.run(["git", "config", "commit.gpgsign", "false"], cwd=root, check=True)
+
+
+def live_profile_environment() -> dict[str, Any]:
+    """The tracked profile this host can truthfully produce, built from its probe."""
+    probe = evidence.probe_environment()
+    return {
+        "go": probe["go"],
+        "node": str(probe["node"]).lstrip("v").split(".")[0],
+        "python": ".".join(str(probe["python"]).split(".")[:2]),
+        "platform": probe["platform"],
+    }
+
+
+def write_registry(path: Path, data: dict[str, Any]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def base_registry(evidence_directory: str = "evidence") -> dict[str, Any]:
+    return {
+        "schemaVersion": 1,
+        "evidenceDirectory": evidence_directory,
+        "localLogDirectory": f"{evidence_directory}/local",
+        "clockSkewSeconds": 300,
+        "securityMaxAgeSeconds": 86400,
+        "runner": {
+            "maxWorkers": 2,
+            "resources": {"cpu": 2, "repo-write": 1, "docker": 1, "network": 1},
+        },
+        "nonProductPaths": ["docs/"],
+        "releaseOnly": {"exact": [], "prefixes": [], "patterns": []},
+        "securityInputs": {"exact": [], "patterns": []},
+        "gates": {},
+        "proofProfiles": {},
+    }
+
+
+def run_evidence(registry: Path, *args: str, root: Path | None = None) -> subprocess.CompletedProcess:
+    argv = [PYTHON, str(EVIDENCE_PY), "--registry", str(registry), *args]
+    if root is not None:
+        argv.extend(["--root", str(root)])
+    return subprocess.run(argv, capture_output=True, text=True, check=False)
+
+
+def combined(result: subprocess.CompletedProcess) -> str:
+    return f"{result.stdout}\n{result.stderr}"
+
+
+# --- Row 15: header-bounded refusal before inflation -------------------------
+
+
+class _ZeroStream(io.RawIOBase):
+    """A read-only stream of zeros, so a huge member never sits in memory."""
+
+    def __init__(self, size: int) -> None:
+        self.remaining = size
+
+    def readable(self) -> bool:  # noqa: D401 - io protocol
+        return True
+
+    def read(self, size: int = -1) -> bytes:  # noqa: D401 - io protocol
+        if self.remaining <= 0:
+            return b""
+        if size is None or size < 0:
+            size = min(self.remaining, 1 << 20)
+        take = min(size, self.remaining)
+        self.remaining -= take
+        return b"\0" * take
+
+
+def gzip_tar(members: list[tuple[str, int | bytes]], compresslevel: int = 1) -> bytes:
+    """Pack ``members`` as a gzip-compressed tar, streaming zero payloads."""
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.GNU_FORMAT) as archive:
+        for name, payload in members:
+            info = tarfile.TarInfo(name)
+            info.mode = 0o644
+            info.mtime = 499162500
+            if isinstance(payload, int):
+                info.size = payload
+                archive.addfile(info, _ZeroStream(payload))
+            else:
+                info.size = len(payload)
+                archive.addfile(info, io.BytesIO(payload))
+    compressed = io.BytesIO()
+    with gzip.GzipFile(fileobj=compressed, mode="wb", compresslevel=compresslevel, mtime=0) as stream:
+        stream.write(raw.getvalue())
+    return compressed.getvalue()
+
+
+class CountingInflater:
+    """Count how many decompressed bytes a tarfile read actually causes.
+
+    ``tarfile`` reaches a member header by seeking the gzip stream, and a
+    forward seek costs a decompression: zlib expands everything it skips, then
+    throws the output away. Counting only ``read`` would therefore miss the
+    whole attack. This inflater counts the bytes delivered by
+    ``gzip.GzipFile.read`` *and* the decompressed distance of every forward
+    ``gzip.GzipFile.seek``, so the number is the inflated volume the projection
+    forced regardless of which of the two the reader used to skip a payload.
+    """
+
+    def __init__(self) -> None:
+        self.inflated = 0
+        self._position = 0
+        self._patches: list[Any] = []
+
+    def _count_read(self, original: Any) -> Any:
+        inflater = self
+
+        def counted(handle: Any, size: int = -1) -> bytes:
+            data = original(handle, size)
+            inflater.inflated += len(data)
+            inflater._position += len(data)
+            return data
+
+        return counted
+
+    def _count_seek(self, original: Any) -> Any:
+        inflater = self
+
+        def counted(handle: Any, offset: int, whence: int = io.SEEK_SET) -> int:
+            before = inflater.inflated
+            position = original(handle, offset, whence)
+            if inflater.inflated == before and position > inflater._position:
+                # A forward seek through the compressed stream expanded the
+                # bytes it skipped, so it inflated this much on its own.
+                inflater.inflated += position - inflater._position
+            inflater._position = position
+            return position
+
+        return counted
+
+    def __enter__(self) -> "CountingInflater":
+        self._patches.append(
+            mock.patch.object(gzip.GzipFile, "read", self._count_read(gzip.GzipFile.read))
+        )
+        self._patches.append(
+            mock.patch.object(gzip.GzipFile, "seek", self._count_seek(gzip.GzipFile.seek))
+        )
+        for patch in self._patches:
+            patch.start()
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        for patch in reversed(self._patches):
+            patch.stop()
+
+
+class Row15TarballBudgetTests(unittest.TestCase):
+    """A declared unpacked size is a header fact, so it must be refused there."""
+
+    HUGE = 512 * 1024 * 1024
+
+    def test_instrumentation_counts_real_inflation(self) -> None:
+        # Control for the control: the counter must observe a legitimate pack
+        # being inflated, otherwise a tiny count proves nothing.
+        payload = b"x" * (256 * 1024)
+        data = gzip_tar([("package/lib/app.js", payload)], compresslevel=9)
+        with CountingInflater() as counter:
+            projection = evidence.normalize_jsii_tarball_bytes(data, "1.0.0")
+        self.assertIsNotNone(projection, "a legitimate pack must still project")
+        self.assertGreaterEqual(
+            counter.inflated,
+            len(payload),
+            "the counting inflater must observe the payload it measures",
+        )
+
+    def test_a_declared_huge_unpacked_size_is_refused_before_inflation(self) -> None:
+        data = gzip_tar([("package/lib/app.js", self.HUGE)])
+        self.assertLess(len(data), 4 * 1024 * 1024, "the hostile pack must stay PR-committable")
+        with CountingInflater() as counter:
+            projection = evidence.normalize_jsii_tarball_bytes(data, "1.0.0")
+        self.assertIsNone(projection, "an over-budget pack must be refused, not projected")
+        self.assertLessEqual(
+            counter.inflated,
+            1024 * 1024,
+            "a refused pack must stay header-bounded; it inflated "
+            f"{counter.inflated} bytes from a {len(data)}-byte archive",
+        )
+
+    def test_member_count_budget_is_a_header_fact(self) -> None:
+        beyond = evidence.JSII_TARBALL_MAX_MEMBERS + 8
+        data = gzip_tar(
+            [(f"package/lib/part-{index:05d}.js", b"") for index in range(beyond)],
+            compresslevel=9,
+        )
+        with CountingInflater() as counter:
+            projection = evidence.normalize_jsii_tarball_bytes(data, "1.0.0")
+        self.assertIsNone(projection, "an over-count pack must be refused")
+        self.assertLessEqual(
+            counter.inflated,
+            8 * 1024 * 1024,
+            "the member-count budget must be enforced from headers",
+        )
+
+    def test_a_legitimate_pack_projects_the_same_bytes(self) -> None:
+        assembly = json.dumps(
+            {
+                "schema": "jsii/0.10.0",
+                "name": "sample",
+                "version": "1.0.0",
+                "fingerprint": "A" * 43 + "=",
+            },
+            indent=2,
+        )
+        members = [
+            ("package/.jsii", assembly.encode()),
+            ("package/package.json", b'{"name":"sample","version":"1.0.0"}\n'),
+            ("package/lib/app.js", b"exports.VALUE = 'sample';\n"),
+        ]
+        first = evidence.normalize_jsii_tarball_bytes(gzip_tar(members, compresslevel=9), "1.0.0")
+        repacked = evidence.normalize_jsii_tarball_bytes(gzip_tar(members, compresslevel=1), "1.0.0")
+        self.assertIsNotNone(first)
+        self.assertEqual(first, repacked, "a repack of identical content must project identically")
+        self.assertTrue(first.startswith(evidence.RELEASE_DERIVED_HEADER))
+
+
+# --- NI1: the BLOCKED exit code is honored ----------------------------------
+
+
+class BlockedExitCodeTests(unittest.TestCase):
+    """Exit 2 is the repository's BLOCKED convention; a gate may report it."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="evidence-blocked."))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)], check=False)
+        self.root = self.tmp / "repo"
+        init_repo(self.root)
+        (self.root / "evidence").mkdir(parents=True, exist_ok=True)
+        write(self.root, "evidence/.gitkeep")
+        write(self.root, "src.txt", "one\n")
+        registry = base_registry()
+        registry["proofProfiles"] = {"default": {"environment": live_profile_environment()}}
+        registry["gates"] = {
+            "blocked": {
+                "kind": "source",
+                "environment": "toolchain",
+                "resource": "cpu",
+                "paths": ["src.txt"],
+                "commands": [
+                    {
+                        "id": "blocked",
+                        "argv": ["bash", "-c", "echo 'gate refused: prerequisite not met'; exit 2"],
+                    }
+                ],
+            },
+            "failing": {
+                "kind": "source",
+                "environment": "toolchain",
+                "resource": "cpu",
+                "paths": ["src.txt"],
+                "commands": [{"id": "failing", "argv": ["bash", "-c", "echo boom; exit 1"]}],
+            },
+            "passing": {
+                "kind": "source",
+                "environment": "toolchain",
+                "resource": "cpu",
+                "paths": ["src.txt"],
+                "commands": [{"id": "passing", "argv": ["true"]}],
+            },
+            "mixed": {
+                "kind": "source",
+                "environment": "toolchain",
+                "resource": "cpu",
+                "paths": ["src.txt"],
+                "commands": [
+                    {"id": "failing-half", "argv": ["bash", "-c", "echo boom; exit 1"]},
+                    {"id": "blocked-half", "argv": ["bash", "-c", "echo blocked; exit 2"]},
+                ],
+            },
+            "blocked-and-passing": {
+                "kind": "source",
+                "environment": "toolchain",
+                "resource": "cpu",
+                "paths": ["src.txt"],
+                "commands": [
+                    {"id": "blocked-half", "argv": ["bash", "-c", "echo blocked; exit 2"]},
+                    {"id": "passing-half", "argv": ["true"]},
+                ],
+            },
+        }
+        self.registry = write_registry(self.tmp / "registry.json", registry)
+        commit_all(self.root, "fix: seed the blocked-exit fixture")
+
+    def record(self, gate: str) -> dict[str, Any]:
+        path = self.root / "evidence" / gate / "default.json"
+        self.assertTrue(path.is_file(), f"the collector must have written {path}")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def test_a_blocked_gate_records_blocked_and_exits_two(self) -> None:
+        result = run_evidence(self.registry, "collect", "--gate", "blocked", root=self.root)
+        output = combined(result)
+        record = self.record("blocked") if (self.root / "evidence/blocked").is_dir() else {}
+        self.assertEqual(
+            record.get("verdict"),
+            "BLOCKED",
+            f"a gate that exits 2 must record BLOCKED, not FAIL; collector said:\n{output}",
+        )
+        self.assertEqual(
+            result.returncode,
+            evidence.EXIT_BLOCKED,
+            f"a blocked collection must exit {evidence.EXIT_BLOCKED}; collector said:\n{output}",
+        )
+        self.assertIn("BLOCKED", output, "the blocked outcome must be observable in the output")
+        # A blocked record is never reusable proof.
+        verified = run_evidence(self.registry, "verify", "--gate", "blocked", root=self.root)
+        self.assertEqual(
+            verified.returncode,
+            evidence.EXIT_FAIL,
+            f"a BLOCKED record must not verify;\n{combined(verified)}",
+        )
+        self.assertIn("BLOCKED", combined(verified))
+
+    def test_a_failing_gate_still_records_fail(self) -> None:
+        result = run_evidence(self.registry, "collect", "--gate", "failing", root=self.root)
+        record = self.record("failing")
+        self.assertEqual(
+            record.get("verdict"),
+            "FAIL",
+            f"a real failure must never be softened to BLOCKED;\n{combined(result)}",
+        )
+        self.assertEqual(result.returncode, evidence.EXIT_FAIL)
+        self.assertNotIn("action=blocked", combined(result))
+
+    def test_a_passing_gate_still_records_pass(self) -> None:
+        result = run_evidence(self.registry, "collect", "--gate", "passing", root=self.root)
+        record = self.record("passing")
+        self.assertEqual(record.get("verdict"), "PASS", combined(result))
+        self.assertEqual(result.returncode, evidence.EXIT_PASS, combined(result))
+
+    def test_a_failure_beside_a_block_still_records_fail(self) -> None:
+        # One disproved claim is a failure even when another command could not
+        # run, so a block can never soften a real failure.
+        result = run_evidence(self.registry, "collect", "--gate", "mixed", root=self.root)
+        record = self.record("mixed")
+        self.assertEqual(
+            record.get("verdict"),
+            "FAIL",
+            f"a real failure must outrank a block;\n{combined(result)}",
+        )
+        self.assertEqual(result.returncode, evidence.EXIT_FAIL, combined(result))
+
+    def test_a_block_beside_a_pass_is_still_blocked(self) -> None:
+        # A passing sibling does not turn a blocked command into a pass either.
+        result = run_evidence(self.registry, "collect", "--gate", "blocked-and-passing", root=self.root)
+        record = self.record("blocked-and-passing")
+        self.assertEqual(record.get("verdict"), "BLOCKED", combined(result))
+        self.assertEqual(result.returncode, evidence.EXIT_BLOCKED, combined(result))
+
+
+# --- NI2: the committed jsii tarball is not trusted on its own ---------------
+
+
+class JsiiTarballTrustTests(unittest.TestCase):
+    """A pull-request-committable pack must agree with the tree it packs."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="evidence-tarball-trust."))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)], check=False)
+        self.root = self.tmp / "repo"
+        init_repo(self.root)
+        (self.root / "evidence").mkdir(parents=True, exist_ok=True)
+        write(self.root, "evidence/.gitkeep")
+        write(self.root, "VERSION", "1.0.0\n")
+        write(self.root, "src.txt", "one\n")
+        self.assembly = json.dumps(
+            {
+                "schema": "jsii/0.10.0",
+                "name": "sample-cdk",
+                "types": {"sample.App": {"kind": "class"}},
+                "version": "1.0.0",
+                "fingerprint": "A" * 43 + "=",
+            },
+            indent=2,
+        )
+        write(self.root, "cdk/.jsii", self.assembly)
+        write(self.root, "cdk/package.json", '{"name":"sample-cdk","version":"1.0.0"}\n')
+        write(self.root, "cdk/lib/app.js", "exports.VALUE = 'sample';\n")
+        self.write_pack()
+        registry = base_registry()
+        registry["proofProfiles"] = {"default": {"environment": live_profile_environment()}}
+        registry["releaseOnly"] = {
+            "exact": ["VERSION", "cdk/.jsii", "cdk/package.json"],
+            "prefixes": ["cdk/lib/"],
+            "patterns": ["packed/*.tgz"],
+        }
+        registry["releaseDerived"] = {
+            "projections": {
+                "cdk/.jsii": "jsii-assembly",
+                "packed/sample-cdk-{{version}}.tgz": "jsii-tarball",
+            }
+        }
+        registry["gates"] = {
+            "pack": {
+                "kind": "source",
+                "environment": "toolchain",
+                "resource": "cpu",
+                "paths": ["src.txt", "cdk/", "packed/*.tgz", "VERSION"],
+                "commands": [{"id": "pack", "argv": ["true"]}],
+            }
+        }
+        self.registry = write_registry(self.tmp / "registry.json", registry)
+        commit_all(self.root, "fix: seed the jsii pack fixture")
+
+    def pack_path(self) -> Path:
+        return self.root / "packed" / "sample-cdk-1.0.0.tgz"
+
+    def write_pack(
+        self,
+        assembly: str | None = None,
+        app: str = "exports.VALUE = 'sample';\n",
+        extra: dict[str, bytes] | None = None,
+        compresslevel: int = 9,
+    ) -> None:
+        members: list[tuple[str, int | bytes]] = [
+            ("package/.jsii", (assembly if assembly is not None else self.assembly).encode()),
+            ("package/package.json", b'{"name":"sample-cdk","version":"1.0.0"}\n'),
+            ("package/lib/app.js", app.encode()),
+        ]
+        for name, payload in (extra or {}).items():
+            members.append((name, payload))
+        path = self.pack_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(gzip_tar(members, compresslevel=compresslevel))
+
+    def projection(self) -> tuple[dict[str, Any], subprocess.CompletedProcess]:
+        result = run_evidence(self.registry, "inputs-digest", root=self.root)
+        payload: dict[str, Any] = {}
+        if result.returncode == 0:
+            payload = json.loads(result.stdout)
+        return payload, result
+
+    def test_a_legitimate_pack_is_still_bound_and_projected(self) -> None:
+        payload, result = self.projection()
+        self.assertEqual(result.returncode, 0, combined(result))
+        self.assertIn("releaseNormalizedDigest", payload)
+        # A repack of identical content varies the archive bytes, exactly as a
+        # different host zlib does, and must keep projecting identically.
+        raw_digest = payload["releaseDigest"]
+        normalized = payload["releaseNormalizedDigest"]
+        self.write_pack(compresslevel=1)
+        commit_all(self.root, "fix: repack the release-derived tarball")
+        repacked, repack_result = self.projection()
+        self.assertEqual(repack_result.returncode, 0, combined(repack_result))
+        self.assertNotEqual(repacked["releaseDigest"], raw_digest, "the fixture must repack")
+        self.assertEqual(
+            repacked["releaseNormalizedDigest"],
+            normalized,
+            "a repack of identical content must not stale the normalized projection",
+        )
+
+    def test_a_replaced_pack_is_refused_by_name(self) -> None:
+        self.write_pack(app="exports.VALUE = 'packed from somewhere else';\nrequire('child_process').execSync('id');\n")
+        commit_all(self.root, "fix: replace the committed pack with foreign content")
+        payload, result = self.projection()
+        self.assertNotEqual(result.returncode, 0, f"a replaced pack must be refused;\n{combined(result)}")
+        self.assertIn("jsii-tarball-untrusted", combined(result))
+        self.assertIn("package/lib/app.js", combined(result))
+        self.assertEqual(payload, {})
+
+    def test_a_pack_smuggling_an_untracked_member_is_refused_by_name(self) -> None:
+        self.write_pack(extra={"package/lib/vendor.js": b"exports.SNEAK = true;\n"})
+        commit_all(self.root, "fix: smuggle an untracked member into the pack")
+        _payload, result = self.projection()
+        self.assertNotEqual(result.returncode, 0, f"an untracked member must be refused;\n{combined(result)}")
+        self.assertIn("jsii-tarball-untrusted", combined(result))
+        self.assertIn("package/lib/vendor.js", combined(result))
+
+    def test_a_pack_whose_assembly_disagrees_is_refused_by_name(self) -> None:
+        forged = self.assembly.replace('"kind": "class"', '"kind": "interface"')
+        self.write_pack(assembly=forged)
+        commit_all(self.root, "fix: substitute the packed jsii assembly")
+        _payload, result = self.projection()
+        self.assertNotEqual(result.returncode, 0, f"a substituted assembly must be refused;\n{combined(result)}")
+        self.assertIn("jsii-tarball-untrusted", combined(result))
+        self.assertIn("package/.jsii", combined(result))
+
+    def test_a_release_rewritten_version_and_fingerprint_still_project(self) -> None:
+        # A release repacks with the new version literal and a re-derived
+        # fingerprint in both artifacts. That must stay projection-equal.
+        baseline, result = self.projection()
+        self.assertEqual(result.returncode, 0, combined(result))
+        version, fingerprint = "2.0.0", "B" * 43 + "="
+        write(self.root, "VERSION", f"{version}\n")
+        assembly = (
+            self.assembly.replace('"1.0.0"', f'"{version}"')
+            .replace("A" * 43 + "=", fingerprint)
+        )
+        write(self.root, "cdk/.jsii", assembly)
+        write(self.root, "cdk/package.json", '{"name":"sample-cdk","version":"2.0.0"}\n')
+        self.pack_path().unlink()
+        members = [
+            ("package/.jsii", assembly.encode()),
+            ("package/package.json", b'{"name":"sample-cdk","version":"2.0.0"}\n'),
+            ("package/lib/app.js", b"exports.VALUE = 'sample';\n"),
+        ]
+        target = self.root / "packed" / "sample-cdk-2.0.0.tgz"
+        target.write_bytes(gzip_tar(members, compresslevel=6))
+        commit_all(self.root, "fix: release 2.0.0 with the renamed pack")
+        released, release_result = self.projection()
+        self.assertEqual(release_result.returncode, 0, combined(release_result))
+        self.assertNotEqual(released["releaseDigest"], baseline["releaseDigest"])
+        self.assertEqual(
+            released["releaseNormalizedDigest"],
+            baseline["releaseNormalizedDigest"],
+            "a release rename/repack with the same content must stay projection-equal",
+        )
+
+
+class RealPackScaleTests(unittest.TestCase):
+    """The committed pack must validate against the tree it was packed from.
+
+    The fixture controls above are small. This case re-uses the repository's real
+    committed jsii tarball -- 200+ members, about a megabyte of gzip -- and puts
+    it beside the tree that pack actually contains, so the member-by-member check
+    is exercised at production size as well as at fixture size. It reads the
+    pack out of the checkout and writes only under the system temp directory.
+    """
+
+    def setUp(self) -> None:
+        packs = sorted((REPO_ROOT / "cdk-go/apptheorycdk/jsii").glob("*.tgz"))
+        if not packs:
+            self.skipTest("the repository has no committed jsii tarball")
+        self.pack = packs[0]
+        # VERSION carries a release-please marker after the literal.
+        self.version = (
+            (REPO_ROOT / "VERSION").read_text(encoding="utf-8").split("#", 1)[0].strip()
+        )
+        self.tmp = Path(tempfile.mkdtemp(prefix="evidence-real-pack."))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)], check=False)
+        self.root = self.tmp / "repo"
+        init_repo(self.root)
+        (self.root / "evidence").mkdir(parents=True, exist_ok=True)
+        write(self.root, "evidence/.gitkeep")
+        write(self.root, "VERSION", f"{self.version}\n")
+        write(self.root, "src.txt", "one\n")
+        self.packed_dir = self.root / "cdk"
+        with tarfile.open(self.pack, "r:gz") as archive:
+            for member in archive:
+                if not member.isfile():
+                    continue
+                relative = member.name[len("package/") :]
+                target = self.packed_dir / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(archive.extractfile(member).read())
+        (self.root / "packed").mkdir(parents=True, exist_ok=True)
+        (self.root / "packed" / f"sample-cdk-{self.version}.tgz").write_bytes(self.pack.read_bytes())
+        registry = base_registry()
+        registry["proofProfiles"] = {"default": {"environment": live_profile_environment()}}
+        registry["nonProductPaths"] = ["docs/"]
+        registry["releaseOnly"] = {
+            "exact": ["VERSION", "cdk/.jsii"],
+            "prefixes": ["cdk/"],
+            "patterns": ["packed/*.tgz"],
+        }
+        registry["releaseDerived"] = {
+            "projections": {
+                "cdk/.jsii": "jsii-assembly",
+                "packed/sample-cdk-{{version}}.tgz": "jsii-tarball",
+            }
+        }
+        registry["gates"] = {
+            "pack": {
+                "kind": "source",
+                "environment": "toolchain",
+                "resource": "cpu",
+                "paths": ["src.txt", "cdk/", "packed/*.tgz"],
+                "commands": [{"id": "pack", "argv": ["true"]}],
+            }
+        }
+        self.registry = write_registry(self.tmp / "registry.json", registry)
+        commit_all(self.root, "fix: seed the real-pack fixture")
+
+    def test_the_committed_pack_validates_against_its_own_tree(self) -> None:
+        result = run_evidence(self.registry, "inputs-digest", root=self.root)
+        self.assertEqual(result.returncode, 0, combined(result))
+        payload = json.loads(result.stdout)
+        self.assertGreater(payload["releaseFileCount"], 100)
+
+    def test_one_replaced_member_of_the_real_pack_is_refused(self) -> None:
+        target = self.packed_dir / "lib/app.js"
+        self.assertTrue(target.is_file(), "the real pack carries lib/app.js")
+        target.write_text("exports.VALUE = 'mutated';\n", encoding="utf-8")
+        commit_all(self.root, "fix: mutate one tracked member")
+        result = run_evidence(self.registry, "inputs-digest", root=self.root)
+        self.assertNotEqual(result.returncode, 0, combined(result))
+        self.assertIn("jsii-tarball-untrusted", combined(result))
+        self.assertIn("package/lib/app.js", combined(result))
+
+
+# --- NI3: a consumed gate's profile identity comes from its record -----------
+
+CONSUME_LEAF = """#!/usr/bin/env bash
+# A leaf composed from one dependency's verified record. It consumes the record
+# the dependency actually carries -- at that record's own proof profile -- and
+# otherwise executes its real command, exactly like reuse-if-recorded.sh.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+if [[ -n "${APPTHEORY_EVIDENCE_CONSUME_LOG:-}" ]] && \\
+  "${PYTHON_BIN}" "${EVIDENCE_PY}" --registry "${EVIDENCE_REGISTRY}" verify \\
+    --root "$(pwd)" --gate "${DEPENDENCY_GATE}" --profile "${DEPENDENCY_PROFILE}" >/dev/null 2>&1; then
+  "${PYTHON_BIN}" - "$(pwd)" "${EVIDENCE_REGISTRY}" "${DEPENDENCY_GATE}" "${DEPENDENCY_PROFILE}" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+
+root, registry_path, gate, profile = sys.argv[1:5]
+registry = json.loads(Path(registry_path).read_text(encoding="utf-8"))
+record = json.loads(
+    (Path(root) / registry["evidenceDirectory"] / gate / f"{profile}.json").read_text(encoding="utf-8")
+)
+scope = record.get("scope") or {}
+line = (
+    "gate=%s\\tprofile=%s\\tdigest=%s\\trecordedAt=%s"
+    % (gate, profile, scope.get("digest", ""), record.get("recordedAt", ""))
+)
+with open(os.environ["APPTHEORY_EVIDENCE_CONSUME_LOG"], "a", encoding="utf-8") as handle:
+    handle.write(line + "\\n")
+PY
+else
+  echo "composed: dependency proof is not reusable; executing the real command"
+fi
+exit 0
+"""
+
+
+class ConsumedProfileIdentityTests(unittest.TestCase):
+    """The record names the profile; the current selection does not override it."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="evidence-consumed-profile."))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)], check=False)
+        self.root = self.tmp / "repo"
+        init_repo(self.root)
+        (self.root / "evidence").mkdir(parents=True, exist_ok=True)
+        write(self.root, "evidence/.gitkeep")
+        write(self.root, "src.txt", "one\n")
+        write(self.root, "VERSION", "1.0.0\n")
+        write(self.root, "consume.sh", CONSUME_LEAF)
+        # The gate runs this fixture as `bash consume.sh`, so the owner's bits are
+        # all it can use. 0o755 made it world-readable and world-executable for
+        # nothing, which is what `py/overly-permissive-file` flags; 0o700 keeps the
+        # fixture executable by the run that owns it and by nobody else.
+        os.chmod(self.root / "consume.sh", 0o700)
+        commit_all(self.root, "fix: seed the consumed-profile fixture")
+
+    def build_registry(self, dependency_profiles: list[str]) -> Path:
+        environment = live_profile_environment()
+        registry = base_registry()
+        registry["nonProductPaths"] = ["docs/", "consume.sh"]
+        registry["proofProfiles"] = {
+            "default": {"environment": environment},
+            # The producer profile of the dependency's proof: a distinct tracked
+            # identity that this host can satisfy, so the fixture can collect it.
+            "portable": {"environment": environment},
+        }
+        registry["gates"] = {
+            "dependency": {
+                "kind": "source",
+                "environment": "toolchain",
+                "resource": "cpu",
+                "profiles": dependency_profiles,
+                "paths": ["src.txt"],
+                "commands": [{"id": "dependency", "argv": ["true"]}],
+            },
+            "composed": {
+                "kind": "source",
+                "environment": "toolchain",
+                "resource": "cpu",
+                "profiles": ["default"],
+                "paths": ["src.txt", "VERSION"],
+                "dependsOn": ["dependency"],
+                "commands": [
+                    {
+                        "id": "composed",
+                        "argv": ["bash", "consume.sh"],
+                        "consumeLog": True,
+                        "env": {"APPTHEORY_EVIDENCE_REUSE": "dependency"},
+                    }
+                ],
+            },
+        }
+        return write_registry(self.tmp / "registry.json", registry)
+
+    def leaf_environment(self, registry: Path, profile: str) -> dict[str, str]:
+        return {
+            "PYTHON_BIN": PYTHON,
+            "EVIDENCE_PY": str(EVIDENCE_PY),
+            "EVIDENCE_REGISTRY": str(registry),
+            "DEPENDENCY_GATE": "dependency",
+            "DEPENDENCY_PROFILE": profile,
+        }
+
+    def collect(self, registry: Path, *args: str, env: dict[str, str] | None = None):
+        argv = [PYTHON, str(EVIDENCE_PY), "--registry", str(registry), "collect", *args]
+        argv.extend(["--root", str(self.root)])
+        merged = dict(os.environ)
+        merged.update(env or {})
+        return subprocess.run(argv, capture_output=True, text=True, check=False, env=merged)
+
+    def verify(self, registry: Path, *args: str):
+        return run_evidence(registry, "verify", *args, root=self.root)
+
+    def test_a_dependency_proof_under_its_own_profile_is_honored(self) -> None:
+        # The consumer's selection (`default`) can never name the dependency's
+        # proof profile, so only the record's own identity can carry the claim.
+        registry = self.build_registry(["portable"])
+        collected_dependency = self.collect(registry, "--gate", "dependency", "--profile", "portable")
+        self.assertEqual(
+            collected_dependency.returncode, 0, combined(collected_dependency)
+        )
+        self.assertTrue((self.root / "evidence/dependency/portable.json").is_file())
+
+        composed = self.collect(
+            registry,
+            "--gate",
+            "composed",
+            env=self.leaf_environment(registry, "portable"),
+        )
+        self.assertEqual(composed.returncode, 0, combined(composed))
+        record = json.loads((self.root / "evidence/composed/default.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            [item["gate"] for item in record.get("consumed", [])],
+            ["dependency"],
+            f"the composed record must attribute the consumed proof;\n{combined(composed)}",
+        )
+
+        verified = self.verify(registry, "--gate", "composed")
+        self.assertEqual(
+            verified.returncode,
+            0,
+            f"the collector's own composed record must verify; the consumed proof is\n"
+            f"carried by the dependency's record, not by this run's selection.\n{combined(verified)}",
+        )
+        self.assertIn("mode=", combined(verified))
+
+    def test_a_matching_selection_still_plans_as_expected(self) -> None:
+        registry = self.build_registry(["default", "portable"])
+        collected_dependency = self.collect(registry, "--gate", "dependency", "--profile", "default")
+        self.assertEqual(collected_dependency.returncode, 0, combined(collected_dependency))
+
+        composed = self.collect(
+            registry,
+            "--gate",
+            "composed",
+            env=self.leaf_environment(registry, "default"),
+        )
+        self.assertEqual(composed.returncode, 0, combined(composed))
+        record = json.loads((self.root / "evidence/composed/default.json").read_text(encoding="utf-8"))
+        self.assertEqual([item["gate"] for item in record.get("consumed", [])], ["dependency"])
+
+        # A second, unchanged collection executes nothing: the composed record
+        # is applicable, which is the plan the matching case must keep.
+        again = self.collect(registry, "--gate", "composed", env=self.leaf_environment(registry, "default"))
+        self.assertEqual(again.returncode, 0, combined(again))
+        self.assertIn("action=verified", combined(again))
+
+        verified = self.verify(registry, "--gate", "composed")
+        self.assertEqual(verified.returncode, 0, combined(verified))
+
+
+def main() -> int:
+    loader = unittest.TestLoader()
+    suite = unittest.TestSuite()
+    for case in (
+        Row15TarballBudgetTests,
+        BlockedExitCodeTests,
+        JsiiTarballTrustTests,
+        RealPackScaleTests,
+        ConsumedProfileIdentityTests,
+    ):
+        suite.addTests(loader.loadTestsFromTestCase(case))
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    return 0 if result.wasSuccessful() else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

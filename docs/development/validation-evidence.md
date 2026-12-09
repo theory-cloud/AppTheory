@@ -295,6 +295,15 @@ changing one makes the composed record inapplicable instead of leaving a stale
 green. The two-pass deterministic build unsets the reuse environment in its inner
 passes, so a nested leaf can never turn the determinism proof into a no-op.
 
+A consumed record is identified by the identity it carries, not by the identity
+of the run that consumes it. When a dependency's proof sits under a profile this
+run did not select, the collector and the verifier resolve the dependency's
+record from its own `profile` field (with the attributed scope digest), prefer a
+`PASS` record, and check the dependency's command digests and environment under
+*that* profile. The current selection is tried first, so the ordinary
+same-profile case is unchanged. A record that matches nothing is still not
+coverage: it is executed for real rather than consumed.
+
 ## Input identity
 
 Inputs are enumerated from `git ls-files --cached --others --exclude-standard`,
@@ -443,6 +452,28 @@ Anything a projection does not describe stays raw and therefore fails closed:
 - a name whose variable segment is not a version does not match the class at all
   and stays an ordinary release-only input.
 
+Reading the archive is itself budgeted, and the budget is charged from headers:
+the walk streams members and charges the member-count and unpacked-byte budgets
+from each member header *before* the reader crosses that member's payload. A
+pack that declares a 512 MiB member is therefore refused after a kilobyte of
+headers, not after inflating it, and a refused pack leaves the inflation bounded
+by what its headers claimed — the same order `runtime/aws/artifact.go` uses for
+the Go artifact reader.
+
+### The pack is input, not truth
+
+A tarball in the tree is not evidence about the tree; it is a claim about it.
+Every `package/<rel>` member is compared — after the projections above — with
+the tracked file at `<pack root>/<rel>`, the pack root being the directory of the
+reviewed `jsii-assembly` entry. A member that disagrees with its tracked source,
+or that has no tracked source at all in a pack carrying the tracked assembly,
+raises `jsii-tarball-untrusted` naming the member and the path it disagreed
+with. A legitimate repack, rename, version rewrite or fingerprint rewrite stays
+projection-equal and is accepted; a hostile pack is refused by name. There is no
+force flag. Because the pack is one global input of every record, a refused pack
+refuses the whole snapshot: there is no partial acceptance, and no record is
+produced from a tree whose pack cannot be trusted.
+
 What a hand edit to either artifact does: it fails closed unless the edit is the
 version literal alone, or — for `cdk/.jsii` — the fingerprint value and nothing
 else. A hand edit to an existing tarball's packed bytes, to its member metadata,
@@ -547,6 +578,19 @@ the profile and the environment are validated strictly. Records with unknown
 keys, unapproved commands, an unsupported profile, non-zero exits, malformed
 digests or a `FAIL` verdict are never reused. The collector retains a failed
 record honestly and exits non-zero.
+
+### A gate that could not run is BLOCKED, not FAIL
+
+A gate that exits 0 records `PASS`; a gate that exits 2 records `BLOCKED` with
+the gate's own reason; every other exit records `FAIL`. Exit 2 is the shape a
+gate takes when a prerequisite is absent (no Docker daemon, no governed
+toolchain) — the product was not exercised, so calling that a product failure
+would misattribute the cause. The run's exit code follows the worst outcome, so
+a block beside a failure is still a failure and nothing is softened by the
+distinction. `BLOCKED` is a legitimate record *shape* and an illegitimate
+*proof*: the verifier accepts it and refuses to consume it, exactly as it
+refuses a `FAIL`, and prints the recorded reason so the missing prerequisite is
+the visible finding rather than a row that silently reads red.
 
 Records written before the scope-binding change lack `scope` and
 `commands[].inputsDigest`. They are historical provenance, not reusable proof:

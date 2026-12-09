@@ -12,6 +12,8 @@ export class MicroVMController {
     controllerID;
     clock;
     ids;
+    /** Verified-principal claim that is authoritative for the namespace. */
+    namespaceClaim;
     constructor(client, options = {}) {
         if (!client) {
             throw safeError(MICROVM_ERROR_CONTROLLER_INCOMPLETE, "apptheory: microvm controller requires a constrained client", "");
@@ -22,6 +24,7 @@ export class MicroVMController {
                 "apptheory-microvm-controller";
         this.clock = options.clock ?? { now: () => new Date() };
         this.ids = options.ids ?? { newID: () => randomMicroVMSessionID() };
+        this.namespaceClaim = String(options.namespace_claim ?? "").trim();
     }
     async handle(request) {
         const normalized = normalizeMicroVMControllerRequest(request);
@@ -127,6 +130,8 @@ export class MicroVMRealController {
     clock;
     ids;
     ttlMs;
+    /** Verified-principal claim that is authoritative for the namespace. */
+    namespaceClaim;
     constructor(provider, registry, options = {}) {
         if (!provider) {
             throw safeError(MICROVM_ERROR_CONTROLLER_INCOMPLETE, "apptheory: microvm controller requires a provider adapter", "");
@@ -136,6 +141,7 @@ export class MicroVMRealController {
         }
         this.provider = provider;
         this.registry = registry;
+        this.namespaceClaim = String(options.namespace_claim ?? "").trim();
         this.controllerID =
             String(options.controller_id ?? "").trim() ||
                 "apptheory-microvm-controller";

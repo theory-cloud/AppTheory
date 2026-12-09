@@ -645,7 +645,7 @@ they should not be treated as the canonical external root.
 This index is maintained with `scripts/verify-api-docs.sh` so handwritten docs cannot drift from `api-snapshots/go.txt`.
 
 <details>
-<summary>1356 exported top-level symbols</summary>
+<summary>1360 exported top-level symbols</summary>
 
 ```text
 AccountAssertion, AccountAssertionAssumeFailed, AccountAssertionMismatch, AccountAssertionNotConfigured, AccountAssertionState, AccountAssertionUnavailable,
@@ -683,7 +683,8 @@ DecodeLoggingProfileJSON, DecodeLoggingProfileYAML, DefaultAuthorizationCodeTTL,
 DefaultConfig, DefaultControllerContract, DefaultEmbeddingDimensions, DefaultEnvironmentErrorNotifications, DefaultEventBusConfig, DefaultFrontDoorSecretTTL, DefaultLifecycleContract,
 DefaultLoggingProfile, DefaultOperationContract, DefaultProviderStateMappings, DefaultQueryTopK, DefaultRateLimitWindow, DefaultRealLifecycleContract,
 DefaultRefreshBudget, DefaultRefreshGraceWindow, DefaultRouteRefreshBrokerTTL, DefaultRouteRefreshLockTTL, DefaultSessionProviderID,
-DefaultSessionRegistryContract, DefaultSessionRegistryTableName, DefaultTitanEmbedTextModelID, DefaultTransactionTTL, DeleteInput, DetectProtocolVersion,
+DefaultSessionRegistryContract, DefaultSessionRegistryTableName, DefaultTitanEmbedTextModelID, DefaultTransactionCapacity, DefaultTransactionPerSourceCapacity,
+DefaultTransactionTTL, DeleteInput, DetectProtocolVersion,
 DetectProtocolVersionForMessage, DiscoverResult, Discovery, DynamicClientRegistrationPolicy, DynamicClientRegistrationRequest,
 DynamicClientRegistrationResponse, DynamoDBEventBus, DynamoDBStreamEvent, DynamoDBStreamEventOptions, DynamoDBStreamHandler, DynamoDBStreamRecordOptions,
 DynamoDBStreamRecordSummary, DynamoJobLedger, DynamoRateLimiter, DynamoSessionStore, DynamoStreamStore, DynamoStreamStoreOption, DynamoTaskStore, Embedder,
@@ -709,7 +710,7 @@ ErrorCodeTenantBindingViolation, ErrorCodeTokenSafetyViolation, ErrorCodeUnauthe
 ErrorEnvelopeFromError, ErrorNotifier, ErrorType, ErrorTypeConflict, ErrorTypeInternal, ErrorTypeInvalidInput, ErrorTypeNotFound, ErrorTypeRateLimit,
 ErrRecordKeyRequired, ErrRefreshTokenExpired, ErrRefreshTokenNotFound, ErrSessionCapacityExceeded, ErrSessionExpired, ErrSessionNotFound,
 ErrStreamAggregateBackfillRequired, ErrStreamAggregateCapacityExceeded, ErrStreamAppendConflict, ErrStreamEventTooLarge, ErrStreamNotFound,
-ErrStreamTransactionRequired, ErrTaskNotFound, ErrTaskTerminal, ErrTransactionExpired, ErrTransactionNotFound, ErrUnsupportedOperation, EscapeHatches, ETag,
+ErrStreamTransactionRequired, ErrTaskNotFound, ErrTaskTerminal, ErrTransactionCapacityExceeded, ErrTransactionExpired, ErrTransactionNotFound, ErrUnsupportedOperation, EscapeHatches, ETag,
 Event, EventBridgeEvent, EventBridgeEventOptions, EventBridgeHandler, EventBridgePattern, EventBridgeRule, EventBridgeScheduledWorkloadResultSummary,
 EventBridgeScheduledWorkloadSummary, EventBridgeSelector, EventBridgeWorkloadEnvelope, EventBus, EventBusConfig, EventContext, EventHandler, EventMiddleware,
 EventQuery, FacadeConfig, Factory, FakeClient, FakeEmbedder, FakeProvider, FakeSNSClient, FakeStore, FakeStreamerClient, FixedWindowStrategy, FrontDoorSecretReader,
@@ -829,7 +830,8 @@ VerifyVersionedArtifact, VersionedArtifact, VersionedArtifactRequest, WebSocketC
 WebSocketHandler, WindowConfig, WindowLimit, WithAPI, WithAuthHook, WithAuthPrincipalHook, WithAWSConfig, WithAWSLambdaMicroVMClock,
 WithAWSLambdaMicroVMRegion, WithCacheableResultConfig, WithCapabilityConfig, WithClock, WithCompletionHooks, WithControllerClock,
 WithControllerDeploymentDefaults, WithControllerExecutionRoleArn, WithControllerID, WithControllerIDGenerator, WithControllerLogging,
-WithControllerProviderID, WithControllerSessionTTL, WithCORS, WithDeclinedGETValidationFirst, WithDeviceAuthorizationEndpoint,
+WithControllerNamespaceClaim, WithControllerProviderID, WithControllerSessionTTL, WithCORS, WithDeclinedGETValidationFirst,
+WithDeviceAuthorizationEndpoint,
 WithDynamoStreamSpillEncryption, WithEMFClock, WithEMFNamespace, WithEMFService, WithEMFWriter, WithEnvironmentErrorNotifications, WithErrorNotifier,
 WithExtensionCapabilities, WithHTTPErrorFormat, WithIdentifier, WithIDGenerator, WithInitialSessionListenerBudget, WithInitialSessionListenerEnabled,
 WithLegacyHTTPErrorShape, WithLifecycleContract, WithLifecycleHandler, WithLimits, WithLogger, WithLoggingLevelHook, WithObservability, WithOriginValidator,

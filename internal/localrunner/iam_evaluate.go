@@ -248,7 +248,12 @@ func (r *Runner) iamAllowsAssumeRole(spec *Spec, role iamRoleSpec, caller iamPri
 	if err != nil {
 		return false, fmt.Sprintf("role %s's trust policy cannot be resolved: %v", role.ARN, err)
 	}
-	var denied bool
+	// An explicit Deny always wins over an Allow, in any statement order. The
+	// decision is collected across the whole document before it is applied, so a
+	// trust policy that allows and denies the same principal cannot be admitted
+	// by statement order alone (IAM policy evaluation logic: explicit deny
+	// overrides an explicit allow).
+	var allowed, denied bool
 	for _, statement := range document.Statement {
 		scope, scopeErr := shapeStatementScope(statement, true, false)
 		if errors.Is(scopeErr, errStatementIrrelevant) {
@@ -269,7 +274,7 @@ func (r *Runner) iamAllowsAssumeRole(spec *Spec, role iamRoleSpec, caller iamPri
 		}
 		switch shape.effect {
 		case iamEffectAllow:
-			return true, ""
+			allowed = true
 		case iamEffectDeny:
 			denied = true
 		}
@@ -277,6 +282,9 @@ func (r *Runner) iamAllowsAssumeRole(spec *Spec, role iamRoleSpec, caller iamPri
 	if denied {
 		return false, fmt.Sprintf(
 			"role %s's trust policy has an explicit Deny for %s (IAM policy evaluation logic)", role.ARN, caller.BaseARN)
+	}
+	if allowed {
+		return true, ""
 	}
 	return false, fmt.Sprintf(
 		"role %s's trust policy does not name %s (or its account root); AssumeRole is decided by the trust policy alone locally (docs/127 W3-D1)",

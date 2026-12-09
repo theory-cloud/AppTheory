@@ -5,16 +5,16 @@
         "bash",
         "scripts/verify-go.sh"
       ],
-      "durationSeconds": 26.503,
+      "durationSeconds": 29.225,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-08T04:41:22Z",
+      "finishedAt": "2026-12-09T02:45:58Z",
       "id": "go-test-vet",
-      "inputsDigest": "sha256:00e43fc136d626f44c45dcff159e92b23dc917bd64529924de0ac8d8819eccca",
-      "logDigest": "sha256:0798c1e16e7cf5351cbc51f792457ba37927f7cbc6f8628dd6b7c7d7244f8fb7",
-      "logRef": "gov-infra/evidence/proportionate/local/go-go-test-vet-20261208T044056Z-43440.log",
+      "inputsDigest": "sha256:a1c5a0e10401f3365be939717f1ae52af30f07dc0b22f922fa3ad3d84dbb34e2",
+      "logDigest": "sha256:f9da3153c4728e79ea977d49affd744def6d169afaecf837a282fe8be831ecb7",
+      "logRef": "gov-infra/evidence/proportionate/local/go-go-test-vet-20261209T024528Z-24610.log",
       "reused": false,
-      "startedAt": "2026-12-08T04:40:56Z"
+      "startedAt": "2026-12-09T02:45:28Z"
     }
   ],
   "consumed": [],
@@ -36,18 +36,18 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-08T04:41:22Z",
+  "recordedAt": "2026-12-09T02:45:58Z",
   "releaseOnly": {
-    "digest": "sha256:4cd8c5edbfe5847d87a0d74cfad789ae3dd93443024145e0c21aeea55fd8bace",
-    "fileCount": 562,
-    "normalizedDigest": "sha256:34a1734e96b0afb597e3a8261d71b655e509fe4112eda6a4467465995dff2242",
+    "digest": "sha256:b16ce1068a3aaae4531387939188b9cc704f240f43a4433ee5ab32b2ee1e9ae2",
+    "fileCount": 565,
+    "normalizedDigest": "sha256:12c17ede1fc52f92d458bf3c4e92d61b22a9919b513f48eb4789c023ed158634",
     "version": "7.7.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:33c79560eca1d8c61833adf5a4b1ee3ec919e3d80f2d760bfcd4db6f510949c6",
-    "fileCount": 1702,
+    "digest": "sha256:2cc8ffca46d6e0431d2d626bafb2126071ce598f5c33e39728c204ef1d314674",
+    "fileCount": 1723,
     "paths": [
       "go.mod",
       "go.sum",
@@ -64,8 +64,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:08849a30a5e715f210c9a7e5df3c1424cec0dea9a84984e646cb80667d80ce22",
-    "fileCount": 2920
+    "digest": "sha256:a06ba9e5aa9637ae6b356ce4330637ddd9cb95342013f31dfbafbc16c48fb02e",
+    "fileCount": 2949
   },
   "verdict": "PASS"
 }

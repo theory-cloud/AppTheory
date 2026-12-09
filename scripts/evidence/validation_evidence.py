@@ -17,7 +17,10 @@ tracked profile, never with the verifier runner: CI is an evidence verifier, not
 the environment under test for portable source, packaging and journey claims. A
 record also names the profile it was produced for, so a floor proof is reused
 across every later release event for the same inputs and never doubles as a
-different floor's proof.
+different floor's proof. The consumed coverage a composed record attributes is
+identified the same way: the dependency record carries its own proof profile, so
+a proof produced under a tracked profile this run's selection cannot name is
+still honoured, and one the record does not carry is never invented.
 
 Collection is incremental. ``collect --all`` enumerates the required coverage,
 then schedules only missing, failed, stale or affected gates. A second run over
@@ -61,6 +64,17 @@ including the tar's member order, modes, mtimes and contents -- stays bound. A
 path whose shape the projection does not describe keeps its raw bytes, so it
 fails closed instead of being silently accepted.
 
+The tarball is a checked-in, pull-request-committable input, so the projection
+never trusts it on its own: every packed member is checked against the tracked
+file at the same relative path under the pack root (the clean directory of the
+declared assembly), after the same projections the member receives. A pack that
+disagrees with the tree, or that carries a member the tree does not contain, is
+refused by name as ``jsii-tarball-untrusted`` rather than accepted as the release
+lane's artifact. The read is also header-bounded: members are walked with
+``archive.next()`` and charged against the member-count and unpacked-byte
+budgets before the reader advances across a payload, so a small pack declaring a
+huge unpacked size is refused from its headers instead of being inflated first.
+
 Each gate carries its own declared input scope. A gate record stores a scope
 digest computed over exactly that scope, with release-only files normalized by
 substituting the recorded version literal and release-notes and release-derived
@@ -70,7 +84,11 @@ does. A file that matches no product scope and no declared non-product path is a
 unknown input: every product gate falls back to broad execution instead of
 silently reusing proof.
 
-Exit codes: 0 PASS, 1 FAIL, 2 BLOCKED, 130 interrupted, 143 terminated.
+Exit codes: 0 PASS, 1 FAIL, 2 BLOCKED, 130 interrupted, 143 terminated. A gate
+command that exits 2 is the repository's BLOCKED convention -- the work could not
+run -- so it is recorded as BLOCKED with its reason, the run exits 2, and the
+record is never reusable proof. A real failure is never softened into a block,
+and a block is never published as a pass.
 """
 
 from __future__ import annotations
@@ -675,6 +693,33 @@ def normalize_jsii_tarball_bytes(data: bytes, version: str) -> bytes | None:
     only, safe relative paths, hard caps. Any other shape returns ``None`` so the
     caller binds the raw archive bytes instead, which fails closed.
     """
+    projection = jsii_tarball_projection(data, version)
+    return None if projection is None else projection.lines
+
+
+@dataclass(frozen=True)
+class JsiiTarballProjection:
+    """What one packed jsii tarball contributes, and the members it carries."""
+
+    lines: bytes
+    members: tuple[tuple[str, str], ...]
+
+
+def jsii_tarball_projection(data: bytes, version: str) -> JsiiTarballProjection | None:
+    """Project a packed tarball one member header at a time, never past budget.
+
+    ``tarfile`` reaches a member header by seeking the gzip stream, and a forward
+    seek expands -- and discards -- every byte it skips. Walking ``getmembers()``
+    first therefore inflates the whole declared payload before any budget sees
+    it: a 2.3 MB pack declaring 512 MiB costs the full 512 MiB of decompression.
+    This walks ``archive.next()`` instead and charges each header against the
+    remaining member-count and unpacked-byte budget *before* advancing, which is
+    the order ``runtime/aws/artifact.go`` already uses for fetched artifacts. A
+    pack that declares more than the budget allows is refused from its headers.
+
+    Every member fact that stays bound is recorded in ``members`` so the caller
+    can check the pack against the tracked tree it was packed from.
+    """
     if len(data) > JSII_TARBALL_MAX_BYTES:
         return None
     try:
@@ -682,18 +727,25 @@ def normalize_jsii_tarball_bytes(data: bytes, version: str) -> bytes | None:
     except (tarfile.TarError, OSError, EOFError):
         return None
     lines: list[bytes] = []
+    members: list[tuple[str, str]] = []
     unpacked = 0
     with archive:
-        try:
-            members = archive.getmembers()
-        except (tarfile.TarError, OSError, EOFError):
-            return None
-        if not members or len(members) > JSII_TARBALL_MAX_MEMBERS:
-            return None
-        for index, member in enumerate(members):
+        while True:
+            try:
+                member = archive.next()
+            except (tarfile.TarError, OSError, EOFError):
+                return None
+            if member is None:
+                break
+            # The budgets are charged from the header, before the next member
+            # advances the stream across this one's payload.
+            if len(members) + 1 > JSII_TARBALL_MAX_MEMBERS:
+                return None
             if not member.isfile() or not tarball_member_path_is_safe(member.name):
                 return None
-            unpacked += max(member.size, 0)
+            if member.size < 0:
+                return None
+            unpacked += member.size
             if unpacked > JSII_TARBALL_MAX_UNPACKED_BYTES:
                 return None
             handle = archive.extractfile(member)
@@ -710,11 +762,100 @@ def normalize_jsii_tarball_bytes(data: bytes, version: str) -> bytes | None:
             else:
                 payload = normalize_release_bytes(payload, version)
             name = normalize_release_bytes(member.name.encode("utf-8"), version)
+            digest = sha256_bytes(payload)
             lines.append(
                 b"%06d\t%s\t%o\t%d\t%s\n"
-                % (index, name, member.mode, member.mtime, sha256_bytes(payload).encode("ascii"))
+                % (len(members), name, member.mode, member.mtime, digest.encode("ascii"))
             )
-    return RELEASE_DERIVED_HEADER + b"".join(lines)
+            members.append((member.name, digest))
+    if not members:
+        return None
+    return JsiiTarballProjection(
+        lines=RELEASE_DERIVED_HEADER + b"".join(lines), members=tuple(members)
+    )
+
+
+def tracked_pack_anchor(registry: Registry) -> tuple[str, str]:
+    """The tracked directory a jsii pack is packed from, and its assembly name.
+
+    The reviewed ``jsii-assembly`` projection names the assembly the release lane
+    rebuilds; the pack of that library is the tarball beside it. An empty anchor
+    means the registry does not describe a pack root, so only members that
+    collide with a tracked path can be checked.
+    """
+    entries = [
+        entry
+        for entry, projection in release_derived_entries(registry.data).items()
+        if projection == "jsii-assembly" and RELEASE_DERIVED_VERSION_TOKEN not in entry
+    ]
+    if len(entries) != 1:
+        return "", ""
+    entry = entries[0]
+    directory, _, name = entry.rpartition("/")
+    if not directory:
+        return "", name
+    return directory + "/", name
+
+
+def projected_tracked_digest(
+    candidate: str, files: dict[str, "FileEntry"], assembly_path: str, version: str
+) -> str | None:
+    """The digest a pack member must carry to agree with its tracked source."""
+    entry = files.get(candidate)
+    if entry is None:
+        return None
+    if candidate == assembly_path:
+        return sha256_bytes(normalize_jsii_assembly_bytes(entry.data, version))
+    return sha256_bytes(normalize_release_bytes(entry.data, version))
+
+
+def verify_packed_jsii_tarball(
+    relative: str,
+    members: tuple[tuple[str, str], ...],
+    files: dict[str, "FileEntry"],
+    registry: Registry,
+    version: str,
+) -> None:
+    """Refuse a committed pack that is not the pack of its tracked tree.
+
+    The tarball is a checked-in, pull-request-committable input, so its bytes
+    cannot be trusted merely because the projection can read them. Every packed
+    member is compared with the tracked file at the same relative path under the
+    pack root, after exactly the projections the member itself receives, so a
+    replaced pack -- or one that smuggles a member the tree does not contain --
+    is refused by name instead of being accepted as the release lane's artifact.
+    A pack that does not carry the tracked assembly cannot claim that root, so
+    only its colliding members are checked. Because the pack is one global input
+    of every record, a refused pack refuses the whole snapshot: nothing can be
+    collected or verified over an input the collector will not vouch for.
+    """
+    anchor_root, assembly_name = tracked_pack_anchor(registry)
+    assembly_path = f"{anchor_root}{assembly_name}" if assembly_name else ""
+    tracked_assembly = (
+        projected_tracked_digest(assembly_path, files, assembly_path, version) if assembly_path else None
+    )
+    anchored = bool(assembly_name) and any(
+        name == f"package/{assembly_name}" and digest == tracked_assembly for name, digest in members
+    )
+    for name, digest in members:
+        if not name.startswith("package/"):
+            continue
+        candidate = f"{anchor_root}{name[len('package/'):]}"
+        tracked = projected_tracked_digest(candidate, files, assembly_path, version)
+        if tracked is None:
+            if not anchored:
+                continue
+            raise EvidenceError(
+                f"jsii-tarball-untrusted: packed member {name!r} of {relative!r} has no tracked "
+                f"source at {candidate!r}; a pack that carries the tracked {assembly_path} assembly "
+                f"may only carry files from {anchor_root}"
+            )
+        if tracked != digest:
+            raise EvidenceError(
+                f"jsii-tarball-untrusted: packed member {name!r} of {relative!r} disagrees with "
+                f"tracked {candidate!r} (packed {digest} tracked {tracked}); the committed pack "
+                "must be the tracked tree's pack"
+            )
 
 
 def normalize_release_derived_path(relative: str, version: str) -> str:
@@ -777,6 +918,7 @@ def load_snapshot(root: Path, registry: Registry) -> Snapshot:
     release_lines: list[bytes] = []
     normalized_lines: list[bytes] = []
     dependency_lines: list[bytes] = []
+    packed_members: dict[str, tuple[tuple[str, str], ...]] = {}
     source_count = release_count = dependency_count = 0
 
     for relative in repo_files(root):
@@ -804,7 +946,16 @@ def load_snapshot(root: Path, registry: Registry) -> Snapshot:
             normalized_path = relative
             if derived is not None:
                 projection = derived[1]
-                projected = normalize_release_derived_bytes(relative, projection, data, version)
+                projected: bytes | None
+                if projection == "jsii-tarball":
+                    # Keep the member facts, so the pack can be checked against
+                    # the tracked tree it claims to pack.
+                    packed = jsii_tarball_projection(data, version)
+                    projected = None if packed is None else packed.lines
+                    if packed is not None:
+                        packed_members[relative] = packed.members
+                else:
+                    projected = normalize_release_derived_bytes(relative, projection, data, version)
                 normalized = data if projected is None else projected
                 normalized_path = normalize_release_derived_path(relative, version)
             elif release_notes:
@@ -820,6 +971,8 @@ def load_snapshot(root: Path, registry: Registry) -> Snapshot:
             source_lines.append(b"%d\t%s\t%s\n" % (mode, relative.encode("utf-8"), content_digest.encode("ascii")))
 
     require_single_release_derived_artifacts(files, registry)
+    for relative, members in sorted(packed_members.items()):
+        verify_packed_jsii_tarball(relative, members, files, registry, version)
 
     return Snapshot(
         files=files,
@@ -1255,9 +1408,22 @@ class RunSummary:
     input_changed: bool = False
 
     def exit_code(self) -> int:
+        """The run's exit code, with FAIL and BLOCKED kept distinct.
+
+        A block is the repository's exit-2 convention: the work could not run,
+        so the collection made no claim. It is not a pass -- a blocked record is
+        never reusable proof -- and it is not a failure, which would report a
+        disproved claim that was never tested. A real failure always outranks a
+        block, so a run that also disproved something still exits 1.
+        """
         if self.cancelled:
             return EXIT_INTERRUPTED
-        if self.input_changed or self.failed or self.blocked or any(result.verdict != "PASS" for result in self.executed):
+        verdicts = [result.verdict for result in self.executed]
+        if self.input_changed or self.failed or any(verdict == "FAIL" for verdict in verdicts):
+            return EXIT_FAIL
+        if self.blocked or any(verdict == "BLOCKED" for verdict in verdicts):
+            return EXIT_BLOCKED
+        if any(verdict != "PASS" for verdict in verdicts):
             return EXIT_FAIL
         return EXIT_PASS
 
@@ -1313,6 +1479,54 @@ def dependency_scan_state(record: dict[str, Any], gate: dict[str, Any], snapshot
     if utc_now() - scanned_at > timedelta(seconds=max_age):
         return False, "dependency scan is stale"
     return True, ""
+
+
+def consumed_dependency_identity(
+    root: Path,
+    registry: Registry,
+    consumed_gate: str,
+    attributed_digest: str,
+    preferred_profile: str,
+) -> tuple[str, dict[str, Any], Path] | None:
+    """Identify a consumed gate's record by the record itself, not by selection.
+
+    A composed record names the dependency it consumed and the scope digest that
+    proof covered. The proof profile is a property of the record -- it is the
+    environment the dependency actually ran in -- so resolving it from this run's
+    selection loses (or misreports) a proof the dependency genuinely carries,
+    including one produced under a fallback profile. The record at the current
+    selection is tried first, so the ordinary same-profile case is unchanged,
+    then every other profile the consumed gate declares; a record whose own
+    identity carries the attributed digest wins. A PASS record is preferred over
+    a FAIL or BLOCKED one that covers the same digest, and anything that matches
+    nothing is not coverage at all.
+    """
+    gate = registry.gates.get(consumed_gate)
+    if not isinstance(gate, dict):
+        return None
+    candidates = [preferred_profile]
+    for profile_id in gate_profile_ids(gate, consumed_gate):
+        if profile_id not in candidates:
+            candidates.append(profile_id)
+    matches: list[tuple[str, dict[str, Any], Path]] = []
+    for profile_id in candidates:
+        path = record_path_for(root, registry, consumed_gate, profile_id)
+        if not path.is_file():
+            continue
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(record, dict) or record.get("profile") != profile_id:
+            continue
+        scope = record.get("scope")
+        if not isinstance(scope, dict) or scope.get("digest") != attributed_digest:
+            continue
+        matches.append((profile_id, record, path))
+    for match in matches:
+        if match[1].get("verdict") == "PASS":
+            return match
+    return matches[0] if matches else None
 
 
 def record_applicable(
@@ -1414,11 +1628,17 @@ def build_plans(
     unknown = unmatched_inputs(snapshot, registry)
     scope_cache: dict[str, tuple[str, int, dict[str, str]]] = {}
 
-    def gate_scope(gate_id: str) -> tuple[str, int, dict[str, str]]:
-        if gate_id in scope_cache:
-            return scope_cache[gate_id]
+    def gate_scope(gate_id: str, profile_id: str) -> tuple[str, int, dict[str, str]]:
+        # The profile is an argument, not a lookup into this run's selection: a
+        # composed record names dependencies this run may not collect, and the
+        # scope of one of those is still well defined by the registry (the same
+        # way verification resolves it). Looking the dependency up in the
+        # selection raised an uncaught KeyError on a single-gate collection over a
+        # composed record (THE-3790).
+        cache_key = f"{gate_id}@{profile_id}"
+        if cache_key in scope_cache:
+            return scope_cache[cache_key]
         gate = registry.gates[gate_id]
-        profile_id = profile_ids[gate_id]
         paths = gate.get("paths")
         if not isinstance(paths, list) or not paths:
             raise EvidenceError(f"gate {gate_id!r} must declare a non-empty input scope")
@@ -1429,14 +1649,14 @@ def build_plans(
             command["id"]: command_inputs_digest(command, gate, scope, declared_environment, dimensions)
             for command in gate_commands(gate)
         }
-        scope_cache[gate_id] = (scope, scope_count, command_digests)
-        return scope_cache[gate_id]
+        scope_cache[cache_key] = (scope, scope_count, command_digests)
+        return scope_cache[cache_key]
 
     plans: list[GatePlan] = []
     for gate_id in gate_ids:
         gate = registry.gates[gate_id]
         profile_id = profile_ids[gate_id]
-        scope, scope_count, command_digests = gate_scope(gate_id)
+        scope, scope_count, command_digests = gate_scope(gate_id, profile_id)
         declared_environment = profile_environment(registry, profile_id)
         prior = None if force else load_prior_record(root, registry, gate_id, profile_id)
         applicable, reason = record_applicable(
@@ -1467,10 +1687,25 @@ def build_plans(
                     applicable = False
                     reason = f"recorded coverage names undeclared dependency {consumed_gate!r}"
                     break
-                consumed_scope, _, _ = gate_scope(consumed_gate)
+                identity = consumed_dependency_identity(
+                    root, registry, consumed_gate, str(item.get("digest")), profile_id
+                )
+                if identity is None:
+                    applicable = False
+                    reason = (
+                        f"recorded coverage names {consumed_gate}, but no record of that gate carries "
+                        f"the attributed proof for any proof profile it declares; "
+                        "inputs changed, re-execute the composed set"
+                    )
+                    break
+                consumed_profile, _, _ = identity
+                consumed_scope, _, _ = gate_scope(consumed_gate, consumed_profile)
                 if item.get("digest") != consumed_scope:
                     applicable = False
-                    reason = f"consumed record for {consumed_gate} does not match current inputs"
+                    reason = (
+                        f"consumed record for {consumed_gate} does not match current inputs; "
+                        "inputs changed, re-execute this gate"
+                    )
                     break
         reusable = (
             {}
@@ -1771,6 +2006,22 @@ def write_record(root: Path, registry: Registry, record: dict[str, Any]) -> Path
     return target
 
 
+def command_outcome(exit_code: Any) -> str:
+    """Classify one command exit code with the repository's exit convention.
+
+    ``0`` passed, ``2`` is the repository's BLOCKED convention -- the command has
+    a prerequisite it cannot satisfy and the gate made no claim -- and every
+    other non-zero code failed. A blocked command must not be recorded as a
+    failure, because nothing about the claim was disproved, and it must not be
+    recorded as a pass. ``1`` stays a failure, so nothing is softened.
+    """
+    if exit_code == EXIT_PASS:
+        return "pass"
+    if exit_code == EXIT_BLOCKED:
+        return "blocked"
+    return "fail"
+
+
 def execute_gate_commands(
     root: Path,
     registry: Registry,
@@ -1778,13 +2029,14 @@ def execute_gate_commands(
     environment: dict[str, Any],
     processes: ProcessRegistry,
     cancel: threading.Event,
-) -> tuple[list[dict[str, Any]], list[dict[str, str]], int, int, list[str]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, str]], int, int, list[str], list[str]]:
     """Execute (or reuse) a plan's commands and return the honest command entries."""
     command_entries: list[dict[str, Any]] = []
     consumed: list[dict[str, str]] = []
     executed = 0
     reused = 0
     failures: list[str] = []
+    blocked: list[str] = []
     for command_plan in plan.commands:
         command = command_plan.definition
         if command_plan.reusable is not None:
@@ -1815,11 +2067,14 @@ def execute_gate_commands(
         )
         consumed.extend(entry.pop("_consumed", []))
         entry["inputsDigest"] = command_plan.inputs_digest
-        if entry.get("exitCode") != 0:
+        outcome = command_outcome(entry.get("exitCode"))
+        if outcome == "blocked":
+            blocked.append(f"{command['id']} exit={entry.get('exitCode')}")
+        elif outcome == "fail":
             failures.append(f"{command['id']} exit={entry.get('exitCode')}")
         command_entries.append(entry)
         executed += 1
-    return command_entries, consumed, executed, reused, failures
+    return command_entries, consumed, executed, reused, failures, blocked
 
 
 def produced_record_problem(
@@ -1919,7 +2174,7 @@ def run_gate_plan(
     cancel: threading.Event,
     reviews: list[dict[str, str]],
 ) -> GateRunResult:
-    commands, consumed, _executed, _reused, failures = execute_gate_commands(
+    commands, consumed, _executed, _reused, failures, blocked = execute_gate_commands(
         root=root,
         registry=registry,
         plan=plan,
@@ -1927,8 +2182,20 @@ def run_gate_plan(
         processes=processes,
         cancel=cancel,
     )
-    verdict = "FAIL" if failures else "PASS"
-    reason = ("command failed: " + ", ".join(failures)) if failures else ""
+    # A failure outranks a block: one disproved claim is a failure even when
+    # another command could not run. A pure block records BLOCKED, which is
+    # never reusable proof.
+    if failures:
+        verdict = "FAIL"
+        reason = "command failed: " + ", ".join(failures)
+        if blocked:
+            reason += "; command blocked: " + ", ".join(blocked)
+    elif blocked:
+        verdict = "BLOCKED"
+        reason = "command blocked: " + ", ".join(blocked)
+    else:
+        verdict = "PASS"
+        reason = ""
     return finalize_gate_record(
         root=root,
         registry=registry,
@@ -2093,6 +2360,21 @@ def select_gate_ids(registry: Registry, args: argparse.Namespace) -> list[str]:
     return gate_ids
 
 
+def plan_reason_text(plan: GatePlan) -> str:
+    """Return the printed reason for a gate this run will not reuse.
+
+    A reason that says the inputs moved is only useful if it also says what to do
+    about it, so the actionable half is appended here rather than in every place
+    that reports a stale input (THE-3790).
+    """
+    if plan.applicable:
+        return ""
+    reason = plan.reason or "no applicable record"
+    if "inputs changed" in reason and "re-execute" not in reason:
+        reason = f"{reason}, re-execute this gate"
+    return f" reason={reason}"
+
+
 def print_plan(plans: list[GatePlan], registry: Registry) -> None:
     for plan in sorted(plans, key=lambda item: item.gate_id):
         action = "verified" if plan.applicable else "would-run"
@@ -2100,7 +2382,7 @@ def print_plan(plans: list[GatePlan], registry: Registry) -> None:
             f"validation-evidence: gate={plan.gate_id} profile={plan.profile_id} action={action} "
             f"scope={plan.scope_digest} files={plan.scope_count} "
             f"depends={','.join(plan.depends_on) or '-'} resources={','.join(sorted(plan.resources))}"
-            + (f" reason={plan.reason}" if not plan.applicable else ""),
+            + plan_reason_text(plan),
             file=sys.stderr,
         )
 
@@ -2266,6 +2548,13 @@ def collect(args: argparse.Namespace) -> int:
             f"(source={before.source_digest}; release={before.release_digest}; "
             f"executed={executed} verified={len(summary.verified)})"
         )
+    elif code == EXIT_BLOCKED:
+        print(
+            "validation-evidence: BLOCKED (blocked: "
+            + ", ".join(summary.blocked)
+            + "; a blocked gate records BLOCKED and is never reusable proof)",
+            file=sys.stderr,
+        )
     else:
         detail = ", ".join(summary.failed + summary.blocked) or "input change"
         print(
@@ -2317,9 +2606,11 @@ def validate_record_shape(
         raise EvidenceError(f"record profile {record['profile']!r} is not supported by gate {gate_id!r}")
     if record["profile"] not in registry.profiles:
         raise EvidenceError(f"record profile {record['profile']!r} is not declared in the tracked registry")
-    if record["verdict"] not in {"PASS", "FAIL"}:
-        raise EvidenceError("record verdict must be PASS or FAIL")
+    if record["verdict"] not in {"PASS", "FAIL", "BLOCKED"}:
+        raise EvidenceError("record verdict must be PASS, FAIL or BLOCKED")
     if record["verdict"] != "PASS":
+        # BLOCKED is recorded honestly and is never reusable proof: the work it
+        # names did not run, so it cannot carry a claim either.
         raise EvidenceError(f"recorded verdict is {record['verdict']}: {record.get('reason') or 'no reason recorded'}")
 
     scope = record["scope"]
@@ -2476,23 +2767,23 @@ def verify(args: argparse.Namespace) -> int:
         dependency_gate = registry.gates.get(consumed_gate)
         if dependency_gate is None:
             raise EvidenceError(f"consumed dependency {consumed_gate!r} is not an approved gate")
-        dependency_profile = resolve_profile(registry, consumed_gate, profile_id)
-        if dependency_profile != profile_id:
+        # The consumed proof names its own profile: the record is the identity,
+        # and this run's selection cannot rename or discard it.
+        identity = consumed_dependency_identity(
+            root, registry, consumed_gate, str(item.get("digest")), profile_id
+        )
+        if identity is None:
             raise EvidenceError(
-                f"consumed dependency {consumed_gate!r} is not proven for profile {profile_id!r}"
+                f"consumed dependency {consumed_gate!r} has no record carrying the attributed proof "
+                f"for any proof profile it declares; the composed proof is not applicable"
             )
-        dependency_record_path = record_path_for(root, registry, consumed_gate, profile_id)
-        if not dependency_record_path.is_file():
-            raise EvidenceError(
-                f"consumed dependency {consumed_gate!r} has no record for profile {profile_id!r}; "
-                "the composed proof is not applicable"
-            )
+        dependency_profile, dependency_record, dependency_record_path = identity
         dependency_record = validate_record_shape(
             registry,
             consumed_gate,
             dependency_gate,
             json.loads(dependency_record_path.read_text(encoding="utf-8")),
-            profile_id,
+            dependency_profile,
         )
         dependency_scope, _ = scope_digest(
             snapshot, [str(item) for item in dependency_gate.get("paths", [])]
@@ -2506,7 +2797,7 @@ def verify(args: argparse.Namespace) -> int:
                 command,
                 dependency_gate,
                 dependency_scope,
-                profile_environment(registry, profile_id),
+                profile_environment(registry, dependency_profile),
                 environment_dimensions(dependency_gate, consumed_gate),
             )
             for command in gate_commands(dependency_gate)
@@ -2515,10 +2806,10 @@ def verify(args: argparse.Namespace) -> int:
             dependency_record,
             consumed_gate,
             dependency_gate,
-            profile_id,
+            dependency_profile,
             dependency_scope,
             dependency_digests,
-            declared_environment,
+            profile_environment(registry, dependency_profile),
             snapshot,
         )
         if not dependency_ok:
@@ -2644,7 +2935,7 @@ def run_gate(args: argparse.Namespace) -> int:
     previous_int = signal.signal(signal.SIGINT, handle_signal)
     previous_term = signal.signal(signal.SIGTERM, handle_signal)
     try:
-        commands, consumed, executed, reused, failures = execute_gate_commands(
+        commands, consumed, executed, reused, failures, blocked = execute_gate_commands(
             root=root,
             registry=registry,
             plan=plan,
@@ -2667,6 +2958,16 @@ def run_gate(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return EXIT_FAIL
+        if blocked:
+            # A refused prerequisite is not a failed claim, but a generated-delta
+            # smoke that never ran is not proof either.
+            print(
+                "validation-evidence: BLOCKED (executed "
+                + ", ".join(blocked)
+                + "; the smoke made no claim)",
+                file=sys.stderr,
+            )
+            return EXIT_BLOCKED
         print(
             f"validation-evidence: PASS (executed {executed} approved command(s) for gate={gate_id} "
             f"profile={profile_id}; generated-delta smoke is never reusable evidence)"
@@ -2681,6 +2982,11 @@ def run_gate(args: argparse.Namespace) -> int:
     elif failures:
         verdict = "FAIL"
         reason = "command failed: " + ", ".join(failures)
+        if blocked:
+            reason += "; command blocked: " + ", ".join(blocked)
+    elif blocked:
+        verdict = "BLOCKED"
+        reason = "command blocked: " + ", ".join(blocked)
     else:
         verdict = "PASS"
         reason = ""
@@ -2698,6 +3004,13 @@ def run_gate(args: argparse.Namespace) -> int:
         verify_when_pass=True,
     )
     record_ref = str(result.record_path.relative_to(root)) if result.record_path else "?"
+    if result.verdict == "BLOCKED":
+        print(
+            f"validation-evidence: BLOCKED (gate={gate_id} profile={profile_id} record={record_ref} "
+            f"{result.reason})",
+            file=sys.stderr,
+        )
+        return EXIT_BLOCKED
     if result.verdict != "PASS":
         print(
             f"validation-evidence: FAIL (gate={gate_id} profile={profile_id} record={record_ref} "

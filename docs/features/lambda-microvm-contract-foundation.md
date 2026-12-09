@@ -116,14 +116,23 @@ invoke route.
 | `auth-token` | `POST` | `/microvms/{session_id}/auth-token` | `tenant_id`, `namespace`, `session_id`, optional port scope | Sanitized `token_id`, `token_type`, `expires_at`, and `scope` only. |
 | `shell-auth-token` | `POST` | `/microvms/{session_id}/shell-auth-token` | `tenant_id`, `namespace`, `session_id` | Sanitized `token_id`, `token_type`, `expires_at`, and `scope` only. |
 
+Every route above is authorized under the verified principal, not under the request. The tenant is the claim named by
+the app's tenant claim (`apptheory.WithTenantClaim`, `tenantClaim`, `tenant_claim`) and the namespace is the claim named
+by the controller's namespace claim (`microvm.WithControllerNamespaceClaim` in Go, the `namespace_claim` controller
+option in TypeScript and Python). The `tenant_id` and `namespace` values in the request body, the `X-Tenant-Id` /
+`X-Namespace-Id` headers and the matching query parameters are cross-checked restatements: a value that disagrees with
+the verified claim is refused with `403 m16.microvm.tenant_binding_violation`, and a caller that names neither is
+authorized under its claims. An app with no principal-aware resolver, and a controller that names no namespace claim,
+refuse every controller request; there is no compatibility mode that accepts a caller-derived tenant or namespace.
+
 `auth-token` and `shell-auth-token` responses must never expose provider token values, bearer credentials, raw AWS
 credentials, or plaintext session tokens. `shell-auth-token` is canonical. `shell-token` may appear in API snapshots or
 runtime compatibility aliases for earlier corrective callers, but it is not the canonical route or command.
 
 `invoke` is the only AppTheory path for ordinary HTTP traffic into a running MicroVM workload. The caller sends normal
-controller auth, tenant, and namespace headers to AppTheory. The controller reads the tenant-bound session endpoint from
-the durable registry, mints the provider auth token internally, forwards the request to the MicroVM endpoint, and returns
-only a sanitized HTTP response. `X-aws-proxy-auth`, bearer credentials, AWS SDK clients, raw provider token values, and
+controller auth to AppTheory, and the tenant and namespace it is authorized under come from its verified claims. The
+controller reads the tenant-bound session endpoint from the durable registry, mints the provider auth token internally,
+forwards the request to the MicroVM endpoint, and returns only a sanitized HTTP response. `X-aws-proxy-auth`, bearer credentials, AWS SDK clients, raw provider token values, and
 session tokens never cross the controller boundary.
 
 The optional caller control headers are intentionally small:
@@ -176,8 +185,9 @@ Controller routes are **protected and fail closed by default**:
   `APPTHEORY_MICROVM_CONTROLLER_AUTH_DEFAULT=deny` for the controller Lambda.
 - The authorizer result cache defaults to `Duration.seconds(0)` so stale decisions do not silently broaden controller
   access.
-- The runtime controller requires authenticated, tenant-bound requests. `tenant_id`, `namespace`, and `auth_context`
-  must agree with the caller's authorization model.
+- The runtime controller requires authenticated requests whose verified principal carries both the tenant claim and the
+  namespace claim the deployment configured. `tenant_id` and `namespace` in the request are cross-checked against those
+  claims, never used in their place, and a disagreement fails closed with `403 m16.microvm.tenant_binding_violation`.
 
 The examples use demo-only authorizers to prove route wiring. They are not production auth proof and must be replaced
 with tenant-bound AppTheory authorization before deployment.

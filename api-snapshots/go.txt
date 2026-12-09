@@ -777,6 +777,9 @@ type FutureRules struct {
 }
 
 type Manifest struct {
+	Namespace   string      `json:"namespace"`
+	App         string      `json:"app"`
+	Stage       string      `json:"stage"`
 	RuleVersion string      `json:"rule_version"`
 	MatchedNow  []string    `json:"matched_now"`
 	Future      FutureRules `json:"future"`
@@ -830,7 +833,7 @@ func LogGroupName(Context, string) (string, error)
 
 func LogSourcePrefix(Context) string
 
-func ManifestBuild(Rules, []string) (Manifest, error)
+func ManifestBuild(Context, Rules, []string) (Manifest, error)
 
 func NamingScope(string) (string, error)
 
@@ -4726,6 +4729,7 @@ type Controller struct {
 	logging           ProviderLogging
 	loggingConfigured bool
 	deployment        ControllerDeploymentDefaults
+	namespaceClaim    string
 	clock             Clock
 	ids               IDGenerator
 	ttl               time.Duration
@@ -5395,6 +5399,8 @@ func WithControllerIDGenerator(IDGenerator) ControllerOption
 
 func WithControllerLogging(ProviderLogging) ControllerOption
 
+func WithControllerNamespaceClaim(string) ControllerOption
+
 func WithControllerProviderID(string) ControllerOption
 
 func WithControllerSessionTTL(time.Duration) ControllerOption
@@ -5715,6 +5721,8 @@ type JWKSValidatorOptions struct {
 
 	RequiredAudience func(*apptheory.Context) (string, error)
 
+	AllowAnyAudience bool
+
 	RequiredScopes func(*apptheory.Context) ([]string, error)
 }
 
@@ -5984,6 +5992,10 @@ const DefaultRouteRefreshBrokerTTL = 15 * time.Minute
 
 const DefaultRouteRefreshLockTTL = 15 * time.Second
 
+const DefaultTransactionCapacity = 4096
+
+const DefaultTransactionPerSourceCapacity = 32
+
 const DefaultTransactionTTL = 10 * time.Minute
 
 const RateLimitAllowed = "allowed"
@@ -6027,6 +6039,8 @@ var ErrClientNotFound = errors.New("store: client not found")
 var ErrClientVersionConflict = errors.New("store: client version conflict")
 
 var ErrRecordKeyRequired = errors.New("store: record key is required")
+
+var ErrTransactionCapacityExceeded = errors.New("store: transaction capacity exceeded")
 
 var ErrTransactionExpired = errors.New("store: transaction expired")
 
@@ -6133,6 +6147,9 @@ type MemoryTransactionStore struct {
 	now     func() time.Time
 	ttl     time.Duration
 	records map[string]*TransactionRecord
+
+	perSource int
+	capacity  int
 }
 
 type RateLimitBucketKey struct {
@@ -6380,6 +6397,10 @@ func (*MemoryRouteRefreshBrokerStore) RouteRefreshBrokerHandleTTL() time.Duratio
 func (*MemoryTransactionStore) Consume(context.Context, string) (*TransactionRecord, error)
 
 func (*MemoryTransactionStore) Put(context.Context, *TransactionRecord) error
+
+func (*MemoryTransactionStore) SweepExpired() int
+
+func (*MemoryTransactionStore) WithTransactionCapacity(int, int) *MemoryTransactionStore
 
 ## github.com/theory-cloud/apptheory/v7/runtime/refusal
 

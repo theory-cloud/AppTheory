@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -90,15 +92,32 @@ func appendStreamRecord(entry map[string]any) {
 	}
 }
 
-// recordSNSEvent stores the documented Lambda SNS record fields the harness
-// asserts for every language.
-func recordSNSEvent(lang string, record events.SNSEventRecord) map[string]any {
+// snsRedactedFields names the notification content this demo never republishes.
+// Residual row 38: the public route that exposes the last notification exposed
+// the whole record — the payload, its attributes' values, the subject and the
+// unsubscribe token — on an unauthenticated GET.
+var snsRedactedFields = []string{"message", "messageAttributes.*.Value", "subject", "unsubscribeUrl"}
+
+// snsReceipt verifies the documented Lambda SNS record shape and projects the
+// notification into a receipt: the metadata a caller can safely read, plus a
+// digest and a byte count for each piece of content. The handler still handles
+// the notification — that is what `shapeOk` reports — but no content leaves it.
+func snsReceipt(lang string, record events.SNSEventRecord) map[string]any {
 	sns := record.SNS
 	attributes := make(map[string]any, len(sns.MessageAttributes))
 	for name, raw := range sns.MessageAttributes {
 		attribute, _ := raw.(map[string]any)
-		attributes[name] = map[string]any{"Type": attribute["Type"], "Value": attribute["Value"]}
+		attributeType, _ := attribute["Type"].(string)
+		value, _ := attribute["Value"].(string)
+		valueBytes, valueDigest := digestBytes(value)
+		attributes[name] = map[string]any{
+			"Type":        attributeType,
+			"valueBytes":  valueBytes,
+			"valueSha256": valueDigest,
+		}
 	}
+	messageBytes, messageDigest := digestBytes(sns.Message)
+	subjectBytes, subjectDigest := digestBytes(sns.Subject)
 	entry := map[string]any{
 		"lang":                 lang,
 		"eventSource":          record.EventSource,
@@ -107,17 +126,27 @@ func recordSNSEvent(lang string, record events.SNSEventRecord) map[string]any {
 		"type":                 sns.Type,
 		"messageId":            sns.MessageID,
 		"topicArn":             sns.TopicArn,
-		"subject":              sns.Subject,
-		"message":              sns.Message,
 		"timestamp":            sns.Timestamp.UTC().Format(time.RFC3339Nano),
 		"signatureVersion":     sns.SignatureVersion,
-		"unsubscribeUrl":       sns.UnsubscribeURL,
+		"messageBytes":         messageBytes,
+		"messageSha256":        messageDigest,
+		"subjectBytes":         subjectBytes,
+		"subjectSha256":        subjectDigest,
 		"messageAttributes":    attributes,
+		"redacted":             append([]string(nil), snsRedactedFields...),
 	}
 	entry["shapeOk"] = sns.Type == "Notification" &&
 		sns.MessageID != "" && sns.TopicArn != "" && !sns.Timestamp.IsZero() &&
 		sns.SignatureVersion != "" && sns.UnsubscribeURL != ""
 	return entry
+}
+
+// digestBytes returns the byte length and the SHA-256 of a notification string.
+// A digest is what lets a caller prove which bytes arrived without the demo
+// handing them the bytes.
+func digestBytes(value string) (int, string) {
+	sum := sha256.Sum256([]byte(value))
+	return len([]byte(value)), hex.EncodeToString(sum[:])
 }
 
 // managementClient builds the API Gateway Management API client. An empty
@@ -403,7 +432,7 @@ func buildApp() *apptheory.App {
 
 	snsTopicName := os.Getenv("APPTHEORY_DEMO_SNS_NAME")
 	app.SNS(snsTopicName, func(_ *apptheory.EventContext, record events.SNSEventRecord) (any, error) {
-		entry := recordSNSEvent(lang, record)
+		entry := snsReceipt(lang, record)
 		snsRecordMu.Lock()
 		lastSNSRecord = entry
 		snsRecordMu.Unlock()

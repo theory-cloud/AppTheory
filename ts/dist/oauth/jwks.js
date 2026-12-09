@@ -86,6 +86,14 @@ export async function newJwksValidator(options) {
     if (!configuredIssuer) {
         throw new Error(`${ERROR_PREFIX} invalid_url: jwks validator issuer must be an absolute URL`);
     }
+    // Refuse to build a validator that would accept every token its issuer signed:
+    // the audience binding is part of what a JWKS validator is.
+    if ((options.requiredAudience === undefined ||
+        options.requiredAudience === null ||
+        options.requiredAudience === "") &&
+        options.allowAnyAudience !== true) {
+        throw new Error(`${ERROR_PREFIX} invalid_bearer_token: a jwks validator must bound the audience it accepts: set requiredAudience to the route-derived audience, or allowAnyAudience to declare that these tokens carry none`);
+    }
     // Only the framework's own transport carries the non-public-host guard; an
     // injected `fetchImpl` is caller-owned and is never re-plumbed. The
     // `allowPrivateHosts` override drops the guard by not installing it at all.

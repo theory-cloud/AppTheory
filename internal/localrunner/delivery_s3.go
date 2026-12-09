@@ -62,6 +62,11 @@ type s3BucketWatcher struct {
 type s3Destination struct {
 	spec  NotificationSpec
 	state DeliveryReporter
+	// testSent records that the s3:TestEvent this destination is owed has been
+	// sent (or attempted). S3 sends one test message per destination when a
+	// notification configuration is applied, including a configuration applied
+	// after the bucket watcher is already running.
+	testSent bool
 }
 
 // s3NotificationSupervisor owns the per-bucket watchers for one run.
@@ -136,9 +141,18 @@ func (s *s3NotificationSupervisor) register(ctx context.Context, notification No
 	watcher.destinations = append(watcher.destinations, &s3Destination{spec: notification, state: state})
 	shouldStart := !watcher.started
 	watcher.started = true
+	baseline := watcher.baselineSet
 	watcher.mu.Unlock()
 
 	if !shouldStart {
+		// The watcher is already running. Once its baseline listing is recorded,
+		// this destination is owed the test message a newly applied
+		// configuration receives; sendTestEvents holds the once-per-destination
+		// rule, so a destination attached before the baseline is not sent twice.
+		// Before the baseline, the poll loop's own send covers it.
+		if baseline {
+			s.sendTestEvents(ctx, watcher)
+		}
 		return nil
 	}
 	if s.s3Client == nil {
@@ -304,13 +318,28 @@ func (s *s3NotificationSupervisor) deliver(ctx context.Context, notification Not
 	}
 }
 
-// sendTestEvents sends the s3:TestEvent message to every SQS and SNS
-// destination of the bucket, as S3 does when a notification configuration is
-// applied.
+// sendTestEvents sends the s3:TestEvent message once to every SQS and SNS
+// destination of the bucket that has not received one, as S3 does when a
+// notification configuration is applied.
+//
+// It is the one place that decides which destination still needs a test message:
+// the poll loop calls it when the baseline listing is recorded, and register
+// calls it when a destination attaches to a watcher that already has a baseline.
+// Both callers rely on the per-destination flag rather than on their own timing,
+// so a destination attached concurrently with the baseline is sent exactly once.
 // https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-content-structure.html
 func (s *s3NotificationSupervisor) sendTestEvents(ctx context.Context, watcher *s3BucketWatcher) {
 	watcher.mu.Lock()
-	destinations := append([]*s3Destination(nil), watcher.destinations...)
+	destinations := make([]*s3Destination, 0, len(watcher.destinations))
+	for _, destination := range watcher.destinations {
+		if destination.testSent {
+			continue
+		}
+		// Claim before sending: a concurrent registration must not send the
+		// same destination a second test event.
+		destination.testSent = true
+		destinations = append(destinations, destination)
+	}
 	watcher.mu.Unlock()
 	message, err := BuildS3TestEvent(watcher.name, s.clock.Now())
 	if err != nil {

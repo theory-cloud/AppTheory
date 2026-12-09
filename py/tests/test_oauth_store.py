@@ -137,7 +137,7 @@ class StoreConformanceTests(unittest.TestCase):
 
     def test_fixture_table_is_complete(self) -> None:
         cases = self.fixture["cases"]
-        self.assertEqual(len(cases), 66)
+        self.assertEqual(len(cases), 67)
         self.assertEqual(
             {case["store"] for case in cases},
             {"transaction", "authorization_code", "client", "route_refresh_broker", "rate_limit"},
@@ -148,8 +148,8 @@ class StoreConformanceTests(unittest.TestCase):
         cases = self.fixture["cases"]
         ran = run_store_conformance(STORE_CLASSES, cases, self.clock)
         print(f"store conformance: {ran} cases run")
-        self.assertEqual(ran, 66)
-        self.assertEqual(len(cases), 66)
+        self.assertEqual(ran, 67)
+        self.assertEqual(len(cases), 67)
 
     def test_fixture_lock_ttl_is_the_mandated_default(self) -> None:
         # A conforming durable store is judged against the table's
@@ -174,7 +174,7 @@ class StoreConformanceTests(unittest.TestCase):
         # rows (one with a put_version, one without) share one scenario, and the
         # two revoke_family rows share one scenario.
         pairs = {(case["store"], case["scenario"]) for case in self.fixture["cases"]}
-        self.assertEqual(len(pairs), 60)
+        self.assertEqual(len(pairs), 61)
 
 
 class TransactionStoreTests(unittest.TestCase):

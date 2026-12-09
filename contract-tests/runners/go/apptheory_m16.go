@@ -295,6 +295,7 @@ func newMicroVMRouteFixtureRuntime(setup FixtureMicroVMRouteSetup) (microVMRoute
 		runtimemicrovm.WithControllerLogging(runtimemicrovm.ProviderLogging{Disabled: true}),
 		runtimemicrovm.WithControllerClock(microVMRouteFixtureClock{now: now}),
 		runtimemicrovm.WithControllerIDGenerator(microVMRouteFixtureIDs{id: setup.SessionID}),
+		runtimemicrovm.WithControllerNamespaceClaim(setup.NamespaceClaim),
 		runtimemicrovm.WithControllerDeploymentDefaults(runtimeMicroVMDeploymentDefaults(setup.DeploymentDefaults)),
 	)
 	if controllerErr != nil {
@@ -312,8 +313,16 @@ func newMicroVMRouteFixtureRuntime(setup FixtureMicroVMRouteSetup) (microVMRoute
 		apptheory.WithIDGenerator(microVMRouteFixtureIDs{id: "req-m16-route-fallback"}),
 	}
 	if setup.Authenticated {
+		// The controller route surface binds every request to the verified principal,
+		// so an authenticated fixture carries the tenant and namespace claims that
+		// authorize it. A fixture that names no claim keeps the identity-only hook and
+		// is refused by the surface, which is the fail-closed posture the runtime
+		// contract requires.
 		if setup.TenantClaim != "" && setup.PrincipalTenantID != "" {
 			claims := map[string]any{setup.TenantClaim: setup.PrincipalTenantID}
+			if setup.NamespaceClaim != "" && setup.PrincipalNamespace != "" {
+				claims[setup.NamespaceClaim] = setup.PrincipalNamespace
+			}
 			appOpts = append(appOpts,
 				apptheory.WithAuthPrincipalHook(func(*apptheory.Context) (*apptheory.AuthPrincipal, error) {
 					return &apptheory.AuthPrincipal{Identity: "subject-1", Claims: claims}, nil
@@ -659,6 +668,8 @@ func normalizeMicroVMRouteSetup(setup FixtureMicroVMRouteSetup) FixtureMicroVMRo
 	}
 	setup.TenantClaim = strings.TrimSpace(setup.TenantClaim)
 	setup.PrincipalTenantID = strings.TrimSpace(setup.PrincipalTenantID)
+	setup.NamespaceClaim = strings.TrimSpace(setup.NamespaceClaim)
+	setup.PrincipalNamespace = strings.TrimSpace(setup.PrincipalNamespace)
 	setup.DeploymentDefaults = normalizeMicroVMDeploymentDefaults(setup.DeploymentDefaults)
 	return setup
 }

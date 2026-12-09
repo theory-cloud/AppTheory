@@ -216,3 +216,44 @@ func TestWaitForContainerReadyTicksWithDeadline(t *testing.T) {
 		t.Fatal("waitForContainerReady did not honor the context deadline")
 	}
 }
+
+// TestRepro_AT28_TheReadinessProbeNeverFollowsARedirect pins scan row 28. The
+// RIE readiness probe asked one loopback port one question with a client that
+// followed redirects, so whatever answered on that port could send the probe to
+// an address of its choosing — off this machine by construction. A redirect is
+// not an answer: the probe must report not-serving and must not issue the
+// redirected request.
+func TestRepro_AT28_TheReadinessProbeNeverFollowsARedirect(t *testing.T) {
+	var diverted int
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		diverted++
+		writer.WriteHeader(http.StatusOK)
+	}))
+	defer elsewhere.Close()
+
+	emulator := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		http.Redirect(writer, request, elsewhere.URL+"/steal", http.StatusFound)
+	}))
+	defer emulator.Close()
+
+	ready, err := rieServing(context.Background(), serverPort(t, emulator.URL))
+	if ready {
+		t.Fatal("a redirect must never count as the emulator serving")
+	}
+	if err == nil || !strings.Contains(err.Error(), "never follows a redirect") {
+		t.Fatalf("the refusal must name the redirect: %v", err)
+	}
+	if diverted != 0 {
+		t.Fatalf("the probe issued %d redirected request(s); it must never follow a redirect", diverted)
+	}
+
+	// Ordinary success control: an emulator that answers at its root is serving,
+	// including the emulator's own 404 for an unknown path.
+	direct := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.WriteHeader(http.StatusNotFound)
+	}))
+	defer direct.Close()
+	if ready, err := rieServing(context.Background(), serverPort(t, direct.URL)); !ready || err != nil {
+		t.Fatalf("a direct answer must count as serving: %v %v", ready, err)
+	}
+}

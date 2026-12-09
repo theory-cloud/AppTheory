@@ -514,6 +514,8 @@ type FixtureMicroVMRouteSetup struct {
 	SessionID          string                           `json:"session_id,omitempty"`
 	TenantClaim        string                           `json:"tenant_claim,omitempty"`
 	PrincipalTenantID  string                           `json:"principal_tenant_id,omitempty"`
+	NamespaceClaim     string                           `json:"namespace_claim,omitempty"`
+	PrincipalNamespace string                           `json:"principal_namespace_id,omitempty"`
 	DeploymentDefaults FixtureMicroVMDeploymentDefaults `json:"deployment_defaults,omitempty"`
 }
 

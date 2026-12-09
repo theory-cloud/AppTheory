@@ -692,16 +692,16 @@ func TestDataDirModesAllowTheContainerUsers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mode := info.Mode().Perm(); mode != 0o755 {
-		t.Fatalf("--data-dir mode = %o, want 755", mode)
+	if mode := info.Mode().Perm(); mode != 0o711 {
+		t.Fatalf("--data-dir mode = %o, want 711 (traverse for the container users, no listing)", mode)
 	}
 	runner := &Runner{dataDir: normalized, scratch: testSharedDir(t), options: Options{Stdout: io.Discard}}
 	dir, err := runner.backendDataDir("dynamodb")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info, statErr := os.Stat(dir); statErr != nil || info.Mode().Perm() != 0o777 {
-		t.Fatalf("backend dir = %v, %v", info, statErr)
+	if info, statErr := os.Stat(dir); statErr != nil || info.Mode().Perm() != 0o777 || info.Mode()&os.ModeSticky == 0 {
+		t.Fatalf("backend dir = %v, %v (want writable and sticky)", info, statErr)
 	}
 	// A directory left private by an older run is widened again.
 	if tightenErr := os.Chmod(dir, 0o750); tightenErr != nil { //nolint:gosec // deliberately tighten the test directory to prove it is widened

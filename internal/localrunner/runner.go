@@ -383,6 +383,10 @@ func NewRunner(options Options) (*Runner, error) {
 		ttlTables:               map[string]ttlTable{},
 		eventBus:                newEventBridgeBus(clock),
 	}
+	// The bus is one of the run's control fronts: it verifies every PutEvents
+	// against the credentials this run issued, so it is bound to the run it
+	// serves here, where both exist, and never later.
+	runner.eventBus.bindRun(runner)
 	runner.namePrefix = sanitizeNamePrefix(options.NamePrefix, "apptheory-local-"+runner.appHash)
 	runner.sharedNetwork = strings.TrimSpace(options.SharedNetwork) != ""
 	if runner.sharedNetwork {

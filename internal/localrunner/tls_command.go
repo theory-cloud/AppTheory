@@ -18,25 +18,31 @@ import (
 // IdP) can get a server certificate from the same CA an opted-in run uses, so a
 // browser and a function container reach it over HTTPS and verify it with the
 // run's trust bundle. `apptheory-local tls leaf` is the documented command; it
-// requires --data-dir because the CA must outlive a single run and be the same
-// CA `apptheory-local run --tls --data-dir ...` loads.
+// requires the run's CA location because the CA must outlive a single run and be
+// the same CA `apptheory-local run --tls` loads.
+//
+// The location is resolved by tlsCAStateDir, which every caller uses: the run
+// (initTLS) and the two commands. Two resolutions would let the command sign an
+// auxiliary service's certificate with a CA no run trusts.
 //
 // The command prints file paths, never key material.
 
-// TLSCA creates or loads the local CA under dataDir and returns the
-// certificate and key paths.
-func TLSCA(dataDir string) (string, string, error) {
-	state, err := openLocalCA(dataDir)
+// TLSCA creates or loads the local CA for a run's data directory and returns the
+// certificate and key paths. An optional shared directory names the directory a
+// co-resident run passes as --shared-dir; the CA is then <shared-dir>/ca, which
+// is the CA those runs already trust.
+func TLSCA(dataDir string, sharedDir ...string) (string, string, error) {
+	state, err := openLocalCA(dataDir, sharedDir...)
 	if err != nil {
 		return "", "", err
 	}
 	return state.caPath, state.caKeyPath, nil
 }
 
-// TLSLeaf issues a server certificate for the given `*.localhost` names from
-// the CA under dataDir. It writes cert.pem and key.pem into outDir and returns
-// their paths.
-func TLSLeaf(dataDir string, names []string, outDir string) (string, string, error) {
+// TLSLeaf issues a server certificate for the given `*.localhost` names from the
+// CA the run at dataDir/sharedDir uses. It writes cert.pem and key.pem into
+// outDir and returns their paths.
+func TLSLeaf(dataDir string, names []string, outDir string, sharedDir ...string) (string, string, error) {
 	if strings.TrimSpace(outDir) == "" {
 		return "", "", errors.New("an output directory is required (--out)")
 	}
@@ -56,7 +62,7 @@ func TLSLeaf(dataDir string, names []string, outDir string) (string, string, err
 	if len(normalized) == 0 {
 		return "", "", errors.New("at least one --name is required")
 	}
-	state, err := openLocalCA(dataDir)
+	state, err := openLocalCA(dataDir, sharedDir...)
 	if err != nil {
 		return "", "", err
 	}
@@ -82,14 +88,61 @@ func TLSLeaf(dataDir string, names []string, outDir string) (string, string, err
 	return certPath, keyPath, nil
 }
 
-// openLocalCA resolves the data directory and opens the CA under it.
-func openLocalCA(dataDir string) (*localTLS, error) {
-	if strings.TrimSpace(dataDir) == "" {
-		return nil, errors.New("--data-dir is required: the local CA must persist so a run and an auxiliary service share it")
+// tlsCAStateDir is the one decision about where a CA lives, for a run and for
+// the commands that sign beside it:
+//
+//   - a shared directory wins: <shared-dir>/ca. That is the CA every co-resident
+//     run loads, so the run and its auxiliary services share one trust root.
+//   - a directory that already carries a run's shared CA is treated as that
+//     shared directory, even when it is passed as the data directory: creating
+//     <dir>/tls beside <dir>/ca would mint a second CA nobody trusts, and
+//     reopening (never replacing) <dir>/ca keeps the decision another run
+//     already made.
+//   - otherwise the persistent data directory keeps its own CA at <data-dir>/tls,
+//     and a run with neither keeps it in its scratch directory.
+func tlsCAStateDir(scratchDir, dataDir, sharedDir string) (string, bool, error) {
+	if shared := strings.TrimSpace(sharedDir); shared != "" {
+		return filepath.Join(shared, sharedCADirName), true, nil
 	}
-	dir, err := normalizeDataDir(dataDir)
+	trimmed := strings.TrimSpace(dataDir)
+	if trimmed != "" {
+		absolute, err := filepath.Abs(trimmed)
+		if err != nil {
+			return "", false, fmt.Errorf("resolve the CA data directory %q: %w", trimmed, err)
+		}
+		if sharedCADir := filepath.Join(absolute, sharedCADirName); fileExists(filepath.Join(sharedCADir, tlsCACertFile)) {
+			return sharedCADir, true, nil
+		}
+		return filepath.Join(absolute, tlsCADirName), true, nil
+	}
+	if scratch := strings.TrimSpace(scratchDir); scratch != "" {
+		return filepath.Join(scratch, tlsCADirName), false, nil
+	}
+	return "", false, errors.New("--data-dir (or --shared-dir) is required: the local CA must persist so a run and an auxiliary service share it")
+}
+
+// openLocalCA resolves the CA state directory and opens the CA there.
+func openLocalCA(dataDir string, sharedDir ...string) (*localTLS, error) {
+	shared := ""
+	if len(sharedDir) > 0 {
+		shared = sharedDir[0]
+	}
+	if strings.TrimSpace(dataDir) != "" {
+		dir, err := normalizeDataDir(dataDir)
+		if err != nil {
+			return nil, err
+		}
+		dataDir = dir
+	}
+	dir, _, err := tlsCAStateDir("", dataDir, shared)
 	if err != nil {
 		return nil, err
 	}
-	return newLocalCASigner(filepath.Join(dir, tlsCADirName))
+	return newLocalCASigner(dir)
+}
+
+// fileExists reports whether path names an existing entry.
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }

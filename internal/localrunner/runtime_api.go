@@ -90,7 +90,12 @@ type runtimeInvocationResult struct {
 	// crash and an init failure all end the environment, as the lifecycle page
 	// describes.
 	reset bool
-	err   error
+	// sinkErr is the one failure that belongs to the stream's consumer rather
+	// than to the runtime: the client stopped reading mid-stream. It is carried
+	// separately because the bytes already produced are the runtime's business
+	// and the sink's failure is the caller's, whatever the body length.
+	sinkErr error
+	err     error
 }
 
 // runtimeAPI serves one function container's Runtime API. Each container needs
@@ -614,6 +619,7 @@ func (a *runtimeAPI) serveInvocationResponse(writer http.ResponseWriter, request
 		streamed:    true,
 		errorType:   errorType,
 		errorBody:   decoded,
+		sinkErr:     sinkErr,
 		err:         sinkErr,
 	})
 	writeRuntimeStatus(writer)

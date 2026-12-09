@@ -398,6 +398,12 @@ var (
 	ErrTransactionNotFound = errors.New("store: transaction not found")
 	// ErrTransactionExpired reports a transaction whose TTL elapsed.
 	ErrTransactionExpired = errors.New("store: transaction expired")
+	// ErrTransactionCapacityExceeded reports a create that would exceed the
+	// store's outstanding-transaction bound, either for the source (the client
+	// the transaction is for) or for the store as a whole. It is a refusal, not a
+	// failure: the caller must be answered with a bounded refusal, and no record
+	// is stored.
+	ErrTransactionCapacityExceeded = errors.New("store: transaction capacity exceeded")
 
 	// ErrAuthorizationCodeNotFound reports an unknown authorization code.
 	ErrAuthorizationCodeNotFound = errors.New("store: authorization code not found")

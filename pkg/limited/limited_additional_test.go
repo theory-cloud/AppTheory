@@ -77,7 +77,7 @@ func TestCheckLimit_FailOpenOnDBError(t *testing.T) {
 	db.On("Model", mock.Anything).Return(q)
 	q.On("WithContext", mock.Anything).Return(q)
 	q.On("Where", mock.Anything, mock.Anything, mock.Anything).Return(q)
-	q.On("First", mock.Anything).Return(errors.New("db down"))
+	q.On("First", mock.Anything).Return(throttledStorageError{})
 
 	cfg := DefaultConfig()
 	cfg.FailOpen = true

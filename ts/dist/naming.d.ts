@@ -98,6 +98,12 @@ export interface VisibilityPreview {
 }
 /** The published SSM manifest: the preview minus `not_matched_now`. */
 export interface VisibilityManifest {
+    /** The namespace (tenant attribution) the entries belong to. */
+    readonly namespace: string;
+    /** The app instance id the entries belong to. */
+    readonly app: string;
+    /** The stage id the entries belong to. */
+    readonly stage: string;
     readonly rule_version: string;
     readonly matched_now: string[];
     readonly future: VisibilityFutureRules;
@@ -174,8 +180,15 @@ export declare function visibilityRuleVersion(rules: VisibilityRules): string;
 export declare function compileVisibilityPolicy(context: NamingContext, rules: VisibilityRules): VisibilityPolicy;
 /** Assemble the synth-time preview. */
 export declare function visibilityPreview(rules: VisibilityRules, sources: string[]): VisibilityPreview;
-/** Assemble the published manifest (no `not_matched_now`). */
-export declare function visibilityManifest(rules: VisibilityRules, sources: string[]): VisibilityManifest;
+/**
+ * Assemble the published manifest (no `not_matched_now`).
+ *
+ * The manifest carries the tenant attribution: a hosted deployment is placed on
+ * a tenant's behalf under that tenant's namespace, in a pooled account where
+ * another tenant may run the same app and stage, so the parameter path
+ * (`{app}/{stage}`) alone does not say whose sources a reader was handed.
+ */
+export declare function visibilityManifest(context: NamingContext, rules: VisibilityRules, sources: string[]): VisibilityManifest;
 /** Keeper's answer to a read request. Fails closed on denial or unreachable. */
 export declare function keeperDecision(rules: VisibilityRules | undefined, logical: string, awsResult: string): KeeperAnswer;
 /** The scope in which AWS requires a type's names to be unique (§11.1). */

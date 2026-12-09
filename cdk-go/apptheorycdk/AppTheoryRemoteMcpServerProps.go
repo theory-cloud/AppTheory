@@ -42,7 +42,7 @@ type AppTheoryRemoteMcpServerProps struct {
 	//
 	// Usually omitted: when `authorizer` is set, API Gateway derives the type
 	// from the authorizer itself. Set this explicitly to override that inference.
-	// Default: undefined (derived from `authorizer`, or `NONE` when no authorizer is set).
+	// Default: undefined (derived from `authorizer`, or `NONE` when `publicTransport` is true).
 	//
 	AuthorizationType awsapigateway.AuthorizationType `field:"optional" json:"authorizationType" yaml:"authorizationType"`
 	// Optional API Gateway authorizer applied to the MCP routes.
@@ -51,9 +51,11 @@ type AppTheoryRemoteMcpServerProps struct {
 	// not replace the app-level OAuth middleware, which still owns the RFC 9728
 	// discovery challenge and bearer-token validation.
 	//
-	// When omitted, the routes keep API Gateway's open default
-	// (`AuthorizationType.NONE`).
-	// Default: undefined (no authorizer).
+	// The construct fails closed: pass this, or `publicTransport: true`. There is
+	// no silent default, because API Gateway's default is an open method, so an
+	// MCP transport behind no edge control would be a server anyone on the
+	// internet can drive.
+	// Default: undefined (requires `publicTransport: true`).
 	//
 	Authorizer awsapigateway.IAuthorizer `field:"optional" json:"authorizer" yaml:"authorizer"`
 	// CORS configuration for the REST API.
@@ -112,6 +114,21 @@ type AppTheoryRemoteMcpServerProps struct {
 	// Default: undefined.
 	//
 	NamingContext AppTheoryNamingContext `field:"optional" json:"namingContext" yaml:"namingContext"`
+	// Whether the MCP transport is deliberately public.
+	//
+	// This is the named public choice the construct requires when no `authorizer`
+	// is passed. Set it to `true` only for a transport that is meant to be
+	// reachable without API Gateway authorization — a local harness, a public
+	// demo, or an endpoint whose only control is the runtime's own bearer
+	// middleware. The methods then synthesize `AuthorizationType.NONE`, exactly
+	// as a public deployment needs, and the deployment says so in one place a
+	// reviewer can grep for.
+	//
+	// Mutually exclusive with `authorizer`: a transport that carries an authorizer
+	// is not public, and passing both is a contradiction the construct refuses.
+	// Default: false.
+	//
+	PublicTransport *bool `field:"optional" json:"publicTransport" yaml:"publicTransport"`
 	// Whether Lambda invoke permissions should be scoped to individual REST API methods.
 	//
 	// When false, the construct grants one API-scoped invoke permission per Lambda instead of

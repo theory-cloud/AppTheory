@@ -465,9 +465,21 @@ func (g *Gateway) responseHasCustomPage(origin, final OriginResponse) bool {
 	return final.StatusCode != origin.StatusCode || string(final.Body) != string(origin.Body)
 }
 
-// addViewerCountry adds CloudFront-Viewer-Country from the run's viewer country
+// addViewerCountry sets CloudFront-Viewer-Country from the run's viewer country
 // when a cache policy or origin request policy forwards it.
+//
+// The viewer-supplied value is deleted unconditionally first. The location
+// headers are the gateway's own contribution to the origin request, derived from
+// the run's resolved viewer, so a caller that sends CloudFront-Viewer-Country
+// itself must never have that value forwarded as if CloudFront had derived it --
+// including when this run has no configured country, in which case the header is
+// removed and nothing re-adds it.
+// https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/adding-cloudfront-headers.html
 func (g *Gateway) addViewerCountry(state *requestState, behavior *Behavior) {
+	if state == nil {
+		return
+	}
+	state.Header.Del("CloudFront-Viewer-Country")
 	if g.ViewerCountry == "" || behavior == nil {
 		return
 	}

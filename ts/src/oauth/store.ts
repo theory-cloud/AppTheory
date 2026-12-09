@@ -434,9 +434,33 @@ export class BrokerLegacyLineageUnsupportedError extends Error {
   }
 }
 
+/**
+ * Bounds on outstanding authorize transactions.
+ *
+ * An authorize transaction is created by an unauthenticated GET and is deleted
+ * only when it is consumed, so without a bound one source can allocate records
+ * that nobody ever consumes. These mirror the Go reference store and the
+ * in-memory MCP session/stream stores, and they are framework constants rather
+ * than configuration a deployment can remove.
+ */
+export const DEFAULT_TRANSACTION_PER_SOURCE_CAPACITY = 32;
+export const DEFAULT_TRANSACTION_CAPACITY = 4096;
+
+/** The store refused to create a transaction past its outstanding bound. */
+export class TransactionCapacityExceededError extends Error {
+  constructor(message = "transaction capacity exceeded") {
+    super(message);
+    this.name = "TransactionCapacityExceededError";
+  }
+}
+
 export interface MemoryTransactionStoreOptions {
   now?: () => Date;
   ttlSeconds?: number;
+  /** Outstanding transactions one source may hold; non-positive keeps the default. */
+  perSourceCapacity?: number;
+  /** Outstanding transactions the store may hold; non-positive keeps the default. */
+  capacity?: number;
 }
 
 /** In-memory reference TransactionStore. */
@@ -444,10 +468,32 @@ export class MemoryTransactionStore implements TransactionStore {
   private readonly records = new Map<string, TransactionRecord>();
   private readonly now: () => Date;
   private readonly ttlSeconds: number;
+  private readonly perSourceCapacity: number;
+  private readonly capacity: number;
 
   constructor(options: MemoryTransactionStoreOptions = {}) {
     this.now = options.now ?? (() => new Date());
     this.ttlSeconds = positiveSeconds(options.ttlSeconds, 600);
+    this.perSourceCapacity = positiveInteger(
+      options.perSourceCapacity,
+      DEFAULT_TRANSACTION_PER_SOURCE_CAPACITY,
+    );
+    this.capacity = positiveInteger(
+      options.capacity,
+      DEFAULT_TRANSACTION_CAPACITY,
+    );
+  }
+
+  /** Drops every expired record and returns how many it dropped. */
+  sweepExpired(): number {
+    let dropped = 0;
+    for (const [key, stored] of this.records) {
+      if (this.expired(stored.expiresAt)) {
+        this.records.delete(key);
+        dropped += 1;
+      }
+    }
+    return dropped;
   }
 
   put(record: TransactionRecord): Promise<void> {
@@ -456,8 +502,36 @@ export class MemoryTransactionStore implements TransactionStore {
       stored.expiresAt = this.defaultExpiry();
     }
     stored.version = positiveInteger(stored.version, 1);
+    // A re-put of a live key replaces a record rather than adding one, so only a
+    // new key is checked against the creation bounds.
+    if (!this.records.has(stored.stateHash)) {
+      this.sweepExpired();
+      if (this.capacity > 0 && this.records.size >= this.capacity) {
+        throw new TransactionCapacityExceededError(
+          `the store holds ${this.records.size} outstanding transactions`,
+        );
+      }
+      const source = transactionSource(stored);
+      if (
+        this.perSourceCapacity > 0 &&
+        source &&
+        this.liveFor(source) >= this.perSourceCapacity
+      ) {
+        throw new TransactionCapacityExceededError(
+          `source ${JSON.stringify(source)} holds ${this.perSourceCapacity} outstanding transactions`,
+        );
+      }
+    }
     this.records.set(stored.stateHash, stored);
     return Promise.resolve();
+  }
+
+  private liveFor(source: string): number {
+    let live = 0;
+    for (const stored of this.records.values()) {
+      if (transactionSource(stored) === source) live += 1;
+    }
+    return live;
   }
 
   /**
@@ -1180,6 +1254,52 @@ async function runStoreCase(
   const params = testCase.params ?? {};
   const key = testCase.id;
   switch (testCase.scenario) {
+    case "capacity_source_bound": {
+      const perSource = numberParam(params, "per_source", 0);
+      if (perSource <= 0) {
+        throw new Error("capacity_source_bound needs a positive per_source");
+      }
+      const ttlSeconds = numberParam(params, "ttl_seconds", 600);
+      const source = `client-hash:${key}`;
+      let admitted = 0;
+      let refusedAt = 0;
+      let refused = "none";
+      for (let attempt = 1; attempt <= perSource + 1; attempt += 1) {
+        const record = transactionRecord(
+          `${key}-${attempt}`,
+          addSeconds(clock.now(), ttlSeconds),
+        );
+        record.clientIdHash = source;
+        try {
+          await stores.transaction.put(record);
+          admitted += 1;
+        } catch (error) {
+          if (!(error instanceof TransactionCapacityExceededError)) throw error;
+          refusedAt = attempt;
+          refused = "capacity_refused";
+          break;
+        }
+      }
+      clock.advance(numberParam(params, "advance_seconds", 0) * 1000);
+      const afterSweepRecord = transactionRecord(
+        `${key}-after-sweep`,
+        addSeconds(clock.now(), ttlSeconds),
+      );
+      afterSweepRecord.clientIdHash = source;
+      let afterSweep = "ok";
+      try {
+        await stores.transaction.put(afterSweepRecord);
+      } catch (error) {
+        if (!(error instanceof TransactionCapacityExceededError)) throw error;
+        afterSweep = "capacity_refused";
+      }
+      return {
+        admitted,
+        refused_at: refusedAt,
+        refused,
+        after_sweep: afterSweep,
+      };
+    }
     case "consume_single_use": {
       const ttlSeconds = numberParam(params, "ttl_seconds", 600);
       await stores.transaction.put(
@@ -2074,6 +2194,16 @@ function positiveSeconds(value: number | undefined, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0
     ? value
     : fallback;
+}
+
+/**
+ * The source a transaction is counted against. The front channel records the
+ * client's hashed id; a store used directly may only carry the plain id, so the
+ * hashed value is preferred when present.
+ */
+function transactionSource(record: TransactionRecord): string {
+  const hashed = (record.clientIdHash ?? "").trim();
+  return hashed || (record.clientId ?? "").trim();
 }
 
 function positiveInteger(value: number | undefined, fallback: number): number {

@@ -65,7 +65,7 @@ function the CDK definition targets and reads one JSON command per line.
 | `--tls` | off | `run`/`session`: serve every public listener over HTTPS from a certificate the run's local CA signs. |
 | `--tls-host HOST` | `app.localhost` | `run`/`session` with `--tls`: the public `*.localhost` host name. |
 | `--tls-aux HOST` | none | `run`/`session` with `--tls`: an auxiliary `*.localhost` name a function container must reach (for example a local test IdP). Repeatable. |
-| `--shared-dir DIR` | none | `run`/`session`/`invoke`: the directory co-resident runs share: the IAM plane at `<DIR>/iam` and the CA at `<DIR>/ca`. |
+| `--shared-dir DIR` | none | `run`/`session`/`invoke`: the directory co-resident runs share: the IAM plane at `<DIR>/iam` and the CA at `<DIR>/ca`. `tls ca` and `tls leaf` accept it too, so an auxiliary-service certificate is signed by the CA the run actually loads. |
 | `--shared-network NAME` | none | `run`/`session`: join every co-resident run's containers to one Docker bridge, so a run reaches a sibling's listener at the host address this run also binds. Backend aliases and the endpoints injected into functions carry the run's name prefix (`<prefix>-moto`), so two runs never resolve one Docker DNS name and the preflight resolves the same name a function sees. A run's cleanup leaves the network; remove it with `down --shared-network`. |
 | `--peer-host HOST` | none | `run`/`session` with `--tls`: map a co-resident run's public `*.localhost` name into this run's function containers. Repeatable. |
 | `--mail` | off | `run`/`session`: start the local mail surface: the profile's digest-pinned Mailpit sink, an SMTP ingress that runs the app's SES receipt rules, and the sink's HTTPS read API. |
@@ -265,6 +265,15 @@ and
 [S3 objects and server-side encryption](/examples/local-runner/#s3-objects-and-server-side-encryption)
 and
 [object versioning](/examples/local-runner/#object-versioning).
+A certificate authority lives in exactly one place, decided once for the run and
+for the commands that sign beside it: an explicit `--shared-dir` wins
+(`<shared-dir>/ca`); a `--data-dir` that already carries a run's shared CA is
+treated as that shared directory and its CA is reopened, never replaced, so a
+command cannot mint a second trust root beside an existing one; otherwise the CA
+is `<data-dir>/tls`. `tls ca`, `tls leaf` and `run --tls` all resolve through the
+same rule, so an auxiliary service's certificate always chains to the CA a
+function container trusts.
+
 The data directory must be under `$HOME` or the working directory so Docker can
 bind-mount it. The pinned emulator images run as their own non-root users
 (DynamoDB Local as `dynamodblocal`, ElasticMQ as `elasticmq`). Colima maps a
@@ -614,6 +623,12 @@ is armed on the runner's own bus; a CloudWatch Logs subscription filter polls it
 group; an SNS subscription is armed on its topic hub and delivers every observed
 publish; an S3 notification watcher lists its bucket and delivers each observed
 object change to the destination. Every derived kind has a deliverer.
+
+Each S3 notification destination receives the `s3:TestEvent` Lambda sends on
+configuration, exactly once: the watcher's first listing covers the destinations
+that exist when the baseline is recorded, and a destination that attaches later
+is sent its own event when it registers. A destination never receives two, and no
+second poll goroutine is started to cover a late registration.
 
 The state vocabulary follows the Lambda event source mapping API, which reports
 a mapping's lifecycle in `State` and its processing outcome in
@@ -1574,10 +1589,30 @@ the row rather than mocking a build.
 Each function container is started with:
 
 ```
+docker network create --driver bridge <prefix>-net
 docker run -d --name <prefix>-<logicalId> --network <prefix>-net --dns 127.0.0.2 \
   --add-host <service>:<address> -p 127.0.0.1::8080 --memory <MemorySize>m \
   -v <code>:/var/task:ro -e KEY=VALUE … <image> <handler>
 ```
+
+The run network is a plain bridge, and the sandbox's egress denial is the **DNS
+sinkhole** at `127.0.0.2`: name resolution fails before a connection is
+attempted. A literal address, or a name already in a resolver cache, can still
+leave the container. That is a measured limit, not an accident of configuration:
+network-level denial (`docker network create --internal`) was measured against
+this harness and cannot be used. A container on an internal network keeps only
+its on-link subnet route, so it cannot reach `host.docker.internal`, where the
+runner publishes the control fronts its function containers call; and Docker
+publishes no port on an internal network, which is where the emulator profile's
+loopback ports come from. Disabling the bridge driver's masquerade instead keeps
+the default route but blocks `host.docker.internal` too, because reaching the
+VM's host-gateway address needs that NAT. Network-layer egress denial is
+therefore open work for a host-daemon deployment, whose run network gateway is
+host-owned and where both paths stay reachable.
+
+The run network is the only network a function container joins — a
+`--network host`, `bridge` or `none` container is never produced — and its
+containers reach each other by alias.
 
 Environment, in order (later wins):
 

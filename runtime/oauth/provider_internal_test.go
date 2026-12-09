@@ -848,8 +848,9 @@ func TestJWKSValidatorStateEdges(t *testing.T) {
 	}
 
 	validator, err := newJWKSValidatorState(JWKSValidatorOptions{
-		Issuer:  "https://a.example.test",
-		JWKSURI: "https://a.example.test/jwks",
+		Issuer:           "https://a.example.test",
+		JWKSURI:          "https://a.example.test/jwks",
+		AllowAnyAudience: true,
 	})
 	if err != nil {
 		t.Fatalf("newJWKSValidatorState: %v", err)

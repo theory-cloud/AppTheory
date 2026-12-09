@@ -138,7 +138,9 @@ func TestEventBridgeInternalProducersKeepTheV700WholeSecondTime(t *testing.T) {
 }
 
 func TestEventBridgePutEventsDeliversTheSuppliedInstant(t *testing.T) {
-	bus := newEventBridgeBus(NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)))
+	// The bus verifies the caller's signature and its run (row 37), so the POST
+	// is signed exactly as a function container's SDK client signs it.
+	bus, credential := at37TestBus(t, NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)))
 	fired := make(chan map[string]any, 1)
 	runtime := &eventBridgeRuleRuntime{
 		rule: RuleSpec{LogicalID: "Rule", BusName: "default", EventPattern: json.RawMessage(`{"source":["app.test"]}`)},
@@ -147,7 +149,7 @@ func TestEventBridgePutEventsDeliversTheSuppliedInstant(t *testing.T) {
 	runtime.setActive(true)
 	bus.register(runtime)
 
-	recorder := postEventBridge(t, bus, `{"Entries":[{"Source":"app.test","DetailType":"Thing","Detail":"{}","Time":1794068000.125}]}`)
+	recorder := postEventBridge(t, bus, credential, `{"Entries":[{"Source":"app.test","DetailType":"Thing","Detail":"{}","Time":1794068000.125}]}`)
 	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"FailedEntryCount":0`) {
 		t.Fatalf("numeric Time over HTTP: %d %s", recorder.Code, recorder.Body.String())
 	}
@@ -162,13 +164,13 @@ func TestEventBridgePutEventsDeliversTheSuppliedInstant(t *testing.T) {
 }
 
 func TestEventBridgePutEventsReportsPerEntryTimeFailures(t *testing.T) {
-	bus := newEventBridgeBus(NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)))
+	bus, credential := at37TestBus(t, NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)))
 	body := `{"Entries":[` +
 		`{"Source":"app.test","DetailType":"Thing","Detail":"{}","Time":"not-a-time"},` +
 		`{"Source":"app.test","DetailType":"Thing","Detail":"{}","Time":1e30},` +
 		`{"Source":"app.test","DetailType":"Thing","Detail":"{bad"}` +
 		`]}`
-	recorder := postEventBridge(t, bus, body)
+	recorder := postEventBridge(t, bus, credential, body)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("per-entry failures must keep the documented 200: %d %s", recorder.Code, recorder.Body.String())
 	}
@@ -198,7 +200,7 @@ func TestEventBridgePutEventsReportsPerEntryTimeFailures(t *testing.T) {
 }
 
 func TestEventBridgePutEventsErrorsUseTheAWSJSONShape(t *testing.T) {
-	bus := newEventBridgeBus(NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)))
+	bus, credential := at37TestBus(t, NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)))
 	eleven := make([]map[string]any, 11)
 	for index := range eleven {
 		eleven[index] = map[string]any{"Source": "app.test", "DetailType": "Thing", "Detail": "{}"}
@@ -226,6 +228,9 @@ func TestEventBridgePutEventsErrorsUseTheAWSJSONShape(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			request := httptest.NewRequestWithContext(context.Background(), testCase.method, "/", strings.NewReader(testCase.body))
 			request.Header.Set("X-Amz-Target", testCase.target)
+			if testCase.method == http.MethodPost {
+				at22Sign(t, request, credential, "events", testCase.body)
+			}
 			recorder := httptest.NewRecorder()
 			bus.serveEventBridgeHTTP(context.Background(), recorder, request)
 			if recorder.Code != testCase.status {
@@ -248,11 +253,12 @@ func TestEventBridgePutEventsErrorsUseTheAWSJSONShape(t *testing.T) {
 	}
 }
 
-func postEventBridge(t *testing.T, bus *eventBridgeBus, body string) *httptest.ResponseRecorder {
+func postEventBridge(t *testing.T, bus *eventBridgeBus, credential iamCredentialRecord, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", strings.NewReader(body))
 	request.Header.Set("X-Amz-Target", eventBridgeTarget)
 	request.Header.Set("Content-Type", eventBridgeJSONType)
+	at22Sign(t, request, credential, "events", body)
 	recorder := httptest.NewRecorder()
 	bus.serveEventBridgeHTTP(context.Background(), recorder, request)
 	return recorder

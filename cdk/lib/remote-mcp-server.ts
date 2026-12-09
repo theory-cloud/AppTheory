@@ -1,5 +1,6 @@
 import { Annotations, Duration, RemovalPolicy, Stack } from "aws-cdk-lib";
 import type * as apigateway from "aws-cdk-lib/aws-apigateway";
+import { AuthorizationType as RestAuthorizationType } from "aws-cdk-lib/aws-apigateway";
 import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
 import type * as lambda from "aws-cdk-lib/aws-lambda";
 import * as s3 from "aws-cdk-lib/aws-s3";
@@ -227,12 +228,32 @@ export interface AppTheoryRemoteMcpServerProps {
    * not replace the app-level OAuth middleware, which still owns the RFC 9728
    * discovery challenge and bearer-token validation.
    *
-   * When omitted, the routes keep API Gateway's open default
-   * (`AuthorizationType.NONE`).
+   * The construct fails closed: pass this, or `publicTransport: true`. There is
+   * no silent default, because API Gateway's default is an open method, so an
+   * MCP transport behind no edge control would be a server anyone on the
+   * internet can drive.
    *
-   * @default undefined (no authorizer)
+   * @default undefined (requires `publicTransport: true`)
    */
   readonly authorizer?: apigateway.IAuthorizer;
+
+  /**
+   * Whether the MCP transport is deliberately public.
+   *
+   * This is the named public choice the construct requires when no `authorizer`
+   * is passed. Set it to `true` only for a transport that is meant to be
+   * reachable without API Gateway authorization — a local harness, a public
+   * demo, or an endpoint whose only control is the runtime's own bearer
+   * middleware. The methods then synthesize `AuthorizationType.NONE`, exactly
+   * as a public deployment needs, and the deployment says so in one place a
+   * reviewer can grep for.
+   *
+   * Mutually exclusive with `authorizer`: a transport that carries an authorizer
+   * is not public, and passing both is a contradiction the construct refuses.
+   *
+   * @default false
+   */
+  readonly publicTransport?: boolean;
 
   /**
    * Optional API Gateway authorization type for the MCP routes.
@@ -240,7 +261,7 @@ export interface AppTheoryRemoteMcpServerProps {
    * Usually omitted: when `authorizer` is set, API Gateway derives the type
    * from the authorizer itself. Set this explicitly to override that inference.
    *
-   * @default undefined (derived from `authorizer`, or `NONE` when no authorizer is set)
+   * @default undefined (derived from `authorizer`, or `NONE` when `publicTransport` is true)
    */
   readonly authorizationType?: apigateway.AuthorizationType;
 }
@@ -313,6 +334,23 @@ export class AppTheoryRemoteMcpServer extends Construct {
   constructor(scope: Construct, id: string, props: AppTheoryRemoteMcpServerProps) {
     super(scope, id);
 
+    // Fail closed on the transport's authorization posture. API Gateway's
+    // default is an open method, so "no authorizer" used to synthesize a public
+    // MCP transport silently. An adopter now states one of the two postures:
+    // an authorizer, or the named public choice.
+    const publicTransport = props.publicTransport === true;
+    if (props.authorizer !== undefined && publicTransport) {
+      throw new Error(
+        "AppTheoryRemoteMcpServer: authorizer and publicTransport: true are mutually exclusive; pass the authorizer for an authorizer-protected transport, or publicTransport: true for a deliberately unauthenticated one, never both",
+      );
+    }
+    if (props.authorizer === undefined && !publicTransport) {
+      throw new Error(
+        "AppTheoryRemoteMcpServer refuses to synthesize an unauthenticated MCP transport: pass `authorizer` (an API Gateway IAuthorizer) to authorize the transport methods, or pass `publicTransport: true` to state explicitly that the transport is meant to be public",
+      );
+    }
+    const authorizationType = publicTransport ? RestAuthorizationType.NONE : props.authorizationType;
+
     this.router = new AppTheoryRestApiRouter(this, "Api", {
       namingContext: props.namingContext,
       logicalName: props.namingContext ? defaultLogicalName(this) : undefined,
@@ -324,7 +362,7 @@ export class AppTheoryRemoteMcpServer extends Construct {
       allowTestInvoke: props.allowTestInvoke,
       scopePermissionToMethod: props.scopePermissionToMethod,
       authorizer: props.authorizer,
-      authorizationType: props.authorizationType,
+      authorizationType,
     });
 
     const routeModel = remoteMcpRouteModel(props.actorPath);

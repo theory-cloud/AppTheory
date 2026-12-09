@@ -185,6 +185,14 @@ func (config normalizedConfig) handleAuthorize(kind mcproutes.EndpointKind, ctx 
 		resource:    resource,
 	})
 	if err != nil {
+		// The one refusal the store may raise on create is its outstanding-transaction
+		// bound. It is a bounded, retryable refusal of this caller, not an internal
+		// failure: answering it as 500 would report a capacity decision as a bug, and
+		// answering it as success would store nothing and redirect as if it had.
+		if errors.Is(err, oauthstore.ErrTransactionCapacityExceeded) {
+			// 503: the caller is asked to retry, and no transaction was stored.
+			return facadeErrorPage(503, facadeErrorTemporarilyUnavailable), nil
+		}
 		return nil, err
 	}
 	if upstreamURL == "" {

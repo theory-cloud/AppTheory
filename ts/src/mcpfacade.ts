@@ -73,6 +73,7 @@ import {
   type TokenSet,
   type TransactionRecord,
   type UpstreamFetchTimeoutReporter,
+  TransactionCapacityExceededError,
 } from "./oauth/index.js";
 import { originURL } from "./response.js";
 import type { Headers, Response } from "./types.js";
@@ -1398,6 +1399,7 @@ class FrontDoorSecretCache {
   private value: string | null = null;
   private fetchedAt = 0;
   private lastReadAt = 0;
+  private lastError: unknown = null;
   private inflight: Promise<string> | null = null;
 
   constructor(
@@ -1406,7 +1408,14 @@ class FrontDoorSecretCache {
     private readonly ttlMs: number,
   ) {}
 
-  /** The cached value while fresh, otherwise a read; `force` is floored. */
+  /**
+   * The cached value while fresh, otherwise a read; `force` is floored.
+   *
+   * The floor bounds the failure path too: once a read leaves the cache without a
+   * value (read error, empty value, or a value outside the documented alphabet),
+   * further requests inside the floor rethrow the recorded refusal instead of
+   * driving another Parameter Store call. The route stays closed either way.
+   */
   async secret(force: boolean): Promise<string> {
     const now = Date.now();
     if (!force && this.value !== null && now - this.fetchedAt < this.ttlMs) {
@@ -1422,10 +1431,20 @@ class FrontDoorSecretCache {
     if (this.inflight !== null) {
       return this.inflight;
     }
+    if (
+      this.value === null &&
+      this.lastReadAt !== 0 &&
+      now - this.lastReadAt < FRONT_DOOR_SECRET_REFRESH_FLOOR_MS
+    ) {
+      throw this.lastError ?? frontDoorRefusal();
+    }
     this.lastReadAt = now;
     this.inflight = this.load();
     try {
       return await this.inflight;
+    } catch (error) {
+      this.lastError = error;
+      throw error;
     } finally {
       this.inflight = null;
     }
@@ -1440,6 +1459,7 @@ class FrontDoorSecretCache {
     }
     this.value = value;
     this.fetchedAt = Date.now();
+    this.lastError = null;
     return value;
   }
 }
@@ -1763,11 +1783,16 @@ function buildRegistrations(
       posture: surfacePosture,
     });
   }
+  // The callback route is wrapped like every other facade route: its refusals are
+  // the ones a real client hits most often (a replayed state, a mismatched iss,
+  // a revoked handle), so leaving it unwrapped was the one 4xx on the facade
+  // surface with no telemetry at all. The event carries the status and a closed
+  // reason slug only -- never a code, a state, or a token from the query string.
   if (inventory.callbackPattern !== "" && config.callbackHandler !== null) {
     registrations.push({
       method: "GET",
       pattern: inventory.callbackPattern,
-      handler: config.callbackHandler,
+      handler: observeFacadeRefusal(config.refusalHook, config.callbackHandler),
       authRequired: false,
       posture: surfacePosture,
     });
@@ -1776,7 +1801,10 @@ function buildRegistrations(
     registrations.push({
       method: "GET",
       pattern: inventory.callbackPattern,
-      handler: callbackHandlerFor(config),
+      handler: observeFacadeRefusal(
+        config.refusalHook,
+        callbackHandlerFor(config),
+      ),
       authRequired: false,
       posture: surfacePosture,
     });
@@ -3610,7 +3638,18 @@ async function handleAuthorize(
     status: FRONT_CHANNEL_TRANSACTION_STATUS_PENDING,
     version: 0,
   };
-  await front.stores.transaction.put(transaction);
+  try {
+    await front.stores.transaction.put(transaction);
+  } catch (error) {
+    // The store's outstanding-transaction bound is a bounded, retryable refusal
+    // of this caller, not an internal failure: answering 500 would report a
+    // capacity decision as a bug, and redirecting would pretend a transaction was
+    // stored. Nothing is stored when this refusal is raised.
+    if (error instanceof TransactionCapacityExceededError) {
+      return facadeErrorPage(503, "temporarily_unavailable");
+    }
+    throw error;
+  }
 
   let upstreamURL: string;
   try {

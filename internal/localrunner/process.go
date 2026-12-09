@@ -170,6 +170,17 @@ func (p *FunctionProcess) InvokeStream(ctx context.Context, payload []byte, sink
 	if len(body) == 0 && result.err != nil {
 		return InvokeStreamResult{Streamed: result.streamed, ContentType: result.contentType}, result.err
 	}
+	if result.sinkErr != nil {
+		// The sink's failure is the invocation's outcome, not a property of how
+		// much the runtime managed to write before the client stopped reading.
+		// Suppressing it because the body is non-empty would report a broken
+		// stream as a clean success.
+		return InvokeStreamResult{
+			Body:        body,
+			Streamed:    result.streamed,
+			ContentType: result.contentType,
+		}, result.sinkErr
+	}
 	if result.errorType != "" && p.logf != nil {
 		p.logf("function %s: midstream error trailer %s: %s", p.Function.LogicalID, result.errorType, truncateForMessage(string(result.errorBody)))
 	}
@@ -259,12 +270,28 @@ func rieServing(ctx context.Context, port int) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	client := &http.Client{
+		Timeout:   2 * time.Second,
+		Transport: &http.Transport{Proxy: nil},
+		// The probe asks one loopback port one question, and a redirect is not an
+		// answer: the emulator's root either serves or it does not. Following a
+		// redirect would let whatever answered on that port send the runner to an
+		// address of its choosing, which is off this machine by construction (scan
+		// row 28). A redirect is therefore reported as not-serving, by name.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	response, err := client.Do(request) //nolint:gosec // URL is a loopback RIE port the runner published
 	if err != nil {
 		return false, err
 	}
 	_ = response.Body.Close() //nolint:errcheck // the probe only needs the response headers
+	if response.StatusCode >= 300 && response.StatusCode < 400 {
+		return false, fmt.Errorf(
+			"the runtime interface emulator port answered HTTP %d with a redirect to %q; the readiness probe never follows a redirect",
+			response.StatusCode, response.Header.Get("Location"))
+	}
 	return true, nil
 }
 

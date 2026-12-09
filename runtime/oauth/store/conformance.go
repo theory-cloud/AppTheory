@@ -32,6 +32,7 @@ const (
 	conformanceOutcomeSuccessorExists          = "successor_exists"
 	conformanceOutcomeLegacyLineageUnsupported = "legacy_lineage_unsupported"
 	conformanceOutcomeFamilyCapabilityMissing  = "family_capability_missing"
+	conformanceOutcomeCapacityRefused          = "capacity_refused"
 	conformanceNone                            = "none"
 )
 
@@ -46,6 +47,7 @@ const (
 	conformanceStoreClient      = "client"
 	conformanceStoreBroker      = "route_refresh_broker"
 	conformanceKeyGet           = "get"
+	conformanceParamPerSource   = "per_source"
 )
 
 // ConformanceCase is one row of the shared store conformance table
@@ -123,6 +125,7 @@ var conformanceScenarios = map[string]func(*conformanceHarness, ConformanceCase)
 	"consume_single_use_then_replay":     (*conformanceHarness).authorizationCodeConsumeReplay,
 	"consume_record_payload":             (*conformanceHarness).authorizationCodeConsumeRecordPayload,
 	"put_payload":                        (*conformanceHarness).putPayload,
+	"capacity_source_bound":              (*conformanceHarness).transactionCapacitySourceBound,
 	"consume_after_ttl_then_replay":      (*conformanceHarness).consumeAfterTTLThenReplay,
 	"clock_back_after_consume":           (*conformanceHarness).clockBackAroundConsume,
 	"clock_back_after_expired_consume":   (*conformanceHarness).clockBackAroundConsume,
@@ -1336,4 +1339,59 @@ func conformanceStrings(value any) ([]string, bool) {
 	default:
 		return nil, false
 	}
+}
+
+// transactionCapacitySourceBound proves the store refuses to create more
+// outstanding transactions for one source than its bound allows, and that the
+// bound is reclaimed by sweeping a record whose TTL elapsed rather than being
+// permanent.
+//
+// An authorize transaction is created by an unauthenticated request and is only
+// deleted when it is consumed, so a store without this bound lets one source
+// allocate records nobody ever consumes.
+func (h *conformanceHarness) transactionCapacitySourceBound(testCase ConformanceCase) (map[string]any, error) {
+	perSource, _ := conformanceNumber(testCase.Params[conformanceParamPerSource])
+	if perSource <= 0 {
+		return nil, fmt.Errorf("capacity_source_bound needs a positive %s", conformanceParamPerSource)
+	}
+	source := h.key(testCase, "state")
+	admitted := 0
+	refusedAt := 0
+	refused := conformanceNone
+	for attempt := 1; attempt <= int(perSource)+1; attempt++ {
+		err := h.stores.Transaction.Put(h.ctx(), &TransactionRecord{
+			StateHash:    fmt.Sprintf("%s-%d", source, attempt),
+			ClientID:     "conformance-client",
+			ClientIDHash: source,
+			Status:       "pending",
+			ExpiresAt:    h.expiry(testCase),
+		})
+		switch {
+		case err == nil:
+			admitted++
+		case errors.Is(err, ErrTransactionCapacityExceeded):
+			refusedAt = attempt
+			refused = conformanceOutcomeCapacityRefused
+		default:
+			return nil, fmt.Errorf("put %d: %w", attempt, err)
+		}
+		if refusedAt != 0 {
+			break
+		}
+	}
+	advance, _ := conformanceNumber(testCase.Params[conformanceParamAdvance])
+	h.advance(int(advance))
+	afterSweep := outcomeFor(h.stores.Transaction.Put(h.ctx(), &TransactionRecord{
+		StateHash:    source + "-after-sweep",
+		ClientID:     "conformance-client",
+		ClientIDHash: source,
+		Status:       "pending",
+		ExpiresAt:    h.expiry(testCase),
+	}))
+	return map[string]any{
+		"admitted":    admitted,
+		"refused_at":  refusedAt,
+		"refused":     refused,
+		"after_sweep": afterSweep,
+	}, nil
 }

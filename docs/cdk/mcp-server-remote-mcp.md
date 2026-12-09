@@ -78,6 +78,10 @@ const handler = new lambda.Function(stack, "McpHandler", {
 const mcp = new AppTheoryRemoteMcpServer(stack, "RemoteMcp", {
   handler,
   apiName: "remote-mcp",
+  // The construct refuses to synthesize an unauthenticated transport: pass an
+  // `authorizer`, or state the public posture explicitly. This example protects
+  // the routes with the app's own bearer middleware.
+  publicTransport: true,
   // cors: true,
   enableSessionTable: true,
   sessionTtlMinutes: 120,
@@ -100,6 +104,7 @@ For per-actor bundles, enable `actorPath` instead of adding a separate protected
 const mcp = new AppTheoryRemoteMcpServer(stack, "RemoteMcpPerActor", {
   handler,
   actorPath: true,
+  publicTransport: true,
 });
 
 // mcp.endpoint === https://.../mcp/{actor}
@@ -221,7 +226,14 @@ Adopter's CDK — hand the property to your own config (a Lambda environment var
 parameter-store value, or anything else you control):
 
 ```ts
-const mcp = new AppTheoryRemoteMcpServer(stack, "Mcp", { handler, actorPath: true });
+const mcp = new AppTheoryRemoteMcpServer(stack, "Mcp", {
+  handler,
+  actorPath: true,
+  // Protected by the app-level bearer middleware below, not by an API Gateway
+  // authorizer, so the transport's publicity is stated explicitly. Pass an
+  // `authorizer` instead to have API Gateway enforce it.
+  publicTransport: true,
+});
 
 // Configure the SAME function the construct routes every MCP transport and
 // protected-resource request to. The construct injects no environment variable
