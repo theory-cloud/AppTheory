@@ -138,7 +138,6 @@ type triggerContext struct {
 	// eligible event, and a code-owner review is the one eligible event a
 	// generated (built-in-token) release pull request can produce.
 	hasPullRequestReview bool
-	reviewBranches       []string
 	hasDispatch          bool
 }
 
@@ -177,8 +176,14 @@ type jobClass struct {
 	ifText   string
 	pushRefs []string
 	prBases  map[string]bool
-	prAny    bool
-	dispatch bool
+	// prReviewBases is the base set the job reports on for a *submitted review*
+	// specifically. A review is the only eligible event a generated release pull
+	// request can produce, so "this job runs on a premain pull request" and "this
+	// job reports on a premain review" are different facts and are tracked
+	// separately (THE-3780 row 66).
+	prReviewBases map[string]bool
+	prAny         bool
+	dispatch      bool
 }
 
 type classifiedJob struct {
@@ -305,6 +310,7 @@ func evaluateWorkflowFile(root, rel string) fileResult {
 		result.failures = append(result.failures, checkConcurrencyCap(root, rel)...)
 		result.failures = append(result.failures, checkNoDeadJobs(jobs)...)
 		result.failures = append(result.failures, checkRequiredReleaseContexts(jobs)...)
+		result.failures = append(result.failures, checkReviewLaneCoverage(wf, jobs)...)
 		result.failures = append(result.failures, checkExactConditions(jobs)...)
 		result.failures = append(result.failures, checkBackmergeExemption(jobs)...)
 		result.failures = append(result.failures, checkCanary(jobs)...)
@@ -523,12 +529,8 @@ func (wf *workflowFile) parseTrigger(name string, value *yaml.Node) error {
 		return nil
 	case "pull_request_review":
 		wf.ctx.hasPullRequestReview = true
-		branches, err := parsePullRequestReviewTrigger(value)
-		if err != nil {
-			return err
-		}
-		wf.ctx.reviewBranches = branches
-		return nil
+		_, err := parsePullRequestReviewTrigger(value)
+		return err
 	case "workflow_dispatch":
 		wf.ctx.hasDispatch = true
 		return parseDispatchTrigger(value)
@@ -543,8 +545,15 @@ func (wf *workflowFile) parseTrigger(name string, value *yaml.Node) error {
 // parsePullRequestReviewTrigger models `pull_request_review`. Only the
 // `submitted` activity is modeled: it is the code-owner approval the
 // premain/main ruleset requires, and it is an eligible event for a required
-// status check. The trigger may narrow to branches exactly like pull_request:
-// an unfiltered trigger returns nil and fires for every base.
+// status check.
+//
+// The event supports no branch filter. A `branches:` key here was previously
+// recorded as if it scoped the lane, which is exactly the wrong conclusion: an
+// unsupported key is either rejected with the whole workflow (no check reports
+// at all) or silently ignored (the lane runs on bases nobody modelled). The
+// filter is therefore refused, and the base scoping must be expressed where
+// GitHub evaluates it -- in each job's `if:` over
+// `github.event.pull_request.base.ref` (THE-3780 rows 66 and 67).
 func parsePullRequestReviewTrigger(node *yaml.Node) ([]string, error) {
 	if isNullNode(node) {
 		return nil, fmt.Errorf("pull_request_review: trigger must declare the submitted activity type")
@@ -552,7 +561,6 @@ func parsePullRequestReviewTrigger(node *yaml.Node) ([]string, error) {
 	if node.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("pull_request_review: trigger must be a mapping")
 	}
-	var branches []string
 	sawTypes := false
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		key, value := node.Content[i], node.Content[i+1]
@@ -567,20 +575,38 @@ func parsePullRequestReviewTrigger(node *yaml.Node) ([]string, error) {
 					return nil, fmt.Errorf("pull_request_review: only the submitted activity type is modeled")
 				}
 			}
-		case branchesKey:
-			values, err := scalarSequence(value)
-			if err != nil {
-				return nil, fmt.Errorf("pull_request_review: branches %w", err)
-			}
-			branches = values
 		default:
-			return nil, fmt.Errorf("pull_request_review: key %q is not modeled", key.Value)
+			// In particular `branches`: the event does not support it, so a
+			// filter written here scopes nothing this classifier can trust.
+			return nil, fmt.Errorf(
+				"pull_request_review: key %q is not modeled; the event supports no branch filter, so scope each job with an if: on github.event.pull_request.base.ref",
+				key.Value)
 		}
 	}
 	if !sawTypes {
 		return nil, fmt.Errorf("pull_request_review: trigger must declare the submitted activity type")
 	}
-	return branches, nil
+	return nil, nil
+}
+
+// branchPatternCharacters are the characters GitHub reads as a pattern in a
+// branch filter. The classifier compares branch names as exact strings, so a
+// pattern was previously recorded as a branch that does not exist while GitHub
+// matched whatever it matched: `premain*` covered premain and any near-miss,
+// `**` covered everything, and `!staging` inverted the filter. A pattern is
+// refused rather than approximated (THE-3780 row 25).
+const branchPatternCharacters = "*?[]+\\"
+
+// requireExactBranchNames refuses a branch filter entry that is a pattern.
+func requireExactBranchNames(trigger string, values []string) ([]string, error) {
+	for _, value := range values {
+		if strings.ContainsAny(value, branchPatternCharacters) || strings.HasPrefix(value, "!") {
+			return nil, fmt.Errorf(
+				"%s: branch filter %q is a pattern; the parity gate compares branch names exactly, so name every branch it runs on",
+				trigger, value)
+		}
+	}
+	return values, nil
 }
 
 func parsePushTrigger(node *yaml.Node) ([]string, error) {
@@ -600,7 +626,9 @@ func parsePushTrigger(node *yaml.Node) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("push: branches %w", err)
 		}
-		branches = values
+		if branches, err = requireExactBranchNames("push", values); err != nil {
+			return nil, err
+		}
 	}
 	if len(branches) == 0 {
 		return nil, fmt.Errorf("push: trigger must enumerate the branches it runs on")
@@ -644,6 +672,9 @@ func parsePullRequestTrigger(node *yaml.Node) ([]string, error) {
 			values, err := scalarSequence(node.Content[i+1])
 			if err != nil {
 				return nil, fmt.Errorf("pull_request: branches %w", err)
+			}
+			if values, err = requireExactBranchNames("pull_request", values); err != nil {
+				return nil, err
 			}
 			if len(values) == 0 {
 				return nil, fmt.Errorf("pull_request: branches must name the staging pull request")
@@ -1094,7 +1125,14 @@ func localCalleePath(uses string) (string, bool) {
 }
 
 func classifyJob(ctx triggerContext, job workflowJob) (*jobClass, bool, error) {
-	class := &jobClass{id: job.id, name: job.name, hasIf: job.hasIf, ifText: job.ifText, prBases: map[string]bool{}}
+	class := &jobClass{
+		id:            job.id,
+		name:          job.name,
+		hasIf:         job.hasIf,
+		ifText:        job.ifText,
+		prBases:       map[string]bool{},
+		prReviewBases: map[string]bool{},
+	}
 	if !job.hasIf {
 		if ctx.hasPush {
 			class.pushRefs = append([]string{}, ctx.pushBranches...)
@@ -1107,6 +1145,13 @@ func classifyJob(ctx triggerContext, job workflowJob) (*jobClass, bool, error) {
 				class.prBases[base] = true
 			}
 			class.prAny = len(ctx.prBranches) == 0
+		}
+		if ctx.hasPullRequestReview {
+			// The review trigger carries no branch filter, so an unconditional
+			// job reports on a review of every base.
+			for _, base := range baseDomain {
+				class.prReviewBases[base] = true
+			}
 		}
 		class.dispatch = ctx.hasDispatch
 		return class, false, nil
@@ -1123,12 +1168,12 @@ func classifyJob(ctx triggerContext, job workflowJob) (*jobClass, bool, error) {
 		}
 	}
 	if ctx.hasPullRequest {
-		if err := classifyPullRequest(condition, class, ctx.prBranches, "pull_request", job.id); err != nil {
+		if err := classifyPullRequest(condition, class, class.prBases, ctx.prBranches, "pull_request", job.id); err != nil {
 			return nil, false, err
 		}
 	}
 	if ctx.hasPullRequestReview {
-		if err := classifyPullRequest(condition, class, ctx.reviewBranches, "pull_request_review", job.id); err != nil {
+		if err := classifyPullRequest(condition, class, class.prReviewBases, nil, "pull_request_review", job.id); err != nil {
 			return nil, false, err
 		}
 	}
@@ -1177,7 +1222,7 @@ func pullRequestTargetsBase(prBranches []string, base string) bool {
 // (base, head, draft) and run from the same merge ref, so one evaluator covers
 // both; only the event name differs. A review event is an eligible event for a
 // required status check, which is why the release lane depends on it.
-func classifyPullRequest(condition expr, class *jobClass, branches []string, event, jobID string) error {
+func classifyPullRequest(condition expr, class *jobClass, bases map[string]bool, branches []string, event, jobID string) error {
 	for _, base := range baseDomain {
 		if !pullRequestTargetsBase(branches, base) {
 			continue
@@ -1196,7 +1241,7 @@ func classifyPullRequest(condition expr, class *jobClass, branches []string, eve
 					return fmt.Errorf("job %q: %w", jobID, err)
 				}
 				if ok {
-					class.prBases[base] = true
+					bases[base] = true
 					class.prAny = true
 				}
 			}
@@ -1229,11 +1274,12 @@ func classifyDispatch(condition expr, class *jobClass, job workflowJob) error {
 // spelling that makes the dependent independent of its needs' outcomes.
 func intersectClasses(class, needed *jobClass) *jobClass {
 	merged := &jobClass{
-		id:      class.id,
-		name:    class.name,
-		hasIf:   class.hasIf,
-		ifText:  class.ifText,
-		prBases: map[string]bool{},
+		id:            class.id,
+		name:          class.name,
+		hasIf:         class.hasIf,
+		ifText:        class.ifText,
+		prBases:       map[string]bool{},
+		prReviewBases: map[string]bool{},
 	}
 	neededRefs := map[string]bool{}
 	for _, ref := range needed.pushRefs {
@@ -1247,6 +1293,11 @@ func intersectClasses(class, needed *jobClass) *jobClass {
 	for base, ok := range class.prBases {
 		if ok && needed.prBases[base] {
 			merged.prBases[base] = true
+		}
+	}
+	for base, ok := range class.prReviewBases {
+		if ok && needed.prReviewBases[base] {
+			merged.prReviewBases[base] = true
 		}
 	}
 	merged.prAny = class.prAny && needed.prAny
@@ -1321,7 +1372,7 @@ func checkStagingLaneShape(wf *workflowFile, jobs []classifiedJob) []string {
 		fast[lane.job] = true
 	}
 	for _, job := range jobs {
-		if !job.class.prBases[stagingBranch] {
+		if !runsOnBase(job.class, stagingBranch) {
 			continue
 		}
 		if fast[job.id] {
@@ -1397,7 +1448,7 @@ func checkPremainMainShape(wf *workflowFile, jobs []classifiedJob) []string {
 		if !ok {
 			continue
 		}
-		if !class.prBases[premainBranch] && !class.prBases[mainBranch] {
+		if !runsOnBase(class, premainBranch) && !runsOnBase(class, mainBranch) {
 			failures = append(failures, fmt.Sprintf(
 				"release-hygiene job %q is stale: it no longer reports on a pull request into premain or main, but %s",
 				hygiene.job, hygiene.reason))
@@ -1405,7 +1456,7 @@ func checkPremainMainShape(wf *workflowFile, jobs []classifiedJob) []string {
 	}
 	for _, job := range jobs {
 		class := job.class
-		runsOnReleaseBranch := class.prBases[premainBranch] || class.prBases[mainBranch]
+		runsOnReleaseBranch := runsOnBase(class, premainBranch) || runsOnBase(class, mainBranch)
 		if runsOnReleaseBranch && !allowed[job.id] {
 			failures = append(failures, fmt.Sprintf(
 				"%s job %q (%s) runs on a pull request into premain or main; only recorded release hygiene may run there",
@@ -1433,6 +1484,45 @@ func checkRequiredReleaseContexts(jobs []classifiedJob) []string {
 		if _, ok := classes[job]; !ok {
 			failures = append(failures, fmt.Sprintf(
 				"%s must define job %q; the premain/main ruleset requires its context", ciWorkflowPath, job))
+		}
+	}
+	return failures
+}
+
+// checkReviewLaneCoverage requires every context the premain/main ruleset names
+// to report on a *submitted review* of both release branches.
+//
+// A generated release pull request is created and updated with the built-in
+// token, so its own pull_request events start no run; the code-owner review the
+// ruleset requires is the only eligible event that can report these contexts. A
+// job classified as running on a pull request into premain is therefore not
+// enough, and neither is a branch name that merely appears in the condition's
+// text: the base has to be reachable in the evaluated condition under the review
+// event itself (THE-3780 row 66).
+func checkReviewLaneCoverage(wf *workflowFile, jobs []classifiedJob) []string {
+	if wf.path != ciWorkflowPath {
+		return nil
+	}
+	if !wf.ctx.hasPullRequestReview {
+		return []string{fmt.Sprintf(
+			"%s must declare the pull_request_review: submitted trigger; a generated release pull request produces no pull_request run, so the review is the only eligible event its required contexts can report on",
+			ciWorkflowPath)}
+	}
+	classes := classIndex(jobs)
+	var failures []string
+	for _, job := range requiredReleaseContexts {
+		class, ok := classes[job]
+		if !ok {
+			// checkRequiredReleaseContexts reports the missing job itself.
+			continue
+		}
+		for _, base := range []string{premainBranch, mainBranch} {
+			if class.prReviewBases[base] {
+				continue
+			}
+			failures = append(failures, fmt.Sprintf(
+				"%s job %q must report on a submitted review into %q, decided by its if: over github.event.pull_request.base.ref; a generated release pull request produces no other eligible event, so the context never reports there",
+				ciWorkflowPath, job, base))
 		}
 	}
 	return failures
@@ -1639,6 +1729,15 @@ func checkCanary(jobs []classifiedJob) []string {
 		return []string{fmt.Sprintf("job %q is no longer a promotion-only job; the R-F1 parity check is vacuous", prereleaseID)}
 	}
 	return nil
+}
+
+// runsOnBase reports whether a job can report on a pull request into base under
+// either pull-request-shaped event. A submitted review is a separate eligible
+// event with its own base coverage, so a job that reports on the review but not
+// on the ordinary pull request is still running on that branch.
+func runsOnBase(class *jobClass, base string) bool {
+	return (class.prBases != nil && class.prBases[base]) ||
+		(class.prReviewBases != nil && class.prReviewBases[base])
 }
 
 func classIndex(jobs []classifiedJob) map[string]*jobClass {

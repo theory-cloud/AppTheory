@@ -220,6 +220,24 @@ elif mode == "examples_local_filter":
 elif mode == "add_yaml_smuggling":
     text = text.replace("  release-security-gates:\n", "  release-security-gates: &base\n", 1)
     text = text.rstrip("\n") + "\n  clone:\n    <<: *base\n    runs-on: ubuntu-latest\n"
+elif mode == "review_branch_filter":
+    # THE-3780 rows 66/67: pull_request_review supports no branch filter, so one
+    # written here decides nothing the guard can trust.
+    text = text.replace("  pull_request_review:\n    types: [submitted]\n",
+                        "  pull_request_review:\n    types: [submitted]\n    branches: [premain, main]\n", 1)
+elif mode == "branch_pattern_filter":
+    # THE-3780 row 25: a pattern is compared as an exact name, so it must be
+    # refused rather than recorded as a branch that does not exist.
+    text = text.replace("    branches: [staging, premain, main]\n",
+                        f"    branches: [staging, '{sys.argv[3]}', main]\n", 1)
+elif mode == "review_lane_dropped_from_promotion_gate":
+    # THE-3780 row 66: the guide context must report on a release-branch review,
+    # so a condition that only admits the ordinary pull request loses that base.
+    target = ("    if: (github.event_name == 'pull_request' || github.event_name == 'pull_request_review') && "
+              "(github.event.pull_request.base.ref == 'premain' || github.event.pull_request.base.ref == 'main')\n")
+    if target not in text:
+        raise SystemExit("release-train-promotion review condition fixture not found")
+    text = text.replace(target, "    if: github.event_name == 'pull_request'\n", 1)
 elif mode == "add_push_trigger":
     text = text.replace("  pull_request:\n",
                         "  push:\n    branches: [staging, premain, main]\n  pull_request:\n", 1)
@@ -539,6 +557,24 @@ mutate ci.yml append "  unreviewed-lane:
     steps:
       - run: bash scripts/gov-attestation/run-lane.sh"
 expect_fail "unrecorded execution lane on the staging pull request" "neither verifies a recorded gate result"
+
+# L. THE-3780 rows 25, 66 and 67: the review lane's base coverage is decided by
+# evaluated conditions, never by a trigger filter or a mention.
+reset_fixture
+mutate ci.yml review_branch_filter
+expect_fail "review trigger regains an unsupported branch filter" "the event supports no branch filter"
+
+reset_fixture
+mutate ci.yml branch_pattern_filter "premain*"
+expect_fail "branch filter widened into a glob" "is a pattern"
+
+reset_fixture
+mutate ci.yml branch_pattern_filter "!main"
+expect_fail "branch filter inverted by a negation" "is a pattern"
+
+reset_fixture
+mutate ci.yml review_lane_dropped_from_promotion_gate
+expect_fail "promotion gate no longer reports on a release-branch review" "must report on a submitted review"
 
 # M. Positive control: the shipped wiring is green again.
 reset_fixture

@@ -270,10 +270,16 @@ for workflow, snippet in release_pr_concurrency.items():
         "jobs:",
         "generated release PR concurrency must be declared before jobs so PR sync is serialized",
     )
+# The review trigger carries no branch filter (pull_request_review supports none),
+# so each required context names the bases it reports on in its own if:. The
+# draft release-please guard keeps its exact clause; it is the leading base
+# predicate that keeps a staging review from reporting the context a second time.
 release_please_draft_guard = (
-    "if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || "
+    "if: (github.event_name == 'pull_request' || github.event.pull_request.base.ref == 'premain' || "
+    "github.event.pull_request.base.ref == 'main') && "
+    "(github.event_name != 'pull_request' || github.event.pull_request.draft == false || "
     "(github.event.pull_request.head.ref != 'release-please--branches--premain' && "
-    "github.event.pull_request.head.ref != 'release-please--branches--main')"
+    "github.event.pull_request.head.ref != 'release-please--branches--main'))"
 )
 product_guard = "if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'"
 require_job_contains(
@@ -847,8 +853,14 @@ require_not_contains(
 )
 require_contains(
     ".github/workflows/ci.yml",
-    "  pull_request_review:\n    types: [submitted]\n    branches: [premain, main]",
+    "  pull_request_review:\n    types: [submitted]\n",
     "CI must report the release contexts on the code-owner review of premain and main pull requests",
+)
+require_not_contains(
+    ".github/workflows/ci.yml",
+    "  pull_request_review:\n    types: [submitted]\n    branches:",
+    "the review trigger must carry no branch filter: pull_request_review supports none, so the bases "
+    "each required context reports on belong in that job's if:",
 )
 require_contains(
     ".github/workflows/ci.yml",

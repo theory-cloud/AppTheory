@@ -16,9 +16,12 @@ on:
   # code-owner review of a promotion or generated release pull request therefore
   # runs the release checks against that pull request's own head, and it is the
   # only path that reports their required contexts.
+  # The event supports no branch filter, so none is written here: a filter this
+  # event does not support is either rejected with the whole workflow or ignored,
+  # and both make the review lane's coverage unknowable. Each job names the bases
+  # it reports on in its own if:, where GitHub evaluates it (THE-3780 rows 66/67).
   pull_request_review:
     types: [submitted]
-    branches: [premain, main]
 
 permissions:
   contents: read
@@ -36,7 +39,7 @@ concurrency:
 jobs:
   release-train-promotion:
     name: Release train promotion gate
-    if: github.event_name == 'pull_request' || github.event_name == 'pull_request_review'
+    if: (github.event_name == 'pull_request' || github.event_name == 'pull_request_review') && (github.event.pull_request.base.ref == 'premain' || github.event.pull_request.base.ref == 'main')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout trusted release gate code
@@ -148,6 +151,9 @@ jobs:
 
   release-security-gates:
     name: Release/security gates
+    # Deliberately unconditional: scripts/verify-ci-rubric-enforced.sh forbids a
+    # job-level if: here, because a condition is how a required always-executing
+    # gate gets vacated while its name stays green.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -393,7 +399,9 @@ jobs:
 
   version-alignment:
     name: Version alignment
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || (github.event.pull_request.head.ref != 'release-please--branches--premain' && github.event.pull_request.head.ref != 'release-please--branches--main')
+    # Required on every lane. The review leg is scoped by base, so a staging
+    # review cannot report this context a second time beside the pull-request run.
+    if: (github.event_name == 'pull_request' || github.event.pull_request.base.ref == 'premain' || github.event.pull_request.base.ref == 'main') && (github.event_name != 'pull_request' || github.event.pull_request.draft == false || (github.event.pull_request.head.ref != 'release-please--branches--premain' && github.event.pull_request.head.ref != 'release-please--branches--main'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
