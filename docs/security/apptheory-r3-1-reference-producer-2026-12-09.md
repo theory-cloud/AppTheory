@@ -71,9 +71,13 @@ to the protected path rather than to a candidate's claim:
 
 Adoption does not loosen invariant 6. The demand is read from the **verifier** checkout, so
 this pull request still answers `review-only` — its own policy change cannot set the demand
-for its own run — and the lane says so in its log. The first merge-eligible attestation can
-only be produced by a later pull request whose protected base already carries the adopted
-policy.
+for its own run. The first merge-eligible attestation can only be produced by a later
+pull request whose protected base already carries the adopted policy. Once the adopted
+lane is on that ref, a run whose content policy differs from the protected one prints the
+split (`lane: NOTICE (the content tree's protected demand is …; this run answers … from
+the protected verifier policy)`); the run that lands the adoption is driven by the
+pre-adoption lane, which has no such notice and answers `review-only` because that policy
+says `review-only`.
 
 ## Row status after this change
 
@@ -123,10 +127,12 @@ and does not claim.
 - **This pull request's own attestation is review-only, and that is the truthful class.** It
   changes the encoded demand, so by contract invariant 6 the demand that decides its run is
   the one already on the protected ref — `review-only` at base
-  `staging@e164de649df6dc9fdeeb543741816e2853a0e9f9`. The lane reports the split explicitly
-  (`lane: NOTICE (the content tree's protected demand is merge-eligible; this run answers
-  review-only …)`). The first merge-eligible attestation is therefore produced by the next
-  pull request against the adopted `staging`, not by this one.
+  `staging@e164de649df6dc9fdeeb543741816e2853a0e9f9`. That pre-adoption lane is the code
+  that runs here, so its check reports `demand=review-only` and the document it accepts
+  says `merge_eligible: false`; the `NOTICE` that names the split belongs to the adopted
+  lane and therefore first appears on a later pull request. The first merge-eligible
+  attestation is produced by the next pull request against the adopted `staging`, not by
+  this one.
 - **The runner image is not digest-addressable from the workflow.** The attestation binds
   the toolchain lock set as `execution.runner.image_sha256` for the GitHub-hosted runner;
   that is a documented substitution, not an image digest.

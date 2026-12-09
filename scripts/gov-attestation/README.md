@@ -110,11 +110,12 @@ is an **encoded switch**, not a property of where it happened to run:
   policy that says otherwise: a candidate-driven lane can never demand
   eligibility for itself.
 
-The demand is read from the **verifier** checkout, so the pull request that adds
-or changes this policy still answers `review-only`, and the run says so in its
-log rather than leaving it implicit. This pull request cannot make its own
-attestation merge-eligible; the next one is decided by the policy already on the
-protected ref.
+The demand is read from the **verifier** checkout, so a pull request that adds
+or changes this policy is decided by the policy already on the protected ref and
+cannot make its own attestation merge-eligible. Once the adopted lane is on that
+ref, a run whose content policy differs from the protected one names the split in
+its log; the pull request that lands the adoption is driven by the pre-adoption
+lane, which answers `review-only` because that policy says so.
 
 ## Workflow identities are resolved, not declared
 
