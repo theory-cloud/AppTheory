@@ -104,6 +104,16 @@ jobs:
         with:
           python-version: "3.14.7"
 
+      # A prerelease tag is a published release too, so the released tree's
+      # reviewed records must be present and the dependency scan fresh before the
+      # tag exists (THE-3780 rows 04 and 68).
+      - name: Verify the release commit's recorded evidence (release preflight)
+        run: |
+          set -euo pipefail
+          bash scripts/evidence/verify-gate.sh --gate rubric --profile default
+          bash scripts/evidence/verify-gate.sh --gate deterministic-builds --profile default
+          bash scripts/evidence/verify-gate.sh --gate security-refresh --profile default
+
       - name: Release Please (Prerelease)
         id: release
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0

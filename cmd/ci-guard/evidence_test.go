@@ -103,6 +103,15 @@ jobs:
     steps:
       - name: Release delta
         run: python3 scripts/evidence/validation_evidence.py run --gate release-delta --forced
+  promotion-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rubric record
+        run: bash scripts/evidence/verify-gate.sh --gate rubric --profile default
+      - name: Deterministic builds record
+        run: bash scripts/evidence/verify-gate.sh --gate deterministic-builds --profile default
+      - name: Dependency scan record
+        run: bash scripts/evidence/verify-gate.sh --gate security-refresh --profile default
   runtime-floor-matrix:
     runs-on: ubuntu-latest
     strategy:
@@ -192,6 +201,18 @@ func TestEvidenceWiringFailsClosed(t *testing.T) {
 		registry func(string) string
 		want     string
 	}{
+		{
+			// THE-3780 row 63: a promotion lane that verifies the rubric but not
+			// the security or build records still merges content whose gates
+			// were never checked.
+			name: "promotion lane loses its dependency-scan record",
+			mutate: func(text string) string {
+				return strings.Replace(text,
+					"      - name: Dependency scan record\n        run: bash scripts/evidence/verify-gate.sh --gate security-refresh --profile default\n",
+					"", 1)
+			},
+			want: "must invoke scripts/evidence/verify-gate.sh for gate security-refresh",
+		},
 		{
 			name: "missing gate entry point",
 			mutate: func(text string) string {

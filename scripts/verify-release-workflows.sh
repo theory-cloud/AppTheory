@@ -218,6 +218,33 @@ for workflow in (".github/workflows/prerelease.yml", ".github/workflows/release.
         "concurrency:\n  group: release-publisher-${{ github.repository }}\n  cancel-in-progress: false",
         "release publisher workflows must share one non-cancelling concurrency group",
     )
+
+# THE-3780 rows 04 and 68: a publisher must not create a tag or an asset for a
+# tree whose reviewed records are absent or stale. The stable lane keeps its own
+# step name so the guard can pin it before release-please runs at all.
+require_order(
+    ".github/workflows/release.yml",
+    "Verify the release commit's recorded evidence (stable release preflight)",
+    "Release Please (Stable)",
+    "a stable release must verify the released tree's recorded evidence before release-please can tag it",
+)
+require_order(
+    ".github/workflows/prerelease.yml",
+    "Verify the release commit's recorded evidence (release preflight)",
+    "Release Please (Prerelease)",
+    "a prerelease must verify the released tree's recorded evidence before release-please can tag it",
+)
+for workflow, step in (
+    (".github/workflows/release.yml", "Verify the release commit's recorded evidence (stable release preflight)"),
+    (".github/workflows/prerelease.yml", "Verify the release commit's recorded evidence (release preflight)"),
+):
+    for gate in ("rubric", "deterministic-builds", "security-refresh"):
+        require_step_contains(
+            workflow,
+            step,
+            f"--gate {gate} --profile default",
+            f"{step} must verify the {gate} record for the released tree",
+        )
     require_not_contains(
         workflow,
         "cancel-in-progress: true",

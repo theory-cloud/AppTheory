@@ -1419,6 +1419,11 @@ var releaseHygieneJobs = []releaseHygieneJob{
 		reason: "dependency-scan freshness bound: a scan record older than 24h fails the promotion",
 	},
 	{
+		job: "promotion-gates",
+		reason: "verifies the recorded security and build gates for the promoted tree, which the " +
+			"promotion lane does not re-execute",
+	},
+	{
 		job:    prereleaseID,
 		reason: "promotion-edge release-eligibility predicate for the staging content being promoted",
 	},

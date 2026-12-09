@@ -149,6 +149,51 @@ jobs:
           git config --global --add safe.directory "${GITHUB_WORKSPACE}"
           bash scripts/gov-attestation/run-lane.sh
 
+  promotion-gates:
+    name: Promotion gate evidence
+    # A promotion pull request carries content staging already proved, so the
+    # promotion lane does not re-execute the source suite -- it verifies the
+    # recorded evidence for the content it is about to ship. Without this step a
+    # promotion could merge on release hygiene alone while the security and build
+    # records for the promoted tree are absent or stale (THE-3780 row 63). The
+    # verifier runs from the protected staging lane; only the verified content is
+    # the pull request's own.
+    if: (github.event_name == 'pull_request' || github.event_name == 'pull_request_review') && (github.event.pull_request.base.ref == 'premain' || github.event.pull_request.base.ref == 'main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout trusted verifier code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          # Verifier code comes from the protected staging lane, never from the
+          # promoted content it verifies.
+          ref: refs/heads/staging
+          path: verifier
+      - name: Checkout the promoted content
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: content
+      - name: Verify the promoted rubric record
+        working-directory: verifier
+        env:
+          APPTHEORY_EVIDENCE_ROOT: ${{ github.workspace }}/content
+        run: bash scripts/evidence/verify-gate.sh --gate rubric --profile default --root "${APPTHEORY_EVIDENCE_ROOT}"
+      - name: Verify the promoted deterministic-build record
+        working-directory: verifier
+        env:
+          APPTHEORY_EVIDENCE_ROOT: ${{ github.workspace }}/content
+        run: bash scripts/evidence/verify-gate.sh --gate deterministic-builds --profile default --root "${APPTHEORY_EVIDENCE_ROOT}"
+      - name: Verify the promoted dependency-scan freshness
+        working-directory: verifier
+        env:
+          APPTHEORY_EVIDENCE_ROOT: ${{ github.workspace }}/content
+        run: bash scripts/evidence/verify-gate.sh --gate security-refresh --profile default --root "${APPTHEORY_EVIDENCE_ROOT}"
+
   release-security-gates:
     name: Release/security gates
     # Deliberately unconditional: scripts/verify-ci-rubric-enforced.sh forbids a

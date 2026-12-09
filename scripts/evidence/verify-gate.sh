@@ -21,14 +21,18 @@
 #
 # Exit codes: 0 the record applies to this tree; 1 no applicable record.
 #
-# Usage: scripts/evidence/verify-gate.sh --gate <gate-id> [--profile <id>]
+# Usage: scripts/evidence/verify-gate.sh --gate <gate-id> [--profile <id>] [--root <dir>]
+#
+# `--root` verifies a different tree with this checkout's verifier: the promotion
+# lane and the release preflight run the verifier from the protected ref against
+# the content they are about to ship.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-cd "${repo_root}"
 
 gate=""
 profile=""
+root=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --gate)
@@ -39,9 +43,13 @@ while [[ $# -gt 0 ]]; do
       profile="${2:-}"
       shift 2
       ;;
+    --root)
+      root="${2:-}"
+      shift 2
+      ;;
     --help|-h)
       cat <<'USAGE'
-usage: scripts/evidence/verify-gate.sh --gate <gate-id> [--profile <id>]
+usage: scripts/evidence/verify-gate.sh --gate <gate-id> [--profile <id>] [--root <dir>]
 
 Verifies the gate's reviewed evidence record for the requested tracked proof
 profile, then its declared fallback profiles, then its composed gates. Nothing
@@ -56,6 +64,15 @@ USAGE
       ;;
   esac
 done
+
+if [[ -n "${root}" ]]; then
+  [[ -d "${root}" ]] || {
+    echo "verify-gate: FAIL (--root ${root} is not a directory)" >&2
+    exit 1
+  }
+  repo_root="$(cd "${root}" && pwd)"
+fi
+cd "${repo_root}"
 
 if [[ -z "${gate}" ]]; then
   echo "verify-gate: FAIL (--gate is required)" >&2
