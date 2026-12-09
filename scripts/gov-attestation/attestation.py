@@ -113,7 +113,16 @@ ISOLATION_KEYS = {
     "hostHomeMounted",
     "hostSocketMounted",
     "freshWorkspace",
+    # The egress probe is encoded configuration: the targets it connects to and
+    # the mechanisms it may try. A probe target is an IP literal so the result
+    # never depends on resolver state, and an unlisted mechanism is not tried.
+    "networkProbe",
+    "egressMechanisms",
 }
+NETWORK_PROBE_KEYS = {"targets", "timeoutMs"}
+PROBE_TARGET_KEYS = {"host", "port"}
+EGRESS_MECHANISM_KEYS = {"name", "argv"}
+IPV4_RE = re.compile(r"^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$")
 BOOTSTRAP_KEYS = {"allowPendingProtectedPolicyForRefs", "requiresMissingPath", "maximumAgeSeconds"}
 
 
@@ -144,6 +153,8 @@ class TrustPolicy:
     credential_modes: tuple[str, ...]
     merge_eligible_credential_mode: str
     network_egress: tuple[str, ...]
+    network_probe: dict[str, Any]
+    egress_mechanisms: tuple[dict[str, Any], ...]
     host_home_mounted: bool
     host_socket_mounted: bool
     fresh_workspace: bool
@@ -213,6 +224,42 @@ def load_policy(path: Path | None = None) -> TrustPolicy:
         )
     if isolation["freshWorkspace"] is not True:
         raise ContractError("policy-invalid", "isolation.freshWorkspace must be true")
+    probe = isolation["networkProbe"]
+    _require_keys(probe, NETWORK_PROBE_KEYS, "isolation.networkProbe")
+    targets = probe["targets"]
+    if not isinstance(targets, list) or not targets:
+        raise ContractError("policy-invalid", "isolation.networkProbe.targets must be a nonempty array")
+    for target in targets:
+        _require_keys(target, PROBE_TARGET_KEYS, "isolation.networkProbe.targets[]")
+        if not IPV4_RE.fullmatch(str(target["host"])):
+            raise ContractError(
+                "policy-invalid",
+                "isolation.networkProbe.targets[].host must be an IPv4 literal so the probe "
+                "result cannot depend on resolver state",
+            )
+        port = target["port"]
+        if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
+            raise ContractError("policy-invalid", "isolation.networkProbe.targets[].port must be 1-65535")
+    timeout_ms = probe["timeoutMs"]
+    if not isinstance(timeout_ms, int) or isinstance(timeout_ms, bool) or not 100 <= timeout_ms <= 10000:
+        raise ContractError("policy-invalid", "isolation.networkProbe.timeoutMs must be 100-10000")
+    mechanisms = isolation["egressMechanisms"]
+    if not isinstance(mechanisms, list) or not mechanisms:
+        raise ContractError("policy-invalid", "isolation.egressMechanisms must be a nonempty array")
+    seen_mechanisms: set[str] = set()
+    for mechanism in mechanisms:
+        _require_keys(mechanism, EGRESS_MECHANISM_KEYS, "isolation.egressMechanisms[]")
+        name = str(mechanism["name"])
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", name):
+            raise ContractError("policy-invalid", "isolation.egressMechanisms[].name must be a lowercase identifier")
+        if name in seen_mechanisms:
+            raise ContractError("policy-invalid", f"isolation.egressMechanisms names {name} twice")
+        seen_mechanisms.add(name)
+        argv = mechanism["argv"]
+        if not isinstance(argv, list) or not argv or not all(isinstance(item, str) and item for item in argv):
+            raise ContractError(
+                "policy-invalid", "isolation.egressMechanisms[].argv must be a nonempty string array"
+            )
     return TrustPolicy(
         version=1,
         contract=raw["contract"],
@@ -230,6 +277,13 @@ def load_policy(path: Path | None = None) -> TrustPolicy:
         credential_modes=_string_tuple(isolation["credentialModes"], "isolation.credentialModes"),
         merge_eligible_credential_mode=str(isolation["mergeEligibleCredentialMode"]),
         network_egress=_string_tuple(isolation["networkEgress"], "isolation.networkEgress"),
+        network_probe={
+            "targets": [{"host": str(item["host"]), "port": int(item["port"])} for item in targets],
+            "timeoutMs": int(timeout_ms),
+        },
+        egress_mechanisms=tuple(
+            {"name": str(item["name"]), "argv": [str(arg) for arg in item["argv"]]} for item in mechanisms
+        ),
         host_home_mounted=bool(isolation["hostHomeMounted"]),
         host_socket_mounted=bool(isolation["hostSocketMounted"]),
         fresh_workspace=bool(isolation["freshWorkspace"]),

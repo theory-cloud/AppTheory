@@ -5,7 +5,11 @@
     "path": "scripts/gov-attestation/attestation.schema.json",
     "sha256": "sha256:57ac8722ef534e35de9263c08a0984f02ca5572a1130de37d51c749bb8568bd1"
   },
-  "protectedRefs": ["refs/heads/staging", "refs/heads/premain", "refs/heads/main"],
+  "protectedRefs": [
+    "refs/heads/staging",
+    "refs/heads/premain",
+    "refs/heads/main"
+  ],
   "protectedVerifierWorkflow": ".github/workflows/ci.yml#attestation-attestor",
   "producerWorkflow": ".github/workflows/ci.yml#attestation-execution",
   "candidateEvent": {
@@ -17,15 +21,67 @@
   "isolation": {
     "protectedRunnerKind": "fresh_ci_container",
     "localRunnerKind": "isolated_local_container",
-    "credentialModes": ["none"],
+    "credentialModes": [
+      "none"
+    ],
     "mergeEligibleCredentialMode": "none",
-    "networkEgress": ["none", "restricted"],
+    "networkEgress": [
+      "none",
+      "restricted"
+    ],
     "hostHomeMounted": false,
     "hostSocketMounted": false,
-    "freshWorkspace": true
+    "freshWorkspace": true,
+    "networkProbe": {
+      "targets": [
+        {
+          "host": "1.1.1.1",
+          "port": 443
+        },
+        {
+          "host": "8.8.8.8",
+          "port": 443
+        },
+        {
+          "host": "9.9.9.9",
+          "port": 443
+        }
+      ],
+      "timeoutMs": 2000
+    },
+    "egressMechanisms": [
+      {
+        "name": "unshare-user-net",
+        "argv": [
+          "unshare",
+          "--user",
+          "--map-root-user",
+          "--net",
+          "--"
+        ]
+      },
+      {
+        "name": "unshare-net",
+        "argv": [
+          "unshare",
+          "--net",
+          "--"
+        ]
+      },
+      {
+        "name": "sandbox-exec-deny-network",
+        "argv": [
+          "sandbox-exec",
+          "-p",
+          "(version 1)(allow default)(deny network*)"
+        ]
+      }
+    ]
   },
   "bootstrap": {
-    "allowPendingProtectedPolicyForRefs": ["refs/heads/staging"],
+    "allowPendingProtectedPolicyForRefs": [
+      "refs/heads/staging"
+    ],
     "requiresMissingPath": "scripts/gov-attestation/attestation-policy.json",
     "maximumAgeSeconds": 86400
   },

@@ -74,7 +74,14 @@ def build_manifest(bundle: isolation.ExecutionBundle) -> dict[str, Any]:
                 "kind": bundle.runner_kind,
                 "fresh_workspace": True,
                 "credentials": "none",
-                "network_egress": "restricted",
+                # Measured, not asserted: the collector refuses to produce a
+                # bundle unless its probe reported no egress from the context the
+                # plan executed in (see isolation.observe_egress).
+                "network_egress": str(bundle.sentinels["networkEgress"]),
+                "network_egress_enforcement": str(bundle.sentinels["networkEgressEnforcement"]),
+                "network_egress_mechanism": str(bundle.sentinels["networkEgressMechanism"]),
+                "network_egress_probe": bundle.sentinels["networkEgressProbe"],
+                "network_egress_mechanisms_tried": bundle.sentinels["networkEgressMechanismsTried"],
                 "host_socket_mounted": bool(bundle.sentinels.get("hostSocketMounted")),
                 "host_home_mounted": bool(bundle.sentinels.get("hostHomeMounted")),
             },
@@ -112,6 +119,9 @@ def write_records(bundle: isolation.ExecutionBundle, out_dir: Path) -> list[dict
             "gate": command.gate,
             "profile": command.profile,
             "status": record_status(command.exit_code),
+            # The network mechanism this command actually executed under, so a
+            # PASS is never separated from the isolation it was produced in.
+            "networkEgressMechanism": command.egress_mechanism,
             "argv": list(command.argv),
             "argv_sha256": command.argv_sha256(),
             "exitCode": command.exit_code,
@@ -182,7 +192,7 @@ def build_attestation(
                 "image_sha256": bundle.toolchain_sha256,
                 "fresh_workspace": True,
                 "credentials": "none",
-                "network_egress": "restricted",
+                "network_egress": str(bundle.sentinels["networkEgress"]),
                 "host_socket_mounted": bool(bundle.sentinels.get("hostSocketMounted")),
                 "host_home_mounted": bool(bundle.sentinels.get("hostHomeMounted")),
             },
@@ -350,7 +360,14 @@ def main(argv: list[str] | None = None) -> int:
             repo, [str(item) for item in plan["toolchainLock"]]
         )
         env = isolation.sanitized_env(home, workspace / ".tmp")
-        bundle.sentinels = isolation.probe_sentinels(workspace, home, host_home, env)
+        # Measure the network property before anything executes, enforce it by
+        # running the plan inside the measured mechanism, and read it back after
+        # the last command. Every one of the three can refuse the run.
+        egress = isolation.observe_egress(
+            isolation.egress_probe_config(policy),
+            allowed=policy.network_egress,
+        )
+        bundle.sentinels = isolation.probe_sentinels(workspace, home, host_home, env, egress)
         bundle.commands = isolation.execute_plan(
             repo=repo,
             plan={"id": plan["id"], "commands": [
@@ -368,7 +385,12 @@ def main(argv: list[str] | None = None) -> int:
             home=home,
             log_dir=log_dir,
             host_home=host_home,
+            egress_command=egress.command,
         )
+        enforced = isolation.verify_egress_still_enforced(
+            egress, isolation.egress_probe_config(policy)
+        )
+        bundle.sentinels["networkEgressProbe"]["enforcedAfterRun"] = enforced
         bundle.completed_at = isolation.utc_timestamp()
         manifest = build_manifest(bundle)
         manifest_sha256 = manifest_digest(manifest)

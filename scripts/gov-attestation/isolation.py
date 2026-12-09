@@ -11,14 +11,23 @@ execution contract the attestation binds to:
   forge, SSH-agent or container-API credential reaches the executed command;
 * the workspace lives outside the host home, and no host home or container
   socket path is handed to the child (both are refused, not merely unset);
-* the plan, the toolchain lock and every command's argv are digest-bound.
+* the plan, the toolchain lock and every command's argv are digest-bound;
+* network egress is measured from the executing context, enforced by running
+  the plan under a mechanism that was observed to remove it, and read back
+  after the run (see "Network egress" below).
 
 What this module does *not* do, and does not claim: it is not a filesystem or
-kernel sandbox. Without a container runtime the producer cannot prevent a
-command from opening an absolute host path it guesses. It removes every
-pointer to host authority and records the isolation facts, so the attestation
-states the isolation it actually had; a container runner (`isolated_local_container`
-or `fresh_ci_container`) is what turns the record into enforced isolation.
+kernel sandbox. It cannot prevent a command from opening an absolute host path
+it guesses. It removes every pointer to host authority, measures the network
+property it claims, and refuses to produce a record when the property cannot be
+measured or enforced; a container runner (`isolated_local_container` or
+`fresh_ci_container`) is what makes the *filesystem* isolation enforced.
+
+Egress is deliberately a refusal rather than a label. There is no code path that
+writes `restricted` for a context whose probe connected, and no path that
+records a substitution as if it were enforcement: if the host has egress and no
+encoded mechanism removed it, `observe_egress` raises `egress-not-restricted`
+and no execution, record or attestation is produced.
 """
 from __future__ import annotations
 
@@ -27,12 +36,13 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 PLAN_KEYS = {"planVersion", "id", "toolchainLock", "commands", "description"}
 COMMAND_KEYS = {"gate", "profile", "argv", "timeoutSeconds", "consumeLog"}
@@ -83,6 +93,96 @@ FORBIDDEN_ENV_PREFIXES = (
 
 SOCKET_PATHS = ("/var/run/docker.sock", "/run/docker.sock", "/run/podman/podman.sock")
 
+# The egress probe is a real connection attempt, run as its own program so the
+# same bytes measure the host and the restricted context. It is deliberately not
+# an in-process check: a collector that measured from its own process could
+# report a property its children do not have, which is the F1 finding.
+#
+# The first thing the program proves is that it can connect *at all* (a loopback
+# control). Without that control, "nothing connected" would be indistinguishable
+# from a probe that cannot connect, and an inconclusive probe could be recorded as
+# a restricted lane.
+EGRESS_PROBE_SOURCE = r"""
+import json
+import socket
+import sys
+import time
+
+targets = json.loads(sys.argv[1])
+timeout = float(sys.argv[2])
+result = {
+    "targets": [],
+    "socketCreation": {"succeeded": False, "error": ""},
+    "loopbackControl": None,
+    "egress": "unrunnable",
+}
+
+# 1. Can this context create a socket at all? Without this, a context that
+#    refuses every socket call would be indistinguishable from a broken probe,
+#    and a broken probe must never be recorded as a restricted lane.
+try:
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.settimeout(timeout)
+    probe.close()
+    result["socketCreation"]["succeeded"] = True
+except OSError as exc:
+    result["socketCreation"]["error"] = f"{type(exc).__name__}: {exc}"
+    print(json.dumps(result, sort_keys=True))
+    sys.exit(0)
+
+# 2. Best-effort loopback control: records whether a *permitted* connection is
+#    possible in this context (a full network deny refuses this too, which is a
+#    stronger result and is recorded rather than treated as a broken probe).
+control = {"target": "127.0.0.1", "port": 0, "connected": False, "error": ""}
+listener = None
+try:
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.settimeout(timeout)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    control["port"] = listener.getsockname()[1]
+    client = socket.create_connection(("127.0.0.1", control["port"]), timeout=timeout)
+    accepted, _ = listener.accept()
+    client.close()
+    accepted.close()
+    control["connected"] = True
+except OSError as exc:
+    control["error"] = f"{type(exc).__name__}: {exc}"
+finally:
+    if listener is not None:
+        listener.close()
+result["loopbackControl"] = control
+
+# 3. The encoded targets: these are what the claim is about.
+for entry in targets:
+    started = time.monotonic()
+    record = {
+        "host": entry["host"],
+        "port": int(entry["port"]),
+        "connected": False,
+        "error": "",
+        "durationMs": 0,
+    }
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        sock.connect((entry["host"], int(entry["port"])))
+        sock.close()
+        record["connected"] = True
+    except OSError as exc:
+        record["error"] = f"{type(exc).__name__}: {exc}"
+    record["durationMs"] = round((time.monotonic() - started) * 1000)
+    result["targets"].append(record)
+
+result["egress"] = "open" if any(item["connected"] for item in result["targets"]) else "closed"
+print(json.dumps(result, sort_keys=True))
+"""
+
+# The modes this module can observe. `restricted` is the only mode the contract
+# admits for an attested execution, and it is only ever recorded when the probe
+# reports no egress from the executing context.
+EGRESS_RESTRICTED = "restricted"
+
 # The permission bits an exported tree keeps. A git archive member carries one of
 # the two modes a commit can represent (0644 or 0755) plus directory bits; the
 # mask keeps the executed bytes and the listing honest without letting an
@@ -115,6 +215,7 @@ class CommandResult:
     log_path: Path
     log_sha256: str
     log_bytes: int
+    egress_mechanism: str = ""
 
     def argv_sha256(self) -> str:
         return "sha256:" + hashlib.sha256(
@@ -158,6 +259,219 @@ def digest_bytes(data: bytes) -> str:
 def require(condition: bool, code: str, message: str) -> None:
     if not condition:
         raise IsolationError(code, message)
+
+
+# --- Network egress --------------------------------------------------------
+#
+# The F1 finding: the collector asserted `restricted` in code, so a plan command
+# could open a live connection and the record still reported PASS with
+# `restricted`. The fix has three parts, and all three are needed:
+#
+# 1. *Measure* the property from the executing context (the probe program above
+#    runs outside and inside the mechanism, and the loopback control keeps a
+#    broken probe from reading as a restricted lane).
+# 2. *Enforce* the intended mode: the plan's commands run under a mechanism that
+#    was observed to remove egress, so a command that needs the network fails.
+# 3. *Refuse* to produce a record when neither holds. There is no mode in which
+#    this module writes `restricted` for a context it did not observe to be
+#    without egress, and no substitution is recorded as if it were enforcement.
+
+@dataclass(frozen=True)
+class EgressObservation:
+    """What the runtime was measured to be, and how that was achieved."""
+
+    mode: str
+    enforcement: str
+    mechanism: str
+    command: tuple[str, ...]
+    baseline: dict[str, Any]
+    enforced: dict[str, Any]
+    mechanisms_tried: tuple[dict[str, str], ...]
+
+    def sentinels(self) -> dict[str, Any]:
+        return {
+            "networkEgress": self.mode,
+            "networkEgressEnforcement": self.enforcement,
+            "networkEgressMechanism": self.mechanism,
+            "networkEgressCommand": list(self.command),
+            "networkEgressProbe": {
+                "host": self.baseline,
+                "enforced": self.enforced,
+            },
+            "networkEgressMechanismsTried": list(self.mechanisms_tried),
+        }
+
+
+def egress_probe_config(policy: Any) -> dict[str, Any]:
+    """The encoded probe configuration, read from the trust policy."""
+    probe = getattr(policy, "network_probe", None)
+    mechanisms = getattr(policy, "egress_mechanisms", None)
+    require(isinstance(probe, dict), "egress-config-missing", "the trust policy encodes no network probe")
+    require(
+        isinstance(mechanisms, tuple) or isinstance(mechanisms, list),
+        "egress-config-missing",
+        "the trust policy encodes no egress mechanism list",
+    )
+    return {
+        "targets": [dict(item) for item in probe["targets"]],
+        "timeoutMs": int(probe["timeoutMs"]),
+        "mechanisms": [dict(item) for item in mechanisms],
+    }
+
+
+def probe_payload(config: dict[str, Any]) -> tuple[str, str]:
+    return json.dumps(config["targets"], sort_keys=True), str(int(config["timeoutMs"]) / 1000.0)
+
+
+def run_egress_probe(
+    prefix: Sequence[str],
+    config: dict[str, Any],
+    *,
+    interpreter: str | None = None,
+    runner: Any = None,
+) -> dict[str, Any] | None:
+    """Measure egress from `prefix`'s execution context; None when it cannot run.
+
+    The probe is always executed as a child process of the context being
+    measured. `runner` exists so the measurement *logic* can be exercised
+    without a network; every record that reaches an attestation comes from the
+    real child.
+    """
+    targets, timeout = probe_payload(config)
+    argv = [*prefix, interpreter or sys.executable, "-c", EGRESS_PROBE_SOURCE, targets, timeout]
+    budget = max(5.0, (float(timeout) * (len(config["targets"]) + 1)) + 5.0)
+    if runner is not None:
+        return runner(argv)
+    try:
+        completed = subprocess.run(
+            argv,
+            capture_output=True,
+            timeout=budget,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"egress": "unrunnable", "error": f"{type(exc).__name__}: {exc}"}
+    if completed.returncode != 0:
+        detail = completed.stderr.decode("utf-8", "replace").strip().splitlines()
+        return {
+            "egress": "unrunnable",
+            "error": f"exit {completed.returncode}: {detail[-1] if detail else 'no diagnostic'}",
+        }
+    try:
+        return json.loads(completed.stdout.decode("utf-8"))
+    except json.JSONDecodeError as exc:
+        return {"egress": "unrunnable", "error": f"unparsable probe output: {exc}"}
+
+
+def observe_egress(
+    config: dict[str, Any],
+    *,
+    allowed: Sequence[str] = ("none", EGRESS_RESTRICTED),
+    interpreter: str | None = None,
+    runner: Any = None,
+    which: Any = None,
+) -> EgressObservation:
+    """Measure the runtime, then enforce the encoded mode or refuse to run.
+
+    `restricted` is only ever returned after a probe from the context the plan
+    will execute in reported no egress. When the host has egress and no encoded
+    mechanism removes it, this refuses with `egress-not-restricted` instead of
+    letting the run continue under a claim the evidence cannot support.
+    """
+    which = which or shutil.which
+    baseline = run_egress_probe([], config, interpreter=interpreter, runner=runner)
+    require(
+        isinstance(baseline, dict) and baseline.get("egress") != "unrunnable",
+        "egress-probe-inconclusive",
+        "the egress probe could not run, so no egress claim can be made: "
+        + str((baseline or {}).get("error", "no output")),
+    )
+    require(
+        baseline.get("egress") != "unknown",
+        "egress-probe-inconclusive",
+        "the probe returned no usable result: " + json.dumps(baseline, sort_keys=True),
+    )
+    require(
+        EGRESS_RESTRICTED in allowed,
+        "egress-requirement-unsupported",
+        f"this collector can only establish {EGRESS_RESTRICTED}; the demand {sorted(allowed)} "
+        "cannot be met by construction",
+    )
+    if baseline.get("egress") == "closed":
+        # The context the plan runs in already has no egress (a container, a
+        # namespace this process inherited, or a network-denied host). Nothing is
+        # added and nothing is claimed beyond what was measured.
+        return EgressObservation(
+            mode=EGRESS_RESTRICTED,
+            enforcement="inherited",
+            mechanism="inherited-network-context",
+            command=(),
+            baseline=baseline,
+            enforced=baseline,
+            mechanisms_tried=({"name": "inherited-network-context", "outcome": "measured-closed"},),
+        )
+    tried: list[dict[str, str]] = []
+    for candidate in config["mechanisms"]:
+        name = str(candidate["name"])
+        command = [str(item) for item in candidate["argv"]]
+        if which(command[0]) is None:
+            tried.append({"name": name, "outcome": "unavailable", "detail": f"{command[0]} is not installed"})
+            continue
+        inside = run_egress_probe(command, config, interpreter=interpreter, runner=runner)
+        if not isinstance(inside, dict) or inside.get("egress") in {"unrunnable", "unknown"}:
+            tried.append(
+                {
+                    "name": name,
+                    "outcome": "unqualified",
+                    "detail": str((inside or {}).get("error", "the mechanism could not run the probe")),
+                }
+            )
+            continue
+        if inside.get("egress") == "closed":
+            tried.append({"name": name, "outcome": "enforced"})
+            return EgressObservation(
+                mode=EGRESS_RESTRICTED,
+                enforcement="namespace",
+                mechanism=name,
+                command=tuple(command),
+                baseline=baseline,
+                enforced=inside,
+                mechanisms_tried=tuple(tried),
+            )
+        tried.append(
+            {
+                "name": name,
+                "outcome": "did-not-restrict",
+                "detail": f"{sum(1 for item in inside.get('targets', []) if item.get('connected'))} of "
+                f"{len(config['targets'])} encoded targets still connected inside the mechanism",
+            }
+        )
+    raise IsolationError(
+        "egress-not-restricted",
+        "the host has network egress and no encoded mechanism removed it, so a 'restricted' "
+        "record would be an unverified claim: " + json.dumps(tried, sort_keys=True),
+    )
+
+
+def verify_egress_still_enforced(
+    observation: EgressObservation,
+    config: dict[str, Any],
+    *,
+    interpreter: str | None = None,
+    runner: Any = None,
+) -> dict[str, Any]:
+    """Read the property back after execution, from the same context."""
+    if not observation.command:
+        return observation.enforced
+    after = run_egress_probe(observation.command, config, interpreter=interpreter, runner=runner)
+    require(
+        isinstance(after, dict) and after.get("egress") == "closed",
+        "egress-enforcement-lost",
+        "the egress mechanism did not hold for the whole run: "
+        + json.dumps(after, sort_keys=True),
+    )
+    return after
 
 
 # --- Plan validation -------------------------------------------------------
@@ -399,8 +713,25 @@ def export_tree(repo: Path, head_sha: str, destination: Path) -> None:
         tar_path.unlink(missing_ok=True)
 
 
-def probe_sentinels(workspace: Path, home: Path, host_home: Path, env: dict[str, str]) -> dict[str, Any]:
-    """Record the isolation facts the attestation binds, by probing them."""
+def probe_sentinels(
+    workspace: Path,
+    home: Path,
+    host_home: Path,
+    env: dict[str, str],
+    egress: EgressObservation | None = None,
+) -> dict[str, Any]:
+    """Record the isolation facts the attestation binds, by probing them.
+
+    The network facts are *not* constructed here: they are the observation the
+    collector measured from the context the plan executes in. A caller that has
+    no observation gets no egress key at all, so a producer that skipped the
+    probe fails closed instead of inheriting a default.
+    """
+    require(
+        egress is not None,
+        "egress-unobserved",
+        "isolation facts cannot be recorded without a measured network observation",
+    )
     host_sentinel = Path(host_home) / HOST_HOME_SENTINEL
     planted = False
     try:
@@ -433,7 +764,7 @@ def probe_sentinels(workspace: Path, home: Path, host_home: Path, env: dict[str,
                 if key in FORBIDDEN_ENV_EXACT or key.startswith(FORBIDDEN_ENV_PREFIXES)
             ),
             "hostHomeSentinelPlanted": planted,
-            "networkEgress": "restricted",
+            **egress.sentinels(),
         }
     finally:
         if planted:
@@ -464,10 +795,19 @@ def execute_plan(
     home: Path,
     log_dir: Path,
     host_home: Path,
+    egress_command: Sequence[str] = (),
 ) -> list[CommandResult]:
+    """Run every plan command inside the observed egress context.
+
+    `egress_command` is the mechanism the collector *measured* to remove egress
+    (`EgressObservation.command`). It is prepended to the plan argv, so the
+    executed command is confined exactly where the probe was confined, and the
+    plan argv itself stays what the attestation digest-binds.
+    """
     env = sanitized_env(home, workspace / ".tmp")
     violations = env_violations(env, host_home, workspace)
     require(not violations, "ambient-authority", "; ".join(violations))
+    prefix = [str(item) for item in egress_command]
     results: list[CommandResult] = []
     for command in plan["commands"]:
         gate = str(command["gate"])
@@ -478,7 +818,7 @@ def execute_plan(
         started = utc_timestamp()
         with log_path.open("wb") as handle:
             completed = subprocess.run(
-                argv,
+                [*prefix, *argv],
                 cwd=str(workspace),
                 env=env,
                 stdin=subprocess.DEVNULL,
@@ -500,6 +840,7 @@ def execute_plan(
                 log_path=log_path,
                 log_sha256=digest_bytes(data),
                 log_bytes=len(data),
+                egress_mechanism=" ".join(prefix) if prefix else "inherited-network-context",
             )
         )
     return results

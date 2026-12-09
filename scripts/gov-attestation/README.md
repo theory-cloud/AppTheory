@@ -16,15 +16,45 @@ re-vendor it and update the pin in the same change, or the pin refuses both.
 
 | Piece | Surface | What it proves |
 | --- | --- | --- |
-| `isolation.py` | local/CI execution | The executed bytes are the committed tree, exported into a fresh workspace; the child environment is an allowlist; a host home or container socket is refused and its absence is probed. |
+| `isolation.py` | local/CI execution | The executed bytes are the committed tree, exported into a fresh workspace; the child environment is an allowlist; a host home or container socket is refused and its absence is probed; network egress is measured, enforced and read back. |
 | `producer.py` | candidate pull request, no secrets | A digest-bound command plan ran, with one command/exit/log digest per gate and an artifact manifest. Its output is `isolated_local` and **never** merge-eligible. |
 | `attester.py` | protected ref, readback | The actual run attempt, head, tree and artifact manifest of that run, read back from the run API, plus the verifier's own ancestry. Trust is decided by where the verifier code came from. |
 | `consumer.py` | any CI gate | Fail-closed verification: valid, fresh, bound to *this* head/tree/run/attempt/manifest/verifier pin, and eligible only for a `pull_request` source with `refs/pull/<number>/head`. |
 | `attestation.py` | shared | The contract: offline schema evaluation (unknown keywords fail closed), semantics, binding and age. |
 
 `attestation-policy.json` is the encoded stage configuration. It is the only
-configuration input: no environment variable selects a trust decision, and an
-undeclared policy key is refused rather than ignored.
+configuration input: no environment variable selects a trust decision, an
+undeclared policy key is refused rather than ignored, and the egress probe
+targets and mechanisms are encoded there rather than in code.
+
+## Network egress is measured, enforced and read back
+
+`networkEgress` used to be written in code, so a plan command could open a live
+TCP connection and the run still reported `PASS` beside `restricted`
+(AT1391-R0-F1). It is now a property the collector has to establish:
+
+1. **Measure.** A probe program (the same bytes, run as a child) attempts a TCP
+   connection to every encoded probe target from the context that is about to
+   execute the plan. It first proves it can create a socket at all, so a broken
+   probe can never read as an isolated lane, and it records the loopback control
+   and every target's error class.
+2. **Enforce.** If the host has egress, the collector tries the encoded
+   mechanisms in order (`unshare --user --map-root-user --net`,
+   `unshare --net`, macOS `sandbox-exec` deny-network) and *qualifies* each one
+   by re-running the same probe inside it. Only a mechanism that measures closed
+   is used, it is prepended to every plan command, and the property is measured
+   again after the last command.
+3. **Refuse.** If the host has egress and no encoded mechanism removed it, the
+   producer raises `egress-not-restricted` and produces no record and no
+   attestation. There is no substitution mode in which unrestricted egress is
+   reported as restricted, because the contract schema admits only `none` and
+   `restricted` for an attested execution: the honest alternative to enforcement
+   is refusal, not a relabel.
+
+The measured facts travel with the run: `execution.json` carries the host probe,
+the enforced probe, the post-run probe and the mechanisms tried, and each record
+names the mechanism its command actually executed under. Because the manifest is
+digest-bound into the attestation, the probe evidence is bound to the run too.
 
 ## Exit codes
 
@@ -61,8 +91,16 @@ merge eligibility. The tolerance disappears without a follow-up change.
   derived tree. An artifact upload/download digest readback needs an action pin
   reviewed on its own terms and is not wired here.
 - The producer removes every pointer to host authority and probes their
-  absence. It is not a kernel sandbox: the `fresh_ci_container` class is what
-  makes the record enforced isolation.
+  absence. Its filesystem isolation is not a kernel sandbox: the
+  `fresh_ci_container` class is what makes that part enforced. Network egress is
+  different, and stronger: it is measured rather than claimed, the plan runs
+  inside the measured mechanism, and a host where no encoded mechanism removes
+  egress produces a refusal instead of a record (`egress-not-restricted`).
+- The encoded probe targets are three public HTTPS endpoints. A host that
+  blocks exactly those addresses while allowing other egress would be measured
+  as closed; the per-target error classes are recorded so a reviewer can see
+  what was observed, and the mechanism path does not depend on that inference
+  because it compares the host probe with the in-mechanism probe.
 - `run-lane.sh --local-readback` exists for reviewer dry runs only. It prints a
   notice, proves orchestration rather than the run, and the CI job never uses
   it.

@@ -535,5 +535,303 @@ class ProducerAttesterEndToEndTests(unittest.TestCase):
         self.assertIn("verifier-self", output)
 
 
+class NetworkEgressTests(unittest.TestCase):
+    """AT1391-R0-F1 controls: egress is measured and enforced, never asserted.
+
+    The reproduced defect: the collector wrote `networkEgress: restricted` in
+    code, so a plan command could complete a live TCP connection and the run
+    still reported PASS with `restricted`. Every control below keeps one half of
+    the fixed behaviour honest -- the measurement, the enforcement, or the
+    refusal -- and the end-to-end controls drive the real producer.
+    """
+
+    CONFIG = {
+        "targets": [{"host": "1.1.1.1", "port": 443}, {"host": "8.8.8.8", "port": 443}],
+        "timeoutMs": 250,
+        "mechanisms": [{"name": "encoded-mechanism", "argv": ["encoded-mechanism", "--net"]}],
+    }
+
+    @staticmethod
+    def _probe(egress: str, **extra: object) -> dict:
+        result = {
+            "egress": egress,
+            "socketCreation": {"succeeded": egress != "unrunnable", "error": ""},
+            "loopbackControl": {"target": "127.0.0.1", "port": 1, "connected": True, "error": ""},
+            "targets": [
+                {"host": "1.1.1.1", "port": 443, "connected": egress == "open", "error": "", "durationMs": 1}
+            ],
+        }
+        result.update(extra)
+        return result
+
+    def _runner(self, outside: dict, inside: dict | None = None):
+        """A probe runner: unconfined calls get `outside`, mechanism calls `inside`."""
+
+        def run(argv: list[str]) -> dict:
+            return inside if inside is not None and len(argv) > 5 else outside
+
+        return run
+
+    def test_repro_unrestricted_egress_is_refused_not_labelled(self) -> None:
+        config = dict(self.CONFIG, mechanisms=[])
+        with self.assertRaises(isolation.IsolationError) as caught:
+            isolation.observe_egress(config, runner=self._runner(self._probe("open")))
+        self.assertEqual(caught.exception.code, "egress-not-restricted")
+        self.assertIn("unverified claim", caught.exception.message)
+
+    def test_repro_a_mechanism_that_does_not_remove_egress_is_not_enforcement(self) -> None:
+        with self.assertRaises(isolation.IsolationError) as caught:
+            isolation.observe_egress(
+                self.CONFIG,
+                runner=self._runner(self._probe("open"), self._probe("open")),
+                which=lambda _name: "/usr/bin/encoded-mechanism",
+            )
+        self.assertEqual(caught.exception.code, "egress-not-restricted")
+        self.assertIn("did-not-restrict", caught.exception.message)
+
+    def test_control_a_measured_mechanism_is_enforced_and_recorded(self) -> None:
+        observation = isolation.observe_egress(
+            self.CONFIG,
+            runner=self._runner(self._probe("open"), self._probe("closed")),
+            which=lambda _name: "/usr/bin/encoded-mechanism",
+        )
+        sentinels = observation.sentinels()
+        self.assertEqual(sentinels["networkEgress"], "restricted")
+        self.assertEqual(sentinels["networkEgressEnforcement"], "namespace")
+        self.assertEqual(sentinels["networkEgressMechanism"], "encoded-mechanism")
+        self.assertEqual(sentinels["networkEgressProbe"]["host"]["egress"], "open")
+        self.assertEqual(sentinels["networkEgressProbe"]["enforced"]["egress"], "closed")
+        self.assertEqual(
+            [item["outcome"] for item in sentinels["networkEgressMechanismsTried"]], ["enforced"]
+        )
+
+    def test_control_an_already_closed_context_is_measured_not_assumed(self) -> None:
+        observation = isolation.observe_egress(
+            dict(self.CONFIG, mechanisms=[]), runner=self._runner(self._probe("closed"))
+        )
+        self.assertEqual(observation.enforcement, "inherited")
+        self.assertEqual(observation.command, ())
+        self.assertEqual(observation.sentinels()["networkEgress"], "restricted")
+
+    def test_repro_a_broken_probe_is_never_a_restricted_lane(self) -> None:
+        broken = {
+            "egress": "unrunnable",
+            "socketCreation": {"succeeded": False, "error": "PermissionError: denied"},
+            "loopbackControl": None,
+            "targets": [],
+        }
+        with self.assertRaises(isolation.IsolationError) as caught:
+            isolation.observe_egress(self.CONFIG, runner=lambda _argv: broken)
+        self.assertEqual(caught.exception.code, "egress-probe-inconclusive")
+
+    def test_repro_enforcement_that_does_not_hold_is_refused(self) -> None:
+        observation = isolation.observe_egress(
+            self.CONFIG,
+            runner=self._runner(self._probe("open"), self._probe("closed")),
+            which=lambda _name: "/usr/bin/encoded-mechanism",
+        )
+        calls = {"count": 0}
+
+        def runner(_argv: list[str]) -> dict:
+            calls["count"] += 1
+            return self._probe("closed") if calls["count"] == 0 else self._probe("open")
+
+        with self.assertRaises(isolation.IsolationError) as caught:
+            isolation.verify_egress_still_enforced(observation, self.CONFIG, runner=runner)
+        self.assertEqual(caught.exception.code, "egress-enforcement-lost")
+
+    def test_repro_isolation_facts_cannot_be_recorded_without_an_observation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = isolation.sanitized_env(root, root)
+            with self.assertRaises(isolation.IsolationError) as caught:
+                isolation.probe_sentinels(root, root, root, env)
+        self.assertEqual(caught.exception.code, "egress-unobserved")
+
+    def test_control_the_probe_targets_and_mechanisms_are_encoded(self) -> None:
+        policy = attestation.load_policy()
+        config = isolation.egress_probe_config(policy)
+        self.assertGreaterEqual(len(config["targets"]), 2, config)
+        for target in config["targets"]:
+            self.assertRegex(target["host"], r"^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$")
+        self.assertTrue(config["mechanisms"], config)
+        # An undeclared probe or mechanism list is refused, not defaulted.
+        raw = json.loads((HERE / "attestation-policy.json").read_text(encoding="utf-8"))
+        del raw["isolation"]["networkProbe"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "policy.json"
+            path.write_text(json.dumps(raw), encoding="utf-8")
+            with self.assertRaises(attestation.ContractError) as caught:
+                attestation.load_policy(path)
+        self.assertEqual(caught.exception.code, "policy-missing-key")
+
+    def test_control_the_shipped_plan_runs_under_the_measured_mechanism(self) -> None:
+        """The plan's own gate command must observe the mechanism it ran under."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            git(root, "init", "-q", "-b", "staging")
+            git(root, "config", "user.email", "factory@theorycloud.ai")
+            git(root, "config", "user.name", "theorycloud factory")
+            (root / "go.mod").write_text("module example\n\ntoolchain go1.27.4\n", encoding="utf-8")
+            git(root, "add", "-A")
+            git(root, "commit", "-q", "-m", "base")
+            staging = git(root, "rev-parse", "HEAD")
+            git(root, "checkout", "-q", "-b", "candidate")
+            (root / "go.mod").write_text("module example\n\ntoolchain go1.27.5\n", encoding="utf-8")
+            git(root, "commit", "-q", "-am", "candidate change")
+            plan = Path(tmp) / "plan.json"
+            plan.write_text(
+                json.dumps(
+                    {
+                        "planVersion": 1,
+                        "id": "mechanism-control",
+                        "toolchainLock": ["go.mod"],
+                        "commands": [
+                            {
+                                "gate": "mechanism",
+                                "profile": "default",
+                                "argv": ["python3", "-c", "raise SystemExit(0)"],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            code, output = run_main(
+                producer,
+                [
+                    "--plan",
+                    str(plan),
+                    "--out",
+                    str(Path(tmp) / "bundle"),
+                    "--repo",
+                    str(root),
+                    "--workspace-root",
+                    str(Path(tmp) / "work"),
+                    "--ref",
+                    "refs/pull/7/head",
+                    "--event",
+                    "pull_request",
+                    "--verifier-checkout",
+                    staging,
+                    "--run-id",
+                    "424244",
+                ],
+            )
+            self.assertEqual(code, 0, output)
+            bundle = json.loads((Path(tmp) / "bundle" / "execution.json").read_text(encoding="utf-8"))
+            runner = bundle["execution"]["runner"]
+            self.assertEqual(runner["network_egress"], "restricted")
+            self.assertIn(runner["network_egress_enforcement"], {"namespace", "inherited"})
+            self.assertEqual(
+                runner["network_egress"],
+                bundle["execution"]["isolation"]["networkEgress"],
+            )
+            record = json.loads(
+                (Path(tmp) / "bundle" / "records" / "mechanism-default.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(record["status"], "PASS")
+            self.assertTrue(record["networkEgressMechanism"], record)
+
+    def test_repro_a_live_connect_command_cannot_pass_under_the_enforced_lane(self) -> None:
+        """The exact F1 defect: a command that needs the network must fail."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            git(root, "init", "-q", "-b", "staging")
+            git(root, "config", "user.email", "factory@theorycloud.ai")
+            git(root, "config", "user.name", "theorycloud factory")
+            (root / "go.mod").write_text("module example\n\ntoolchain go1.27.4\n", encoding="utf-8")
+            git(root, "add", "-A")
+            git(root, "commit", "-q", "-m", "base")
+            staging = git(root, "rev-parse", "HEAD")
+            git(root, "checkout", "-q", "-b", "candidate")
+            (root / "go.mod").write_text("module example\n\ntoolchain go1.27.6\n", encoding="utf-8")
+            git(root, "commit", "-q", "-am", "candidate change")
+            plan = Path(tmp) / "plan.json"
+            plan.write_text(
+                json.dumps(
+                    {
+                        "planVersion": 1,
+                        "id": "hostile-egress",
+                        "toolchainLock": ["go.mod"],
+                        "commands": [
+                            {
+                                "gate": "hostile-live-connect",
+                                "profile": "default",
+                                "argv": [
+                                    "python3",
+                                    "-c",
+                                    "import socket,sys\n"
+                                    "s=socket.socket(); s.settimeout(2)\n"
+                                    "try:\n"
+                                    "    s.connect(('1.1.1.1',443))\n"
+                                    "    print('CONNECTED')\n"
+                                    "    sys.exit(0)\n"
+                                    "except OSError as exc:\n"
+                                    "    print('blocked', exc)\n"
+                                    "    sys.exit(4)\n",
+                                ],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            code, output = run_main(
+                producer,
+                [
+                    "--plan",
+                    str(plan),
+                    "--out",
+                    str(Path(tmp) / "bundle"),
+                    "--repo",
+                    str(root),
+                    "--workspace-root",
+                    str(Path(tmp) / "work"),
+                    "--ref",
+                    "refs/pull/7/head",
+                    "--event",
+                    "pull_request",
+                    "--verifier-checkout",
+                    staging,
+                    "--run-id",
+                    "424245",
+                ],
+            )
+            bundle_dir = Path(tmp) / "bundle"
+            record_path = bundle_dir / "records" / "hostile-live-connect-default.json"
+            log_path = bundle_dir / "logs" / "hostile-live-connect-default.log"
+            # A command that requires the network can never be reported as a pass,
+            # whichever way the lane removes the network: it either runs under a
+            # measured mechanism and fails, or the collector refuses to run at all.
+            self.assertEqual(code, 1, output)
+            if record_path.is_file():
+                record = json.loads(record_path.read_text(encoding="utf-8"))
+                log = log_path.read_text(encoding="utf-8")
+                self.assertEqual(record["status"], "FAIL", log)
+                self.assertNotIn("CONNECTED", log)
+                self.assertIn("blocked", log)
+                self.assertEqual(record["exitCode"], 4)
+                # `restricted` is only permitted beside a probe that did not connect.
+                bundle = json.loads((bundle_dir / "execution.json").read_text(encoding="utf-8"))
+                runner = bundle["execution"]["runner"]
+                self.assertEqual(runner["network_egress"], "restricted")
+                self.assertFalse(
+                    any(
+                        item["connected"]
+                        for item in runner["network_egress_probe"]["enforced"]["targets"]
+                    ),
+                    runner["network_egress_probe"]["enforced"],
+                )
+                self.assertNotEqual(runner["network_egress_enforcement"], "")
+                self.assertEqual(record["networkEgressMechanism"].strip() != "", True)
+            else:
+                # No mechanism on this host and the host has egress: the collector
+                # refuses the run instead of labelling it restricted.
+                self.assertIn("egress-not-restricted", output)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
