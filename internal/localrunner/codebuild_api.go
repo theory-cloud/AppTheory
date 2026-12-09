@@ -329,7 +329,10 @@ func (s *codeBuildService) executeBuild(record *codeBuildRecord, input codeBuild
 		lines = append(lines, variable.Name+"="+variable.Value)
 	}
 	sort.Strings(lines)
-	if err := os.WriteFile(envFile, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+	// The environment file carries the build's variables; it is written with its
+	// final mode and renamed into place so no reader sees a partial or more
+	// broadly readable copy (THE-3780 row 05, F4).
+	if err := writePrivateFile(envFile, []byte(strings.Join(lines, "\n")+"\n")); err != nil {
 		return "FAILED", fmt.Sprintf("write the environment file: %v", err)
 	}
 
