@@ -102,7 +102,9 @@ class EnvironmentIsolationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
             env = isolation.sanitized_env(home, Path(tmp) / "tmp")
-        self.assertEqual(isolation.env_violations(env, Path("/nonexistent")), [])
+        self.assertEqual(
+            isolation.env_violations(env, Path("/nonexistent"), Path(tmp).resolve()), []
+        )
         self.assertNotIn("AWS_ACCESS_KEY_ID", env)
         self.assertNotIn("GITHUB_TOKEN", env)
 
@@ -139,13 +141,27 @@ class EnvironmentIsolationTests(unittest.TestCase):
             "GITHUB_TOKEN": "y",
             "HOME": "/home/somebody",
             "DOCKER_HOST": "unix:///var/run/docker.sock",
+            "AWS_SHARED_CREDENTIALS_FILE": "/home/somebody/.aws/credentials",
         }
         violations = isolation.env_violations(env, host_home)
         joined = " | ".join(violations)
         self.assertIn("AWS_SECRET_ACCESS_KEY", joined)
         self.assertIn("GITHUB_TOKEN", joined)
-        self.assertIn("points at the host home", joined)
+        self.assertIn("points at host state", joined)
         self.assertIn("container socket", joined)
+
+    def test_control_a_ci_workspace_under_the_runner_home_is_accepted(self) -> None:
+        """A GitHub runner's workspace lives under $HOME; that is not host state."""
+        runner_home = Path("/home/runner")
+        workspace = Path("/home/runner/work/_temp/apptheory-attestation/work/run-1")
+        env = isolation.sanitized_env(workspace / ".home", workspace / ".tmp")
+        self.assertEqual(isolation.env_violations(env, runner_home, workspace), [])
+
+    def test_repro_a_child_home_outside_the_workspace_is_refused(self) -> None:
+        workspace = Path("/home/runner/work/_temp/work/run-1")
+        env = isolation.sanitized_env(Path("/home/runner"), workspace / ".tmp")
+        violations = isolation.env_violations(env, Path("/home/runner"), workspace)
+        self.assertIn("HOME is outside the execution workspace", violations)
 
 
 class MountIsolationTests(unittest.TestCase):

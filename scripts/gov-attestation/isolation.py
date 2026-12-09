@@ -251,8 +251,21 @@ def sanitized_env(home: Path, tmpdir: Path) -> dict[str, str]:
     }
 
 
-def env_violations(env: dict[str, str], host_home: Path) -> list[str]:
+def env_violations(env: dict[str, str], host_home: Path, workspace: Path | None = None) -> list[str]:
+    """Refuse ambient authority, credential names, and any pointer to host state.
+
+    A CI workspace legitimately *lives under* the runner's home directory, so a
+    plain "contains the home path" test would refuse the correct case and a
+    plain "equals the home" test would miss `~/.aws`. The rule is therefore:
+    `HOME` and `TMPDIR` must resolve inside the execution workspace, and no
+    value may be the host home itself or reach a host credential directory.
+    """
     violations: list[str] = []
+    home_text = str(host_home)
+    guarded = tuple(
+        f"{home_text}/.{name}"
+        for name in ("aws", "ssh", "docker", "kube", "config", "netrc", "git-credentials", "vault-token")
+    )
     for key, value in env.items():
         if key in FORBIDDEN_ENV_EXACT or key.startswith(FORBIDDEN_ENV_PREFIXES):
             violations.append(f"environment carries ambient authority: {key}")
@@ -260,11 +273,22 @@ def env_violations(env: dict[str, str], host_home: Path) -> list[str]:
             violations.append(f"environment carries credential-shaped name: {key}")
         if CREDENTIAL_SENTINEL_LABEL in value:
             violations.append(f"environment carries a credential sentinel: {key}")
-        if str(host_home) and str(host_home) in value:
-            violations.append(f"environment points at the host home: {key}")
+        if value == home_text or value.startswith(guarded):
+            violations.append(f"environment points at host state: {key}")
         for socket in SOCKET_PATHS:
             if socket in value:
                 violations.append(f"environment points at a container socket: {key}")
+    if workspace is not None:
+        root = Path(workspace).resolve()
+        for key in ("HOME", "TMPDIR"):
+            value = env.get(key)
+            if value is None:
+                violations.append(f"the child environment does not set {key}")
+                continue
+            try:
+                Path(value).resolve().relative_to(root)
+            except (ValueError, OSError):
+                violations.append(f"{key} is outside the execution workspace")
     return violations
 
 
@@ -412,7 +436,7 @@ def execute_plan(
     host_home: Path,
 ) -> list[CommandResult]:
     env = sanitized_env(home, workspace / ".tmp")
-    violations = env_violations(env, host_home)
+    violations = env_violations(env, host_home, workspace)
     require(not violations, "ambient-authority", "; ".join(violations))
     results: list[CommandResult] = []
     for command in plan["commands"]:
