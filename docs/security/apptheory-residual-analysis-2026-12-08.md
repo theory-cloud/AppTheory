@@ -395,6 +395,24 @@ before the change landed; the control names the behaviour the fix had to keep.
 | 85 | host bridge errors crossed the VM/host realm boundary | `cb24c6ba0` | `TestRepro_AT85BridgeErrorsCannotCrossTheRealmBoundary` | `TestRepro_AT85BridgeStillServesDocumentedOperations` |
 | 87 | a REST `MOCK` integration dropped its declared response body | `2334133bf` | `TestRepro_AT87_TheTransportServesTheDeclaredMockBody` | `TestRepro_AT87_MockBodySurvivesDerivation`, `TestControl_AT87_CorsPreflightStaysBodylessAndMultipleTemplatesAreDeterministic` |
 
+### Row 88: the sweep is by ownership key, not by substring
+
+Row 88 is the one row whose baseline disposition carried its own caveat — "cleared
+at startup; one substring sweep unproven" — and the caveat is now answered rather
+than inherited. `run_down` no longer sweeps names by substring at all:
+`owned_projects` enumerates the recorded lease, every claim this checkout left
+behind and every legacy slot name this checkout could have used, and every name it
+yields is passed through `require_owned_project`, which admits a project only when
+it starts with this checkout's own key. A name that does not match belongs to
+another checkout and is never addressed, so "failed startup deleted an unrelated
+container" has nothing left to act on. The proofs are the teardown rows already
+listed above — `test_repro_ATNI4_teardown_never_addresses_a_foreign_daemon_project`,
+`…_refuses_another_checkouts_project`, `…_refuses_a_live_producer`,
+`…_stops_every_owned_project_not_only_the_recorded_lease`,
+`…_stops_a_project_no_lease_or_claim_names` — plus the live teardown this recovery
+ran, which stopped the nine projects this checkout owned (`…-44364ba55e-s2`,
+`…-c5297a9252-s2`, `-s0` … `-s6`) and left `at-pub` and `tt-ddb-arm64` running.
+
 ### Measured dispositions
 
 Three rows do not become "fixed" by a code change, and saying otherwise would be
