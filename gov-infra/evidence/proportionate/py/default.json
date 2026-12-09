@@ -6,24 +6,18 @@
         "scripts/verify-python-build.sh"
       ],
       "durationSeconds": 0.894,
-      "executed": true,
+      "executed": false,
       "exitCode": 0,
       "finishedAt": "2026-12-09T02:50:36Z",
       "id": "py-build",
       "inputsDigest": "sha256:8d603cfbaab1c52c4890cc2a29aa7ceb5330e098baffe864cbf79ffedda2d28e",
       "logDigest": "sha256:c2172a01af6cfb8de233bb611f51f8a5a6c474cfa1c6cf6ed4ab996bc64bb86a",
       "logRef": "gov-infra/evidence/proportionate/local/py-py-build-20261209T025035Z-24610.log",
-      "reused": false,
+      "reused": true,
       "startedAt": "2026-12-09T02:50:35Z"
     }
   ],
-  "consumed": [
-    {
-      "digest": "sha256:88fe75f9d4d07c8a9b0299d6e0d49eec2af4113ad3a274db0e1822dc1131cb04",
-      "gate": "deterministic-builds",
-      "recordedAt": "2026-12-09T01:51:06Z"
-    }
-  ],
+  "consumed": [],
   "description": "Python wheel and sdist build",
   "environment": {
     "go": "go1.27.4",
@@ -42,11 +36,11 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-09T02:50:36Z",
+  "recordedAt": "2026-12-09T15:30:16Z",
   "releaseOnly": {
-    "digest": "sha256:b16ce1068a3aaae4531387939188b9cc704f240f43a4433ee5ab32b2ee1e9ae2",
+    "digest": "sha256:373b553076542dae1ad95bf7449fdc31f75a9f43925aff8fbcaec44a126a3294",
     "fileCount": 565,
-    "normalizedDigest": "sha256:12c17ede1fc52f92d458bf3c4e92d61b22a9919b513f48eb4789c023ed158634",
+    "normalizedDigest": "sha256:6448df10fe32817f3856e6432cccd2fd3d20ff5e452748cfa5447dfd34078e80",
     "version": "7.7.0"
   },
   "reviews": [],
@@ -62,8 +56,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:a06ba9e5aa9637ae6b356ce4330637ddd9cb95342013f31dfbafbc16c48fb02e",
-    "fileCount": 2949
+    "digest": "sha256:204d9630e4cfdd52e8332e9f1622aa8e377625cb44c81bf8dcb2cd61993aa934",
+    "fileCount": 2971
   },
   "verdict": "PASS"
 }
