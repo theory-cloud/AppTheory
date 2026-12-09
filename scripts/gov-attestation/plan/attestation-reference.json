@@ -1,0 +1,38 @@
+{
+  "planVersion": 1,
+  "id": "attestation-reference",
+  "description": "The reference isolated execution: the contract controls, the consumer controls, the isolation controls and the tracked evidence policy. Cheap, deterministic and independent of any network, cloud or home directory.",
+  "toolchainLock": [
+    "go.mod",
+    "ts/package-lock.json",
+    "cdk/package-lock.json",
+    "py/pyproject.toml",
+    "py/requirements-build.txt"
+  ],
+  "commands": [
+    {
+      "gate": "attestation-contract",
+      "profile": "default",
+      "argv": ["python3", "scripts/gov-attestation/test_attestation.py"],
+      "timeoutSeconds": 600
+    },
+    {
+      "gate": "attestation-consumer",
+      "profile": "default",
+      "argv": ["python3", "scripts/gov-attestation/test_consumer.py"],
+      "timeoutSeconds": 600
+    },
+    {
+      "gate": "execution-isolation",
+      "profile": "default",
+      "argv": ["python3", "scripts/gov-attestation/test_isolation.py"],
+      "timeoutSeconds": 900
+    },
+    {
+      "gate": "evidence-policy",
+      "profile": "default",
+      "argv": ["python3", "scripts/evidence/check-policy.py"],
+      "timeoutSeconds": 600
+    }
+  ]
+}

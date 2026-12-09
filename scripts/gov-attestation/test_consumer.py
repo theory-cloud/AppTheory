@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Controls for the fail-closed consumer verifier.
+
+The consumer is the refusal path a CI gate depends on, so every case here is
+either an ordinary authorized success or a mismatch that must be refused with
+its own code. A document that is valid but describes a different head, tree,
+run, attempt, manifest, verifier pin or protected ref is exactly the stale or
+substituted evidence the lane exists to reject.
+"""
+from __future__ import annotations
+
+import copy
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import attestation  # noqa: E402
+import consumer  # noqa: E402
+from test_attestation import (  # noqa: E402
+    HEAD,
+    MANIFEST,
+    TREE,
+    VERIFIER,
+    base_document,
+    forged_self_attested_document,
+    review_only_document,
+)
+
+
+class ConsumerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.dir = Path(self._dir.name)
+
+    def _write(self, document: dict) -> Path:
+        path = self.dir / "attestation.json"
+        path.write_text(json.dumps(document), encoding="utf-8")
+        return path
+
+    def _run(self, document: dict, **overrides: str) -> tuple[int, str]:
+        path = self._write(document)
+        argv = [
+            "--attestation",
+            str(path),
+            "--expect-head",
+            HEAD,
+            "--expect-tree",
+            TREE,
+            "--expect-run",
+            "20000000001",
+            "--expect-attempt",
+            "2",
+            "--expect-manifest",
+            MANIFEST,
+            "--expect-verifier",
+            VERIFIER,
+            "--expect-protected-ref",
+            "refs/heads/staging",
+        ]
+        for key, value in overrides.items():
+            argv.extend([f"--{key.replace('_', '-')}", value])
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = consumer.main(argv)
+        return code, (stdout.getvalue() + stderr.getvalue()).strip()
+
+    # --- ordinary authorized success ------------------------------------
+
+    def test_control_a_merge_eligible_attestation_for_this_candidate_passes(self) -> None:
+        code, output = self._run(base_document())
+        self.assertEqual(code, consumer.EXIT_PASS, output)
+        self.assertIn("attestation: PASS", output)
+
+    def test_control_a_review_only_attestation_passes_review_only_verification(self) -> None:
+        code, output = self._run(review_only_document(), require="review-only")
+        self.assertEqual(code, consumer.EXIT_PASS, output)
+
+    # --- refused substitutions ------------------------------------------
+
+    def test_repro_a_forged_self_attested_document_is_refused(self) -> None:
+        code, output = self._run(forged_self_attested_document())
+        self.assertEqual(code, consumer.EXIT_FAIL, output)
+        self.assertIn("candidate cannot verify itself", output)
+
+    def test_repro_each_binding_mismatch_is_refused_with_its_own_code(self) -> None:
+        cases = {
+            "head-mismatch": ("--expect-head", "9" * 40),
+            "tree-mismatch": ("--expect-tree", "9" * 40),
+            "run-mismatch": ("--expect-run", "20000000002"),
+            "attempt-mismatch": ("--expect-attempt", "3"),
+            "manifest-mismatch": ("--expect-manifest", "sha256:" + "9" * 64),
+            "verifier-pin-mismatch": ("--expect-verifier", "9" * 40),
+            "protected-ref-mismatch": ("--expect-protected-ref", "refs/heads/main"),
+        }
+        for label, (flag, value) in cases.items():
+            with self.subTest(case=label):
+                argv = [
+                    "--attestation",
+                    str(self._write(base_document())),
+                    "--expect-head",
+                    HEAD,
+                    "--expect-tree",
+                    TREE,
+                    "--expect-run",
+                    "20000000001",
+                    "--expect-attempt",
+                    "2",
+                    "--expect-manifest",
+                    MANIFEST,
+                    "--expect-verifier",
+                    VERIFIER,
+                    "--expect-protected-ref",
+                    "refs/heads/staging",
+                    flag,
+                    value,
+                ]
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    code = consumer.main(argv)
+                output = stdout.getvalue() + stderr.getvalue()
+                self.assertEqual(code, consumer.EXIT_FAIL, f"{label}: {output}")
+                self.assertIn(label, output, f"{label}: refused for the wrong reason: {output}")
+
+    def test_repro_a_stale_attestation_is_refused(self) -> None:
+        document = base_document()
+        document["created_at"] = "2025-01-01T00:00:00Z"
+        document["attestation"]["verification"]["verified_at"] = "2025-01-01T00:00:00Z"
+        document["execution"]["started_at"] = "2024-12-31T23:59:00Z"
+        document["execution"]["completed_at"] = "2024-12-31T23:59:59Z"
+        code, output = self._run(document)
+        self.assertEqual(code, consumer.EXIT_FAIL, output)
+        self.assertIn("stale-attestation", output)
+
+    def test_repro_review_only_evidence_cannot_satisfy_merge_verification(self) -> None:
+        code, output = self._run(review_only_document())
+        self.assertEqual(code, consumer.EXIT_FAIL, output)
+        self.assertIn("not-merge-eligible", output)
+
+    # --- the narrow, self-removing bootstrap state -----------------------
+
+    def test_repro_bootstrap_reports_blocked_while_the_protected_ref_lacks_policy(self) -> None:
+        code, output = self._run(
+            review_only_document(),
+            bootstrap_ref="refs/heads/staging",
+            protected_path_present="no",
+        )
+        self.assertEqual(code, consumer.EXIT_BLOCKED, output)
+        self.assertIn("protected-policy-pending", output)
+
+    def test_repro_bootstrap_closes_the_moment_the_protected_ref_carries_policy(self) -> None:
+        code, output = self._run(
+            review_only_document(),
+            bootstrap_ref="refs/heads/staging",
+            protected_path_present="yes",
+        )
+        self.assertEqual(code, consumer.EXIT_FAIL, output)
+        self.assertIn("bootstrap-closed", output)
+
+    def test_repro_an_encoded_bootstrap_ref_is_the_only_tolerated_one(self) -> None:
+        code, output = self._run(
+            review_only_document(),
+            bootstrap_ref="refs/heads/main",
+            protected_path_present="no",
+        )
+        self.assertEqual(code, consumer.EXIT_FAIL, output)
+        self.assertIn("bootstrap-ref-not-encoded", output)
+
+    def test_repro_a_merge_eligible_document_cannot_use_the_bootstrap_state(self) -> None:
+        code, output = self._run(
+            base_document(),
+            bootstrap_ref="refs/heads/staging",
+            protected_path_present="no",
+        )
+        self.assertEqual(code, consumer.EXIT_PASS, output)
+
+    def test_repro_bootstrap_observation_reads_the_real_ref(self) -> None:
+        """The bootstrap state is observed in git, not asserted by a flag."""
+        repo = self.dir / "repo"
+        repo.mkdir()
+        self._git(repo, "init", "-q", "-b", "staging")
+        self._git(repo, "config", "user.email", "factory@theorycloud.ai")
+        self._git(repo, "config", "user.name", "theorycloud factory")
+        (repo / "README.md").write_text("base\n", encoding="utf-8")
+        self._git(repo, "add", "README.md")
+        self._git(repo, "commit", "-q", "-m", "base")
+        before = self._run(review_only_document(), bootstrap_ref="refs/heads/staging")
+        self.assertEqual(before[0], consumer.EXIT_BLOCKED, before[1])
+        self.assertIn("protected-policy-pending", before[1])
+        policy_path = repo / attestation.load_policy().bootstrap_requires_missing_path
+        policy_path.parent.mkdir(parents=True, exist_ok=True)
+        policy_path.write_text("{}\n", encoding="utf-8")
+        self._git(repo, "add", "-A")
+        self._git(repo, "commit", "-q", "-m", "policy")
+        # A `--repo` is required for git observation; it defaults to the cwd.
+        path = self._write(review_only_document())
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = consumer.main(
+                [
+                    "--attestation",
+                    str(path),
+                    "--expect-head",
+                    HEAD,
+                    "--expect-tree",
+                    TREE,
+                    "--expect-run",
+                    "20000000001",
+                    "--expect-attempt",
+                    "2",
+                    "--expect-manifest",
+                    MANIFEST,
+                    "--expect-verifier",
+                    VERIFIER,
+                    "--expect-protected-ref",
+                    "refs/heads/staging",
+                    "--bootstrap-ref",
+                    "refs/heads/staging",
+                    "--repo",
+                    str(repo),
+                ]
+            )
+        self.assertEqual(code, consumer.EXIT_FAIL, stdout.getvalue() + stderr.getvalue())
+        self.assertIn("bootstrap-closed", stdout.getvalue() + stderr.getvalue())
+
+    def test_repro_an_absent_attestation_is_refused_not_treated_as_passing(self) -> None:
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = consumer.main(
+                [
+                    "--attestation",
+                    str(self.dir / "missing.json"),
+                    "--expect-head",
+                    HEAD,
+                    "--expect-tree",
+                    TREE,
+                    "--expect-run",
+                    "20000000001",
+                    "--expect-attempt",
+                    "2",
+                    "--expect-manifest",
+                    MANIFEST,
+                    "--expect-verifier",
+                    VERIFIER,
+                    "--expect-protected-ref",
+                    "refs/heads/staging",
+                ]
+            )
+        self.assertEqual(code, consumer.EXIT_FAIL)
+        self.assertIn("attestation-missing", stdout.getvalue() + stderr.getvalue())
+
+    def test_repro_an_unknown_requirement_never_passes(self) -> None:
+        with self.assertRaises(SystemExit):
+            with redirect_stderr(io.StringIO()):
+                consumer.main(["--attestation", "x", "--expect-head", HEAD])
+
+    def _git(self, repo: Path, *args: str) -> None:
+        subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=True)
+
+
+class SummaryTests(unittest.TestCase):
+    def test_control_the_summary_carries_no_credential_or_email(self) -> None:
+        summary = attestation.summarize(base_document())
+        encoded = json.dumps(summary)
+        self.assertNotIn("SYNTHETICCANA6RY", encoded)
+        self.assertNotIn("@", encoded)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
