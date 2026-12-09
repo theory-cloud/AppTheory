@@ -5,16 +5,16 @@
         "bash",
         "scripts/verify-builds.sh"
       ],
-      "durationSeconds": 65.185,
+      "durationSeconds": 32.478,
       "executed": true,
-      "exitCode": 0,
-      "finishedAt": "2026-12-09T01:51:06Z",
+      "exitCode": 1,
+      "finishedAt": "2026-12-09T15:31:10Z",
       "id": "deterministic-builds",
-      "inputsDigest": "sha256:784231ffb18ee54dea0ac87b528227c3153711ee76e1f053124f43da539b21b1",
-      "logDigest": "sha256:9d26483e6d8c01a97f7627bce97486a0ecb9b42d5d53c54bb7d341de7ae335e0",
-      "logRef": "gov-infra/evidence/proportionate/local/deterministic-builds-deterministic-builds-20261209T015000Z-46085.log",
+      "inputsDigest": "sha256:f8708d2eec2a97fac530b2c0473fecf9aa6ba7c8ec9a669a0fd6d6214a01a33d",
+      "logDigest": "sha256:04111da766bde6ad705baa7972a0c52702967f1e7d13f664b52a266d4c86fb77",
+      "logRef": "gov-infra/evidence/proportionate/local/deterministic-builds-deterministic-builds-20261209T153038Z-94401.log",
       "reused": false,
-      "startedAt": "2026-12-09T01:50:00Z"
+      "startedAt": "2026-12-09T15:30:38Z"
     }
   ],
   "consumed": [],
@@ -35,19 +35,19 @@
     "tool": "scripts/evidence/validation_evidence.py"
   },
   "profile": "default",
-  "reason": "",
-  "recordedAt": "2026-12-09T01:51:06Z",
+  "reason": "command failed: deterministic-builds exit=1",
+  "recordedAt": "2026-12-09T15:31:10Z",
   "releaseOnly": {
-    "digest": "sha256:b16ce1068a3aaae4531387939188b9cc704f240f43a4433ee5ab32b2ee1e9ae2",
+    "digest": "sha256:373b553076542dae1ad95bf7449fdc31f75a9f43925aff8fbcaec44a126a3294",
     "fileCount": 565,
-    "normalizedDigest": "sha256:12c17ede1fc52f92d458bf3c4e92d61b22a9919b513f48eb4789c023ed158634",
+    "normalizedDigest": "sha256:6448df10fe32817f3856e6432cccd2fd3d20ff5e452748cfa5447dfd34078e80",
     "version": "7.7.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:88fe75f9d4d07c8a9b0299d6e0d49eec2af4113ad3a274db0e1822dc1131cb04",
-    "fileCount": 993,
+    "digest": "sha256:d87ae74056bd6f184d014bfaff1ce641b2c6b2cce28d62cc8cdbe0a4a807d555",
+    "fileCount": 994,
     "paths": [
       "VERSION",
       "ts/",
@@ -69,8 +69,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:ac023bed3c14aaa780a727d06272422ff7efab5fd1470ff8b7fcd328d85af069",
-    "fileCount": 2949
+    "digest": "sha256:204d9630e4cfdd52e8332e9f1622aa8e377625cb44c81bf8dcb2cd61993aa934",
+    "fileCount": 2971
   },
-  "verdict": "PASS"
+  "verdict": "FAIL"
 }
