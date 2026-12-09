@@ -5,16 +5,16 @@
         "bash",
         "scripts/verify-go.sh"
       ],
-      "durationSeconds": 8.476,
+      "durationSeconds": 27.419,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-09T15:24:40Z",
+      "finishedAt": "2026-12-09T16:52:09Z",
       "id": "go-test-vet",
-      "inputsDigest": "sha256:6aa554c2cc7ad2945a5fa4cf72cca9a799dea1cc9507ceb568b72cd5978abd01",
-      "logDigest": "sha256:6fdfbda329cca211b3075ea4fce349480b99ea41aae8a809295da504282e47da",
-      "logRef": "gov-infra/evidence/proportionate/local/go-go-test-vet-20261209T152432Z-86272.log",
+      "inputsDigest": "sha256:6726dde9c7f6c086131f20726ba1a21f0b8be39e74a0a9cb56c410b310de9b07",
+      "logDigest": "sha256:f31e811379b5560e8a9e14a5cb58aa04cac9bc776f95e8bd4abe8319b3df30b3",
+      "logRef": "gov-infra/evidence/proportionate/local/go-go-test-vet-20261209T165142Z-54921.log",
       "reused": false,
-      "startedAt": "2026-12-09T15:24:32Z"
+      "startedAt": "2026-12-09T16:51:42Z"
     }
   ],
   "consumed": [],
@@ -26,7 +26,7 @@
       "arch": "arm64",
       "os": "darwin"
     },
-    "python": "3.15.2"
+    "python": "3.14.7"
   },
   "gate": "go",
   "kind": "source",
@@ -36,17 +36,17 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-09T15:24:40Z",
+  "recordedAt": "2026-12-09T16:52:09Z",
   "releaseOnly": {
-    "digest": "sha256:373b553076542dae1ad95bf7449fdc31f75a9f43925aff8fbcaec44a126a3294",
-    "fileCount": 565,
-    "normalizedDigest": "sha256:6448df10fe32817f3856e6432cccd2fd3d20ff5e452748cfa5447dfd34078e80",
+    "digest": "sha256:de0f492fdb9b74b96f852731026fc94256f2092331db61992b0c64732e28d96a",
+    "fileCount": 566,
+    "normalizedDigest": "sha256:2da1bfe31b98052ce501681a7402bd81e891f0495cf08270ee5c0262e557c350",
     "version": "7.7.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:8dda6b82098147957f40ff9929f09708f6b8144173830d0f198c24178c932b6d",
+    "digest": "sha256:d5280d3760c97a1a7314020e7978ed17186d8fc76572fd5d0c87b21afa873bb6",
     "fileCount": 1724,
     "paths": [
       "go.mod",
@@ -64,8 +64,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:ed582611150c51079c9d873045ddff29cd4c68b680db7128b3d0b94af3e61266",
-    "fileCount": 2971
+    "digest": "sha256:695c1c0eaa5b60d3e2517ef86a62168d1495707ebdf57adf227abcddcf665af9",
+    "fileCount": 2970
   },
   "verdict": "PASS"
 }
