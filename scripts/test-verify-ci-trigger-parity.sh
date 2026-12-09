@@ -499,11 +499,24 @@ reset_fixture
 mutate pages.yml add_pull_request_trigger
 expect_fail "exempted publisher gained a pull_request trigger" "must be classified"
 
-# K. Positive control: the shipped wiring is green again.
+# K. A new job that executes the evidence lane on the staging pull request
+# without being a recorded execution lane fails: the only jobs allowed to run
+# there are the recorded fast checks, the recorded evidence-aware jobs, and the
+# two recorded execution-lane jobs whose reasons are pinned in cmd/ci-guard.
+reset_fixture
+mutate ci.yml append "  unreviewed-lane:
+    name: Unreviewed lane
+    if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
+    runs-on: ubuntu-latest
+    steps:
+      - run: bash scripts/gov-attestation/run-lane.sh"
+expect_fail "unrecorded execution lane on the staging pull request" "neither verifies a recorded gate result"
+
+# L. Positive control: the shipped wiring is green again.
 reset_fixture
 expect_pass "restored shipped wiring"
 
-# L. The wrapper runs the real workflow directory in the real tree.
+# M. The wrapper runs the real workflow directory in the real tree.
 if ! bash "${repo_root}/scripts/verify-ci-trigger-parity.sh" >"${out}" 2>&1; then
   cat "${out}" >&2
   echo "test-verify-ci-trigger-parity: FAIL (the guard must PASS on the real tree)" >&2

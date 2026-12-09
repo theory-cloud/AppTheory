@@ -81,6 +81,45 @@ jobs:
             --github-head-repository "${PR_HEAD_REPOSITORY}" \
             "${pr_title_args[@]}"
 
+  attestation-lane:
+    name: Attestation lane (isolated execution + readback)
+    # The reference producer runs on every staging pull request against that
+    # pull request's own head. It is not a required check yet: merging the lane
+    # is what makes its verifier code protected, and only then can an
+    # attestation be merge-eligible. Until that merge the lane attests in the
+    # review-only class and reports BLOCKED, which is never a pass.
+    if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The run head is the executed source; the protected ref is fetched
+          # explicitly below, so no candidate history is required.
+          fetch-depth: 1
+      - name: Run the reference evidence lane
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_EVENT_PATH: ${{ github.event_path }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          APPTHEORY_ATTESTATION_REF: refs/pull/${{ github.event.pull_request.number }}/head
+          APPTHEORY_ATTESTATION_EVENT: pull_request
+          APPTHEORY_ATTESTATION_PROTECTED_REF: refs/heads/staging
+          APPTHEORY_ATTESTATION_RUNNER_KIND: fresh_ci_container
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          bash scripts/gov-attestation/run-lane.sh
+
   release-security-gates:
     name: Release/security gates
     runs-on: ubuntu-latest
