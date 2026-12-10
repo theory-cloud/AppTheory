@@ -85,6 +85,20 @@ def evaluate(args: argparse.Namespace) -> tuple[int, str]:
     if errors:
         return EXIT_FAIL, "attestation-invalid: " + "; ".join(errors)
 
+    # A merge-eligible demand names the plan that had to have run: the canonical plan
+    # of the checkout this verifier runs from (the protected one in CI), compared by
+    # content with the plan the document records. A candidate's substituted plan is
+    # refused here even if every record says PASS, because "the protected plan ran
+    # against this source" is the claim being accepted and it has to be true
+    # (AT1392-R0-F1). `--expect-plan` lets a caller state the digest it observed,
+    # the same way `--expect-verifier-files` states the verifier it observed.
+    plan_digest = str(document["inputs"]["command_plan_sha256"])
+    if args.expect_plan and plan_digest != args.expect_plan:
+        return EXIT_FAIL, (
+            f"command-plan-mismatch: the attestation names plan {plan_digest}, the caller "
+            f"observed {args.expect_plan}"
+        )
+
     expected = attestation.ExpectedCandidate(
         repo=args.expect_repo,
         head_sha=args.expect_head,
@@ -116,6 +130,9 @@ def evaluate(args: argparse.Namespace) -> tuple[int, str]:
                     "verifier-pin-required: a merge-eligible demand must name the verifier "
                     "file-set digest observed from the protected ref"
                 )
+            plan_errors = attestation.plan_binding_errors(policy, workflow_root, plan_digest)
+            if plan_errors:
+                return EXIT_FAIL, "; ".join(plan_errors)
             claimed = str(document["attestation"]["verification"].get("verifier", ""))
             if not claimed.endswith(":" + args.expect_verifier_files):
                 return EXIT_FAIL, (
@@ -199,6 +216,15 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             "checkout whose .github/workflows is the protected workflow file the policy's "
             "identities are resolved against; defaults to this verifier's own checkout"
+        ),
+    )
+    parser.add_argument(
+        "--expect-plan",
+        default="",
+        help=(
+            "the command plan digest the caller observed for this run; compared with the "
+            "attestation's inputs.command_plan_sha256 when set, and for a merge-eligible demand "
+            "the plan must also be the canonical plan of the checkout this verifier runs from"
         ),
     )
     parser.add_argument(

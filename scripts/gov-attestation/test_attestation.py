@@ -36,6 +36,11 @@ MANIFEST = "sha256:" + "5" * 64
 # The verifier file-set digest a protected lane pins; a merge-eligible document
 # names it, so a commit name alone is never accepted as a verifier.
 VERIFIER_PIN = "sha256:" + "c" * 64
+# The plan a merge-eligible document has to name: the tracked reference plan, which
+# is the canonical plan of this checkout (AT1392-R0-F1). A placeholder digest here
+# would make every merge-eligible fixture describe a run that executed a plan the
+# verifier never named.
+CANONICAL_PLAN = isolation.digest_bytes((HERE / "plan/attestation-reference.json").read_bytes())
 
 
 def base_document() -> dict:
@@ -61,7 +66,7 @@ def base_document() -> dict:
         },
         "inputs": {
             "manifest_sha256": MANIFEST,
-            "command_plan_sha256": "sha256:" + "6" * 64,
+            "command_plan_sha256": CANONICAL_PLAN,
             "toolchain_lock_sha256": "sha256:" + "7" * 64,
         },
         "execution": {
@@ -746,6 +751,245 @@ class LogBindingTests(unittest.TestCase):
         source = (HERE / "producer.py").read_text(encoding="utf-8")
         self.assertIn('"logAuthority": LOG_AUTHORITY', source)
         self.assertIn('"log_authority": LOG_AUTHORITY', source)
+
+
+class CanonicalPlanBindingTests(unittest.TestCase):
+    """AT1392-R0-F1: the executed plan must be the plan the verifier names.
+
+    The finding: the lane executed the candidate content checkout's command plan
+    and recorded its digest, but nothing compared that digest with the protected
+    canonical plan. Once the lane is a required check, a candidate could
+    substitute a vacuous plan whose commands trivially exit 0 and receive a
+    merge-eligible attestation. Every control below is about *bytes on disk at the
+    verifier checkout*, never a caller's assertion of which plan is canonical.
+    """
+
+    def setUp(self) -> None:
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.dir = Path(self._dir.name)
+        self.policy = attestation.load_policy()
+        self.root = attestation.DEFAULT_WORKFLOW_ROOT
+
+    def _policy(self, **canonical: str) -> attestation.TrustPolicy:
+        raw = json.loads((HERE / "attestation-policy.json").read_text(encoding="utf-8"))
+        if canonical:
+            raw["canonicalPlan"] = dict(canonical)
+        path = self.dir / "policy.json"
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        return attestation.load_policy(path)
+
+    def _verifier_root(self, plan_bytes: bytes, pin: bool = True) -> Path:
+        """A verifier checkout whose canonical plan is `plan_bytes`."""
+        scripts = self.dir / "verifier/scripts/gov-attestation"
+        (scripts / "plan").mkdir(parents=True, exist_ok=True)
+        (scripts / "plan/attestation-reference.json").write_bytes(plan_bytes)
+        if pin:
+            (scripts / "attestation-policy.json").write_text(
+                json.dumps(
+                    {
+                        "canonicalPlan": {
+                            "path": attestation.CANONICAL_PLAN_PATH,
+                            "sha256": isolation.digest_bytes(plan_bytes),
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+        return self.dir / "verifier"
+
+    # --- ordinary authorized success ------------------------------------
+
+    def test_control_the_tracked_canonical_plan_resolves_and_binds(self) -> None:
+        self.assertEqual(self.policy.canonical_plan_path, attestation.CANONICAL_PLAN_PATH)
+        self.assertEqual(attestation.canonical_plan_errors(self.policy, self.root), [])
+        canonical = attestation.canonical_plan_digest(self.policy, self.root)
+        self.assertEqual(
+            canonical,
+            isolation.digest_bytes((HERE / "plan/attestation-reference.json").read_bytes()),
+        )
+        # The tracked pin and the tracked bytes agree, so the encoded policy is not
+        # a claim kept beside a different file.
+        self.assertEqual(self.policy.canonical_plan_sha256, canonical)
+        self.assertEqual(attestation.plan_binding_errors(self.policy, self.root, canonical), [])
+
+    def test_control_a_policy_without_a_pin_still_binds_by_content(self) -> None:
+        """The protected policy that predates this key keeps the binding.
+
+        An absent pin is not a licence to skip the comparison: the plan is still
+        resolved from the verifier checkout by content, which is what makes the
+        fix reach a protected ref that has not been re-pinned yet.
+        """
+        raw = json.loads((HERE / "attestation-policy.json").read_text(encoding="utf-8"))
+        raw.pop("canonicalPlan")
+        path = self.dir / "unpinned-policy.json"
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        policy = attestation.load_policy(path)
+        self.assertEqual(policy.canonical_plan_sha256, "")
+        canonical = attestation.canonical_plan_digest(policy, self.root)
+        self.assertEqual(attestation.plan_binding_errors(policy, self.root, canonical), [])
+        substituted = isolation.digest_bytes(b'{"commands": []}')
+        errors = attestation.plan_binding_errors(policy, self.root, substituted)
+        self.assertTrue(errors)
+        self.assertIn("command-plan-not-canonical", errors[0])
+
+    # --- refused substitutions ------------------------------------------
+
+    def test_repro_a_substituted_plan_is_not_canonical(self) -> None:
+        substituted = isolation.digest_bytes(b'{"planVersion": 1, "commands": []}')
+        errors = attestation.plan_binding_errors(self.policy, self.root, substituted)
+        self.assertTrue(errors, "a substituted command plan was accepted as canonical")
+        self.assertIn("command-plan-not-canonical", errors[0])
+        self.assertIn(self.policy.canonical_plan_sha256, errors[0])
+
+    def test_repro_an_absent_canonical_plan_is_unverifiable(self) -> None:
+        errors = attestation.canonical_plan_errors(self.policy, self.dir)
+        self.assertTrue(errors, "a verifier with no canonical plan still classified a run")
+        self.assertIn("command-plan-unverifiable", errors[0])
+        with self.assertRaises(attestation.ContractError) as raised:
+            attestation.canonical_plan_digest(self.policy, self.dir)
+        self.assertEqual(raised.exception.code, "command-plan-unverifiable")
+
+    def test_repro_a_pin_that_contradicts_the_file_is_refused(self) -> None:
+        """The policy's pin and the file must name one plan, not two."""
+        root = self._verifier_root(b'{"planVersion": 1}\n')
+        policy = self._policy(
+            path=attestation.CANONICAL_PLAN_PATH, sha256="sha256:" + "e" * 64
+        )
+        errors = attestation.canonical_plan_errors(policy, root)
+        self.assertTrue(errors, "a pin that disagrees with the tracked plan was believed")
+        self.assertIn("command-plan-policy-mismatch", errors[0])
+
+    def test_repro_a_plan_outside_the_verifier_file_set_is_refused(self) -> None:
+        """A plan the verifier pin does not cover is not bindable."""
+        policy = self._policy(
+            path="scripts/gov-attestation/plan/not-in-the-file-set.json",
+            sha256="sha256:" + "d" * 64,
+        )
+        errors = attestation.canonical_plan_errors(policy, self.root)
+        self.assertTrue(errors)
+        self.assertIn("command-plan-outside-verifier", errors[0])
+
+    def test_repro_a_traversing_plan_path_is_refused_at_load(self) -> None:
+        for bad in (
+            "/etc/plan.json",
+            "scripts/gov-attestation/../../plan.json",
+            "scripts/gov-attestation/plan/attestation-reference.txt",
+        ):
+            with self.assertRaises(attestation.ContractError) as raised:
+                self._policy(path=bad, sha256="sha256:" + "c" * 64)
+            self.assertEqual(raised.exception.code, "policy-invalid", bad)
+
+    def test_repro_an_unknown_canonical_plan_key_is_refused(self) -> None:
+        with self.assertRaises(attestation.ContractError) as raised:
+            self._policy(
+                path=attestation.CANONICAL_PLAN_PATH,
+                sha256="sha256:" + "c" * 64,
+                allowSubstitution="yes",
+            )
+        self.assertEqual(raised.exception.code, "policy-unknown-key")
+
+    # --- the classification, in one place -------------------------------
+
+    def test_control_the_classification_binds_demand_plan_and_verifier(self) -> None:
+        canonical = attestation.canonical_plan_digest(self.policy, self.root)
+        klass, notices = attestation.run_classification(
+            self.policy,
+            verifier_trust="protected",
+            verifier_root=self.root,
+            content_root=self.root,
+            executed_plan_sha256=canonical,
+        )
+        self.assertEqual(klass, "merge-eligible", notices)
+        self.assertEqual(notices, [])
+
+    def test_repro_a_substituted_plan_is_classified_review_only(self) -> None:
+        klass, notices = attestation.run_classification(
+            self.policy,
+            verifier_trust="protected",
+            verifier_root=self.root,
+            content_root=self.root,
+            executed_plan_sha256=isolation.digest_bytes(b'{"commands": []}'),
+        )
+        self.assertEqual(klass, "review-only")
+        self.assertTrue(any("command-plan-not-canonical" in notice for notice in notices), notices)
+
+    def test_repro_a_candidate_that_changes_the_verifier_is_review_only(self) -> None:
+        canonical = attestation.canonical_plan_digest(self.policy, self.root)
+        content = self.dir / "content"
+        scripts = content / "scripts/gov-attestation"
+        for relative in attestation.VERIFIER_FILES:
+            target = scripts / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((HERE / relative).read_bytes())
+        # The candidate does not touch the verifier: merge-eligible is reachable.
+        klass, notices = attestation.run_classification(
+            self.policy,
+            verifier_trust="protected",
+            verifier_root=self.root,
+            content_root=content,
+            executed_plan_sha256=canonical,
+        )
+        self.assertEqual(klass, "merge-eligible", notices)
+        # One changed byte in the deciding set makes the candidate review-only for
+        # itself, the same asymmetry invariant 6 applies to policy (AT1392-R0-F1).
+        (scripts / "consumer.py").write_text("# changed\n", encoding="utf-8")
+        klass, notices = attestation.run_classification(
+            self.policy,
+            verifier_trust="protected",
+            verifier_root=self.root,
+            content_root=content,
+            executed_plan_sha256=canonical,
+        )
+        self.assertEqual(klass, "review-only")
+        self.assertTrue(any("verifier-divergent" in notice for notice in notices), notices)
+        # An incomplete candidate verifier set is divergent too, never eligible.
+        (scripts / "consumer.py").unlink()
+        klass, notices = attestation.run_classification(
+            self.policy,
+            verifier_trust="protected",
+            verifier_root=self.root,
+            content_root=content,
+            executed_plan_sha256=canonical,
+        )
+        self.assertEqual(klass, "review-only")
+        self.assertTrue(any("verifier-incomplete" in notice for notice in notices), notices)
+
+    def test_repro_candidate_and_review_only_demands_cannot_classify_as_eligible(self) -> None:
+        canonical = attestation.canonical_plan_digest(self.policy, self.root)
+        klass, _ = attestation.run_classification(
+            self.policy,
+            verifier_trust="candidate",
+            verifier_root=self.root,
+            content_root=self.root,
+            executed_plan_sha256=canonical,
+        )
+        self.assertEqual(klass, "review-only")
+        raw = json.loads((HERE / "attestation-policy.json").read_text(encoding="utf-8"))
+        raw["lane"]["protectedDemand"] = "review-only"
+        path = self.dir / "pre-adoption-policy.json"
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        klass, notices = attestation.run_classification(
+            attestation.load_policy(path),
+            verifier_trust="protected",
+            verifier_root=self.root,
+            content_root=self.root,
+            executed_plan_sha256=canonical,
+        )
+        self.assertEqual(klass, "review-only")
+        self.assertTrue(notices)
+
+    def test_repro_an_unverifiable_canonical_plan_refuses_to_classify(self) -> None:
+        """A verifier that cannot name its plan refuses instead of tolerating."""
+        with self.assertRaises(attestation.ContractError) as raised:
+            attestation.run_classification(
+                self.policy,
+                verifier_trust="protected",
+                verifier_root=self.dir,
+                content_root=self.root,
+                executed_plan_sha256="sha256:" + "a" * 64,
+            )
+        self.assertEqual(raised.exception.code, "command-plan-unverifiable")
 
 
 if __name__ == "__main__":

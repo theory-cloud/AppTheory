@@ -62,7 +62,9 @@ def record_status(exit_code: int) -> str:
     return "PASS" if exit_code == 0 else "FAIL"
 
 
-def build_manifest(bundle: isolation.ExecutionBundle) -> dict[str, Any]:
+def build_manifest(
+    bundle: isolation.ExecutionBundle, canonical_plan_sha256: str = ""
+) -> dict[str, Any]:
     return {
         "schemaVersion": 1,
         "execution_id": bundle.execution_id,
@@ -73,7 +75,17 @@ def build_manifest(bundle: isolation.ExecutionBundle) -> dict[str, Any]:
             "ref": bundle.ref,
             "event_name": bundle.event_name,
         },
-        "plan": {"id": bundle.plan["id"], "sha256": bundle.plan_sha256},
+        # The plan digest is the plan this run *executed*; the canonical digest is
+        # the one the verifier checkout names. They are recorded side by side so a
+        # substitution is visible in the manifest rather than inferred later
+        # (AT1392-R0-F1).
+        "plan": {
+            "id": bundle.plan["id"],
+            "sha256": bundle.plan_sha256,
+            "canonical_sha256": canonical_plan_sha256,
+            "canonical": bool(canonical_plan_sha256)
+            and canonical_plan_sha256 == bundle.plan_sha256,
+        },
         "toolchain": {"files": bundle.toolchain, "sha256": bundle.toolchain_sha256},
         "execution": {
             "started_at": bundle.started_at,
@@ -337,6 +349,15 @@ def main(argv: list[str] | None = None) -> int:
             "runner, or the fresh credential-free CI runner the protected lane uses"
         ),
     )
+    parser.add_argument(
+        "--canonical-plan-root",
+        default=None,
+        help=(
+            "the verifier checkout whose encoded canonical plan this run must execute; when "
+            "given, a canonical plan that cannot be resolved refuses the run before anything "
+            "executes, and the executed plan's relationship to it is recorded in the manifest"
+        ),
+    )
     parser.add_argument("--keep-workspace", action="store_true")
     args = parser.parse_args(argv)
 
@@ -344,6 +365,7 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     host_home = Path(os.path.expanduser("~")).resolve()
+    canonical_plan_sha256 = ""
 
     try:
         policy = attestation.load_policy()
@@ -360,6 +382,24 @@ def main(argv: list[str] | None = None) -> int:
             "the producer cannot name its own head as the verifier checkout; pass "
             "--verifier-checkout with the protected-ref commit it was invoked from",
         )
+        if args.canonical_plan_root:
+            # The canonical plan is the one *that checkout* encodes: its own policy
+            # names it. Reading it from this producer's policy would name a plan
+            # from a different checkout in exactly the run that crosses the two.
+            canonical_root = Path(args.canonical_plan_root).resolve()
+            canonical_policy = attestation.load_policy(
+                canonical_root / "scripts/gov-attestation/attestation-policy.json"
+            )
+            plan_errors = attestation.canonical_plan_errors(canonical_policy, canonical_root)
+            isolation.require(
+                not plan_errors,
+                "command-plan-unverifiable",
+                "; ".join(plan_errors)
+                or f"{canonical_root} does not carry the encoded canonical plan",
+            )
+            canonical_plan_sha256 = attestation.canonical_plan_digest(
+                canonical_policy, canonical_root
+            )
         run_id = args.run_id or str(int(time.time()))
         isolation.require(
             str(run_id).isdigit() and int(run_id) > 0,
@@ -435,7 +475,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         bundle.sentinels["networkEgressProbe"]["enforcedAfterRun"] = enforced
         bundle.completed_at = isolation.utc_timestamp()
-        manifest = build_manifest(bundle)
+        manifest = build_manifest(bundle, canonical_plan_sha256=canonical_plan_sha256)
         manifest_sha256 = manifest_digest(manifest)
         records = write_records(bundle, out_dir)
         document = build_attestation(

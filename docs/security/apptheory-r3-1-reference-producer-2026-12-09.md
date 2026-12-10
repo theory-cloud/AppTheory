@@ -1,8 +1,12 @@
 # AppTheory R3-1: reference producer and protected attestation — implementation record
 
 Assignment `asgn_20261209_at_r3_1_reference_producer` (Linear THE-3780, framework-first
-R3-1), base `staging@f727e0670ebee40511190f3b2c1b5e9e8e79035b`, branch
-`apptheory/r3-1-reference-producer-20261209`, pull request #1391.
+R3-1), branch `apptheory/r3-1-reference-producer-20261209`, pull request #1391. The
+record now spans the three bounded pull requests the assignment was sequenced into:
+#1391 on `staging@f727e0670ebee40511190f3b2c1b5e9e8e79035b` (the lane and the shared
+primitives), #1392 on `staging@e164de649df6dc9fdeeb543741816e2853a0e9f9` (the adopted
+demand and the resolved workflow identity), and #1393 on
+`staging@82edaf6f711a7851f6b87c70ee1f33b6145776dc` (the canonical-plan binding).
 
 This document records what this change implements, what it validates, and — with equal
 weight — what it does **not** claim. It is not an adjudication of the residual-analysis
@@ -79,6 +83,51 @@ the protected verifier policy)`); the run that lands the adoption is driven by t
 pre-adoption lane, which has no such notice and answers `review-only` because that policy
 says `review-only`.
 
+### The plan a merge-eligible verdict names is the protected plan
+
+`AT1392-R0-F1` reproduced first, on the merged lane: the producer executed the command
+plan from the **candidate** content checkout and recorded its digest, and nothing
+compared that digest with the plan the protected verifier names. Running the shipped
+chain in the protected class against a one-command plan
+(`python3 -c 'import sys; sys.exit(0)'`) produced `merge_eligible: true` with
+`inputs.command_plan_sha256` equal to the vacuous plan's digest and the consumer
+accepting it for a merge-eligible demand. If the lane becomes a required check, that is
+a candidate-authored waiver of every gate it is supposed to run.
+
+The binding is now measured in three places, all over bytes rather than declarations:
+
+1. **The lane and the producer** resolve the canonical plan from the *verifier*
+   checkout (`canonicalPlan` in the protected `attestation-policy.json`, defaulting to
+   the tracked `plan/attestation-reference.json`, which is inside the verifier file set
+   and therefore inside the verifier pin). A verifier that cannot resolve it refuses
+   before anything executes (`command-plan-unverifiable`,
+   `command-plan-policy-mismatch`); a manifest records the executed digest, the
+   canonical digest and whether they agree.
+2. **The protected attester** recomputes the comparison over the verifier root it was
+   given, refuses a document whose plan field disagrees with the bundle
+   (`command-plan-mismatch`), and issues a merge-eligible verdict only when the
+   comparison holds. The reason names the two digests when it does not.
+3. **The consumer** repeats the comparison under a merge-eligible demand
+   (`command-plan-not-canonical`), and compares `--expect-plan` with the document when a
+   caller states the digest it observed.
+
+The classification lives once, in `attestation.run_classification()`, and both the lane
+and the attester call it, so the demand the consumer is asked for and the verdict the
+attester issues cannot diverge. Two consequences are deliberate:
+
+* A substituted plan is **review-only**, not silently graded: the run still happened,
+  the evidence still says what ran, and the authority is gone.
+* A candidate that changes any file in the deciding verifier set is
+  `verifier-divergent` and review-only **for itself** — invariant 6, applied to the file
+  set rather than only to the policy. The verifier a pull request would install is never
+  the verifier that authorized it.
+
+An absent pin is not a licence to skip the comparison: the plan is resolved from the
+verifier checkout by content either way, which is what lets this fix bind a protected
+policy that has not been re-pinned yet. Changing the plan is a reviewed change to the
+plan and the encoded pin together, and it carries authority only once it is on a
+protected ref.
+
 ## Row status after this change
 
 All nineteen enumerated rows are implemented, each with a failing-first repro and an
@@ -124,15 +173,28 @@ and does not claim.
 
 ## Proof limits of this change
 
-- **This pull request's own attestation is review-only, and that is the truthful class.** It
-  changes the encoded demand, so by contract invariant 6 the demand that decides its run is
-  the one already on the protected ref — `review-only` at base
-  `staging@e164de649df6dc9fdeeb543741816e2853a0e9f9`. That pre-adoption lane is the code
-  that runs here, so its check reports `demand=review-only` and the document it accepts
-  says `merge_eligible: false`; the `NOTICE` that names the split belongs to the adopted
-  lane and therefore first appears on a later pull request. The first merge-eligible
-  attestation is produced by the next pull request against the adopted `staging`, not by
-  this one.
+- **The verdict for the pull request that changes the binding is decided by the verifier on
+  the protected ref, not by the code it changes.** Invariant 6 runs in both directions: the
+  lane that grades this change is the one already merged, so the class it reports for this
+  head is the class the *base* rules produce. The binding this change adds therefore reaches
+  every later pull request before it reaches this one, and a hosted run is the only place
+  its verdict can be observed. What the controls below prove is that the new code refuses
+  the substitution; they do not claim the base code already did.
+- **A plan change is a reviewed policy change, and it is not self-adopting.** The canonical
+  plan and its pin live in the verifier file set, so changing the plan means changing a file
+  the verifier pin covers. Until that lands on a protected ref, a pull request carrying it
+  is graded against the plan already there, which is the same two-phase shape as R3-1a.
+  There is no waiver, no flag and no operator-set environment variable that bypasses it.
+- **The lane authorizes; it does not yet gate.** A review-only document exits 0 after a real
+  execution, so `merge_eligible: false` is the refusal and the exit code is not. Making the
+  attestation a merge *condition* means requiring a merge-eligible attestation from the
+  ruleset, which is the operator action THE-3780 rows 03/18 still name.
+- **The binding compares plans, not the programs they run.** The plan's commands still
+  execute code from the candidate tree. A candidate that changes the deciding verifier file
+  set is `verifier-divergent` and review-only for itself, but a candidate is free to change
+  the *gate implementations* the plan invokes only insofar as the gates themselves are code
+  under review — that is what attesting a candidate means, and the paired review is what
+  covers it.
 - **The runner image is not digest-addressable from the workflow.** The attestation binds
   the toolchain lock set as `execution.runner.image_sha256` for the GitHub-hosted runner;
   that is a documented substitution, not an image digest.

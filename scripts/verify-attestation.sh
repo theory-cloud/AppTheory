@@ -45,7 +45,19 @@ policy = attestation.load_policy()
 attestation.load_schema(policy=policy)
 plan = isolation.load_plan(Path("scripts/gov-attestation/plan/attestation-reference.json"))
 gates = sorted(command["gate"] for command in plan["commands"])
+# The plan this checkout executes must be the plan it names as canonical, so the
+# merge binding (AT1392-R0-F1) is checked on the tracked tree rather than only
+# inside a run.
+errors = attestation.plan_binding_errors(
+    policy,
+    Path("."),
+    isolation.digest_bytes(Path(attestation.CANONICAL_PLAN_PATH).read_bytes()),
+)
+if errors:
+    print("; ".join(errors), file=sys.stderr)
+    raise SystemExit(1)
 print("attestation: plan " + ",".join(gates))
+print("attestation: canonical plan " + attestation.canonical_plan_digest(policy, Path(".")))
 PY
 then
   echo "attestation: FAIL (the encoded policy or the tracked plan is not consistent)" >&2

@@ -117,6 +117,43 @@ ref, a run whose content policy differs from the protected one names the split i
 its log; the pull request that lands the adoption is driven by the pre-adoption
 lane, which answers `review-only` because that policy says so.
 
+## Only the canonical plan can be merge-eligible
+
+The lane executes the command plan of the **content** checkout — the candidate's
+tree — but a merge-eligible verdict says something stronger than "some plan ran":
+it says the protected plan ran against this source. So the protected verifier
+compares the executed plan with the plan its own checkout encodes
+(`canonicalPlan` in `attestation-policy.json`, defaulting to
+`plan/attestation-reference.json`, which is inside the verifier file set and
+therefore inside the verifier pin). Comparison is by digest over the bytes on
+disk, so a candidate's declaration that its plan is canonical is never the input.
+
+* A plan that differs from the protected one is `command-plan-not-canonical`, and
+  the run is **review-only**: its evidence is honest and its authority is gone.
+* A verifier that cannot resolve its canonical plan — the file is missing, or the
+  encoded pin disagrees with the bytes — refuses outright
+  (`command-plan-unverifiable`, `command-plan-policy-mismatch`) rather than
+  classifying, and the producer refuses before executing anything.
+* The document's `inputs.command_plan_sha256` must equal the digest the bundle
+  recorded (`command-plan-mismatch`), so the plan field is bound to the execution
+  and not a free field beside it.
+* `consumer.py` repeats the canonical comparison under a `merge-eligible` demand
+  (`--expect-plan` states the digest the caller observed), so the acceptance point
+  and the issuance point refuse the same substitutions independently.
+
+Changing the plan is a reviewed change to the encoded policy and the plan together,
+and it reaches authority only when it is on a protected ref — like every other
+verifier change. A pull request that carries it is decided by the plan already on
+the protected ref, so it cannot make its own plan canonical (`AT1392-R0-F1`).
+
+The same asymmetry applies to the rest of the verifier: a candidate whose
+`scripts/gov-attestation` file set differs from the protected one — even by one
+byte — is `verifier-divergent` and review-only for itself, because the verifier it
+would install is not the verifier that decided its run. Both comparisons live in
+`attestation.run_classification()`, which the lane and the protected attester share,
+so the demand the consumer is asked for and the verdict the attester issues cannot
+disagree.
+
 ## Workflow identities are resolved, not declared
 
 `producerWorkflow` and `protectedVerifierWorkflow` are
@@ -159,6 +196,17 @@ file set that decided the verdict, not to a commit or job name.
 - `run-lane.sh --local-readback` exists for reviewer dry runs only. It prints a
   notice, proves orchestration rather than the run, and the CI job never uses
   it.
+- The canonical-plan binding compares *plans*, not the scripts those plans run.
+  The plan's commands still execute code from the candidate tree, which is the
+  point of attesting a candidate: what the protected plan proves is that this
+  source passes the same gates, not that the gate implementations were the same.
+  A candidate that changes the verifier is review-only for itself, so the
+  difference never authorizes a merge.
+- A review-only run of a substituted plan is still green in the sense that the
+  lane exits 0 after a real execution: the classification is what carries the
+  refusal, not the exit code. Making the lane a merge *condition* means requiring
+  a merge-eligible attestation, which is an operator ruleset action (`THE-3780`
+  rows 03/18).
 
 ## What this does not prove
 

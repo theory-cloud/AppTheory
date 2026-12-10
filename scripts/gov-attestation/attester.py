@@ -34,6 +34,8 @@ from pathlib import Path
 from typing import Any
 
 HERE = Path(__file__).resolve().parent
+# The checkout this attester lives in: `scripts/gov-attestation`'s grandparent.
+DEFAULT_ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 
 import attestation  # noqa: E402
@@ -131,6 +133,8 @@ def build_document(
     verifier_pin: str,
     repo: Path | None,
     policy: attestation.TrustPolicy,
+    run_class: str,
+    class_notices: list[str],
 ) -> dict[str, Any]:
     protected = verifier_trust == "protected"
     ancestor = ancestry_holds(
@@ -157,28 +161,27 @@ def build_document(
     # policy says the protected lane may demand one. Until then the protected run
     # is a truthful review-only document, which is exactly the state R3-1a
     # delivers and R3-1b adopts (AT1391-R0-F2).
-    adoption = policy.protected_lane_demand == "merge-eligible"
+    # The class the run may answer is computed by attestation.run_classification:
+    # the protected policy's demand, the *executed* plan against the protected
+    # canonical plan, and the candidate's verifier file set against the protected
+    # one. A substituted plan or a candidate that changes the deciding verifier is
+    # review-only for itself, however complete the readback (AT1392-R0-F1).
     eligible = bool(
-        protected
-        and adoption
+        run_class == "merge-eligible"
         and all_pass
         and candidate_event
         and ancestor
         and readback["verifier_checkout_sha"] != source["sha"]
     )
-    if not protected:
-        reason = "Review-only: the verifier was the candidate's own code"
-    elif not adoption:
-        reason = (
-            "Review-only: the protected verifier ran, but the encoded policy does not yet "
-            "permit a merge-eligible verdict (lane.protectedDemand is review-only)"
-        )
-    elif eligible:
+    if eligible:
         reason = (
             "Protected producer read back the exact run, attempt, head, tree and artifact manifest."
         )
+    elif run_class != "merge-eligible":
+        reason = "Review-only: " + "; ".join(class_notices or ["the run may not answer a merge demand"])
     else:
         reason = "Review-only: a condition for merge eligibility did not hold"
+    reason = reason[:256]
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     return {
         "contract": attestation.CONTRACT,
@@ -272,7 +275,16 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help=(
             "the verifier file-set digest the lane observed from the protected ref; the attester "
-            "recomputes it over its own directory and refuses a mismatch"
+            "recomputes it over the verifier root it was given and refuses a mismatch"
+        ),
+    )
+    parser.add_argument(
+        "--verifier-root",
+        default=None,
+        help=(
+            "the checkout whose scripts/gov-attestation is the deciding verifier (defaults to the "
+            "checkout this attester lives in). The verifier pin is recomputed here, and the "
+            "canonical plan is resolved here — never from the candidate's copy"
         ),
     )
     args = parser.parse_args(argv)
@@ -289,10 +301,12 @@ def main(argv: list[str] | None = None) -> int:
         readback = load_readback(Path(args.readback))
         errors = readback_errors(readback, bundle, policy)
         isolation.require(not errors, "readback-mismatch", "; ".join(errors))
+        verifier_root = Path(args.verifier_root).resolve() if args.verifier_root else DEFAULT_ROOT
         # Self-measurement, not self-assertion: the digest is recomputed over the
-        # files that decide this verdict and must equal the one the lane observed
-        # from the protected ref.
-        observed = attestation.verifier_file_set_digest(HERE)
+        # files that decide this verdict — the verifier root this attester was told
+        # is authoritative, which in a protected run is the protected checkout —
+        # and must equal the one the lane observed from the protected ref.
+        observed = attestation.verifier_file_set_digest(verifier_root / "scripts/gov-attestation")
         if args.verifier_trust == "protected":
             isolation.require(
                 args.verifier_pin != "",
@@ -306,6 +320,22 @@ def main(argv: list[str] | None = None) -> int:
                 f"the lane observed verifier file set {args.verifier_pin or 'none'} but this "
                 f"attester's own files digest to {observed}",
             )
+        # The plan the bundle records is the plan that ran; the document's input
+        # must be that same digest, or the two describe different executions.
+        recorded_plan = str((bundle.get("plan") or {}).get("sha256", ""))
+        isolation.require(
+            str(document_in["inputs"]["command_plan_sha256"]) == recorded_plan,
+            "command-plan-mismatch",
+            "the attestation names command plan "
+            f"{document_in['inputs']['command_plan_sha256']} but the bundle recorded {recorded_plan}",
+        )
+        run_class, class_notices = attestation.run_classification(
+            policy,
+            verifier_trust=args.verifier_trust,
+            verifier_root=verifier_root,
+            content_root=repo,
+            executed_plan_sha256=recorded_plan,
+        )
         document = build_document(
             bundle=bundle,
             document_in=document_in,
@@ -314,6 +344,8 @@ def main(argv: list[str] | None = None) -> int:
             verifier_pin=observed,
             repo=repo,
             policy=policy,
+            run_class=run_class,
+            class_notices=class_notices,
         )
         attestation.require_valid(document, policy, schema)
     except (isolation.IsolationError, attestation.ContractError) as exc:
