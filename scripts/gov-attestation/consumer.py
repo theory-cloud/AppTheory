@@ -108,6 +108,7 @@ def evaluate(args: argparse.Namespace) -> tuple[int, str]:
         manifest_sha256=args.expect_manifest,
         verifier_checkout_sha=args.expect_verifier,
         protected_ref=args.expect_protected_ref,
+        protected_head_sha=args.expect_protected_head,
     )
     mismatches = attestation.binding_errors(document, expected, policy)
     if mismatches:
@@ -133,6 +134,15 @@ def evaluate(args: argparse.Namespace) -> tuple[int, str]:
             plan_errors = attestation.plan_binding_errors(policy, workflow_root, plan_digest)
             if plan_errors:
                 return EXIT_FAIL, "; ".join(plan_errors)
+            if not args.expect_protected_head:
+                # AT1394-R0-F1: the protected-ref head a document reports is only
+                # lineage if the caller observed that head itself. Without the
+                # observation this verifier cannot tell a real protected-lineage
+                # readback from a caller-declared one, so it refuses.
+                return EXIT_FAIL, (
+                    "protected-head-required: a merge-eligible demand must name the "
+                    "protected-ref head the verifier observed for itself"
+                )
             claimed = str(document["attestation"]["verification"].get("verifier", ""))
             if not claimed.endswith(":" + args.expect_verifier_files):
                 return EXIT_FAIL, (
@@ -225,6 +235,15 @@ def main(argv: list[str] | None = None) -> int:
             "the command plan digest the caller observed for this run; compared with the "
             "attestation's inputs.command_plan_sha256 when set, and for a merge-eligible demand "
             "the plan must also be the canonical plan of the checkout this verifier runs from"
+        ),
+    )
+    parser.add_argument(
+        "--expect-protected-head",
+        default="",
+        help=(
+            "the protected-ref head the caller observed for itself; compared with the "
+            "attestation's protected_ref_readback.observed_head_sha when set, and required for "
+            "a merge-eligible demand so the reported lineage is an observation, not a claim"
         ),
     )
     parser.add_argument(

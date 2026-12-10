@@ -496,6 +496,11 @@ class ProducerAttesterEndToEndTests(unittest.TestCase):
                 "refs/heads/staging",
                 "--expect-verifier-files",
                 self.verifier_pin,
+                # The protected-ref head this lane observed for itself, passed the
+                # same way run-lane.sh passes it: a merge-eligible demand names the
+                # observation, not the document's own claim (AT1394-R0-F1).
+                "--expect-protected-head",
+                self.staging,
                 "--expect-plan",
                 plan_digest or isolation.digest_bytes(self.plan.read_bytes()),
                 "--policy",

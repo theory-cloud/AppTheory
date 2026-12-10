@@ -927,6 +927,21 @@ def semantic_errors(doc: dict[str, Any], policy: TrustPolicy) -> list[str]:
     if verification.get("protected_ref") not in policy.protected_refs:
         errors.append("$.attestation.verification.protected_ref: must name a protected branch")
     lineage = verification.get("protected_ref_readback")
+    # AT1394-R0-F1: a protected-ref observation a document reports about itself is
+    # only as strong as the head it names. The head the producer observed must be
+    # the commit the verifier itself ran from; a document cannot prove an ancestry
+    # it did not observe, so a *distinct* observed head is refused rather than
+    # believed, however true the accompanying ancestor boolean claims to be.
+    # Independent observation of the protected ref is bound by the consumer's own
+    # expectation (`--expect-protected-head`), never by this document field.
+    if isinstance(lineage, dict) and lineage.get("observed_head_sha") != verification.get(
+        "verifier_checkout_sha"
+    ):
+        errors.append(
+            "$.attestation.verification.protected_ref_readback.observed_head_sha: "
+            "must equal verifier_checkout_sha; a document cannot prove a protected-ref "
+            "head it did not observe"
+        )
     if producer["trust_class"] == "protected_attestation_workflow" and verification.get("verified") is True:
         if not isinstance(lineage, dict):
             errors.append(
@@ -1042,6 +1057,11 @@ class ExpectedCandidate:
     manifest_sha256: str
     verifier_checkout_sha: str
     protected_ref: str
+    # The protected-ref head the trusted caller observed for itself, never a value
+    # taken from the document. Empty when the caller observed none; a
+    # merge-eligible demand requires it, so the lineage a document asserts and the
+    # lineage a verifier observed have to agree (AT1394-R0-F1).
+    protected_head_sha: str = ""
 
 
 def binding_errors(doc: dict[str, Any], expected: ExpectedCandidate, policy: TrustPolicy) -> list[str]:
@@ -1071,6 +1091,15 @@ def binding_errors(doc: dict[str, Any], expected: ExpectedCandidate, policy: Tru
         errors.append("verifier-pin-mismatch: attestation names another verifier checkout")
     if verification.get("protected_ref") != expected.protected_ref:
         errors.append("protected-ref-mismatch: attestation names another protected ref")
+    # AT1394-R0-F1: the protected-ref head a document reports is compared with the
+    # head the caller observed, so a self-consistent document cannot substitute its
+    # own lineage. The document validator already refuses a head that disagrees with
+    # the verifier checkout; this refuses a head that disagrees with reality.
+    if expected.protected_head_sha:
+        lineage = verification.get("protected_ref_readback")
+        observed = lineage.get("observed_head_sha") if isinstance(lineage, dict) else None
+        if observed != expected.protected_head_sha:
+            errors.append("protected-head-mismatch: the producer observed another protected-ref head")
     return errors
 
 
@@ -1122,6 +1151,12 @@ def bootstrap_errors(
     return errors
 
 
+def _lineage_observed_head(doc: dict[str, Any]) -> str:
+    """The protected-ref head a document reports observing, or '' when it reports none."""
+    lineage = doc["attestation"]["verification"].get("protected_ref_readback")
+    return str(lineage.get("observed_head_sha", "")) if isinstance(lineage, dict) else ""
+
+
 def summarize(doc: dict[str, Any]) -> dict[str, Any]:
     """The stable, non-secret summary a workflow or reviewer cites."""
     return {
@@ -1137,6 +1172,11 @@ def summarize(doc: dict[str, Any]) -> dict[str, Any]:
         "manifest_sha256": doc["inputs"]["manifest_sha256"],
         "verifier_checkout_sha": doc["attestation"]["verification"]["verifier_checkout_sha"],
         "protected_ref": doc["attestation"]["verification"]["protected_ref"],
+        # The protected-ref lineage the document reports. It is summarized so a
+        # reviewer compares the observed head with the protected ref they checked,
+        # instead of having to trust a document field that is no longer taken on
+        # its own (AT1394-R0-F1).
+        "protected_head_sha": _lineage_observed_head(doc),
         "merge_eligible": doc["acceptance"]["merge_eligible"],
         "records": [
             {"gate": item["gate"], "profile": item["profile"], "status": item["status"]}
