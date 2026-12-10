@@ -146,13 +146,13 @@ what `run-lane.sh` passes.
 
 | Suite | Controls | Was |
 | --- | --- | --- |
-| `test_attestation.py` (contract) | 40 | 40 |
+| `test_attestation.py` (contract) | 41 | 40 |
 | `test_consumer.py` (refusal path) | 35 | 28 |
 | `test_isolation.py` (execution + producer/attester end to end) | 50 | 50 |
 | `test_readback.py` (run-readback shaping) | 12 | 12 |
-| **Total** | **137** | 130 |
+| **Total** | **138** | 130 |
 
-The 130 pre-existing controls are preserved unchanged in intent; the seven new ones are:
+The 130 pre-existing controls are preserved unchanged in intent; the eight new ones are:
 
 * `repro_AT1394_R0_F1_foreign_observed_protected_head` — the adversary's hostile document, in the
   shared mutation table, so it runs under the contract controls, the
@@ -167,12 +167,39 @@ The 130 pre-existing controls are preserved unchanged in intent; the seven new o
   class, not an exemption from the lineage binding.
 * `test_control_the_summary_names_the_observed_protected_head` /
   `test_control_a_document_without_lineage_summarizes_no_observed_head`.
+* `test_control_the_honest_fixture_is_dated_now_not_a_fixed_date` — the regression control for the
+  demonstrated fixture-expiry issue below.
 
 Every pre-existing refusal is untouched: candidate-cannot-verify-itself, head/tree/run/attempt/
 manifest mismatches, dispatch and local evidence ineligibility, FAIL/BLOCKED ineligibility, the
 canonical-plan binding, the verifier file-set pin, isolation sentinels (host home, host socket,
 ambient credentials), unknown schema keywords, credential-shaped and canary-shaped content, and
 the self-removing bootstrap state.
+
+## Demonstrated new issue: the honest fixture expired
+
+Re-collecting the rubric record at 2026-12-10T10:09Z failed, and not for a reason any control
+names:
+
+```text
+FAIL: test_repro_merge_eligibility_without_an_observed_protected_head_is_refused
+AssertionError: 'protected-head-required' not found in
+                'attestation: FAIL (stale-attestation: created_at is older than the encoded maximum age)'
+FAIL: test_repro_review_only_evidence_cannot_satisfy_merge_verification
+AssertionError: 'not-merge-eligible' not found in 'attestation: FAIL (stale-attestation: ...)'
+```
+
+`base_document()` carried a hardcoded `created_at: 2026-12-09T10:00:10Z`, and the encoded
+`maxAttestationAgeSeconds` is 86400. For one day the suite was green for the right reasons; on the
+next it was red for a reason none of its controls is about, and the four pre-existing controls
+that reach the consumer through this fixture failed with it. That is a real defect in the test
+fixture, not in the verifier: the verifier refused correctly.
+
+Fixed by dating the fixture from the moment it is built (and the two ordering mutations from the
+fixture itself rather than from literal dates), with `test_control_the_honest_fixture_is_dated_now_not_a_fixed_date`
+as the control that a hardcoded date cannot come back. The stale-attestation control in the
+consumer suite keeps its deliberately old timestamps, and it still refuses. This fix touches no
+file in the deciding verifier set, so the verifier pin is unchanged.
 
 ## This candidate is review-only for itself
 
