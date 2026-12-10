@@ -19,6 +19,7 @@ import json
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -39,6 +40,24 @@ VERIFIER = "3" * 40
 # and would have hidden AT1394-R0-F1 behind an incoherent honest document.
 PROTECTED_HEAD = VERIFIER
 MANIFEST = "sha256:" + "5" * 64
+
+
+def utc_stamp(moment: datetime | None = None) -> str:
+    """An RFC3339 UTC timestamp, defaulting to now."""
+    return (moment or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def base_moment() -> datetime:
+    """The instant the honest fixture is dated from.
+
+    Timestamps are relative to the fixture's own construction on purpose. The
+    encoded maximum attestation age is 24 hours, so a hardcoded date makes the
+    whole suite expire: a day after it was written every control failed with
+    `stale-attestation` instead of testing the thing it pins (observed
+    2026-12-10T10:09Z against a fixture dated 2026-12-09T10:00:10Z). A fixture
+    that ages out is a fixture that stops refusing for its own reasons.
+    """
+    return datetime.now(timezone.utc).replace(microsecond=0)
 # The verifier file-set digest a protected lane pins; a merge-eligible document
 # names it, so a commit name alone is never accepted as a verifier.
 VERIFIER_PIN = "sha256:" + "c" * 64
@@ -51,10 +70,11 @@ CANONICAL_PLAN = isolation.digest_bytes((HERE / "plan/attestation-reference.json
 
 def base_document() -> dict:
     """A document in the shape the protected producer emits for a good run."""
+    moment = base_moment()
     return {
         "contract": attestation.CONTRACT,
         "execution_id": "exec_apptheory_1700000000_111111111111",
-        "created_at": "2026-12-09T10:00:10Z",
+        "created_at": utc_stamp(moment),
         "producer": {
             "repo": "theory-cloud/AppTheory",
             "workflow": ".github/workflows/ci.yml#attestation-lane",
@@ -76,8 +96,8 @@ def base_document() -> dict:
             "toolchain_lock_sha256": "sha256:" + "7" * 64,
         },
         "execution": {
-            "started_at": "2026-12-09T10:00:00Z",
-            "completed_at": "2026-12-09T10:00:05Z",
+            "started_at": utc_stamp(moment - timedelta(seconds=10)),
+            "completed_at": utc_stamp(moment - timedelta(seconds=5)),
             "runner": {
                 "kind": "fresh_ci_container",
                 "image_sha256": "sha256:" + "8" * 64,
@@ -114,7 +134,7 @@ def base_document() -> dict:
             "verification": {
                 "verified": True,
                 "verifier": "apptheory-attestation-lane@protected:" + VERIFIER_PIN,
-                "verified_at": "2026-12-09T10:00:10Z",
+                "verified_at": utc_stamp(moment),
                 "verification_log_sha256": MANIFEST,
                 "verifier_checkout_sha": VERIFIER,
                 "protected_ref": "refs/heads/staging",
@@ -292,13 +312,15 @@ def mutations() -> list[tuple[str, str, dict]]:
     case(
         "temporal-inversion",
         "must not precede execution completion",
-        lambda d: d["attestation"]["verification"].__setitem__("verified_at", "2026-12-09T09:00:00Z"),
+        lambda d: d["attestation"]["verification"].__setitem__(
+            "verified_at", d["execution"]["started_at"]
+        ),
     )
 
     case(
         "created-before-verification",
         "must not precede attestation verification",
-        lambda d: d.__setitem__("created_at", "2026-12-09T10:00:06Z"),
+        lambda d: d.__setitem__("created_at", d["execution"]["started_at"]),
     )
 
     case(
@@ -416,6 +438,21 @@ class ContractRefusalTests(unittest.TestCase):
         summary = attestation.summarize(document)
         self.assertTrue(summary["merge_eligible"])
         self.assertEqual(summary["trust_class"], "protected_attestation_workflow")
+
+    def test_control_the_honest_fixture_is_dated_now_not_a_fixed_date(self) -> None:
+        """A fixture that ages out stops testing what it pins.
+
+        The encoded maximum attestation age is 24 hours. A hardcoded `created_at`
+        made every control in this file fail a day after it was written, with
+        `stale-attestation` instead of the refusal each control names. This pins
+        the fixture to the moment it is built.
+        """
+        document = base_document()
+        self.assertEqual(attestation.age_errors(document, self.policy), [])
+        created = datetime.strptime(document["created_at"], "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc
+        )
+        self.assertLess(datetime.now(timezone.utc) - created, timedelta(minutes=5))
 
     def test_control_a_valid_review_only_attestation_is_accepted(self) -> None:
         document = review_only_document()
