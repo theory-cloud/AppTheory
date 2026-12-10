@@ -10,7 +10,7 @@ R3-1). Finding **AT1394-R0-F1**, reproduced by the R0 adversary at
 | Base tree | `7d9d94072c28f44acb8e8f53fe80944e6b3fcddc` |
 | Branch | `apptheory/r3-1d-consumer-observed-head-binding-20261210` |
 | Verifier pin at base | `sha256:351ee12213aa3c23faeb6aff85f1f95bf4ddf64ddfbf4e050ac7066b6899ffc9` |
-| Verifier pin at this head | `sha256:4ce600a1e43eb396d4c2a9e64fc55432c1935638f2cfe072166658765b914470` |
+| Verifier pin at this head | `sha256:8963164977f25238e1d645b49434ceef951a1ee2ae71186bec2d22e289dcb18f` |
 | Canonical plan (both trees) | `sha256:6d4bc7581377f256fffe5a7abc393c382ffab6e1a6c23498b931a766c7bf8d75` |
 | Maturity | source/CI verification only — no deployment, cloud, ruleset mutation or installed-behaviour claim |
 
@@ -181,7 +181,7 @@ The correction changes the deciding verifier file set, so contract invariant 6 a
 ```text
 class this candidate may answer: review-only
   notice: verifier-divergent: this candidate changes the deciding verifier file set
-          (sha256:4ce600a1… != sha256:351ee122…); review-only until that verifier is
+          (sha256:89631649… != sha256:351ee122…); review-only until that verifier is
           independently reviewed and merged
 class an unchanged tree answers: merge-eligible []
 ```
@@ -190,6 +190,42 @@ The hosted lane runs the protected `staging` copy of the lane against this pull 
 so this head cannot self-attest merge eligibility. Its attestation is a truthful
 `merge_eligible: false` review-only document, and the merge decision stays with the paired
 review of the pinned-verifier change.
+
+## The hosted lane, at this branch's own head
+
+The readback below is from the real protected lane, not a fixture: run
+`48517927243` attempt `1`, event `pull_request`, `refs/pull/1395/head`, job
+`149052768906`, all eight steps success.
+
+```text
+lane: verifier=protected pin=sha256:351ee12213aa… demand=merge-eligible
+lane: content=…@8f75e45740ee protected=refs/heads/staging@c5c7255ee4bd
+lane: NOTICE (verifier-divergent: this candidate changes the deciding verifier file set
+      (sha256:8963164977f2… != sha256:351ee12213aa…); review-only until that verifier is
+      independently reviewed and merged)
+lane: class=review-only plan=sha256:6d4bc7581377…
+producer: PASS (all plan commands exited zero)   # 4 gates, exit 0
+readback: head 8f75e45740ee tree 799a3eaad4f8 attempt 1 manifest sha256:c585239c09e1
+          verifier_checkout_sha = protected_ref_head_sha = c5c7255ee4bd
+          ref refs/pull/1395/head  protected_ref refs/heads/staging
+attester: merge_eligible=false, trust_class=protected_attestation_workflow, 4x PASS
+attestation: PASS (review-only attestation accepted for reviewer reproduction)
+lane: PASS (review-only evidence for 8f75e45740ee from the protected verifier; merge_eligible=false)
+```
+
+Isolation sentinels from the same run: `hostHomeMounted=false` with the sentinel planted,
+`hostSocketMounted=false` (`hostSocketPathsObserved` names the runner's docker sockets,
+`hostSocketPathsReachable=[]`), `credentialEnvNames=[]`, `workspaceIsHostHome=false`,
+`networkEgress=restricted` enforced by `seccomp-network-deny` (the host probe reads `open`, the
+sandboxed probe reads `closed` before and after the run). The protected readback binds
+`verifier_checkout_sha` and `protected_ref_head_sha` to the *same* commit, which is why the
+equality rule this document describes is the lane's real shape rather than a fixture's.
+
+Commits after that head change only this record and the re-collected `rubric` evidence record:
+no file in the deciding verifier set is touched, so the pin above stays
+`sha256:89631649…` and the classification stays review-only. The first revision of this
+document quoted a pin taken before a final docstring fix; the value here is the one the hosted
+lane printed and the one this tree produces.
 
 ## What this does not claim
 
