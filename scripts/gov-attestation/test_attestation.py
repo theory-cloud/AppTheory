@@ -31,7 +31,13 @@ import producer  # noqa: E402
 HEAD = "1" * 40
 TREE = "2" * 40
 VERIFIER = "3" * 40
-PROTECTED_HEAD = "4" * 40
+# The protected head the honest document observes. The reference lane checks the
+# verifier out *at* the protected ref head (run-lane.sh passes one pinned protected
+# commit as both `--verifier-checkout-sha` and `--protected-ref-head-sha`), so the
+# commit the verifier ran from and the head it observed are the same commit. A
+# fixture that kept them distinct would describe a lane shape that does not exist
+# and would have hidden AT1394-R0-F1 behind an incoherent honest document.
+PROTECTED_HEAD = VERIFIER
 MANIFEST = "sha256:" + "5" * 64
 # The verifier file-set digest a protected lane pins; a merge-eligible document
 # names it, so a commit name alone is never accepted as a verifier.
@@ -270,6 +276,19 @@ def mutations() -> list[tuple[str, str, dict]]:
         ),
     )
 
+    # AT1394-R0-F1, reproduced from the R0 adversary's hostile case verbatim: the
+    # protected-ref head the document reports is a foreign 40-hex SHA while the
+    # ancestor claim stays true. Before this binding the document validated and the
+    # consumer answered "merge-eligible"; a document cannot prove an ancestry it
+    # did not observe, so the observed head must be the verifier's own commit.
+    case(
+        "repro_AT1394_R0_F1_foreign_observed_protected_head",
+        "must equal verifier_checkout_sha",
+        lambda d: d["attestation"]["verification"]["protected_ref_readback"].__setitem__(
+            "observed_head_sha", "f" * 40
+        ),
+    )
+
     case(
         "temporal-inversion",
         "must not precede execution completion",
@@ -473,6 +492,9 @@ class LegacyShapeOnlyVerifierTests(unittest.TestCase):
             "dispatch-event-eligible",
             "eligible-without-verifier-file-set-pin",
             "eligible-with-candidate-verifier-pin",
+            # AT1394-R0-F1: the shape-only predicate has no opinion about lineage at
+            # all, so it accepts a forged observed protected-ref head as well formed.
+            "repro_AT1394_R0_F1_foreign_observed_protected_head",
         ):
             self.assertIn(required, refused)
 

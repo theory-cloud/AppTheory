@@ -590,6 +590,11 @@ consumer_args=(
   --expect-protected-ref "${protected_ref}"
   --expect-verifier-files "${verifier_pin}"
   --expect-plan "${plan_digest}"
+  # The protected-ref head this lane observed for itself. The lane derives it from
+  # the same pinned protected commit the verifier was checked out at, so the
+  # lineage the document reports is compared with an observation rather than
+  # believed (AT1394-R0-F1).
+  --expect-protected-head "${protected_head}"
   --require "${run_class}"
 )
 

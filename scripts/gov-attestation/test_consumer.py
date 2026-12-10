@@ -29,6 +29,7 @@ from test_attestation import (  # noqa: E402
     CANONICAL_PLAN,
     HEAD,
     MANIFEST,
+    PROTECTED_HEAD,
     TREE,
     VERIFIER,
     VERIFIER_PIN,
@@ -72,6 +73,10 @@ class ConsumerTests(unittest.TestCase):
             # merge-eligible demand without it is refused (AT1391-R0-F2).
             "--expect-verifier-files",
             VERIFIER_PIN,
+            # The protected-ref head the lane observed for itself. A merge-eligible
+            # demand without it is refused (AT1394-R0-F1).
+            "--expect-protected-head",
+            PROTECTED_HEAD,
         ]
         for key, value in overrides.items():
             argv.extend([f"--{key.replace('_', '-')}", value])
@@ -280,6 +285,83 @@ class ConsumerTests(unittest.TestCase):
         code, output = self._run(review_only_document())
         self.assertEqual(code, consumer.EXIT_FAIL, output)
         self.assertIn("not-merge-eligible", output)
+
+    # --- AT1394-R0-F1: the observed protected head is an observation -----
+
+    def test_repro_the_r0_adversary_foreign_observed_head_is_refused(self) -> None:
+        """The reviewer's hostile case, preserved: exit 0 before this binding.
+
+        Only `protected_ref_readback.observed_head_sha` changes, to a foreign
+        40-hex SHA, and the caller-declared `verifier_checkout_ancestor` stays
+        true. The document is otherwise the honest merge-eligible one, so a
+        refusal here cannot come from an earlier guard.
+        """
+        document = base_document()
+        document["attestation"]["verification"]["protected_ref_readback"]["observed_head_sha"] = "f" * 40
+        self.assertIs(
+            document["attestation"]["verification"]["protected_ref_readback"][
+                "verifier_checkout_ancestor"
+            ],
+            True,
+        )
+        code, output = self._run(document)
+        self.assertEqual(code, consumer.EXIT_FAIL, output)
+        self.assertIn("must equal verifier_checkout_sha", output)
+        self.assertNotIn("attestation: PASS", output)
+
+    def test_repro_an_observed_head_that_differs_from_the_observed_ref_head_is_refused(self) -> None:
+        """A self-consistent document cannot substitute its own lineage.
+
+        The document is valid here — its observed head equals its verifier
+        checkout — and is still refused because the protected head the caller
+        observed is a different commit.
+        """
+        code, output = self._run(base_document(), expect_protected_head="9" * 40)
+        self.assertEqual(code, consumer.EXIT_FAIL, output)
+        self.assertIn("protected-head-mismatch", output)
+
+    def test_repro_merge_eligibility_without_an_observed_protected_head_is_refused(self) -> None:
+        path = self._write(base_document())
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = consumer.main(
+                [
+                    "--attestation",
+                    str(path),
+                    "--expect-head",
+                    HEAD,
+                    "--expect-tree",
+                    TREE,
+                    "--expect-run",
+                    "20000000001",
+                    "--expect-attempt",
+                    "2",
+                    "--expect-manifest",
+                    MANIFEST,
+                    "--expect-verifier",
+                    VERIFIER,
+                    "--expect-protected-ref",
+                    "refs/heads/staging",
+                    "--expect-verifier-files",
+                    VERIFIER_PIN,
+                ]
+            )
+        output = stdout.getvalue() + stderr.getvalue()
+        self.assertEqual(code, consumer.EXIT_FAIL, output)
+        self.assertIn("protected-head-required", output)
+
+    def test_control_the_observed_protected_head_is_accepted(self) -> None:
+        code, output = self._run(base_document(), expect_protected_head=PROTECTED_HEAD)
+        self.assertEqual(code, consumer.EXIT_PASS, output)
+
+    def test_repro_review_only_evidence_is_bound_to_the_observed_head_when_given(self) -> None:
+        """Review-only is a class, not an exemption from the lineage binding."""
+        document = review_only_document()
+        code, output = self._run(document, require="review-only", expect_protected_head=PROTECTED_HEAD)
+        self.assertEqual(code, consumer.EXIT_PASS, output)
+        code, output = self._run(document, require="review-only", expect_protected_head="9" * 40)
+        self.assertEqual(code, consumer.EXIT_FAIL, output)
+        self.assertIn("protected-head-mismatch", output)
 
     # --- the narrow, self-removing bootstrap state -----------------------
 
@@ -491,6 +573,17 @@ class SummaryTests(unittest.TestCase):
         encoded = json.dumps(summary)
         self.assertNotIn("SYNTHETICCANA6RY", encoded)
         self.assertNotIn("@", encoded)
+
+    def test_control_the_summary_names_the_observed_protected_head(self) -> None:
+        """A reviewer compares the summarized lineage with the ref they checked."""
+        summary = attestation.summarize(base_document())
+        self.assertEqual(summary["protected_head_sha"], PROTECTED_HEAD)
+        self.assertEqual(summary["protected_head_sha"], summary["verifier_checkout_sha"])
+
+    def test_control_a_document_without_lineage_summarizes_no_observed_head(self) -> None:
+        document = review_only_document()
+        document["attestation"]["verification"].pop("protected_ref_readback")
+        self.assertEqual(attestation.summarize(document)["protected_head_sha"], "")
 
 
 if __name__ == "__main__":
