@@ -173,15 +173,28 @@ and does not claim.
 
 ## Proof limits of this change
 
-- **This pull request's own attestation is review-only, and that is the truthful class.** It
-  changes the encoded demand, so by contract invariant 6 the demand that decides its run is
-  the one already on the protected ref — `review-only` at base
-  `staging@e164de649df6dc9fdeeb543741816e2853a0e9f9`. That pre-adoption lane is the code
-  that runs here, so its check reports `demand=review-only` and the document it accepts
-  says `merge_eligible: false`; the `NOTICE` that names the split belongs to the adopted
-  lane and therefore first appears on a later pull request. The first merge-eligible
-  attestation is produced by the next pull request against the adopted `staging`, not by
-  this one.
+- **The verdict for the pull request that changes the binding is decided by the verifier on
+  the protected ref, not by the code it changes.** Invariant 6 runs in both directions: the
+  lane that grades this change is the one already merged, so the class it reports for this
+  head is the class the *base* rules produce. The binding this change adds therefore reaches
+  every later pull request before it reaches this one, and a hosted run is the only place
+  its verdict can be observed. What the controls below prove is that the new code refuses
+  the substitution; they do not claim the base code already did.
+- **A plan change is a reviewed policy change, and it is not self-adopting.** The canonical
+  plan and its pin live in the verifier file set, so changing the plan means changing a file
+  the verifier pin covers. Until that lands on a protected ref, a pull request carrying it
+  is graded against the plan already there, which is the same two-phase shape as R3-1a.
+  There is no waiver, no flag and no operator-set environment variable that bypasses it.
+- **The lane authorizes; it does not yet gate.** A review-only document exits 0 after a real
+  execution, so `merge_eligible: false` is the refusal and the exit code is not. Making the
+  attestation a merge *condition* means requiring a merge-eligible attestation from the
+  ruleset, which is the operator action THE-3780 rows 03/18 still name.
+- **The binding compares plans, not the programs they run.** The plan's commands still
+  execute code from the candidate tree. A candidate that changes the deciding verifier file
+  set is `verifier-divergent` and review-only for itself, but a candidate is free to change
+  the *gate implementations* the plan invokes only insofar as the gates themselves are code
+  under review — that is what attesting a candidate means, and the paired review is what
+  covers it.
 - **The runner image is not digest-addressable from the workflow.** The attestation binds
   the toolchain lock set as `execution.runner.image_sha256` for the GitHub-hosted runner;
   that is a documented substitution, not an image digest.
