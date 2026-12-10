@@ -217,6 +217,18 @@ digest disagrees with the tree fails with `gate scope inputs changed`.
   and evidence scripts fail on `mapfile`/`${var,,}`; every red result observed under that
   shell was the shell's, and each was re-run under bash 5.3.20 where it passed. Release
   automation runs bash 5 in CI, so this is a host artefact, not a gate state.
+- **Host-tooling note, same class.** `gov-verify-rubric.sh` snapshots the tree with
+  `tar --ignore-failed-read`, which GNU tar accepts and BSD tar (macOS `/usr/bin/tar`)
+  refuses, so SEC-3 reports BLOCKED on a host whose `tar` is bsdtar; the repository's own
+  `verify-builds.sh` already selects GNU tar "when present because CI requires" the flag.
+  CI runs GNU tar, so this too is a host artefact.
+- **Go coverage is sensitive to the local test cache, and the gate was not touched.** A
+  cache populated by narrower `go test -run …` invocations made the collector's coverage
+  command report `89.9% < 90%` on this tree; `go clean -testcache` and the same command on
+  the same tree reported `90.0%` and PASS. The threshold stays `90`, no package was excluded
+  and no exclusion was added — the disclosure is the point, because a 0.1% margin quoted
+  without its cache state is exactly the kind of number this migration exists to stop
+  accepting.
 - **A stale GitHub `in_progress:success` label is a reporting artefact, not a claim.** Where
   a check run's job-level conclusion and every job step are complete while the published
   check-run state still reads `in_progress`, the completed parent run and steps are the
