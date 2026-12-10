@@ -93,6 +93,10 @@
     "protectedDemand": "merge-eligible",
     "candidateDemand": "review-only"
   },
+  "canonicalPlan": {
+    "path": "scripts/gov-attestation/plan/attestation-reference.json",
+    "sha256": "sha256:6d4bc7581377f256fffe5a7abc393c382ffab6e1a6c23498b931a766c7bf8d75"
+  },
   "proofLimits": [
     "deployment",
     "customer_workload",

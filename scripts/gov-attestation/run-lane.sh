@@ -39,6 +39,15 @@
 # exits 0 only after a real isolated execution was read back and bound, and the
 # document it accepted says `merge_eligible: false`.
 #
+# The *class* this run may answer is narrower than the demand, and it is decided by
+# measurement rather than by the caller (AT1392-R0-F1): the executed plan has to be
+# the encoded canonical plan of the verifier checkout, and the candidate's deciding
+# verifier file set has to be the protected one. A substituted plan cannot be
+# attested merge-eligible however trivially its commands pass, and a candidate that
+# changes the verifier is review-only for itself — the asymmetry invariant 6
+# applies to policy, applied to the file set that decides the verdict. A verifier
+# that cannot resolve its canonical plan refuses before anything executes.
+#
 # Exit codes: 0 PASS, 1 FAIL, 2 BLOCKED.
 set -euo pipefail
 
@@ -419,6 +428,63 @@ if [[ -n "${content_demand}" && "${content_demand}" != "${demand}" ]]; then
   echo "lane: NOTICE (the content tree's protected demand is ${content_demand}; this run answers ${demand} from the ${verifier_trust} verifier policy, because a pull request cannot set the demand for its own run)"
 fi
 
+# The class this run may answer is decided by the *verifier* checkout and by the
+# plan it actually executes. The encoded canonical plan must be resolvable there —
+# a verifier that cannot say which plan is canonical refuses to classify at all —
+# the executed plan must be that plan, and the candidate's deciding verifier file
+# set must be the protected one. `demand` is what the policy asks for; `run_class`
+# is what this run is entitled to claim, and the consumer is asked for exactly
+# that, so a substituted plan can never be accepted as merge-eligible
+# (AT1392-R0-F1).
+plan_digest="$(python3 - "${verifier_root}/scripts/gov-attestation" "${plan_path}" <<'PY'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import isolation  # noqa: E402
+
+print(isolation.digest_bytes(Path(sys.argv[2]).read_bytes()))
+PY
+)" || fail "command-plan-unreadable: ${plan_path}"
+
+class_output="$(python3 - "${verifier_root}/scripts/gov-attestation" "${verifier_root}" \
+  "${content_root}" "${verifier_trust}" "${plan_digest}" 2>&1 <<'PY'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import attestation  # noqa: E402
+
+verifier_root = Path(sys.argv[2])
+policy = attestation.load_policy(verifier_root / "scripts/gov-attestation/attestation-policy.json")
+klass, notices = attestation.run_classification(
+    policy,
+    verifier_trust=sys.argv[4],
+    verifier_root=verifier_root,
+    content_root=Path(sys.argv[3]),
+    executed_plan_sha256=sys.argv[5],
+)
+print(f"class={klass}")
+for notice in notices:
+    print(f"notice={notice}")
+PY
+)" || fail "command-plan-unverifiable: ${class_output:-the verifier could not classify this run}"
+run_class=""
+while IFS= read -r line; do
+  case "${line}" in
+    class=*) run_class="${line#class=}" ;;
+    notice=*) echo "lane: NOTICE (${line#notice=})" ;;
+  esac
+done <<< "${class_output}"
+case "${run_class}" in
+  merge-eligible|review-only) ;;
+  *) fail "run-class-invalid: the verifier did not name a class (${class_output})" ;;
+esac
+if [[ "${run_class}" == "merge-eligible" && "${verifier_trust}" != "protected" ]]; then
+  fail "run-class-invalid: a candidate-driven lane may not answer a merge-eligible demand"
+fi
+echo "lane: class=${run_class} plan=${plan_digest}"
+
 # 1. Isolated execution of the digest-bound plan, on the committed candidate tree.
 python3 "${producer}" \
   --plan "${plan_path}" \
@@ -491,9 +557,26 @@ python3 "${attester}" \
   --readback "${readback_file}" \
   --verifier-trust "${verifier_trust}" \
   --verifier-pin "${verifier_pin}" \
+  --verifier-root "${verifier_root}" \
   --out "${attested}" \
   --repo "${content_root}" \
   || fail "attestation-refused: the readback did not match the execution"
+
+# The document must claim exactly the class this run is entitled to. The attester
+# computes it from the same binding (one implementation), so a disagreement is a
+# defect in one of them, never a tolerance.
+claimed_class="$(python3 - "${attested}/attestation.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+document = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+print("merge-eligible" if document["acceptance"]["merge_eligible"] is True else "review-only")
+PY
+)" || fail "attestation-invalid: ${attested}/attestation.json"
+if [[ "${claimed_class}" != "${run_class}" ]]; then
+  fail "attestation-class-mismatch: the protected producer answered ${claimed_class} but this run is entitled to ${run_class}"
+fi
 
 # 4. Verify the attestation fail-closed, under the encoded demand.
 consumer_args=(
@@ -506,7 +589,8 @@ consumer_args=(
   --expect-verifier "${protected_head}"
   --expect-protected-ref "${protected_ref}"
   --expect-verifier-files "${verifier_pin}"
-  --require "${demand}"
+  --expect-plan "${plan_digest}"
+  --require "${run_class}"
 )
 
 set +e
@@ -515,10 +599,10 @@ consumer_status=$?
 set -e
 echo "${consumer_output}"
 
-if ! lane_verdict "${verifier_trust}" "${demand}" "${consumer_status}"; then
+if ! lane_verdict "${verifier_trust}" "${run_class}" "${consumer_status}"; then
   fail "attestation-not-accepted: ${consumer_output}"
 fi
-if [[ "${demand}" == "review-only" ]]; then
+if [[ "${run_class}" == "review-only" ]]; then
   echo "lane: PASS (review-only evidence for ${head_sha} from the ${verifier_trust} verifier; merge_eligible=false)"
 else
   echo "lane: PASS (protected attestation eligible for ${head_sha}; verifier ${verifier_pin})"

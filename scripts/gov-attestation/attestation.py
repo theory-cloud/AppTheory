@@ -51,6 +51,14 @@ VERIFIER_FILES = (
     "run-lane.sh",
     "plan/attestation-reference.json",
 )
+# The canonical command plan: the one plan a merge-eligible verdict may describe.
+# It lives inside the verifier file set (so its bytes are covered by the verifier
+# pin) and it is named relative to the repository root, because the lane resolves
+# it from the *verifier* checkout and never from the candidate's copy
+# (AT1392-R0-F1). A candidate that executes any other plan may not be attested
+# merge-eligible, however self-consistent its own tree looks.
+CANONICAL_PLAN_RELATIVE = "plan/attestation-reference.json"
+CANONICAL_PLAN_PATH = "scripts/gov-attestation/" + CANONICAL_PLAN_RELATIVE
 PROTECTED_VERIFIER_RE = re.compile(
     r"^apptheory-attestation-lane@protected:sha256:[a-f0-9]{64}$"
 )
@@ -128,6 +136,13 @@ POLICY_KEYS = {
     "lane",
     "proofLimits",
 }
+# An encoded key that may be absent. Its absence is not a licence: with no pin the
+# canonical plan is still the file at CANONICAL_PLAN_PATH, resolved from the
+# verifier checkout and compared by content, so an older protected policy keeps
+# the binding it never had to declare (AT1392-R0-F1). Its presence must agree with
+# the bytes on disk, so a pin that drifts from the file is refused rather than
+# believed.
+POLICY_OPTIONAL_KEYS = {"canonicalPlan"}
 ISOLATION_KEYS = {
     "protectedRunnerKind",
     "localRunnerKind",
@@ -191,6 +206,8 @@ class TrustPolicy:
     protected_lane_demand: str
     candidate_lane_demand: str
     proof_limits: tuple[str, ...]
+    canonical_plan_path: str
+    canonical_plan_sha256: str
 
 
 def verifier_file_set_digest(root: Path) -> str:
@@ -213,6 +230,151 @@ def verifier_file_set_digest(root: Path) -> str:
     return "sha256:" + hashlib.sha256(
         "\n".join(f"{name}\x00{digest}" for name, digest in entries).encode("utf-8")
     ).hexdigest()
+
+
+def canonical_plan_errors(policy: TrustPolicy, root: Path) -> list[str]:
+    """Resolve the plan the encoded policy names under the *verifier* checkout.
+
+    Three refusals, all fail-closed and all about the verifier's own ability to say
+    what the canonical plan is:
+
+    * `command-plan-outside-verifier` — the named plan is not one of the files whose
+      bytes the verifier pin covers, so nothing bindable was named;
+    * `command-plan-unverifiable` — the file does not exist (or is not a regular
+      file) where the verifier checkout carries it;
+    * `command-plan-policy-mismatch` — the encoded digest and the file disagree, so
+      the policy and the tree name two different plans and neither is canonical.
+
+    An absent pin is not an error: the binding is the *bytes*, and the file is
+    resolved from this root either way. A present pin has to agree with them.
+    """
+    import hashlib
+
+    root = Path(root)
+    named = str(policy.canonical_plan_path or CANONICAL_PLAN_PATH)
+    errors: list[str] = []
+    relative = None
+    if named.startswith(CANONICAL_PLAN_PATH[:-len(CANONICAL_PLAN_RELATIVE)]):
+        relative = named[len(CANONICAL_PLAN_PATH) - len(CANONICAL_PLAN_RELATIVE):]
+    if relative not in VERIFIER_FILES:
+        return [
+            f"command-plan-outside-verifier: the encoded canonical plan {named!r} is not in "
+            "the verifier file set, so the verifier pin does not cover it"
+        ]
+    path = root / named
+    if not path.is_file():
+        return [
+            f"command-plan-unverifiable: {named} does not exist under {root}, so this "
+            "verifier cannot say what the canonical plan is"
+        ]
+    digest = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+    if policy.canonical_plan_sha256 and digest != policy.canonical_plan_sha256:
+        errors.append(
+            f"command-plan-policy-mismatch: {named} under {root} hashes to {digest}, the "
+            f"encoded policy pins {policy.canonical_plan_sha256}"
+        )
+    return errors
+
+
+def canonical_plan_digest(policy: TrustPolicy, root: Path) -> str:
+    """The digest of the canonical plan the policy names, or a refusal."""
+    errors = canonical_plan_errors(policy, root)
+    if errors:
+        code, _, message = errors[0].partition(": ")
+        raise ContractError(code, message)
+    named = str(policy.canonical_plan_path or CANONICAL_PLAN_PATH)
+    import hashlib
+
+    return "sha256:" + hashlib.sha256((Path(root) / named).read_bytes()).hexdigest()
+
+
+def plan_binding_errors(policy: TrustPolicy, root: Path, executed_sha256: str) -> list[str]:
+    """Is the plan this run *executed* the canonical plan the verifier names?
+
+    A substituted plan is not a tolerance to record; it is the difference between
+    "the protected plan ran against this source" and "something ran". The executed
+    digest is compared with the bytes on disk at the verifier checkout, so a
+    candidate's declaration of which plan is canonical is never the input: the
+    file is (AT1392-R0-F1).
+    """
+    errors = canonical_plan_errors(policy, root)
+    if errors:
+        return errors
+    canonical = canonical_plan_digest(policy, root)
+    if str(executed_sha256) != canonical:
+        errors.append(
+            f"command-plan-not-canonical: this run executed {executed_sha256}, the canonical "
+            f"plan {policy.canonical_plan_path or CANONICAL_PLAN_PATH} at {root} is {canonical}"
+        )
+    return errors
+
+
+def verifier_divergence(policy: TrustPolicy, verifier_root: Path, content_root: Path | None) -> str:
+    """The reason a candidate's verifier file set is not the protected one, or "".
+
+    A merge-eligible verdict says the *protected* verifier decided this run. That
+    claim is only complete if the verifier the candidate would install is the
+    verifier that ran, so a candidate that changes any file in the deciding set is
+    review-only for itself — the same asymmetry invariant 6 applies to policy
+    (AT1392-R0-F1). Comparison is by digest over the whole set, so it is measured
+    rather than declared; an unreadable or incomplete candidate set is divergent.
+    """
+    if content_root is None:
+        return "verifier-unobservable: no candidate checkout was supplied to compare"
+    try:
+        content_pin = verifier_file_set_digest(Path(content_root) / "scripts/gov-attestation")
+    except ContractError as exc:
+        return (
+            "verifier-incomplete: the candidate's verifier file set cannot be measured "
+            f"({exc.message})"
+        )
+    except OSError as exc:
+        return f"verifier-unreadable: the candidate's verifier file set cannot be read ({exc})"
+    protected_pin = verifier_file_set_digest(Path(verifier_root) / "scripts/gov-attestation")
+    if content_pin != protected_pin:
+        return (
+            "verifier-divergent: this candidate changes the deciding verifier file set "
+            f"({content_pin} != {protected_pin}); review-only until that verifier is "
+            "independently reviewed and merged"
+        )
+    return ""
+
+
+def run_classification(
+    policy: TrustPolicy,
+    *,
+    verifier_trust: str,
+    verifier_root: Path,
+    content_root: Path | None,
+    executed_plan_sha256: str,
+) -> tuple[str, list[str]]:
+    """The class a run may answer — `merge-eligible` or `review-only` — and why.
+
+    One implementation for the lane and the protected producer, so the demand the
+    consumer is asked for and the verdict the attester issues cannot disagree. A
+    verifier that cannot state its canonical plan refuses here rather than
+    classifying: without it there is no binding to decide with.
+    """
+    if verifier_trust != "protected":
+        return "review-only", ["the verifier was the candidate's own code"]
+    if policy.protected_lane_demand != "merge-eligible":
+        return "review-only", ["the encoded policy does not adopt a merge-eligible demand"]
+    # The canonical plan has to be resolvable *before* anything is classified: a
+    # verifier that cannot say which plan is canonical has no binding to decide
+    # with, and refusing here is the difference between "unverifiable" and
+    # "vacuously review-only".
+    canonical_plan_digest(policy, verifier_root)
+    notices: list[str] = []
+    klass = "merge-eligible"
+    plan_errors = plan_binding_errors(policy, verifier_root, executed_plan_sha256)
+    if plan_errors:
+        klass = "review-only"
+        notices.extend(plan_errors)
+    divergence = verifier_divergence(policy, verifier_root, content_root)
+    if divergence:
+        klass = "review-only"
+        notices.append(divergence)
+    return klass, notices
 
 
 # A workflow identity is `<workflow path>#<job id>`: the file the platform runs
@@ -315,10 +477,12 @@ def workflow_identity_errors(policy: TrustPolicy, root: Path) -> list[str]:
     return errors
 
 
-def _require_keys(obj: Any, keys: Iterable[str], label: str) -> None:
+def _require_keys(
+    obj: Any, keys: Iterable[str], label: str, optional: Iterable[str] = ()
+) -> None:
     if not isinstance(obj, dict):
         raise ContractError("policy-invalid", f"{label} must be an object")
-    unknown = set(obj) - set(keys)
+    unknown = set(obj) - set(keys) - set(optional)
     if unknown:
         raise ContractError(
             "policy-unknown-key", f"{label} carries undeclared keys {sorted(unknown)}"
@@ -343,7 +507,7 @@ def load_policy(path: Path | None = None) -> TrustPolicy:
         raise ContractError("policy-missing", f"no trust policy at {policy_path}") from exc
     except json.JSONDecodeError as exc:
         raise ContractError("policy-invalid", f"{policy_path}: {exc}") from exc
-    _require_keys(raw, POLICY_KEYS, "trust policy")
+    _require_keys(raw, POLICY_KEYS, "trust policy", optional=POLICY_OPTIONAL_KEYS)
     if raw["policyVersion"] != 1:
         raise ContractError("policy-invalid", "policyVersion must be 1")
     if raw["contract"] != CONTRACT:
@@ -457,6 +621,31 @@ def load_policy(path: Path | None = None) -> TrustPolicy:
                     "policy-invalid",
                     "isolation.egressMechanisms[].argv must be a nonempty string array",
                 )
+    # The canonical plan may be declared or left to the encoded default; either
+    # way the path is validated here and the *bytes* are compared where the plan is
+    # resolved. A declared pin that cannot be a digest is a policy error, not a
+    # plan that silently stops being bound (AT1392-R0-F1).
+    canonical_plan = raw.get("canonicalPlan")
+    canonical_plan_path = CANONICAL_PLAN_PATH
+    canonical_plan_sha = ""
+    if canonical_plan is not None:
+        _require_keys(canonical_plan, {"path", "sha256"}, "canonicalPlan")
+        canonical_plan_path = str(canonical_plan["path"])
+        canonical_plan_sha = str(canonical_plan["sha256"])
+        if (
+            not canonical_plan_path
+            or canonical_plan_path.startswith("/")
+            or "\\" in canonical_plan_path
+            or ".." in canonical_plan_path.split("/")
+            or not canonical_plan_path.endswith(".json")
+        ):
+            raise ContractError(
+                "policy-invalid",
+                "canonicalPlan.path must be a repository-relative .json path with no "
+                "traversal, so it names a file inside the verifier checkout",
+            )
+        if not SHA256_RE.fullmatch(canonical_plan_sha):
+            raise ContractError("policy-invalid", "canonicalPlan.sha256 must be a sha256 digest")
     return TrustPolicy(
         version=1,
         contract=raw["contract"],
@@ -498,6 +687,8 @@ def load_policy(path: Path | None = None) -> TrustPolicy:
         protected_lane_demand=str(lane["protectedDemand"]),
         candidate_lane_demand=str(lane["candidateDemand"]),
         proof_limits=_string_tuple(raw["proofLimits"], "proofLimits"),
+        canonical_plan_path=canonical_plan_path,
+        canonical_plan_sha256=canonical_plan_sha,
     )
 
 
