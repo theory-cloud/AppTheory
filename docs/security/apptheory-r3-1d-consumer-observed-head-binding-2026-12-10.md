@@ -218,6 +218,89 @@ so this head cannot self-attest merge eligibility. Its attestation is a truthful
 `merge_eligible: false` review-only document, and the merge decision stays with the paired
 review of the pinned-verifier change.
 
+## The hosted lane, as observed
+
+The readback below is the real protected lane, not a fixture. It is cited as a dated observation of
+a specific run, not as a claim about the branch's final head: every push re-runs the same lane, and
+the lane script plus the rules this document describes decide what it must print.
+
+run `48530580102` attempt `1`, event `pull_request`, `refs/pull/1395/head`, head
+`ad4198fadfac8bfed1f3ae0d74120cfd32520350`, tree `540c2b5cb6fba4d5f5df76526f52650d335c1aeb`,
+job `149096661720`, every step success.
+
+```text
+lane: verifier=protected pin=sha256:351ee12213aa… demand=merge-eligible
+lane: content=…@ad4198fadfac8 protected=refs/heads/staging@c5c7255ee4bd
+lane: NOTICE (verifier-divergent: this candidate changes the deciding verifier file set
+      (sha256:8963164977f2… != sha256:351ee12213aa…); review-only until that verifier is
+      independently reviewed and merged)
+lane: class=review-only plan=sha256:6d4bc7581377…
+producer: PASS (all plan commands exited zero)     # 4 gates, exit 0
+readback: head ad4198fadfac8 tree 540c2b5cb6fb attempt 1
+          manifest sha256:d04868dda7ee
+          verifier_checkout_sha = protected_ref_head_sha = c5c7255ee4bd
+          ref refs/pull/1395/head  protected_ref refs/heads/staging  run 48530580102
+attester: merge_eligible=false, trust_class=protected_attestation_workflow, 4x PASS
+attestation: PASS (review-only attestation accepted for reviewer reproduction)
+lane: PASS (review-only evidence for ad4198fadfac8 from the protected verifier; merge_eligible=false)
+```
+
+Isolation sentinels from the same run: `hostHomeMounted=false` with the sentinel planted,
+`hostSocketMounted=false` (`hostSocketPathsObserved` names the runner's docker sockets,
+`hostSocketPathsReachable=[]`), `credentialEnvNames=[]`, `workspaceIsHostHome=false`,
+`networkEgress=restricted` enforced by `seccomp-network-deny` (the host probe reads `open`, the
+sandboxed probe reads `closed` before and after the run). The protected readback binds
+`verifier_checkout_sha` and `protected_ref_head_sha` to the *same* commit, which is why the
+equality rule this document describes is the lane's real shape and not a fixture's.
+
+Later commits on this branch touch this record, the test fixtures that carry the controls and the
+re-collected `rubric` evidence record. No file in the deciding verifier set changes, so the pin
+stays `sha256:89631649…` and the classification stays review-only. The first revision of this
+document quoted a pin taken before a final docstring fix; the value here is the one the protected
+lane itself printed.
+
+## Demonstrated new issue: the honest fixture expired
+
+Re-collecting the rubric record at 2026-12-10T10:09Z failed, and not for a reason any control
+names:
+
+```text
+FAIL: test_repro_merge_eligibility_without_an_observed_protected_head_is_refused
+AssertionError: 'protected-head-required' not found in
+                'attestation: FAIL (stale-attestation: created_at is older than the encoded maximum age)'
+FAIL: test_repro_review_only_evidence_cannot_satisfy_merge_verification
+AssertionError: 'not-merge-eligible' not found in 'attestation: FAIL (stale-attestation: ...)'
+```
+
+`base_document()` carried a hardcoded `created_at: 2026-12-09T10:00:10Z`, and the encoded
+`maxAttestationAgeSeconds` is 86400. For one day the suite was green for the right reasons; on the
+next it was red for a reason none of its controls is about, and the four pre-existing controls
+that reach the consumer through this fixture failed with it. That is a real defect in the test
+fixture, not in the verifier: the verifier refused correctly.
+
+Fixed by dating the fixture from the moment it is built (and the two ordering mutations from the
+fixture itself rather than from literal dates), with `test_control_the_honest_fixture_is_dated_now_not_a_fixed_date`
+as the control that a hardcoded date cannot come back. The stale-attestation control in the
+consumer suite keeps its deliberately old timestamps, and it still refuses. This fix touches no
+file in the deciding verifier set, so the verifier pin is unchanged.
+
+## This candidate is review-only for itself
+
+The correction changes the deciding verifier file set, so contract invariant 6 applies to it:
+
+```text
+class this candidate may answer: review-only
+  notice: verifier-divergent: this candidate changes the deciding verifier file set
+          (sha256:89631649… != sha256:351ee122…); review-only until that verifier is
+          independently reviewed and merged
+class an unchanged tree answers: merge-eligible []
+```
+
+The hosted lane runs the protected `staging` copy of the lane against this pull request's head,
+so this head cannot self-attest merge eligibility. Its attestation is a truthful
+`merge_eligible: false` review-only document, and the merge decision stays with the paired
+review of the pinned-verifier change.
+
 ## The hosted lane, at this branch's own head
 
 The readback below is from the real protected lane, not a fixture: run
