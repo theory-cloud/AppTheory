@@ -89,6 +89,34 @@ class ConsumerTests(unittest.TestCase):
         code, output = self._run(review_only_document(), require="review-only")
         self.assertEqual(code, consumer.EXIT_PASS, output)
 
+    # --- the encoded identities are resolved against the real workflow ---
+
+    def test_control_the_encoded_identities_resolve_against_the_real_workflow(self) -> None:
+        """The consumer refuses nothing about a document that names the real job.
+
+        `--workflow-root` defaults to this verifier's own checkout, which is the
+        protected one in CI; the ordinary authorized document still passes.
+        """
+        code, output = self._run(base_document())
+        self.assertEqual(code, consumer.EXIT_PASS, output)
+        self.assertIn("merge-eligible", output)
+
+    def test_repro_a_policy_naming_a_phantom_job_is_refused_before_the_document(self) -> None:
+        """THE-3780 R3-1b: `#attestation-attestor` is a name, not a pipeline."""
+        raw = json.loads((HERE / "attestation-policy.json").read_text(encoding="utf-8"))
+        raw["protectedVerifierWorkflow"] = ".github/workflows/ci.yml#attestation-attestor"
+        policy = self.dir / "phantom-job-policy.json"
+        policy.write_text(json.dumps(raw), encoding="utf-8")
+        code, output = self._run(base_document(), policy=str(policy))
+        self.assertEqual(code, consumer.EXIT_FAIL, output)
+        self.assertIn("workflow-identity-unresolvable", output)
+        self.assertIn("attestation-lane", output)
+
+    def test_repro_an_absent_protected_workflow_file_is_refused(self) -> None:
+        code, output = self._run(base_document(), workflow_root=str(self.dir))
+        self.assertEqual(code, consumer.EXIT_FAIL, output)
+        self.assertIn("workflow-identity-missing", output)
+
     # --- refused substitutions ------------------------------------------
 
     def test_repro_a_forged_self_attested_document_is_refused(self) -> None:

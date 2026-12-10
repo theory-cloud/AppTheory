@@ -10,8 +10,8 @@
     "refs/heads/premain",
     "refs/heads/main"
   ],
-  "protectedVerifierWorkflow": ".github/workflows/ci.yml#attestation-attestor",
-  "producerWorkflow": ".github/workflows/ci.yml#attestation-execution",
+  "protectedVerifierWorkflow": ".github/workflows/ci.yml#attestation-lane",
+  "producerWorkflow": ".github/workflows/ci.yml#attestation-lane",
   "candidateEvent": {
     "event": "pull_request",
     "refPattern": "^refs/pull/[0-9]+/head$"
@@ -90,7 +90,7 @@
     "maximumAgeSeconds": 86400
   },
   "lane": {
-    "protectedDemand": "review-only",
+    "protectedDemand": "merge-eligible",
     "candidateDemand": "review-only"
   },
   "proofLimits": [

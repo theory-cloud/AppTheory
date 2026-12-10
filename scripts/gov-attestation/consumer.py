@@ -63,6 +63,17 @@ def protected_path_present(repo: Path, revision: str, path: str) -> bool | None:
 def evaluate(args: argparse.Namespace) -> tuple[int, str]:
     policy = attestation.load_policy(Path(args.policy) if args.policy else None)
     schema = attestation.load_schema(Path(args.schema) if args.schema else None, policy)
+    # Every workflow identity the policy names is resolved against the real
+    # workflow file of the checkout this verifier runs from — in CI, the
+    # protected one. A policy that names a job nothing runs would let every
+    # document it authorises cite a pipeline that does not exist, so this is a
+    # refusal, not a warning (THE-3780 R3-1b).
+    workflow_root = (
+        Path(args.workflow_root).resolve() if args.workflow_root else attestation.DEFAULT_WORKFLOW_ROOT
+    )
+    identity_errors = attestation.workflow_identity_errors(policy, workflow_root)
+    if identity_errors:
+        return EXIT_FAIL, "workflow-identity-unresolvable: " + "; ".join(identity_errors)
     try:
         document = json.loads(Path(args.attestation).read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -180,6 +191,14 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             "the verifier file-set digest observed from the protected ref; required for a "
             "merge-eligible demand and compared with the verifier pin the attestation names"
+        ),
+    )
+    parser.add_argument(
+        "--workflow-root",
+        default="",
+        help=(
+            "checkout whose .github/workflows is the protected workflow file the policy's "
+            "identities are resolved against; defaults to this verifier's own checkout"
         ),
     )
     parser.add_argument(

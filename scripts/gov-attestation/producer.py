@@ -208,10 +208,10 @@ def build_attestation(
         "created_at": iso_now(),
         "producer": {
             "repo": "theory-cloud/AppTheory",
-            "workflow": ".github/workflows/ci.yml#attestation-execution",
+            "workflow": ".github/workflows/ci.yml#attestation-lane",
             "run_id": run_id,
             "run_attempt": 1,
-            "job_id": "attestation-execution",
+            "job_id": "attestation-lane",
             "trust_class": "isolated_local",
         },
         "source": {

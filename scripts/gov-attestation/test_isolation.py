@@ -369,16 +369,18 @@ class ProducerAttesterEndToEndTests(unittest.TestCase):
         path.write_text(json.dumps(readback), encoding="utf-8")
         return path
 
-    def _adopting_policy(self) -> Path:
-        """A copy of the encoded policy that adopts the protected demand.
+    def _pre_adoption_policy(self) -> Path:
+        """A copy of the encoded policy in its pre-adoption (review-only) state.
 
-        The shipped policy stays review-only: enabling a merge-eligible verdict
-        is the independently reviewed adoption step, so the control points at a
-        temporary copy rather than editing the tracked policy.
+        The shipped policy adopts the protected demand (THE-3780 R3-1b). The
+        pre-adoption state is what a protected verifier reads while the branch
+        that adopts the policy is still a pull request, so the review-only
+        verdict is proved against a temporary copy of the old demand rather than
+        by keeping the tracked policy switched off.
         """
         raw = json.loads((HERE / "attestation-policy.json").read_text(encoding="utf-8"))
-        raw["lane"]["protectedDemand"] = "merge-eligible"
-        path = self.root / "adopting-policy.json"
+        raw["lane"]["protectedDemand"] = "review-only"
+        path = self.root / "pre-adoption-policy.json"
         path.write_text(json.dumps(raw), encoding="utf-8")
         return path
 
@@ -481,30 +483,43 @@ class ProducerAttesterEndToEndTests(unittest.TestCase):
         self.assertFalse(document["acceptance"]["merge_eligible"])
 
     def test_control_the_adopted_protected_attester_issues_a_merge_eligible_attestation(self) -> None:
-        code, output = self._produce(runner_kind="fresh_ci_container")
-        self.assertEqual(code, 0, output)
-        code, output = self._attest(
-            self._readback(), "protected", policy=str(self._adopting_policy())
-        )
-        self.assertEqual(code, 0, output)
-        document = self.root / "attested" / "attestation.json"
-        self.assertTrue(
-            json.loads(document.read_text(encoding="utf-8"))["acceptance"]["merge_eligible"]
-        )
-        code, output = self._consumer(document, "merge-eligible")
-        self.assertEqual(code, 0, output)
+        """THE-3780 R3-1b: the shipped policy adopts the protected demand.
 
-    def test_control_the_shipped_protected_verifier_stays_review_only(self) -> None:
-        """The truthful state of this pull request's lane, asserted rather than implied."""
+        A protected verifier reading the tracked policy now answers a
+        merge-eligible demand, and the consumer accepts the document for
+        `--require merge-eligible`. This is the behaviour the pre-adoption policy
+        could not reach at all.
+        """
         code, output = self._produce(runner_kind="fresh_ci_container")
         self.assertEqual(code, 0, output)
         code, output = self._attest(self._readback(), "protected")
+        self.assertEqual(code, 0, output)
+        document = self.root / "attested" / "attestation.json"
+        payload = json.loads(document.read_text(encoding="utf-8"))
+        self.assertTrue(payload["acceptance"]["merge_eligible"], payload["acceptance"])
+        self.assertEqual(payload["producer"]["trust_class"], "protected_attestation_workflow")
+        self.assertEqual(payload["producer"]["workflow"], ".github/workflows/ci.yml#attestation-lane")
+        self.assertEqual(payload["producer"]["job_id"], "attestation-lane")
+        self.assertTrue(attestation.document_errors(payload, attestation.load_policy()) == [])
+        code, output = self._consumer(document, "merge-eligible")
+        self.assertEqual(code, 0, output)
+
+    def test_repro_a_pre_adoption_protected_policy_stays_review_only(self) -> None:
+        """The blocker reproduced: with `lane.protectedDemand: review-only` the
+        protected verifier cannot issue a merge-eligible verdict, even though it
+        verified the run. Adoption is the encoding, not the verifier's origin."""
+        code, output = self._produce(runner_kind="fresh_ci_container")
+        self.assertEqual(code, 0, output)
+        code, output = self._attest(
+            self._readback(), "protected", policy=str(self._pre_adoption_policy())
+        )
         self.assertEqual(code, 0, output)
         document = json.loads(
             (self.root / "attested" / "attestation.json").read_text(encoding="utf-8")
         )
         self.assertFalse(document["acceptance"]["merge_eligible"])
         self.assertEqual(document["producer"]["trust_class"], "protected_attestation_workflow")
+        self.assertTrue(document["attestation"]["verification"]["verified"])
         self.assertIn("does not yet permit", document["acceptance"]["reason"])
         code, output = self._consumer(self.root / "attested" / "attestation.json", "merge-eligible")
         self.assertEqual(code, 1, output)
@@ -514,12 +529,10 @@ class ProducerAttesterEndToEndTests(unittest.TestCase):
     def test_repro_local_runner_evidence_can_never_be_merge_eligible(self) -> None:
         code, output = self._produce()
         self.assertEqual(code, 0, output)
-        # Even an adopting policy cannot make a local runner eligible: the
+        # Even under the adopted policy a local runner cannot be eligible: the
         # refusal is about the runner class, which the contract checks itself,
         # so it survives the adoption switch rather than living behind it.
-        code, output = self._attest(
-            self._readback(), "protected", policy=str(self._adopting_policy())
-        )
+        code, output = self._attest(self._readback(), "protected")
         self.assertEqual(code, 1, output)
         self.assertIn("protected runner kind required", output)
 
@@ -576,10 +589,10 @@ class ProducerAttesterEndToEndTests(unittest.TestCase):
         verifier = document["attestation"]["verification"]["verifier"]
         self.assertEqual(
             verifier,
-            "apptheory-attestation-attestor@protected:"
+            "apptheory-attestation-lane@protected:"
             + attestation.verifier_file_set_digest(HERE),
         )
-        self.assertRegex(verifier, r"^apptheory-attestation-attestor@protected:sha256:[a-f0-9]{64}$")
+        self.assertRegex(verifier, r"^apptheory-attestation-lane@protected:sha256:[a-f0-9]{64}$")
 
     def test_repro_a_substituted_artifact_manifest_is_refused_before_attestation(self) -> None:
         self.assertEqual(self._produce()[0], 0)

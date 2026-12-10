@@ -28,7 +28,12 @@
 # (`lane.protectedDemand` / `lane.candidateDemand` in attestation-policy.json),
 # not something a caller chooses. A candidate-driven lane may never demand a
 # merge-eligible verdict, and the policy loader refuses a policy that says
-# otherwise.
+# otherwise. The protected demand is adopted: a protected verifier answers
+# `merge-eligible`, which is only reachable once the policy that demands it is
+# itself on the protected ref. The demand is read from the *verifier* checkout,
+# so a pull request that changes this policy cannot make its own run eligible —
+# its run is decided by the policy already on the protected ref (contract
+# invariant 6, THE-3780 R3-1b).
 #
 # Review-only is a truthful classification, not a tolerated failure: the lane
 # exits 0 only after a real isolated execution was read back and bound, and the
@@ -333,13 +338,32 @@ if [[ "${verifier_mode}" == "protected" ]]; then
     || fail "verifier-content-unbound: the protected verifier directory carries untracked or modified files: ${untracked}"
   # The protected ref's workflow content must still invoke this lane, so the
   # verifier that runs is the verifier the protected pipeline actually selects.
-  workflow_content="$(git -C "${protected_root}" show "HEAD:.github/workflows/ci.yml" 2>/dev/null || true)"
-  [[ -n "${workflow_content}" ]] \
-    || fail "protected-workflow-unbound: ${protected_ref} carries no .github/workflows/ci.yml"
-  grep -q "scripts/gov-attestation/run-lane.sh" <<<"${workflow_content}" \
-    || fail "protected-workflow-unbound: the protected workflow does not invoke the reference lane"
-  grep -q "attestation-lane" <<<"${workflow_content}" \
-    || fail "protected-workflow-unbound: the protected workflow has no attestation-lane job"
+  # Both halves of every encoded identity — the workflow file and the job inside
+  # it — are resolved against that file, and the job that will run the verifier
+  # must be the job that invokes this script. A policy that names a job nothing
+  # runs is refused rather than believed (THE-3780 R3-1b).
+  workflow_binding="$(python3 - "${protected_root}/scripts/gov-attestation" "${protected_root}" <<'PY'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import attestation  # noqa: E402
+
+root = Path(sys.argv[2])
+policy = attestation.load_policy(root / "scripts/gov-attestation/attestation-policy.json")
+errors = attestation.workflow_identity_errors(policy, root)
+if errors:
+    print("; ".join(errors))
+    raise SystemExit(1)
+relative, job = attestation.parse_workflow_identity(policy.protected_verifier_workflow)
+block = attestation.workflow_job_block((root / relative).read_text(encoding="utf-8"), job)
+if "scripts/gov-attestation/run-lane.sh" not in block:
+    print(f"the protected verifier job {job!r} in {relative} does not invoke scripts/gov-attestation/run-lane.sh")
+    raise SystemExit(1)
+print(f"{relative}#{job}")
+PY
+)" || fail "protected-workflow-unbound: the encoded workflow identity does not resolve to a job that runs the lane (${workflow_binding:-unresolved})"
+  echo "lane: protected workflow ${workflow_binding}"
 fi
 
 verifier_root="${protected_root}"
@@ -371,6 +395,29 @@ esac
 
 echo "lane: verifier=${verifier_trust} pin=${verifier_pin} demand=${demand}"
 echo "lane: content=${content_root}@${head_sha} protected=${protected_ref}@${protected_head}"
+# The demand this run answers is the verifier's, never the content's. When the
+# content tree carries a different protected demand — the pull request that
+# adopts it — say so, so the log shows contract invariant 6 rather than implying
+# it: the candidate's own policy cannot set the demand for the candidate's run.
+# The value is read from JSON only; no module of the content tree is executed to
+# obtain it.
+content_demand="$(python3 - "${content_root}/scripts/gov-attestation/attestation-policy.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+try:
+    lane = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")).get("lane") or {}
+except (OSError, ValueError):
+    raise SystemExit(0)
+value = lane.get("protectedDemand")
+if isinstance(value, str):
+    print(value)
+PY
+)"
+if [[ -n "${content_demand}" && "${content_demand}" != "${demand}" ]]; then
+  echo "lane: NOTICE (the content tree's protected demand is ${content_demand}; this run answers ${demand} from the ${verifier_trust} verifier policy, because a pull request cannot set the demand for its own run)"
+fi
 
 # 1. Isolated execution of the digest-bound plan, on the committed candidate tree.
 python3 "${producer}" \

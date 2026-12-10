@@ -28,18 +28,56 @@ and attests its own real run.
 ### Review-only is a class, not a red result
 
 The lane demands a verdict from the consumer according to **where its verifier code came
-from**. A protected verifier is asked for a merge-eligible attestation. A candidate
-verifier — this pull request — is asked for the review-only class, and passes only when
-the document it accepted claims no authority (`merge_eligible: false`). Asking a candidate
-verifier for eligibility produced a red check for work that had actually run, which teaches
-everyone to ignore the lane; a green check with nothing verified would be the opposite
-failure. `lane_verdict()` holds the whole table and `run-lane.sh --self-test` pins it,
-including the refusal of a `BLOCKED` answer to a review-only demand.
+from**, and what it may answer is an encoded switch. `lane.protectedDemand` is
+`merge-eligible`: a protected verifier reads the protected policy and answers a
+merge-eligible demand. `lane.candidateDemand` stays `review-only`, and the policy loader
+refuses a policy that says otherwise, so a candidate verifier cannot demand eligibility for
+itself. A candidate verifier — the pull request that changed the policy — is answered
+review-only, and passes only when the document it accepted claims no authority
+(`merge_eligible: false`). Asking a candidate verifier for eligibility produced a red check
+for work that had actually run, which teaches everyone to ignore the lane; a green check
+with nothing verified would be the opposite failure. `lane_verdict()` holds the whole table
+and `run-lane.sh --self-test` pins it, including the refusal of a `BLOCKED` answer to a
+review-only demand.
 
 The bootstrap closes itself: once the protected commit carries
 `scripts/gov-attestation/attestation-policy.json`, a candidate verifier is refused
 outright (`protected-policy-present-but-verifier-candidate`) instead of reporting
 review-only for a state in which the protected verifier was supposed to run.
+
+### Adoption is encoded, and the identities it names are resolved
+
+The lane's own adoption had to be finished after the bootstrap merged, and this pull
+request is that bounded correction (R3-1b). Two defects were reproduced first, both pinned
+to the protected path rather than to a candidate's claim:
+
+1. `lane.protectedDemand` was `review-only`, so `attester.py` computed
+   `adoption = policy.protected_lane_demand == "merge-eligible"` as false and
+   `acceptance.merge_eligible` could never be true, no matter how complete the readback.
+   A real protected execution showed the contradiction: four gates `PASS`, `verified:
+   true`, `trust_class: protected_attestation_workflow`, and
+   `merge_eligible: false` with the reason `… the encoded policy does not yet permit a
+   merge-eligible verdict`. The switch is now `merge-eligible`.
+2. The policy, producer and attester named `.github/workflows/ci.yml#attestation-execution`
+   and `#attestation-attestor`; the workflow declares exactly one job, `attestation-lane`.
+   The identity was internally consistent and externally wrong, and no control compared it
+   with the workflow file. Both roles now name
+   `.github/workflows/ci.yml#attestation-lane`, and `attestation.workflow_identity_errors()`
+   resolves **both halves of every encoded identity** against the real file: a job the file
+   does not declare is `workflow-identity-unresolvable`, a missing file is
+   `workflow-identity-missing`, a malformed identity is `workflow-identity-invalid`. The
+   emitted `producer.job_id` must be the job in `producer.workflow`, and a protected run
+   additionally requires that job to be the one that invokes the lane.
+
+Adoption does not loosen invariant 6. The demand is read from the **verifier** checkout, so
+this pull request still answers `review-only` — its own policy change cannot set the demand
+for its own run. The first merge-eligible attestation can only be produced by a later
+pull request whose protected base already carries the adopted policy. Once the adopted
+lane is on that ref, a run whose content policy differs from the protected one prints the
+split (`lane: NOTICE (the content tree's protected demand is …; this run answers … from
+the protected verifier policy)`); the run that lands the adoption is driven by the
+pre-adoption lane, which has no such notice and answers `review-only` because that policy
+says `review-only`.
 
 ## Row status after this change
 
@@ -71,24 +109,30 @@ ordinary authorized-success control.
 ### Rows 03 and 18: primitive delivered, enforcement pending
 
 Both rows are about a record that is accepted without an authenticated execution bound to
-the candidate. The lane now produces that binding for every staging pull request. What it
-cannot do from inside a pull request is make itself a **merge condition**: the staging
-ruleset's required checks are `Rubric (full gate set)`, `Examples (local harness)`,
-`Version alignment` and `Release/security gates`, and neither the individual evidence-aware
-jobs nor `Attestation lane` is among them.
+the candidate. The lane produces that binding for every staging pull request, and its
+verifier is now protected with the adoption encoded (`lane.protectedDemand:
+merge-eligible`), so a green lane at a later pull request is a merge-eligible attestation
+rather than a review-only one. What the lane still cannot do from inside a pull request is
+make itself a **merge condition**: the staging ruleset's required checks are `Rubric (full
+gate set)`, `Examples (local harness)`, `Version alignment` and `Release/security gates`,
+and neither the individual evidence-aware jobs nor `Attestation lane` is among them.
 
-Dropping the trust-policy file into the protected branch is what makes the lane's verifier
-protected, and it happens by this pull request merging. Turning the attestation into a
-required context is an operator ruleset action that this assignment does not perform and
-does not claim.
+The trust-policy file reached the protected branch when the lane merged, which is what makes
+the verifier protected; encoding the adopted demand is this change. Turning the attestation
+into a required context is an operator ruleset action that this assignment does not perform
+and does not claim.
 
 ## Proof limits of this change
 
-- **No protected-class attestation exists for this pull request, and none can.** Contract
-  invariant 6 says a candidate cannot make its own verifier authoritative, so the lane runs
-  here in the review-only class: `trust_class: isolated_local`, `verified: false`,
-  `merge_eligible: false`. The tolerance is observed in git and refuses with
-  `bootstrap-closed` the moment the policy is merged.
+- **This pull request's own attestation is review-only, and that is the truthful class.** It
+  changes the encoded demand, so by contract invariant 6 the demand that decides its run is
+  the one already on the protected ref — `review-only` at base
+  `staging@e164de649df6dc9fdeeb543741816e2853a0e9f9`. That pre-adoption lane is the code
+  that runs here, so its check reports `demand=review-only` and the document it accepts
+  says `merge_eligible: false`; the `NOTICE` that names the split belongs to the adopted
+  lane and therefore first appears on a later pull request. The first merge-eligible
+  attestation is produced by the next pull request against the adopted `staging`, not by
+  this one.
 - **The runner image is not digest-addressable from the workflow.** The attestation binds
   the toolchain lock set as `execution.runner.image_sha256` for the GitHub-hosted runner;
   that is a documented substitution, not an image digest.

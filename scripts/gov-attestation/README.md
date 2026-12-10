@@ -84,8 +84,8 @@ state described below, and never for a candidate that could be verified.
 ## The bootstrap state is narrow and self-removing
 
 Contract invariant 6 says a candidate cannot make its own new verifier or trust
-policy authoritative for itself. The first pull request that introduces this
-lane is therefore reviewed **review-only**:
+policy authoritative for itself. The first pull request that introduced this
+lane was therefore reviewed **review-only**:
 
 * the execution really runs, on the candidate's exact head and tree, with the
   isolation facts probed and recorded;
@@ -96,9 +96,40 @@ lane is therefore reviewed **review-only**:
   in git (`git cat-file -e <ref>:<path>`), not from a flag, and the same
   invocation refuses with `bootstrap-closed` the moment the path exists.
 
-Once the lane is merged, the protected job checks out the protected ref for its
-verifier code, the attester emits the protected class, and the consumer demands
-merge eligibility. The tolerance disappears without a follow-up change.
+That lane is merged, so the protected job checks out the protected ref for its
+verifier code and the attester emits the protected class. The verdict it issues
+is an **encoded switch**, not a property of where it happened to run:
+
+* `lane.protectedDemand` is `merge-eligible`: a protected verifier reads the
+  protected policy and answers a merge-eligible demand. Eligibility still
+  requires every condition — a `pull_request` source at `refs/pull/<n>/head`, the
+  protected runner class, credentials `none`, every record `PASS`, the readback
+  bound to the exact head/tree/attempt/manifest, the verifier's own ancestry in
+  the protected ref, and a verifier checkout that is not the candidate;
+* `lane.candidateDemand` stays `review-only`, and the policy loader refuses a
+  policy that says otherwise: a candidate-driven lane can never demand
+  eligibility for itself.
+
+The demand is read from the **verifier** checkout, so a pull request that adds
+or changes this policy is decided by the policy already on the protected ref and
+cannot make its own attestation merge-eligible. Once the adopted lane is on that
+ref, a run whose content policy differs from the protected one names the split in
+its log; the pull request that lands the adoption is driven by the pre-adoption
+lane, which answers `review-only` because that policy says so.
+
+## Workflow identities are resolved, not declared
+
+`producerWorkflow` and `protectedVerifierWorkflow` are
+`<workflow path>#<job id>`, and both halves are resolved against the real
+workflow file rather than compared with each other: the job must be declared
+under that file's `jobs:` block, the emitted `producer.job_id` must be the job in
+`producer.workflow`, and in a protected run the job must be the one that invokes
+this lane. A policy that names a job nothing runs is refused with
+`workflow-identity-unresolvable`, a missing workflow file with
+`workflow-identity-missing`, and a malformed identity with
+`workflow-identity-invalid`. The verifier itself is named by content
+(`apptheory-attestation-lane@protected:sha256:…`), so the name is bound to the
+file set that decided the verdict, not to a commit or job name.
 
 ## Known limits of this version
 
