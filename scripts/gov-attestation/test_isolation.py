@@ -21,6 +21,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -271,10 +272,23 @@ class WorkspaceTests(unittest.TestCase):
 
 
 class ProducerAttesterEndToEndTests(unittest.TestCase):
+    """The producer/attester/consumer chain, on a fixture that carries a verifier.
+
+    A merge-eligible attestation now requires two things the fixture has to *have*,
+    not assert: the canonical plan the verifier names is the plan that ran, and the
+    candidate's deciding verifier file set is the verifier's own (AT1392-R0-F1).
+    So the fixture builds a verifier checkout whose file set is this repository's
+    verifier with one substituted plan, and a content checkout that carries the
+    same file set — which is what a pull request that does not touch the verifier
+    looks like. The controls that need divergence or substitution perturb exactly
+    one of those two facts.
+    """
+
     def setUp(self) -> None:
         self._dir = tempfile.TemporaryDirectory()
         self.addCleanup(self._dir.cleanup)
         self.root = Path(self._dir.name)
+        self.verifier = self.root / "verifier"
         self.repo = self.root / "repo"
         self.repo.mkdir()
         git(self.repo, "init", "-q", "-b", "staging")
@@ -282,14 +296,6 @@ class ProducerAttesterEndToEndTests(unittest.TestCase):
         git(self.repo, "config", "user.name", "theorycloud factory")
         (self.repo / "go.mod").write_text("module example\n\ntoolchain go1.27.4\n", encoding="utf-8")
         (self.repo / "data.txt").write_text("v1\n", encoding="utf-8")
-        git(self.repo, "add", "-A")
-        git(self.repo, "commit", "-q", "-m", "base")
-        self.staging = git(self.repo, "rev-parse", "HEAD")
-        git(self.repo, "checkout", "-q", "-b", "candidate")
-        (self.repo / "data.txt").write_text("v2\n", encoding="utf-8")
-        git(self.repo, "commit", "-q", "-am", "candidate change")
-        self.head = git(self.repo, "rev-parse", "HEAD")
-        self.tree = git(self.repo, "rev-parse", "HEAD^{tree}")
         self.plan = self.root / "plan.json"
         plan = {
             "planVersion": 1,
@@ -317,6 +323,47 @@ class ProducerAttesterEndToEndTests(unittest.TestCase):
             ],
         }
         self.plan.write_text(json.dumps(plan), encoding="utf-8")
+        # A verifier checkout that decides with this repository's verifier files,
+        # except for the canonical plan, which is the fixture's own. The content
+        # checkout carries the same set: a candidate that does not change the
+        # verifier is the ordinary authorized case.
+        self.verifier_scripts = self.verifier / "scripts/gov-attestation"
+        verifier_scripts = self.verifier_scripts
+        for relative in attestation.VERIFIER_FILES:
+            target = verifier_scripts / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if relative == attestation.CANONICAL_PLAN_RELATIVE:
+                target.write_text(self.plan.read_text(encoding="utf-8"), encoding="utf-8")
+            else:
+                target.write_bytes((HERE / relative).read_bytes())
+        raw = json.loads((HERE / "attestation-policy.json").read_text(encoding="utf-8"))
+        raw["canonicalPlan"]["path"] = attestation.CANONICAL_PLAN_PATH
+        raw["canonicalPlan"]["sha256"] = isolation.digest_bytes(self.plan.read_bytes())
+        (verifier_scripts / "attestation-policy.json").write_text(
+            json.dumps(raw, indent=2) + "\n", encoding="utf-8"
+        )
+        self.policy = verifier_scripts / "attestation-policy.json"
+        # The verifier checkout is the checkout whose workflow the policy names, so
+        # the encoded identities resolve against a file that really declares that
+        # job rather than against a name (THE-3780 R3-1b).
+        workflow = self.verifier / ".github/workflows/ci.yml"
+        workflow.parent.mkdir(parents=True, exist_ok=True)
+        workflow.write_bytes((HERE.parent.parent / ".github/workflows/ci.yml").read_bytes())
+        self.verifier_pin = attestation.verifier_file_set_digest(verifier_scripts)
+        # The content checkout carries the identical verifier file set.
+        content_scripts = self.repo / "scripts/gov-attestation"
+        for relative in attestation.VERIFIER_FILES:
+            target = content_scripts / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((verifier_scripts / relative).read_bytes())
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "base")
+        self.staging = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "checkout", "-q", "-b", "candidate")
+        (self.repo / "data.txt").write_text("v2\n", encoding="utf-8")
+        git(self.repo, "commit", "-q", "-am", "candidate change")
+        self.head = git(self.repo, "rev-parse", "HEAD")
+        self.tree = git(self.repo, "rev-parse", "HEAD^{tree}")
         self.out = self.root / "bundle"
 
     def _produce(self, **extra: str) -> tuple[int, str]:
@@ -335,6 +382,8 @@ class ProducerAttesterEndToEndTests(unittest.TestCase):
             "pull_request",
             "--verifier-checkout",
             self.staging,
+            "--canonical-plan-root",
+            str(self.verifier),
             "--run-id",
             "424242",
         ]
@@ -378,7 +427,7 @@ class ProducerAttesterEndToEndTests(unittest.TestCase):
         verdict is proved against a temporary copy of the old demand rather than
         by keeping the tracked policy switched off.
         """
-        raw = json.loads((HERE / "attestation-policy.json").read_text(encoding="utf-8"))
+        raw = json.loads(self.policy.read_text(encoding="utf-8"))
         raw["lane"]["protectedDemand"] = "review-only"
         path = self.root / "pre-adoption-policy.json"
         path.write_text(json.dumps(raw), encoding="utf-8")
@@ -397,10 +446,16 @@ class ProducerAttesterEndToEndTests(unittest.TestCase):
             "--repo",
             str(self.repo),
             # The verifier file-set digest the lane observes from the protected
-            # ref. The attester recomputes it over its own directory and refuses
-            # a mismatch (AT1391-R0-F2).
+            # ref. The attester recomputes it over the verifier root it is given
+            # and refuses a mismatch (AT1391-R0-F2).
             "--verifier-pin",
-            attestation.verifier_file_set_digest(HERE),
+            self.verifier_pin,
+            # The deciding verifier checkout: the canonical plan is resolved here,
+            # never from the candidate's copy (AT1392-R0-F1).
+            "--verifier-root",
+            str(self.verifier),
+            "--policy",
+            str(self.policy),
         ]
 
     def _attest(self, readback: Path, trust: str, **overrides: str) -> tuple[int, str]:
@@ -413,7 +468,9 @@ class ProducerAttesterEndToEndTests(unittest.TestCase):
                 argv.extend([flag, value])
         return run_main(attester, argv)
 
-    def _consumer(self, document: Path, require: str) -> tuple[int, str]:
+    def _consumer(
+        self, document: Path, require: str, plan_digest: str | None = None
+    ) -> tuple[int, str]:
         import consumer
 
         return run_main(
@@ -438,7 +495,13 @@ class ProducerAttesterEndToEndTests(unittest.TestCase):
                 "--expect-protected-ref",
                 "refs/heads/staging",
                 "--expect-verifier-files",
-                attestation.verifier_file_set_digest(HERE),
+                self.verifier_pin,
+                "--expect-plan",
+                plan_digest or isolation.digest_bytes(self.plan.read_bytes()),
+                "--policy",
+                str(self.policy),
+                "--workflow-root",
+                str(self.verifier),
                 "--require",
                 require,
             ],
@@ -520,7 +583,7 @@ class ProducerAttesterEndToEndTests(unittest.TestCase):
         self.assertFalse(document["acceptance"]["merge_eligible"])
         self.assertEqual(document["producer"]["trust_class"], "protected_attestation_workflow")
         self.assertTrue(document["attestation"]["verification"]["verified"])
-        self.assertIn("does not yet permit", document["acceptance"]["reason"])
+        self.assertIn("does not adopt a merge-eligible demand", document["acceptance"]["reason"])
         code, output = self._consumer(self.root / "attested" / "attestation.json", "merge-eligible")
         self.assertEqual(code, 1, output)
         code, output = self._consumer(self.root / "attested" / "attestation.json", "review-only")
@@ -587,11 +650,7 @@ class ProducerAttesterEndToEndTests(unittest.TestCase):
         self.assertEqual(code, 0, output)
         document = json.loads((self.root / "attested" / "attestation.json").read_text(encoding="utf-8"))
         verifier = document["attestation"]["verification"]["verifier"]
-        self.assertEqual(
-            verifier,
-            "apptheory-attestation-lane@protected:"
-            + attestation.verifier_file_set_digest(HERE),
-        )
+        self.assertEqual(verifier, "apptheory-attestation-lane@protected:" + self.verifier_pin)
         self.assertRegex(verifier, r"^apptheory-attestation-lane@protected:sha256:[a-f0-9]{64}$")
 
     def test_repro_a_substituted_artifact_manifest_is_refused_before_attestation(self) -> None:
@@ -625,6 +684,212 @@ class ProducerAttesterEndToEndTests(unittest.TestCase):
         )
         self.assertEqual(code, 1, output)
         self.assertIn("verifier-self", output)
+
+
+    # --- AT1392-R0-F1: the executed plan must be the canonical plan ------
+
+    def _substituted_plan(self) -> Path:
+        """A vacuous plan: one command that exits 0 without proving anything."""
+        path = self.root / "vacuous-plan.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "planVersion": 1,
+                    "id": "attestation-vacuous",
+                    "toolchainLock": ["go.mod"],
+                    "commands": [
+                        {
+                            "gate": "vacuous-gate",
+                            "profile": "default",
+                            "argv": ["python3", "-c", "import sys; sys.exit(0)"],
+                            "timeoutSeconds": 60,
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        return path
+
+    def test_repro_a_substituted_plan_is_never_merge_eligible(self) -> None:
+        """The reproduced hole, end to end, with the protected verifier in place.
+
+        Before this binding the identical chain emitted `merge_eligible: true` for
+        this run — a vacuous plan, one trivially-passing gate, every identity and
+        manifest field satisfied. It is now a truthful review-only document, and a
+        merge-eligible demand refuses it.
+        """
+        vacuous = self._substituted_plan()
+        code, output = run_main(
+            producer,
+            [
+                "--plan",
+                str(vacuous),
+                "--out",
+                str(self.out),
+                "--repo",
+                str(self.repo),
+                "--workspace-root",
+                str(self.root / "work"),
+                "--ref",
+                "refs/pull/7/head",
+                "--event",
+                "pull_request",
+                "--verifier-checkout",
+                self.staging,
+                "--canonical-plan-root",
+                str(self.verifier),
+                "--runner-kind",
+                "fresh_ci_container",
+                "--run-id",
+                "424242",
+            ],
+        )
+        self.assertEqual(code, 0, output)
+        manifest = json.loads((self.out / "execution.json").read_text(encoding="utf-8"))
+        self.assertFalse(manifest["plan"]["canonical"], manifest["plan"])
+        code, output = self._attest(self._readback(), "protected")
+        self.assertEqual(code, 0, output)
+        document = self.root / "attested" / "attestation.json"
+        payload = json.loads(document.read_text(encoding="utf-8"))
+        self.assertFalse(payload["acceptance"]["merge_eligible"], payload["acceptance"])
+        self.assertIn("command-plan-not-canonical", payload["acceptance"]["reason"])
+        self.assertTrue(payload["attestation"]["verification"]["verified"])
+        observed = isolation.digest_bytes(vacuous.read_bytes())
+        code, output = self._consumer(document, "merge-eligible", plan_digest=observed)
+        self.assertEqual(code, 1, output)
+        self.assertIn("command-plan-not-canonical", output)
+        # A caller that observed a different plan than the document names is
+        # refused before the demand is even considered.
+        code, output = self._consumer(document, "merge-eligible")
+        self.assertEqual(code, 1, output)
+        self.assertIn("command-plan-mismatch", output)
+        code, output = self._consumer(document, "review-only", plan_digest=observed)
+        self.assertEqual(code, 0, output)
+
+    def test_repro_without_the_binding_the_substituted_plan_would_be_eligible(self) -> None:
+        """The old verifier's predicate, reproduced: the hole was real.
+
+        Patching out exactly the two new comparisons reproduces the pre-change
+        acceptance path over the same run, and the document it produces is
+        merge-eligible. That is the failing-first half of this control: the run
+        below is one the fixed verifier refuses to grade.
+        """
+        vacuous = self._substituted_plan()
+        code, output = run_main(
+            producer,
+            [
+                "--plan",
+                str(vacuous),
+                "--out",
+                str(self.out),
+                "--repo",
+                str(self.repo),
+                "--workspace-root",
+                str(self.root / "work"),
+                "--ref",
+                "refs/pull/7/head",
+                "--event",
+                "pull_request",
+                "--verifier-checkout",
+                self.staging,
+                "--canonical-plan-root",
+                str(self.verifier),
+                "--runner-kind",
+                "fresh_ci_container",
+                "--run-id",
+                "424242",
+            ],
+        )
+        self.assertEqual(code, 0, output)
+        with mock.patch.object(attestation, "plan_binding_errors", return_value=[]), mock.patch.object(
+            attestation, "verifier_divergence", return_value=""
+        ):
+            code, output = self._attest(self._readback(), "protected")
+        self.assertEqual(code, 0, output)
+        payload = json.loads((self.root / "attested/attestation.json").read_text(encoding="utf-8"))
+        self.assertTrue(
+            payload["acceptance"]["merge_eligible"],
+            "the pre-change predicate did not reproduce the hole; the repro is not a repro",
+        )
+        # And the same document still names the substituted plan, so the difference
+        # between the two verifiers is the binding and nothing else.
+        self.assertNotEqual(payload["inputs"]["command_plan_sha256"], self._canonical_plan_digest())
+
+    def _canonical_plan_digest(self) -> str:
+        return isolation.digest_bytes(self.plan.read_bytes())
+
+    def test_control_the_manifest_records_the_canonical_plan_binding(self) -> None:
+        code, output = self._produce(runner_kind="fresh_ci_container")
+        self.assertEqual(code, 0, output)
+        manifest = json.loads((self.out / "execution.json").read_text(encoding="utf-8"))
+        self.assertTrue(manifest["plan"]["canonical"], manifest["plan"])
+        self.assertEqual(manifest["plan"]["canonical_sha256"], self._canonical_plan_digest())
+        self.assertEqual(manifest["plan"]["sha256"], self._canonical_plan_digest())
+
+    def test_repro_the_producer_refuses_when_the_verifier_cannot_name_its_plan(self) -> None:
+        planless = self.root / "verifier-without-plan/scripts/gov-attestation"
+        planless.mkdir(parents=True)
+        (planless / "attestation-policy.json").write_bytes(self.policy.read_bytes())
+        code, output = self._produce(canonical_plan_root=str(self.root / "verifier-without-plan"))
+        self.assertEqual(code, 1, output)
+        self.assertIn("command-plan-unverifiable", output)
+        # Nothing executed: a run that cannot be bound to a canonical plan does not
+        # produce records that could later be read as evidence.
+        self.assertFalse((self.out / "records").exists())
+        # A verifier checkout with no encoded policy at all refuses too, rather
+        # than falling back to this producer's own policy.
+        bare = self.root / "verifier-without-policy"
+        (bare / "scripts/gov-attestation").mkdir(parents=True)
+        code, output = self._produce(canonical_plan_root=str(bare))
+        self.assertEqual(code, 1, output)
+        self.assertIn("policy-missing", output)
+
+    def test_repro_a_candidate_that_changes_the_verifier_is_review_only(self) -> None:
+        """Invariant 6, applied to the verifier file set rather than the policy.
+
+        A merge-eligible verdict says the *protected* verifier decided this run. A
+        candidate that changes the deciding files is review-only for itself, so the
+        verifier it would install is never the verifier that authorized it.
+        """
+        changed = self.repo / "scripts/gov-attestation/consumer.py"
+        changed.write_text("# candidate change\n", encoding="utf-8")
+        git(self.repo, "commit", "-q", "-am", "change the verifier")
+        self.head = git(self.repo, "rev-parse", "HEAD")
+        self.tree = git(self.repo, "rev-parse", "HEAD^{tree}")
+        code, output = self._produce(runner_kind="fresh_ci_container")
+        self.assertEqual(code, 0, output)
+        code, output = self._attest(self._readback(), "protected")
+        self.assertEqual(code, 0, output)
+        document = self.root / "attested" / "attestation.json"
+        payload = json.loads(document.read_text(encoding="utf-8"))
+        self.assertFalse(payload["acceptance"]["merge_eligible"], payload["acceptance"])
+        self.assertIn("verifier-divergent", payload["acceptance"]["reason"])
+        code, output = self._consumer(document, "merge-eligible")
+        self.assertEqual(code, 1, output)
+
+    def test_control_the_same_run_with_an_unchanged_verifier_stays_eligible(self) -> None:
+        """The paired success for the control above: only the divergence differs."""
+        code, output = self._produce(runner_kind="fresh_ci_container")
+        self.assertEqual(code, 0, output)
+        code, output = self._attest(self._readback(), "protected")
+        self.assertEqual(code, 0, output)
+        payload = json.loads((self.root / "attested/attestation.json").read_text(encoding="utf-8"))
+        self.assertTrue(payload["acceptance"]["merge_eligible"], payload["acceptance"])
+
+    def test_repro_a_document_that_contradicts_its_own_bundle_is_refused(self) -> None:
+        """The document's plan digest is not a free field beside the manifest."""
+        code, output = self._produce(runner_kind="fresh_ci_container")
+        self.assertEqual(code, 0, output)
+        document_path = self.out / "attestation.json"
+        payload = json.loads(document_path.read_text(encoding="utf-8"))
+        payload["inputs"]["command_plan_sha256"] = isolation.digest_bytes(
+            b'{"planVersion": 1, "commands": []}'
+        )
+        document_path.write_text(json.dumps(payload), encoding="utf-8")
+        code, output = self._attest(self._readback(), "protected")
+        self.assertEqual(code, 1, output)
+        self.assertIn("command-plan-mismatch", output)
 
 
 class NetworkEgressTests(unittest.TestCase):

@@ -24,7 +24,9 @@ sys.path.insert(0, str(HERE))
 
 import attestation  # noqa: E402
 import consumer  # noqa: E402
+import isolation  # noqa: E402
 from test_attestation import (  # noqa: E402
+    CANONICAL_PLAN,
     HEAD,
     MANIFEST,
     TREE,
@@ -193,6 +195,65 @@ class ConsumerTests(unittest.TestCase):
         output = stdout.getvalue() + stderr.getvalue()
         self.assertEqual(code, consumer.EXIT_FAIL, output)
         self.assertIn("verifier-pin-required", output)
+
+    # --- AT1392-R0-F1: the executed plan must be the canonical plan ------
+
+    def test_control_the_observed_canonical_plan_is_accepted(self) -> None:
+        code, output = self._run(base_document(), expect_plan=CANONICAL_PLAN)
+        self.assertEqual(code, consumer.EXIT_PASS, output)
+        self.assertIn("merge-eligible", output)
+
+    def test_repro_a_substituted_command_plan_is_refused(self) -> None:
+        """The reproduced hole: a vacuous plan received a merge-eligible verdict.
+
+        The document below is internally consistent and every record is PASS — it
+        is exactly what the lane emitted for a substituted plan before this
+        binding existed. It is now refused because the plan it names is not the
+        plan the verifier checkout carries.
+        """
+        document = base_document()
+        document["inputs"]["command_plan_sha256"] = isolation.digest_bytes(
+            b'{"planVersion": 1, "commands": []}'
+        )
+        code, output = self._run(document)
+        self.assertEqual(code, consumer.EXIT_FAIL, output)
+        self.assertIn("command-plan-not-canonical", output)
+        self.assertNotIn("PASS", output)
+
+    def test_repro_an_unverifiable_canonical_plan_is_refused(self) -> None:
+        """A verifier checkout that carries no canonical plan refuses the demand.
+
+        The identities still resolve here — the workflow file is real — so the
+        refusal is the plan binding itself, not an earlier guard.
+        """
+        root = self.dir / "verifier"
+        workflow = root / ".github/workflows/ci.yml"
+        workflow.parent.mkdir(parents=True, exist_ok=True)
+        workflow.write_bytes((HERE.parent.parent / ".github/workflows/ci.yml").read_bytes())
+        code, output = self._run(base_document(), workflow_root=str(root))
+        self.assertEqual(code, consumer.EXIT_FAIL, output)
+        self.assertIn("command-plan-unverifiable", output)
+
+    def test_repro_an_observed_plan_that_differs_is_refused(self) -> None:
+        code, output = self._run(base_document(), expect_plan="sha256:" + "b" * 64)
+        self.assertEqual(code, consumer.EXIT_FAIL, output)
+        self.assertIn("command-plan-mismatch", output)
+
+    def test_control_review_only_evidence_is_accepted_for_what_it_ran(self) -> None:
+        """Review-only evidence states what ran; it is not a merge claim.
+
+        A substituted plan in a review-only document is accepted *as review-only*
+        and refused for a merge-eligible demand, which is the whole difference the
+        binding makes: the classification falls, the grade does not.
+        """
+        document = review_only_document()
+        document["inputs"]["command_plan_sha256"] = isolation.digest_bytes(
+            b'{"planVersion": 1, "commands": []}'
+        )
+        code, output = self._run(document, require="review-only")
+        self.assertEqual(code, consumer.EXIT_PASS, output)
+        code, output = self._run(document)
+        self.assertEqual(code, consumer.EXIT_FAIL, output)
 
     def test_repro_a_substituted_verifier_file_set_is_refused(self) -> None:
         code, output = self._run(
