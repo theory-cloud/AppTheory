@@ -1,8 +1,12 @@
 # AppTheory R3-1: reference producer and protected attestation — implementation record
 
 Assignment `asgn_20261209_at_r3_1_reference_producer` (Linear THE-3780, framework-first
-R3-1), base `staging@f727e0670ebee40511190f3b2c1b5e9e8e79035b`, branch
-`apptheory/r3-1-reference-producer-20261209`, pull request #1391.
+R3-1), branch `apptheory/r3-1-reference-producer-20261209`, pull request #1391. The
+record now spans the three bounded pull requests the assignment was sequenced into:
+#1391 on `staging@f727e0670ebee40511190f3b2c1b5e9e8e79035b` (the lane and the shared
+primitives), #1392 on `staging@e164de649df6dc9fdeeb543741816e2853a0e9f9` (the adopted
+demand and the resolved workflow identity), and #1393 on
+`staging@82edaf6f711a7851f6b87c70ee1f33b6145776dc` (the canonical-plan binding).
 
 This document records what this change implements, what it validates, and — with equal
 weight — what it does **not** claim. It is not an adjudication of the residual-analysis
@@ -78,6 +82,51 @@ split (`lane: NOTICE (the content tree's protected demand is …; this run answe
 the protected verifier policy)`); the run that lands the adoption is driven by the
 pre-adoption lane, which has no such notice and answers `review-only` because that policy
 says `review-only`.
+
+### The plan a merge-eligible verdict names is the protected plan
+
+`AT1392-R0-F1` reproduced first, on the merged lane: the producer executed the command
+plan from the **candidate** content checkout and recorded its digest, and nothing
+compared that digest with the plan the protected verifier names. Running the shipped
+chain in the protected class against a one-command plan
+(`python3 -c 'import sys; sys.exit(0)'`) produced `merge_eligible: true` with
+`inputs.command_plan_sha256` equal to the vacuous plan's digest and the consumer
+accepting it for a merge-eligible demand. If the lane becomes a required check, that is
+a candidate-authored waiver of every gate it is supposed to run.
+
+The binding is now measured in three places, all over bytes rather than declarations:
+
+1. **The lane and the producer** resolve the canonical plan from the *verifier*
+   checkout (`canonicalPlan` in the protected `attestation-policy.json`, defaulting to
+   the tracked `plan/attestation-reference.json`, which is inside the verifier file set
+   and therefore inside the verifier pin). A verifier that cannot resolve it refuses
+   before anything executes (`command-plan-unverifiable`,
+   `command-plan-policy-mismatch`); a manifest records the executed digest, the
+   canonical digest and whether they agree.
+2. **The protected attester** recomputes the comparison over the verifier root it was
+   given, refuses a document whose plan field disagrees with the bundle
+   (`command-plan-mismatch`), and issues a merge-eligible verdict only when the
+   comparison holds. The reason names the two digests when it does not.
+3. **The consumer** repeats the comparison under a merge-eligible demand
+   (`command-plan-not-canonical`), and compares `--expect-plan` with the document when a
+   caller states the digest it observed.
+
+The classification lives once, in `attestation.run_classification()`, and both the lane
+and the attester call it, so the demand the consumer is asked for and the verdict the
+attester issues cannot diverge. Two consequences are deliberate:
+
+* A substituted plan is **review-only**, not silently graded: the run still happened,
+  the evidence still says what ran, and the authority is gone.
+* A candidate that changes any file in the deciding verifier set is
+  `verifier-divergent` and review-only **for itself** — invariant 6, applied to the file
+  set rather than only to the policy. The verifier a pull request would install is never
+  the verifier that authorized it.
+
+An absent pin is not a licence to skip the comparison: the plan is resolved from the
+verifier checkout by content either way, which is what lets this fix bind a protected
+policy that has not been re-pinned yet. Changing the plan is a reviewed change to the
+plan and the encoded pin together, and it carries authority only once it is on a
+protected ref.
 
 ## Row status after this change
 
