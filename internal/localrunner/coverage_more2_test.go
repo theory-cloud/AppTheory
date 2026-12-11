@@ -93,7 +93,7 @@ func TestFunctionLogCaptureSetup(t *testing.T) {
 		invokers: map[string]*FunctionProcess{
 			"Fn": {Function: FunctionSpec{LogicalID: "Fn", Stack: "S"}, Container: "container", Started: time.Now()},
 		},
-		docker:  NewDocker(),
+		docker:  NewDocker(selectionFor(nativeHost(), DockerSelection{})),
 		options: Options{Stdout: io.Discard},
 	}
 	spec := &Spec{

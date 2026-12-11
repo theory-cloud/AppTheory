@@ -170,6 +170,11 @@ type Options struct {
 	// local OIDC test IdP) whose own certificate the `apptheory-local tls leaf`
 	// command issues from the same CA.
 	TLSAuxHosts []string
+	// DockerHost is the container daemon endpoint the caller selected. It is
+	// verified against the architecture this run needs like any other
+	// selection: an explicit choice names a daemon, it does not relax the
+	// architecture. Empty lets the run discover exactly one daemon.
+	DockerHost string
 }
 
 // Runner owns one local run: the derived surface, the Docker network, the
@@ -345,6 +350,25 @@ type Runner struct {
 	surfacePorts map[string]int
 }
 
+// dockerSelectionFor is the one place a run states which daemon it needs: the
+// architecture its proof requires, the endpoint the caller selected with
+// --docker-host, and the ambient DOCKER_HOST or DOCKER_CONTEXT, which the model
+// treats as an explicit selection. The architecture is this host's native one
+// unless the run declares another (a handler built for one architecture runs
+// only on a daemon of that architecture), so a run never falls back to
+// emulation.
+func dockerSelectionFor(options Options) DockerSelection {
+	required := ""
+	if options.Handler != nil {
+		required = options.Handler.Architecture
+	}
+	return DockerSelection{
+		FlagHost:     options.DockerHost,
+		RequiredArch: required,
+		Log:          options.Stdout,
+	}
+}
+
 // NewRunner validates the options and prepares the run. It contacts no Docker
 // and synthesizes nothing yet.
 func NewRunner(options Options) (*Runner, error) {
@@ -359,7 +383,7 @@ func NewRunner(options Options) (*Runner, error) {
 
 	runner := &Runner{
 		options:                 options,
-		docker:                  NewDocker(),
+		docker:                  NewDocker(dockerSelectionFor(options)),
 		appHash:                 hashOf(options.AppDir),
 		runID:                   shortID(),
 		invokers:                map[string]*FunctionProcess{},
