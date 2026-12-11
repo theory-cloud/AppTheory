@@ -15,9 +15,11 @@
 //	apptheory-local down   --app <cdk-app-dir> [flags]
 //
 // `run` is the default when no subcommand is given. Every flag is a command
-// line flag; the runner reads no operator environment variable. Function
-// containers talk to the runner's Lambda Runtime API; --rie runs them under the
-// image's embedded Runtime Interface Emulator instead.
+// line flag; the runner reads no operator environment variable except the
+// container daemon selection, where an ambient DOCKER_HOST or DOCKER_CONTEXT is
+// a caller's explicit choice (dockerprofile.go). Function containers talk to
+// the runner's Lambda Runtime API; --rie runs them under the image's embedded
+// Runtime Interface Emulator instead.
 package main
 
 import (
@@ -48,6 +50,8 @@ Usage:
   apptheory-local tls ca   --data-dir <dir>            create or report the local CA the --tls opt-in uses
   apptheory-local tls leaf --data-dir <dir> --name <host> --out <dir>
                                                        issue an auxiliary service's certificate from that CA
+  apptheory-local docker-profile [--arch arch] [--docker-host endpoint] [--format json|env]
+                                                       print the container daemon every docker command uses
 
 Invoke sends a Lambda event to one warm function container and prints one JSON
 result per event. Use --stdio to read newline-delimited events from stdin, which
@@ -69,7 +73,7 @@ func run(args []string) int {
 		args = args[1:]
 	}
 	switch command {
-	case commandRun, "plan", commandInvoke, commandSession, "down", "tls":
+	case commandRun, "plan", commandInvoke, commandSession, "down", "tls", commandDockerProfile:
 	case "help", "-h", "--help":
 		fmt.Print(usageText)
 		return 0
@@ -79,6 +83,9 @@ func run(args []string) int {
 	}
 	if command == "tls" {
 		return runTLSCommand(args)
+	}
+	if command == commandDockerProfile {
+		return runDockerProfileCommand(args)
 	}
 
 	config := &commandConfig{}
@@ -127,9 +134,10 @@ func run(args []string) int {
 }
 
 const (
-	commandRun     = "run"
-	commandInvoke  = "invoke"
-	commandSession = "session"
+	commandRun           = "run"
+	commandInvoke        = "invoke"
+	commandSession       = "session"
+	commandDockerProfile = "docker-profile"
 )
 
 func validateInvokeConfig(config *commandConfig) error {
@@ -194,6 +202,7 @@ type commandConfig struct {
 	tlsAux              stringList
 	mail                bool
 	mailHost            string
+	dockerHost          string
 }
 
 func (c *commandConfig) register(flags *flag.FlagSet) {
@@ -241,6 +250,7 @@ func (c *commandConfig) register(flags *flag.FlagSet) {
 	flags.Var(&c.tlsAux, "tls-aux", "run/session with --tls: an auxiliary *.localhost name a function container must resolve to the runner (repeatable; issue its certificate with `apptheory-local tls leaf`)")
 	flags.BoolVar(&c.mail, "mail", false, "run/session: start the local mail surface: the profile's digest-pinned SMTP sink, an SMTP ingress that runs the app's SES receipt rules, and the sink's HTTPS read API (default off)")
 	flags.StringVar(&c.mailHost, "mail-host", "", "run/session with --mail: the public host of the mail surface (a *.localhost name; default mail.localhost)")
+	flags.StringVar(&c.dockerHost, "docker-host", "", "select this container daemon endpoint explicitly (verified against the architecture the run needs; the default discovers the one native daemon)")
 }
 
 func (c *commandConfig) execute(command string) int {
@@ -674,6 +684,7 @@ func (c *commandConfig) options() (localrunner.Options, error) {
 		TLSAuxHosts:         append([]string(nil), c.tlsAux...),
 		Mail:                c.mail,
 		MailHost:            c.mailHost,
+		DockerHost:          c.dockerHost,
 		Stdout:              os.Stdout,
 	}, nil
 }
@@ -735,6 +746,85 @@ that shared directory, and the CA there is reopened rather than replaced so this
 command cannot mint a second trust root beside it; otherwise the CA lives under
 <data-dir>/tls. The key is at 0600 and the directory at 0700.
 `
+
+const dockerProfileUsageText = `apptheory-local docker-profile prints the container daemon every docker command
+of this harness must use, for a harness written in any language.
+
+It discovers the daemons this host offers (the registered docker contexts, an
+ambient DOCKER_HOST, and the running colima profiles), asks each one for its
+architecture, and selects exactly one daemon of the required architecture: this
+host's native architecture unless --arch says otherwise. An explicit --docker-host
+wins and is verified the same way. When no daemon or more than one would need a
+human to choose, it refuses, prints the table of what it saw on stderr and exits
+1 with nothing on stdout.
+
+Usage:
+  apptheory-local docker-profile [--arch arm64|amd64] [--docker-host endpoint] [--format json|env]
+
+  --format json (default)  print one JSON record (schema ` + "`" + localrunner.DockerProfileSchema + "`" + `)
+  --format env             print one shell-safe DOCKER_HOST=<endpoint> line
+
+A consumer harness runs this once per invocation, then exports DOCKER_HOST from
+the result into the environment of every child process that runs docker.
+`
+
+// selectDockerDaemon is the selection this command prints. It is a variable so a
+// test can drive the command's contract (formats, exit codes, stdout silence on a
+// refusal) without a container daemon.
+var selectDockerDaemon = localrunner.SelectDockerDaemon
+
+// runDockerProfileCommand implements `apptheory-local docker-profile`.
+func runDockerProfileCommand(args []string) int {
+	flags := flag.NewFlagSet("apptheory-local docker-profile", flag.ContinueOnError)
+	flags.SetOutput(os.Stderr)
+	flags.Usage = func() { fmt.Fprint(os.Stderr, dockerProfileUsageText) }
+	arch := flags.String("arch", "", "architecture the proof needs: arm64 or amd64 (default: this host's native architecture)")
+	dockerHost := flags.String("docker-host", "", "select this daemon endpoint explicitly and verify it")
+	format := flags.String("format", "json", "output format: json prints the profile record, env prints one DOCKER_HOST line")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if flags.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "apptheory-local docker-profile: unexpected argument %q\n\n%s", flags.Arg(0), dockerProfileUsageText)
+		return 2
+	}
+	if *format != "json" && *format != "env" {
+		fmt.Fprintf(os.Stderr, "apptheory-local docker-profile: --format must be json or env\n\n%s", dockerProfileUsageText)
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	profile, err := selectDockerDaemon(ctx, localrunner.DockerSelection{
+		FlagHost:     *dockerHost,
+		RequiredArch: *arch,
+	})
+	if err != nil {
+		// A refusal names the daemons it saw. Nothing reaches stdout, so a
+		// consumer that pipes this command cannot act on a partial answer.
+		fmt.Fprintf(os.Stderr, "apptheory-local: %v\n", err)
+		return 1
+	}
+	if *format == "env" {
+		fmt.Printf("DOCKER_HOST=%s\n", shellQuote(profile.Endpoint))
+		return 0
+	}
+	document, jsonErr := profile.JSON()
+	if jsonErr != nil {
+		fmt.Fprintf(os.Stderr, "apptheory-local: %v\n", jsonErr)
+		return 1
+	}
+	fmt.Println(string(document))
+	return 0
+}
+
+// shellQuote renders one value as a single shell word. An endpoint is normally
+// already one word; quoting it keeps a path with a space usable.
+func shellQuote(value string) string {
+	if value != "" && !strings.ContainsAny(value, " \t\n'\"\\$`!&|;<>(){}[]*?~#") {
+		return value
+	}
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
 
 // runTLSCommand implements `apptheory-local tls ca|leaf`.
 func runTLSCommand(args []string) int {
