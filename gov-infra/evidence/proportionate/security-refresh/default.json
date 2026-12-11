@@ -5,27 +5,28 @@
         "bash",
         "scripts/verify-security-refresh.sh"
       ],
-      "durationSeconds": 47.788,
+      "durationSeconds": 28.627,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-30T00:26:09Z",
+      "finishedAt": "2026-12-11T13:11:14Z",
       "id": "security-refresh",
-      "inputsDigest": "sha256:c79540676727ff6d975b5a378227e9bed5fced0a9d39e3a3a16c8f82679e520d",
-      "logDigest": "sha256:97612fbb90e17041fa3a5f046eb39129a1a309aee859f334ecdf00b5d796e7a1",
-      "logRef": "gov-infra/evidence/proportionate/local/security-refresh-security-refresh-20261130T002521Z-18443.log",
+      "inputsDigest": "sha256:5ad93f94bd81a2db7b8f36b75ceef6456e7438204c3195b6eb030188ce38d453",
+      "logAuthority": "host-local",
+      "logDigest": "sha256:9f9f067cb0d4fef2408257a2a4a4271a2e702e3ee1a4ee433b0c9e5315a4e1c9",
+      "logRef": "gov-infra/evidence/proportionate/local/security-refresh-security-refresh-20261211T131046Z-62808.log",
       "reused": false,
-      "startedAt": "2026-11-30T00:25:21Z"
+      "startedAt": "2026-12-11T13:10:46Z"
     }
   ],
   "consumed": [],
   "dependency": {
-    "digest": "sha256:b71d2a114f56fda0e9bbd2f2032d41ac0302343bfd127d4d58f6532ed9aadfc1",
+    "digest": "sha256:613098519495e59397d7d1928bb7463db19e1525ad21cf8e605f8a21b5823539",
     "fileCount": 37
   },
   "description": "Dependency vulnerability refresh bounded by the tracked max age, verified on the promotion pull request so a stale scan record fails there",
   "environment": {
-    "go": "go1.27.4",
-    "node": "v24.13.1",
+    "go": "go1.27.5",
+    "node": "v24.21.0",
     "platform": {
       "arch": "arm64",
       "os": "darwin"
@@ -40,21 +41,21 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-11-30T00:26:09Z",
+  "recordedAt": "2026-12-11T13:11:14Z",
   "releaseOnly": {
-    "digest": "sha256:ce55aefec2802bc5051fb9e3f1d3d12a515deaeef8745f40fb260bcf11e4eaa8",
-    "fileCount": 562,
-    "normalizedDigest": "sha256:b2fc561ce33f0923135230be9aee56d308670cc659386c6aa4e061770d1e799c",
-    "version": "7.6.0"
+    "digest": "sha256:449c275fbda8a8eb6c0217fb2e49ae775cd25612c6301f1e0b0f232d3ba87277",
+    "fileCount": 566,
+    "normalizedDigest": "sha256:cf3a41f3b395c8e1803502395877ee7c807029bed9b6aa1eb0b8606b1e0e75ce",
+    "version": "7.7.0"
   },
   "reviews": [],
   "scan": {
     "maxAgeSeconds": 86400,
-    "scannedAt": "2026-11-30T00:26:09Z"
+    "scannedAt": "2026-12-11T13:11:14Z"
   },
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:f89dbd98044086c0bee3928c6f663912b56400acc5602fe258b6009b1820b4eb",
+    "digest": "sha256:40d8b6a44de39a0820d0120a37e82bc8b4d9779a629e9d2bad497c3b3a84f198",
     "fileCount": 39,
     "paths": [
       "go.mod",
@@ -77,8 +78,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:339102839f121b6122caeec6701d0ff517d392aa34d2c12ba2821167cd893443",
-    "fileCount": 2885
+    "digest": "sha256:f2683679c0e903fae64b8d0d0bd3818d402bc5083019a90f7be998ce9996513f",
+    "fileCount": 2956
   },
   "verdict": "PASS"
 }

@@ -247,6 +247,8 @@ probe_json="$(cd "${scratch}" && "${python_bin}" scripts/evidence/validation_evi
 "${python_bin}" - "${record}" "${probe_json}" <<'PY' || fail_test "record does not capture the real command, inputs and environment"
 import json
 import re
+import hashlib
+import pathlib
 import sys
 
 record = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -260,6 +262,13 @@ assert record["commands"][0]["executed"] is True
 assert record["commands"][0]["exitCode"] == 0
 assert re.fullmatch(r"sha256:[0-9a-f]{64}", record["commands"][0]["logDigest"])
 assert re.fullmatch(r"sha256:[0-9a-f]{64}", record["commands"][0]["inputsDigest"])
+# A log digest has to declare how far it reaches: the capture directory is
+# git-ignored, so this record's log stays on the recording host and its digest is
+# provenance rather than a claim a consumer can check (AT1391-R0-F3).
+assert record["commands"][0]["logAuthority"] == "host-local", record["commands"][0]
+capture = pathlib.Path(sys.argv[1]).parent.parent.parent / record["commands"][0]["logRef"]
+assert capture.is_file(), capture
+assert "sha256:" + hashlib.sha256(capture.read_bytes()).hexdigest() == record["commands"][0]["logDigest"]
 assert re.fullmatch(r"sha256:[0-9a-f]{64}", record["scope"]["digest"])
 environment = record["environment"]
 assert environment["go"] == probe["go"], (environment, probe)

@@ -43,6 +43,7 @@ func buildServer() *mcp.Server {
 func buildApp() *apptheory.App {
 	app := apptheory.New()
 	h := buildServer().Handler()
+	// examples-lint: allow unauthenticated-route this example demonstrates the MCP tool surface over the transport; authorization is the MCP auth-facade example's subject, and the row drives the transport over loopback
 	app.Post("/mcp", h)
 	app.Get("/mcp", h)
 	app.Delete("/mcp", h)

@@ -5,6 +5,13 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
+# shellcheck source=scripts/lib/cleanup-safety.sh
+source "${SCRIPT_DIR}/lib/cleanup-safety.sh"
+
+# The staging root carries this manifest. A directory without it was not staged
+# by this script, so it is not this script's to delete (Factory docs/162).
+STAGE_MANIFEST="source-manifest.json"
+
 usage() {
   cat <<'EOF_USAGE'
 Usage:
@@ -63,8 +70,59 @@ if [[ ! -f "${DOCS_ROOT}/_contract.yaml" ]]; then
   exit 1
 fi
 
-rm -rf "${OUTPUT_DIR}"
-mkdir -p "${OUTPUT_DIR}"
+# Clear the previous stage without ever deleting something this script did not
+# create. OUTPUT_DIR comes from a flag or an environment override, so it is
+# resolved and proven to be a strict descendant of its own parent and to sit
+# outside $HOME, the working directory, the checkout and the filesystem root;
+# it is deleted only when it is absent or still carries the provenance manifest
+# this script writes. A path that fails the proof is refused before anything is
+# removed, and the refusal is never swallowed.
+staged_output_is_owned() {
+  python3 - "$1" <<'PY'
+import json
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+try:
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    print("")
+else:
+    owned = manifest.get("module") == "theorycloud" and manifest.get("subtree") == "apptheory"
+    print("staged" if owned else "")
+PY
+}
+
+output_parent="$(dirname -- "${OUTPUT_DIR}")"
+if [[ -z "${output_parent}" || "${output_parent}" == "/" ]]; then
+  echo "stage-subtree: FAIL (output directory ${OUTPUT_DIR} has no ownable parent directory)" >&2
+  exit 1
+fi
+mkdir -p -- "${output_parent}"
+if ! output_parent_real="$(cleanup_safety_owned_root "${output_parent}" "output parent")"; then
+  echo "stage-subtree: FAIL (refusing output directory ${OUTPUT_DIR}: its parent is not an owned root)" >&2
+  exit 1
+fi
+if ! staged_real="$(cleanup_safety_check "${output_parent_real}" "${OUTPUT_DIR}" "output directory")"; then
+  echo "stage-subtree: FAIL (refusing output directory ${OUTPUT_DIR})" >&2
+  exit 1
+fi
+if [[ -e "${staged_real}" ]]; then
+  if [[ ! -d "${staged_real}" ]]; then
+    echo "stage-subtree: FAIL (output path ${staged_real} is not a directory)" >&2
+    exit 1
+  fi
+  if [[ "$(staged_output_is_owned "${staged_real}/${STAGE_MANIFEST}")" != "staged" ]]; then
+    echo "stage-subtree: FAIL (${staged_real} carries no ${STAGE_MANIFEST} from a previous staging run, so this script cannot prove the directory is its own to delete; remove it deliberately or pass --output for a fresh directory)" >&2
+    exit 1
+  fi
+  if ! cleanup_safety_rm_rf "${output_parent_real}" "${staged_real}" "previous staging output"; then
+    echo "stage-subtree: FAIL (could not clear the previous staging output ${staged_real})" >&2
+    exit 1
+  fi
+fi
+mkdir -p -- "${OUTPUT_DIR}"
 
 python3 - "${DOCS_ROOT}" "${OUTPUT_DIR}" "${SOURCE_REPO}" "${SOURCE_REVISION}" <<'PY'
 import datetime as dt

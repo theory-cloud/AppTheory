@@ -93,47 +93,22 @@ jobs:
             echo "baseline so the next stable version stays on the patch line."
           } >> "${GITHUB_STEP_SUMMARY}"
 
-      - name: Compute release-as (align to premain RC)
+      # The stable lane promotes the prerelease RC baseline first; when premain
+      # does not lead, the same committed release line decides the bump, so a `!`
+      # marker cannot compute a major on this lane either. The version comes from
+      # .github/release-lane.json through scripts/compute-release-line-version.sh
+      # -- the mechanism (an explicit version handed to pinned release-please)
+      # this lane already used to promote the RC baseline.
+      - name: Compute release-as (declared release line)
         if: steps.stable_release.outputs.blocked != 'true'
         id: version
         run: |
           set -euo pipefail
 
-          release_as="$(
-            python3 - <<'PY'
-          import json
-          from pathlib import Path
-
-
-          def parse_base(v: str) -> tuple[int, int, int]:
-              v = v.strip()
-              if v.startswith("v"):
-                  v = v[1:]
-              v = v.split("+", 1)[0]
-              base = v.split("-", 1)[0]
-              parts = base.split(".")
-              if len(parts) != 3:
-                  raise ValueError(f"invalid semver base: {v}")
-              return (int(parts[0]), int(parts[1]), int(parts[2]))
-
-
-          stable = json.loads(Path(".release-please-manifest.json").read_text(encoding="utf-8")).get(".", "")
-          premain = json.loads(Path(".release-please-manifest.premain.json").read_text(encoding="utf-8")).get(".", "")
-
-          if not stable or not premain:
-              raise SystemExit("")
-
-          premain_base = premain.split("+", 1)[0].split("-", 1)[0]
-
-          # If premain is already on a higher major/minor/patch line (e.g., 0.5.0-rc.1),
-          # force the stable Release PR to promote that baseline (e.g., 0.5.0).
-          if parse_base(premain_base) > parse_base(stable):
-              print(premain_base)
-          PY
-          )"
+          release_as="$(scripts/compute-release-line-version.sh --channel main)"
 
           echo "release_as=${release_as}" >> "${GITHUB_OUTPUT}"
-          echo "release-as: ${release_as:-}"
+          echo "release-as: ${release_as}"
 
       - name: Release Please (PR only) (aligned)
         if: steps.stable_release.outputs.blocked != 'true' && steps.version.outputs.release_as != ''
@@ -154,21 +129,6 @@ jobs:
             --config-file release-please-config.json \
             --manifest-file .release-please-manifest.json \
             --release-as "${RELEASE_AS}"
-
-      - name: Release Please (PR only)
-        if: steps.stable_release.outputs.blocked != 'true' && steps.version.outputs.release_as == ''
-        id: release_default
-        env:
-          RELEASE_PLEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          # Wrapper stages release-please@17.11.2 without credentials in npm and
-          # invokes its parser in-process with an environment-only token. It
-          # always applies --draft-pull-request internally.
-          scripts/run-release-please-pr.sh \
-            --target-branch main \
-            --config-file release-please-config.json \
-            --manifest-file .release-please-manifest.json
 
       - name: Verify generated stable release PR postcondition
         if: steps.stable_release.outputs.blocked != 'true'
@@ -219,9 +179,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.release_pr.outputs.exists == 'true'
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.release_pr.outputs.exists == 'true'
         with:
           node-version: "24.13.1"

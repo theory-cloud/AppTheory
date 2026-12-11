@@ -468,20 +468,69 @@ function createContext(logs) {
       return Buffer.from(array).toString('base64');
     },
   };
+  // The host exposes exactly one callable, and it speaks JSON strings.
+  //
+  // A CloudFront function runs in the same process as this harness, so anything
+  // the sandbox can reach that belongs to the host realm is an escape primitive:
+  // a host Error instance exposes `constructor.constructor`, which is the host
+  // `Function` constructor. Passing the bridge methods themselves (or letting a
+  // bridge throw) would hand sandbox code a host-realm object on the first
+  // rejected call. Every outcome -- value or failure -- is therefore serialized
+  // to a JSON string primitive here, and the sandbox-side wrappers in BOOTSTRAP
+  // rebuild values and errors inside the sandbox realm.
+  sandbox.__cfCall = function callBridge(name, argsJson) {
+    try {
+      const implementation = bridges[String(name)];
+      if (typeof implementation !== 'function') {
+        return JSON.stringify({ ok: false, error: { code: 'unknown-bridge', message: `unknown bridge ${name}` } });
+      }
+      const args = argsJson === undefined || argsJson === null || argsJson === '' ? [] : JSON.parse(String(argsJson));
+      return JSON.stringify({ ok: true, value: implementation.apply(null, args) });
+    } catch (error) {
+      return JSON.stringify({
+        ok: false,
+        error: {
+          code: error && error.cfCode ? String(error.cfCode) : 'bridge-error',
+          message: error && error.message ? String(error.message) : String(error),
+        },
+      });
+    }
+  };
   sandbox.__cfRuntime = input.runtime;
-  sandbox.__cfBridges = bridges;
-  sandbox.__cfKVS = input.kvs || null;
+  // The key value store data is serialized too, so the handle the sandbox builds
+  // is made of sandbox-realm objects.
+  sandbox.__cfKVSJSON = input.kvs ? JSON.stringify(input.kvs) : '';
   vm.runInContext(BOOTSTRAP, context, { filename: 'cloudfront-bootstrap.js' });
   return context;
 }
 
 const BOOTSTRAP = String.raw`
 (function () {
-  var B = __cfBridges;
+  // The one host callable, captured in this closure before any user code runs
+  // and deleted from the globals. It returns a JSON string; every value and
+  // every error is rebuilt here, in the sandbox realm, so a host-realm object is
+  // never reachable from function code.
+  var HOST = __cfCall;
   var runtime = __cfRuntime;
-  delete globalThis.__cfBridges;
+  var kvsJSON = __cfKVSJSON;
+  delete globalThis.__cfCall;
   delete globalThis.__cfRuntime;
+  delete globalThis.__cfKVSJSON;
   var runtime2 = runtime === 'cloudfront-js-2.0';
+
+  function sandboxError(code, message) {
+    var error = new Error(message);
+    error.cfCode = code;
+    return error;
+  }
+
+  function B(name, args) {
+    var reply = JSON.parse(HOST(name, JSON.stringify(args)));
+    if (!reply.ok) {
+      throw sandboxError(reply.error.code, reply.error.message);
+    }
+    return reply.value;
+  }
 
   // CloudFront Functions runs in strict mode and has no dynamic code
   // evaluation. vm's codeGeneration option enforces the latter; deleting the
@@ -507,7 +556,6 @@ const BOOTSTRAP = String.raw`
   delete globalThis.URL;
   delete globalThis.URLSearchParams;
 
-  var logBridge = B.log;
   globalThis.console = {
     log: function (message) {
       if (arguments.length !== 1) {
@@ -516,13 +564,13 @@ const BOOTSTRAP = String.raw`
       if (typeof message !== 'string') {
         throw new TypeError('console.log() accepts a string in CloudFront Functions');
       }
-      logBridge(message);
+      B('log', [message]);
     }
   };
 
   // Date returns the function start time for every current-time query.
   var RealDate = Date;
-  var fixedNow = B.now();
+  var fixedNow = B('now', []);
   function CFDate() {
     if (!(this instanceof CFDate)) {
       return new RealDate(fixedNow).toString();
@@ -541,10 +589,10 @@ const BOOTSTRAP = String.raw`
 
   function toBase64(data) {
     if (typeof data === 'string') {
-      return B.textToBase64(data, 'utf8');
+      return B('textToBase64', [data, 'utf8']);
     }
     if (data instanceof CFBuffer) {
-      return B.arrayToBase64(Array.from(data));
+      return B('arrayToBase64', [Array.from(data)]);
     }
     throw new TypeError('crypto.update() accepts a string or Buffer');
   }
@@ -557,14 +605,14 @@ const BOOTSTRAP = String.raw`
         return this;
       },
       digest: function (encoding) {
-        var result = B.hash(algorithm, chunks, null, encoding || 'base64');
+        var result = B('hash', [algorithm, chunks, null, encoding || 'base64']);
         if (encoding) {
           return result;
         }
         if (runtime2) {
           return bufferFromBase64(result);
         }
-        return B.base64ToText(result, 'binary');
+        return B('base64ToText', [result, 'binary']);
       }
     };
   }
@@ -578,14 +626,14 @@ const BOOTSTRAP = String.raw`
         return this;
       },
       digest: function (encoding) {
-        var result = B.hash(algorithm, chunks, keyBase64, encoding || 'base64');
+        var result = B('hash', [algorithm, chunks, keyBase64, encoding || 'base64']);
         if (encoding) {
           return result;
         }
         if (runtime2) {
           return bufferFromBase64(result);
         }
-        return B.base64ToText(result, 'binary');
+        return B('base64ToText', [result, 'binary']);
       }
     };
   }
@@ -686,12 +734,12 @@ const BOOTSTRAP = String.raw`
     return new CFBuffer(array);
   }
   function bufferFromBase64(base64) {
-    return new CFBuffer(B.base64ToArray(base64));
+    return new CFBuffer(B('base64ToArray', [base64]));
   }
   class CFBuffer extends Uint8Array {
     toString(encoding, start, end) {
       var slice = Array.from(this.subarray(start, end));
-      return B.base64ToText(B.arrayToBase64(slice), encoding || 'utf8');
+      return B('base64ToText', [B('arrayToBase64', [slice]), encoding || 'utf8']);
     }
     toJSON() {
       return { type: 'Buffer', data: Array.from(this) };
@@ -709,7 +757,7 @@ const BOOTSTRAP = String.raw`
     }
     static from(value, encoding) {
       if (typeof value === 'string') {
-        return bufferFromBase64(B.textToBase64(value, encoding || 'utf8'));
+        return bufferFromBase64(B('textToBase64', [value, encoding || 'utf8']));
       }
       if (value instanceof CFBuffer) {
         return new CFBuffer(Array.from(value));
@@ -765,7 +813,7 @@ const BOOTSTRAP = String.raw`
     }
     globalThis.TextEncoder = function TextEncoder() {};
     globalThis.TextEncoder.prototype.encode = function (value) {
-      return new Uint8Array(B.base64ToArray(B.textToBase64(String(value), 'utf8')));
+      return new Uint8Array(B('base64ToArray', [B('textToBase64', [String(value), 'utf8'])]));
     };
     globalThis.TextEncoder.prototype.encodeInto = function (value, destination) {
       var bytes = this.encode(value);
@@ -779,13 +827,12 @@ const BOOTSTRAP = String.raw`
     };
     globalThis.TextDecoder.prototype.decode = function (input) {
       var bytes = input === undefined ? [] : Array.from(input);
-      return B.base64ToText(B.arrayToBase64(bytes), 'utf8');
+      return B('base64ToText', [B('arrayToBase64', [bytes]), 'utf8']);
     };
   }
   installTextCodec();
 
-  var kvsStore = globalThis.__cfKVS || null;
-  delete globalThis.__cfKVS;
+  var kvsStore = kvsJSON ? JSON.parse(kvsJSON) : null;
 
   // CloudFront KeyValueStore helpers. "The get, exists and meta methods
   // return a promise." get() "will return an error when the key that you
@@ -811,7 +858,7 @@ const BOOTSTRAP = String.raw`
             return;
           }
           if (format === 'bytes') {
-            resolve(new Uint8Array(B.base64ToArray(B.textToBase64(value, 'utf8'))));
+            resolve(new Uint8Array(B('base64ToArray', [B('textToBase64', [value, 'utf8'])])));
             return;
           }
           resolve(value);

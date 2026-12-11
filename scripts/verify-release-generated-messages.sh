@@ -120,69 +120,45 @@ if grep -Fq 'git tag --list' scripts/verify-release-eligibility.sh; then
   fail "promotion eligibility must evaluate only its supplied range, not local tag names"
 fi
 
-# 4. The wrappers keep the explicit stable release-as override and the premain
-#    lane keeps deriving its RC from the historical footer instead.
+# 4. Both generation lanes take their version from the declared release line.
+#    The premain lane used to be forbidden an override here: it derived its RC
+#    from a hand-added Release-As footer the operator had to remember on every
+#    candidate (7.5.0-rc.1, 7.6.0, 7.7.0), and forgetting it generated
+#    `8.0.0-rc` (#1364). The declared line replaces that footer.
 grep -Fq -- '--release-as' scripts/run-release-please-pr.sh ||
-  fail "the wrapper must keep the explicit release-as override for the stable lane"
-if grep -Fq -- '--release-as' .github/workflows/prerelease-pr.yml; then
-  fail "the premain lane must keep deriving its RC from the historical Release-As footer, not a workflow override"
-fi
+  fail "the wrapper must keep the explicit release-as override both lanes use"
+for lane in .github/workflows/prerelease-pr.yml .github/workflows/release-pr.yml; do
+  grep -Fq -- 'scripts/compute-release-line-version.sh' "${lane}" ||
+    fail "${lane} must compute its version from the declared release line, not from a footer"
+  grep -Fq -- '--release-as "${RELEASE_AS}"' "${lane}" ||
+    fail "${lane} must hand release-please the declared version"
+done
 
-# 5. The stable lane's release-as computation selects the premain RC baseline.
+# 5. The declared release line, not an inline computation, selects the version.
+#    The behavioural proof -- promotion of the RC baseline, the patch line, the
+#    capped breaking marker, the mid-cycle counter, and the offline history with
+#    released `!` commits -- is scripts/test-release-line-version.sh, which the
+#    release-workflow verifier runs offline.
 python3 - <<'PY'
 import json
-import re
-import subprocess
-import sys
-import tempfile
-import textwrap
 from pathlib import Path
 
-workflow = Path(".github/workflows/release-pr.yml").read_text(encoding="utf-8")
-try:
-    step = workflow.split("- name: Compute release-as (align to premain RC)", 1)[1]
-    step = step.split("- name: Release Please (PR only) (aligned)", 1)[0]
-    match = re.search(r"python3 - <<'PY'\n(.*?)\n\s*PY\n", step, re.DOTALL)
-except IndexError:
-    match = None
-if match is None:
-    raise SystemExit("release-generated-messages: FAIL (could not extract the stable release-as computation)")
-snippet = textwrap.dedent(match.group(1))
-
-cases = (
-    ("7.1.0", "7.3.0-rc", "7.3.0"),
-    ("7.1.0", "7.3.0-rc.1", "7.3.0"),
-    ("7.1.0", "7.1.0", ""),
-    ("7.3.0", "7.3.0-rc", ""),
-    ("7.1.0", "8.0.0-rc", "8.0.0"),
-)
-for stable, premain, expected in cases:
-    with tempfile.TemporaryDirectory(prefix="apptheory-release-as-") as tmp:
-        root = Path(tmp)
-        (root / ".release-please-manifest.json").write_text(
-            json.dumps({".": stable}) + "\n", encoding="utf-8"
+declaration = json.loads(Path(".github/release-lane.json").read_text(encoding="utf-8"))
+lines = declaration.get("releaseLines") or {}
+for channel, config in (
+    ("premain", "release-please-config.premain.json"),
+    ("main", "release-please-config.json"),
+):
+    entry = lines.get(channel) or {}
+    if entry.get("maxBump") not in ("patch", "minor", "major"):
+        raise SystemExit(
+            f"release-generated-messages: FAIL (releaseLines.{channel} declares no usable maxBump)"
         )
-        (root / ".release-please-manifest.premain.json").write_text(
-            json.dumps({".": premain}) + "\n", encoding="utf-8"
+    if entry.get("config") != config:
+        raise SystemExit(
+            f"release-generated-messages: FAIL (releaseLines.{channel} must name {config})"
         )
-        result = subprocess.run(
-            [sys.executable, "-c", snippet],
-            cwd=root,
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode != 0:
-            raise SystemExit(
-                "release-generated-messages: FAIL "
-                f"(release-as computation failed for stable={stable} premain={premain}): {result.stderr.strip()}"
-            )
-        got = result.stdout.strip()
-        if got != expected:
-            raise SystemExit(
-                "release-generated-messages: FAIL "
-                f"(release-as for stable={stable} premain={premain} was {got!r}, expected {expected!r})"
-            )
-print("release-generated-messages: PASS (stable release-as selects the premain RC baseline)")
+print("release-generated-messages: PASS (both lanes take their version from the declared release line)")
 PY
 
 # 6. Trace the actual workflow trigger. A merged release PR pushes the generated

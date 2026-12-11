@@ -60,14 +60,14 @@ and a host that satisfies neither profile refuses to execute.
 
 | Profile | Go | Node | Python | Producing host | Used by |
 | --- | --- | --- | --- | --- | --- |
-| `default` | `go1.27.4` | 24 | 3.14 | darwin/arm64 (approved producing host) | every product gate, packaging and journey proof |
-| `floor-node22` | `go1.27.4` | 22 | 3.12 | linux/x64 (intended CI floor) | `ts`, `cdk-go-drift` |
-| `floor-py3.12` | `go1.27.4` | 24 | 3.12 | linux/x64 | `py` |
-| `floor-node22-py3.12` | `go1.27.4` | 22 | 3.12 | linux/x64 | `contract-tests` |
-| `floor-node22-py3.14` | `go1.27.4` | 22 | 3.14 | linux/x64 | `contract-tests` |
-| `floor-node24-py3.12` | `go1.27.4` | 24 | 3.12 | linux/x64 | `contract-tests` |
-| `node26-py3.15` | `go1.27.4` | 26 | 3.15 | linux/x64 (intended CI floor) | `ts`, `py`, `contract-tests`, `cdk-go-drift`, `consumer-install` |
-| `linux-x64` | `go1.27.4` | 24 | 3.14 | linux/x64 (CI fallback producer) | `deterministic-builds` |
+| `default` | `go1.27.5` | 24 | 3.14 | darwin/arm64 (approved producing host) | every product gate, packaging and journey proof |
+| `floor-node22` | `go1.27.5` | 22 | 3.12 | linux/x64 (intended CI floor) | `ts`, `cdk-go-drift` |
+| `floor-py3.12` | `go1.27.5` | 24 | 3.12 | linux/x64 | `py` |
+| `floor-node22-py3.12` | `go1.27.5` | 22 | 3.12 | linux/x64 | `contract-tests` |
+| `floor-node22-py3.14` | `go1.27.5` | 22 | 3.14 | linux/x64 | `contract-tests` |
+| `floor-node24-py3.12` | `go1.27.5` | 24 | 3.12 | linux/x64 | `contract-tests` |
+| `node26-py3.15` | `go1.27.5` | 26 | 3.15 | linux/x64 (intended CI floor) | `ts`, `py`, `contract-tests`, `cdk-go-drift`, `consumer-install` |
+| `linux-x64` | `go1.27.5` | 24 | 3.14 | linux/x64 (CI fallback producer) | `deterministic-builds` |
 
 A record is bound to exactly one profile (`gov-infra/evidence/proportionate/<gate>/<profile>.json`)
 and stores the raw probed environment it ran in. A profile proves a claim once
@@ -295,6 +295,15 @@ changing one makes the composed record inapplicable instead of leaving a stale
 green. The two-pass deterministic build unsets the reuse environment in its inner
 passes, so a nested leaf can never turn the determinism proof into a no-op.
 
+A consumed record is identified by the identity it carries, not by the identity
+of the run that consumes it. When a dependency's proof sits under a profile this
+run did not select, the collector and the verifier resolve the dependency's
+record from its own `profile` field (with the attributed scope digest), prefer a
+`PASS` record, and check the dependency's command digests and environment under
+*that* profile. The current selection is tried first, so the ordinary
+same-profile case is unchanged. A record that matches nothing is still not
+coverage: it is executed for real rather than consumed.
+
 ## Input identity
 
 Inputs are enumerated from `git ls-files --cached --others --exclude-standard`,
@@ -443,6 +452,28 @@ Anything a projection does not describe stays raw and therefore fails closed:
 - a name whose variable segment is not a version does not match the class at all
   and stays an ordinary release-only input.
 
+Reading the archive is itself budgeted, and the budget is charged from headers:
+the walk streams members and charges the member-count and unpacked-byte budgets
+from each member header *before* the reader crosses that member's payload. A
+pack that declares a 512 MiB member is therefore refused after a kilobyte of
+headers, not after inflating it, and a refused pack leaves the inflation bounded
+by what its headers claimed — the same order `runtime/aws/artifact.go` uses for
+the Go artifact reader.
+
+### The pack is input, not truth
+
+A tarball in the tree is not evidence about the tree; it is a claim about it.
+Every `package/<rel>` member is compared — after the projections above — with
+the tracked file at `<pack root>/<rel>`, the pack root being the directory of the
+reviewed `jsii-assembly` entry. A member that disagrees with its tracked source,
+or that has no tracked source at all in a pack carrying the tracked assembly,
+raises `jsii-tarball-untrusted` naming the member and the path it disagreed
+with. A legitimate repack, rename, version rewrite or fingerprint rewrite stays
+projection-equal and is accepted; a hostile pack is refused by name. There is no
+force flag. Because the pack is one global input of every record, a refused pack
+refuses the whole snapshot: there is no partial acceptance, and no record is
+produced from a tree whose pack cannot be trusted.
+
 What a hand edit to either artifact does: it fails closed unless the edit is the
 version literal alone, or — for `cdk/.jsii` — the fingerprint value and nothing
 else. A hand edit to an existing tarball's packed bytes, to its member metadata,
@@ -496,7 +527,7 @@ ignored; the record carries only their digest and a reference.
   "reason": "",
   "recordedAt": "2026-11-12T18:00:00Z",
   "environment": {
-    "go": "go1.27.4",
+    "go": "go1.27.5",
     "node": "v24.21.0",
     "python": "3.14.3",
     "platform": {"os": "darwin", "arch": "arm64"}
@@ -524,6 +555,7 @@ ignored; the record carries only their digest and a reference.
       "durationSeconds": 2700.0,
       "logDigest": "sha256:…",
       "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-….log",
+      "logAuthority": "host-local",
       "inputsDigest": "sha256:…",
       "executed": true,
       "reused": false
@@ -547,6 +579,38 @@ the profile and the environment are validated strictly. Records with unknown
 keys, unapproved commands, an unsupported profile, non-zero exits, malformed
 digests or a `FAIL` verdict are never reused. The collector retains a failed
 record honestly and exits non-zero.
+
+`commands[].logAuthority` states how far the log digest reaches, because a
+digest is only checkable when the content it names travels with the commit:
+
+- `durable` — the commit carries the log. Verification requires the content to
+  be present at `logRef` and carried by the commit, and recomputes the digest;
+  a missing, uncommitted or contradicting log fails the record.
+- `host-local` — the capture stays on the producing host. The capture directory
+  is git-ignored on purpose (a run's log is tens of megabytes and every
+  re-collection adds another), so the digest is provenance for the run that
+  produced it and explicitly not a checkable claim. Verification still requires
+  `logRef` to name a capture this collector could have written under
+  `localLogDirectory`, still refuses present content that contradicts the digest,
+  and prints in CI that its consumers cannot check the value.
+
+A record with no `logAuthority`, an authority this verifier does not implement,
+or a `durable` claim without committed content fails closed. Recording the
+authority instead of inferring it is the whole point: an inferred reach is how an
+unverifiable digest keeps looking checkable.
+
+### A gate that could not run is BLOCKED, not FAIL
+
+A gate that exits 0 records `PASS`; a gate that exits 2 records `BLOCKED` with
+the gate's own reason; every other exit records `FAIL`. Exit 2 is the shape a
+gate takes when a prerequisite is absent (no Docker daemon, no governed
+toolchain) — the product was not exercised, so calling that a product failure
+would misattribute the cause. The run's exit code follows the worst outcome, so
+a block beside a failure is still a failure and nothing is softened by the
+distinction. `BLOCKED` is a legitimate record *shape* and an illegitimate
+*proof*: the verifier accepts it and refuses to consume it, exactly as it
+refuses a `FAIL`, and prints the recorded reason so the missing prerequisite is
+the visible finding rather than a row that silently reads red.
 
 Records written before the scope-binding change lack `scope` and
 `commands[].inputsDigest`. They are historical provenance, not reusable proof:
@@ -650,7 +714,8 @@ Every evidence-aware job prints one unambiguous line and a job-summary entry:
 - `gate <id> (profile <id>): no applicable evidence record (<reason>)` followed by
   `produce evidence locally: run 'scripts/evidence/collect.sh --gate <gate> --profile <profile>' ...`.
 
-The staging required context keeps its name, `Rubric (full gate set)`. A green
+The staging required evidence contexts are named for the evidence they verify:
+`Rubric evidence` and `Examples harness evidence`. A green
 state means the recorded proof was verified for the candidate inputs and the
 tracked profile, not that the command was executed in that run. When no committed
 record applies, the job is red and names the local collection command; a red job
@@ -709,7 +774,7 @@ schedule trigger, a job no modeled trigger can reach, or a job that starts
 executing a gate command.
 
 The staging required contexts are exactly the checks that report on every
-staging pull request: `Rubric (full gate set)`, `Examples (local harness)`,
+staging pull request: `Rubric evidence`, `Examples harness evidence`,
 `Version alignment` and `Release/security gates`. On `premain` and `main` the
 required context is the head-branch check `Release train promotion gate`, which
 keeps its accepted heads (`staging`, and the generated

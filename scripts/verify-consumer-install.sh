@@ -41,17 +41,28 @@ cd "${repo_root}"
 mode="${1:-}"
 case "${mode}" in
   ts | py | cdk) ;;
+  # A cheap, hermetic entry point for scripts/test-verify-consumer-install.sh: it
+  # proves the pip/bootstrap preconditions and the proof environment without
+  # building or installing anything.
+  --check-bootstrap) ;;
   *)
     echo "consumer-install: FAIL (usage: scripts/verify-consumer-install.sh <ts|py|cdk>)" >&2
     exit 1
     ;;
 esac
 
-if [[ ! -x "scripts/read-version.sh" ]]; then
-  echo "consumer-install: FAIL (missing scripts/read-version.sh)" >&2
-  exit 1
+# The release version is only needed by a real mode; --check-bootstrap proves the
+# interpreter preconditions and the proof environment without reading the tree, so
+# its controls stay runnable on a host whose ambient python cannot parse
+# pyproject.toml (the governed toolchain is still what runs the real modes).
+version=""
+if [[ "${mode}" != "--check-bootstrap" ]]; then
+  if [[ ! -x "scripts/read-version.sh" ]]; then
+    echo "consumer-install: FAIL (missing scripts/read-version.sh)" >&2
+    exit 1
+  fi
+  version="$(./scripts/read-version.sh)"
 fi
-version="$(./scripts/read-version.sh)"
 
 require_tool() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -60,14 +71,80 @@ require_tool() {
   fi
 }
 
+# A proof environment must not inherit the operator's Python state: a stale
+# PYTHONPATH, PYTHONHOME or a user site directory can satisfy an import the
+# artifact closure never installed, which would make a PASS depend on the host
+# rather than on the bytes this gate produced (THE-3794).
+unset PYTHONPATH PYTHONHOME
+export PYTHONNOUSERSITE=1
+
 work_dir="$(mktemp -d)"
 cleanup() { rm -rf "${work_dir}"; }
 trap cleanup EXIT
+
+# require_python_with_pip refuses a base interpreter that cannot bootstrap pip.
+# The gate builds its own virtual environments, and `python3 -m venv` needs
+# `ensurepip`; an interpreter without either used to fail later inside the
+# bundling proof, where the only way through was to repair that interpreter by
+# hand. The check names the interpreter and the repair instead (THE-3794).
+require_python_with_pip() {
+  local resolved
+  resolved="$(command -v python3 || true)"
+  if [[ -z "${resolved}" ]]; then
+    echo "consumer-install: BLOCKED (python3 not found; mode ${mode})" >&2
+    exit 2
+  fi
+  if ! python3 -c 'import venv, ensurepip' >/dev/null 2>&1; then
+    echo "consumer-install: BLOCKED (${resolved} cannot create a virtual environment:" \
+      "'python3 -c "import venv, ensurepip"' failed; install python3-venv/'python3 -m ensurepip --upgrade'," \
+      "or remove the pip-less interpreter from PATH; mode ${mode})" >&2
+    exit 2
+  fi
+  if ! python3 -m pip --version >/dev/null 2>&1; then
+    echo "consumer-install: BLOCKED (${resolved} cannot run pip:" \
+      "'python3 -m pip --version' failed; repair it with 'python3 -m ensurepip --upgrade' or install the" \
+      "distribution python3-pip package, or remove the pip-less interpreter from PATH; mode ${mode})" >&2
+    exit 2
+  fi
+  printf '%s\n' "${resolved}"
+}
+
+# proof_python returns the interpreter every virtual environment this gate creates
+# is built from, and the interpreter the bundling proof installs the asset closure
+# with. It is the base interpreter the preconditions accepted — never a repaired
+# one and never an ambient virtual environment — so the proof is reproducible from
+# an empty HOME and TMPDIR.
+proof_python() {
+  if [[ ! -x "${work_dir}/proof-venv/bin/python" ]]; then
+    python3 -m venv "${work_dir}/proof-venv"
+    if ! "${work_dir}/proof-venv/bin/python" -m pip --version >/dev/null 2>&1; then
+      echo "consumer-install: BLOCKED (the proof environment ${work_dir}/proof-venv has no pip;" \
+        "the base interpreter is $(python3 --version 2>&1); mode ${mode})" >&2
+      exit 2
+    fi
+  fi
+  printf '%s\n' "${work_dir}/proof-venv/bin/python"
+}
 
 # ---------------------------------------------------------------------------
 # Preconditions shared by every mode.
 # ---------------------------------------------------------------------------
 require_tool python3
+# The bootstrap check runs before any mode touches Python, so a host without a
+# usable pip fails closed with a named cause instead of mid-proof (THE-3794).
+if [[ "${mode}" != "ts" ]]; then
+  require_python_with_pip >/dev/null
+fi
+
+# The self-test's entry point stops here: it proves the interpreter preconditions
+# and the proof environment without reading the tree, building a wheel or
+# installing anything.
+if [[ "${mode}" == "--check-bootstrap" ]]; then
+  require_python_with_pip
+  proof_python
+  echo "consumer-install: bootstrap OK ($(python3 --version 2>&1); proof environment $("$(proof_python)" --version 2>&1))"
+  exit 0
+fi
 
 if [[ ! -f "scripts/fixtures/consumer-install/ts/consumer.mjs" ]] ||
   [[ ! -f "scripts/fixtures/consumer-install/py/consumer.py" ]] ||
@@ -266,7 +343,7 @@ build_py_wheel() {
   mkdir -p "${artifacts_dir}"
   echo "consumer-install: building the wheel from a clean copy of py/" >&2
   if [[ ! -x "${build_venv}/bin/python" ]]; then
-    python3 -m venv "${build_venv}"
+    "$(proof_python)" -m venv "${build_venv}"
     "${build_venv}/bin/python" -m pip install --quiet --upgrade pip >/dev/null
     "${build_venv}/bin/python" -m pip install --quiet --requirement py/requirements-build.txt >/dev/null
   fi
@@ -297,7 +374,7 @@ install_py() {
   wheel="$(build_py_wheel "${artifacts_dir}")"
 
   # An empty consumer environment: no AppTheory sources, no requirements file.
-  python3 -m venv "${consumer_dir}"
+  "$(proof_python)" -m venv "${consumer_dir}"
   "${consumer_dir}/bin/python" -m pip install --quiet --upgrade pip >/dev/null
   echo "consumer-install(py): installing $(basename "${wheel}") into an empty environment"
   "${consumer_dir}/bin/python" -m pip install --quiet "${wheel}" >/dev/null
@@ -430,8 +507,13 @@ JSON
   cp templates/apptheory-init/py/cdk/bundle.cjs "${consumer_dir}/bundle-py.cjs"
   cp scripts/fixtures/consumer-install/cdk/bundling.cjs "${consumer_dir}/bundling.cjs"
 
-  echo "consumer-install(cdk): bundling assets with the scaffold bundlers on node $(node --version) and python $(python3 --version 2>&1)"
-  (cd "${consumer_dir}" && node bundling.cjs "${runtime_tarball}" "${python_wheel}")
+  # The scaffold bundler installs the wheel's closure with the interpreter it is
+  # given. Pinning it to this gate's proof environment keeps that install out of
+  # the ambient interpreter, so a PASS cannot depend on a hand-repaired one.
+  local bundler_python
+  bundler_python="$(proof_python)"
+  echo "consumer-install(cdk): bundling assets with the scaffold bundlers on node $(node --version) and python $("${bundler_python}" --version 2>&1)"
+  (cd "${consumer_dir}" && APPTHEORY_PYTHON="${bundler_python}" node bundling.cjs "${runtime_tarball}" "${python_wheel}")
 
   echo "consumer-install(cdk): PASS (${expected_tgz} on node $(node --version))"
 }

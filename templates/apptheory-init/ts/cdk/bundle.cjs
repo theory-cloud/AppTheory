@@ -80,6 +80,7 @@
 "use strict";
 
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { createRequire } = require("node:module");
 
@@ -1280,12 +1281,73 @@ function verifyStaged(projectRoot, outputDir, closure) {
   return { verified };
 }
 
+// Resolve a path through the deepest existing ancestor, so a target that does
+// not exist yet (a nested package directory inside a freshly created output) is
+// still resolved and compared, instead of failing to resolve at all.
+function resolveAllowingMissing(target) {
+  const parts = [];
+  let current = path.resolve(target);
+  for (;;) {
+    try {
+      const real = fs.realpathSync(current);
+      return parts.length === 0 ? real : path.join(real, ...parts.reverse());
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return path.resolve(target);
+      }
+      parts.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+// A bundling output directory is emptied before it is refilled, and it arrives
+// from the CDK bundler or from a command line, so it is proved to be a path this
+// bundler may clear before anything is removed. Deleting the wrong directory
+// here would delete an operator's home or project (Factory docs/162).
+function assertClearableOutput(projectRoot, outputDir) {
+  const rootReal = fs.realpathSync(path.resolve(projectRoot));
+  const requested = path.resolve(outputDir);
+  const refuse = (reason) => {
+    throw new Error(`bundling: refusing to clear ${requested}: ${reason}`);
+  };
+  if (fs.existsSync(requested) && fs.lstatSync(requested).isSymbolicLink()) {
+    refuse("it is a symlink");
+  }
+  const resolved = resolveAllowingMissing(requested);
+  const catastrophic = [
+    ["the filesystem root", path.parse(resolved).root],
+    ["the home directory", os.homedir()],
+    ["the project root", rootReal],
+    ["the working directory", process.cwd()],
+  ];
+  for (const [name, candidate] of catastrophic) {
+    let protectedReal;
+    try {
+      protectedReal = fs.realpathSync(candidate);
+    } catch {
+      continue;
+    }
+    if (resolved === protectedReal) {
+      refuse(`it is ${name}`);
+    }
+    if (protectedReal.startsWith(`${resolved}${path.sep}`)) {
+      refuse(`it contains ${name} ${protectedReal}`);
+    }
+  }
+  if (fs.existsSync(path.join(resolved, ".git"))) {
+    refuse("it is a git checkout");
+  }
+  return resolved;
+}
+
 // Copy one package into the asset. A package's own nested dependencies are
 // closure entries of their own and are staged at their own paths afterwards, so
 // the subtree is not copied twice and a nested `node_modules` never rides along
 // with a package that does not own it.
-function copyPackage(source, destination) {
-  fs.rmSync(destination, { recursive: true, force: true });
+function copyPackage(source, destination, outputRoot) {
+  fs.rmSync(assertClearableOutput(outputRoot, destination), { recursive: true, force: true });
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   fs.cpSync(source, destination, {
     recursive: true,
@@ -1303,7 +1365,7 @@ function copyPackage(source, destination) {
 // emitted.
 function stage(projectRoot, outputDir) {
   const root = fs.realpathSync(path.resolve(projectRoot));
-  const output = path.resolve(outputDir);
+  const output = assertClearableOutput(root, outputDir);
   const closure = productionClosure(root);
 
   fs.rmSync(output, { recursive: true, force: true });
@@ -1324,7 +1386,7 @@ function stage(projectRoot, outputDir) {
   }
 
   for (const [destination, source] of closure) {
-    copyPackage(source, path.join(output, destination));
+    copyPackage(source, path.join(output, destination), output);
   }
 
   const verification = verifyStaged(root, output, closure);

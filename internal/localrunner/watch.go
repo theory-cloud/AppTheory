@@ -345,13 +345,13 @@ func (r *Runner) reloadWatchedApp(ctx context.Context) error {
 		for _, refusal := range refusals {
 			r.logf("watch: %s; a restart is required, keeping the previous assembly", refusal)
 		}
-		_ = os.RemoveAll(assemblyDir) //nolint:errcheck // the refused assembly is not served
+		r.removeOwnedScratchTree(assemblyDir, "the refused assembly is not served")
 		return nil
 	}
 	applied, err := r.applyWatchedSpec(ctx, spec, targets, assemblyDir)
 	if err != nil {
 		if !applied {
-			_ = os.RemoveAll(assemblyDir) //nolint:errcheck // a partially applied assembly is not served
+			r.removeOwnedScratchTree(assemblyDir, "a partially applied assembly is not served")
 		}
 		return err
 	}
@@ -771,7 +771,7 @@ func (r *Runner) failWatchedApply(ctx context.Context, next *Spec, targets []str
 			r.logf("watch: %v; no function was applied and the failed function's previous definition was not restored; a restart is required", applyErr)
 			return true, &watchStateReported{err: applyErr}
 		}
-		_ = os.RemoveAll(assemblyDir) //nolint:errcheck // no container mounts the assembly the apply never used
+		r.removeOwnedScratchTree(assemblyDir, "no container mounts the assembly the apply never used")
 		r.logf("watch: %v; no function was applied; the previous assembly keeps serving", applyErr)
 		return false, &watchStateReported{err: applyErr}
 	}
@@ -812,7 +812,7 @@ func (r *Runner) failWatchedApply(ctx context.Context, next *Spec, targets []str
 				applyErr, len(applied))
 			return true, &watchStateReported{err: applyErr}
 		}
-		_ = os.RemoveAll(assemblyDir) //nolint:errcheck // every replaced function is mounted from the previous assembly again
+		r.removeOwnedScratchTree(assemblyDir, "every replaced function is mounted from the previous assembly again")
 		r.logf("watch: %v; rolled back %d replaced function(s); the previous assembly keeps serving", applyErr, len(applied))
 		return false, &watchStateReported{err: applyErr}
 	}
@@ -1217,7 +1217,7 @@ func (r *Runner) cleanupOldAssemblies(current string) {
 		if path == current || r.watchAssemblyMounted(path) {
 			continue
 		}
-		_ = os.RemoveAll(path) //nolint:errcheck // nothing mounts the assembly any more
+		r.removeOwnedScratchTree(path, "nothing mounts the assembly any more")
 	}
 }
 

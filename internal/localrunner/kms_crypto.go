@@ -474,6 +474,16 @@ func (f *kmsFront) handleDecrypt(ctx context.Context, writer http.ResponseWriter
 			return
 		}
 		keyARN = f.responseKeyARN(run.record)
+	} else if run := f.store.runFor(record); run != nil {
+		// A ciphertext names no key, so the request carries no KeyId for
+		// resolveOwned to check: the record's own run binding is the key the
+		// front reports, and its state decides the operation. A record with no
+		// run binding is material persisted from an earlier run, which has no
+		// live key whose state could refuse it.
+		if stateErr := f.ensureUsable(ctx, run.arn, run.arn); stateErr != nil {
+			writeServiceError(writer, stateErr)
+			return
+		}
 	}
 	writeKMSJSON(writer, map[string]any{
 		"Plaintext": base64.StdEncoding.EncodeToString(plaintext),

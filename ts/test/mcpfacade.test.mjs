@@ -1397,3 +1397,64 @@ test("front channel config is validated before any route is registered", async (
   const response = await serve(app, "GET", PROTECTED_RESOURCE_PATH);
   assert.equal(response.status, 404);
 });
+
+// Row 55: the upstream callback route was registered unwrapped, so a callback
+// refusal -- a replayed state, a mismatched iss, a revoked handle -- was the one
+// 4xx on the facade surface with no telemetry at all.
+test("row 55: a callback refusal emits one bounded refusal event", async () => {
+  const events = [];
+  const config = validConfig("public_base_url", {
+    transportPosture: "runtime-bearer",
+    requireBearerToken: {
+      resourceMetadataURL:
+        "https://front.example.com/.well-known/oauth-protected-resource/acme/mcp",
+      validator: () => {},
+    },
+  });
+  config.callbackHandler = () => ({
+    status: 400,
+    headers: { "content-type": ["application/json"] },
+    cookies: [],
+    body: Buffer.from(
+      JSON.stringify({ error: "invalid_request", error_description: "state does not match" }),
+      "utf8",
+    ),
+    isBase64: false,
+  });
+  config.refusalHook = (_ctx, event) => events.push(event);
+  const app = createApp({ tier: "p0" });
+  const inventory = registerMcpFacade(app, config);
+
+  assert.equal((await serve(app, "GET", inventory.callbackPattern)).status, 400);
+  assert.equal(events.length, 1, "a callback refusal must reach the telemetry hook");
+  assert.equal(events[0].status, 400);
+  assert.equal(events[0].reason, "invalid_request");
+  assert.equal(events[0].path, inventory.callbackPattern);
+  assert.ok(!events[0].path.includes("?"), "the event never carries the query string");
+
+});
+
+// The authorized success control for row 55: a served callback emits nothing.
+test("row 55: a served callback reports no refusal", async () => {
+  const events = [];
+  const config = validConfig("public_base_url", {
+    transportPosture: "runtime-bearer",
+    requireBearerToken: {
+      resourceMetadataURL:
+        "https://front.example.com/.well-known/oauth-protected-resource/acme/mcp",
+      validator: () => {},
+    },
+    callbackHandler: () => ({
+      status: 302,
+      headers: { location: ["/done"] },
+      cookies: [],
+      body: Buffer.alloc(0),
+      isBase64: false,
+    }),
+    refusalHook: (_ctx, event) => events.push(event),
+  });
+  const app = createApp({ tier: "p0" });
+  const inventory = registerMcpFacade(app, config);
+  assert.equal((await serve(app, "GET", inventory.callbackPattern)).status, 302);
+  assert.equal(events.length, 0, "a served callback reports no refusal");
+});

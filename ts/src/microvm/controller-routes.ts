@@ -131,7 +131,7 @@ export function microVMControllerRouteHandler(
   command: MicroVMCommandName,
 ): (ctx: Context) => Promise<Response> {
   return async (ctx: Context): Promise<Response> => {
-    const parsed = microVMControllerRequestFromHTTP(ctx, command);
+    const parsed = microVMControllerRequestFromHTTP(ctx, controller, command);
     if (parsed instanceof MicroVMSafeError) {
       const request: MicroVMControllerRequest = {
         command,
@@ -156,7 +156,7 @@ export function microVMControllerInvokeRouteHandler(
   controller: MicroVMControllerRouteTarget,
 ): (ctx: Context) => Promise<Response> {
   return async (ctx: Context): Promise<Response> => {
-    const parsed = microVMControllerInvokeRequestFromHTTP(ctx);
+    const parsed = microVMControllerInvokeRequestFromHTTP(ctx, controller);
     if (parsed instanceof MicroVMSafeError) {
       return microVMControllerHTTPResponse(
         controllerErrorResponse(microVMInvokeErrorRequest(ctx), parsed),
@@ -193,8 +193,136 @@ export function microVMControllerInvokeRouteHandler(
   };
 }
 
+const CONTROLLER_TENANT_NOT_VERIFIED =
+  "apptheory: microvm controller route tenant is not derived from the verified claim";
+const CONTROLLER_TENANT_BINDING_MISMATCH =
+  "apptheory: microvm controller route tenant binding mismatch";
+const CONTROLLER_NAMESPACE_NOT_VERIFIED =
+  "apptheory: microvm controller route namespace is not derived from the verified claim";
+const CONTROLLER_NAMESPACE_BINDING_MISMATCH =
+  "apptheory: microvm controller route namespace binding mismatch";
+
+// MicroVMControllerBinding is the authorized identity a controller route request is
+// keyed and authorized under. Both values come from the verified principal's
+// claims; neither is read from the request body, headers or query.
+interface MicroVMControllerBinding {
+  tenantId: string;
+  namespace: string;
+  subject: string;
+}
+
+// microVMControllerVerifiedBinding resolves the tenant and namespace a controller
+// route is authorized under. It fails closed.
+//
+// The tenant is the verified-principal claim the app binds (tenantClaim) and the
+// namespace is the verified-principal claim the controller names
+// (namespaceClaim). There is no compatibility path: an app with no principal-aware
+// resolver binds no verified tenant, and a controller that names no namespace claim
+// binds no verified namespace, so both refuse the request rather than trust the
+// caller's x-tenant-id / x-namespace-id header, tenant_id / namespace body field or
+// query value.
+function microVMControllerVerifiedBinding(
+  ctx: Context,
+  controller: MicroVMControllerRouteTarget,
+): MicroVMControllerBinding | MicroVMSafeError {
+  const requestId = String(ctx?.requestId ?? "").trim();
+  if (!ctx || !ctx.tenantBindingRequired || !ctx.tenantBound) {
+    return safeError(
+      MICROVM_ERROR_TENANT_BINDING_VIOLATION,
+      CONTROLLER_TENANT_NOT_VERIFIED,
+      requestId,
+    );
+  }
+  const tenantId = String(ctx.tenantId ?? "").trim();
+  if (!tenantId) {
+    return safeError(
+      MICROVM_ERROR_TENANT_BINDING_VIOLATION,
+      CONTROLLER_TENANT_NOT_VERIFIED,
+      requestId,
+    );
+  }
+  const claim = String(controller?.namespaceClaim ?? "").trim();
+  if (!claim) {
+    return safeError(
+      MICROVM_ERROR_TENANT_BINDING_VIOLATION,
+      CONTROLLER_NAMESPACE_NOT_VERIFIED,
+      requestId,
+    );
+  }
+  const namespace = microVMControllerVerifiedClaimString(ctx, claim);
+  if (!namespace) {
+    return safeError(
+      MICROVM_ERROR_TENANT_BINDING_VIOLATION,
+      CONTROLLER_NAMESPACE_NOT_VERIFIED,
+      requestId,
+    );
+  }
+  return {
+    tenantId,
+    namespace,
+    subject: String(ctx.authIdentity ?? "").trim(),
+  };
+}
+
+// microVMControllerVerifiedClaimString reads a non-empty string claim from the
+// verified principal.
+function microVMControllerVerifiedClaimString(
+  ctx: Context,
+  claim: string,
+): string {
+  const claims = ctx?.principalClaims;
+  if (!claims || !claim) return "";
+  const value = claims[claim];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+// microVMControllerCallerBindingMismatch rejects every caller-supplied tenant or
+// namespace that disagrees with the verified binding. Caller values are only ever
+// cross-checked; they never become the value the request is authorized or keyed
+// under.
+function microVMControllerCallerBindingMismatch(
+  ctx: Context,
+  binding: MicroVMControllerBinding,
+  bodyTenantId: string,
+  bodyNamespace: string,
+): MicroVMSafeError | null {
+  const requestId = String(ctx.requestId ?? "").trim();
+  const tenantCandidates = [
+    firstHeaderValueFromMap(ctx.request.headers, "x-tenant-id"),
+    bodyTenantId,
+    firstQueryValue(ctx.request.query, "tenant_id"),
+  ];
+  for (const candidate of tenantCandidates) {
+    const value = String(candidate ?? "").trim();
+    if (value && value !== binding.tenantId) {
+      return safeError(
+        MICROVM_ERROR_TENANT_BINDING_VIOLATION,
+        CONTROLLER_TENANT_BINDING_MISMATCH,
+        requestId,
+      );
+    }
+  }
+  const namespaceCandidates = [
+    firstHeaderValueFromMap(ctx.request.headers, "x-namespace-id"),
+    bodyNamespace,
+    firstQueryValue(ctx.request.query, "namespace"),
+  ];
+  for (const candidate of namespaceCandidates) {
+    const value = String(candidate ?? "").trim();
+    if (value && value !== binding.namespace) {
+      return safeError(
+        MICROVM_ERROR_TENANT_BINDING_VIOLATION,
+        CONTROLLER_NAMESPACE_BINDING_MISMATCH,
+        requestId,
+      );
+    }
+  }
+  return null;
+}
+
 export function microVMControllerRequestFromHTTP(
   ctx: Context,
+  controller: MicroVMControllerRouteTarget,
   command: MicroVMCommandName,
 ): MicroVMControllerRequest | MicroVMSafeError {
   if (!ctx) {
@@ -216,68 +344,36 @@ export function microVMControllerRequestFromHTTP(
       ctx.requestId,
     );
   }
-  // Tenant binding on the MicroVM controller surface.
+  // Tenant and namespace binding on the MicroVM controller surface.
   //
-  // When the app is configured with a principal-aware resolver, the tenant MUST be
-  // derived from the verified principal claim (tenantClaim). A caller-supplied
-  // tenant that disagrees with the verified claim — the x-tenant-id header, the
-  // tenant_id body field, or the tenant_id query parameter — is rejected with
-  // m16.microvm.tenant_binding_violation.
+  // Both are derived from the verified principal — the tenant from the claim named
+  // by the app's tenantClaim, the namespace from the claim named by the controller's
+  // namespaceClaim — and never from the request body, headers or query. A
+  // caller-supplied tenant or namespace is only cross-checked, and a disagreement is
+  // rejected with m16.microvm.tenant_binding_violation.
   //
-  // LEGACY MODE (no principal-aware resolver configured): there is no verified
-  // tenant, and the caller-supplied x-tenant-id header / tenant query parameter
-  // remains the only tenant source. That path is UNAUTHENTICATED by design and is
-  // retained only for backward compatibility.
-  if (ctx.tenantBindingRequired) {
-    if (!ctx.tenantBound) {
-      return safeError(
-        MICROVM_ERROR_TENANT_BINDING_VIOLATION,
-        "apptheory: microvm controller route tenant is not derived from the verified claim",
-        ctx.requestId,
-      );
-    }
-    const headerTenant = firstHeaderValueFromMap(
-      ctx.request.headers,
-      "x-tenant-id",
-    );
-    if (headerTenant && headerTenant !== String(ctx.tenantId ?? "").trim()) {
-      return safeError(
-        MICROVM_ERROR_TENANT_BINDING_VIOLATION,
-        "apptheory: microvm controller route tenant binding mismatch",
-        ctx.requestId,
-      );
-    }
-  }
-  const ctxTenant = String(ctx.tenantId ?? "").trim();
-  const bodyTenant = stringFromPayload(payload, "tenant_id");
-  const queryTenant = firstQueryValue(ctx.request.query, "tenant_id");
-  if (ctxTenant && bodyTenant && bodyTenant !== ctxTenant) {
-    return safeError(
-      MICROVM_ERROR_TENANT_BINDING_VIOLATION,
-      "apptheory: microvm controller route tenant binding mismatch",
-      ctx.requestId,
-    );
-  }
-  if (ctxTenant && queryTenant && queryTenant !== ctxTenant) {
-    return safeError(
-      MICROVM_ERROR_TENANT_BINDING_VIOLATION,
-      "apptheory: microvm controller route tenant binding mismatch",
-      ctx.requestId,
-    );
-  }
-  const namespace =
-    stringFromPayload(payload, "namespace") ||
-    firstHeaderValueFromMap(ctx.request.headers, "x-namespace-id") ||
-    firstQueryValue(ctx.request.query, "namespace");
+  // There is no compatibility path: an app that binds no verified tenant, and a
+  // controller that names no namespace claim, refuse the request.
+  const binding = microVMControllerVerifiedBinding(ctx, controller);
+  if (binding instanceof MicroVMSafeError) return binding;
+  const payloadTenant = stringFromPayload(payload, "tenant_id");
+  const payloadNamespace = stringFromPayload(payload, "namespace");
+  const mismatch = microVMControllerCallerBindingMismatch(
+    ctx,
+    binding,
+    payloadTenant,
+    payloadNamespace,
+  );
+  if (mismatch) return mismatch;
   const request: MicroVMControllerRequest = {
     command: normalizeMicroVMCommand(command),
     request_id: String(ctx.requestId ?? "").trim(),
-    tenant_id: ctxTenant || bodyTenant || queryTenant,
-    namespace,
+    tenant_id: binding.tenantId,
+    namespace: binding.namespace,
     auth_context: {
-      subject: String(ctx.authIdentity ?? "").trim(),
-      tenant_id: ctxTenant,
-      namespace,
+      subject: binding.subject,
+      tenant_id: binding.tenantId,
+      namespace: binding.namespace,
     },
     session_id: pathSessionID || bodySessionID,
     image_ref: stringFromPayload(payload, "image_ref"),
@@ -309,6 +405,7 @@ export function microVMControllerRequestFromHTTP(
 
 export function microVMControllerInvokeRequestFromHTTP(
   ctx: Context,
+  controller: MicroVMControllerRouteTarget,
 ): MicroVMControllerInvokeRequest | MicroVMSafeError {
   if (!ctx) {
     return safeError(
@@ -317,59 +414,21 @@ export function microVMControllerInvokeRequestFromHTTP(
       "",
     );
   }
-  // Tenant binding on the MicroVM controller surface.
-  //
-  // When the app is configured with a principal-aware resolver, the tenant MUST be
-  // derived from the verified principal claim (tenantClaim). A caller-supplied
-  // tenant that disagrees with the verified claim — the x-tenant-id header or the
-  // tenant_id query parameter — is rejected with
-  // m16.microvm.tenant_binding_violation.
-  //
-  // LEGACY MODE (no principal-aware resolver configured): there is no verified
-  // tenant, and the caller-supplied x-tenant-id header / tenant query parameter
-  // remains the only tenant source. That path is UNAUTHENTICATED by design and is
-  // retained only for backward compatibility.
-  if (ctx.tenantBindingRequired) {
-    if (!ctx.tenantBound) {
-      return safeError(
-        MICROVM_ERROR_TENANT_BINDING_VIOLATION,
-        "apptheory: microvm controller route tenant is not derived from the verified claim",
-        ctx.requestId,
-      );
-    }
-    const headerTenant = firstHeaderValueFromMap(
-      ctx.request.headers,
-      "x-tenant-id",
-    );
-    if (headerTenant && headerTenant !== String(ctx.tenantId ?? "").trim()) {
-      return safeError(
-        MICROVM_ERROR_TENANT_BINDING_VIOLATION,
-        "apptheory: microvm controller route tenant binding mismatch",
-        ctx.requestId,
-      );
-    }
-  }
-  const ctxTenant = String(ctx.tenantId ?? "").trim();
-  const queryTenant = firstQueryValue(ctx.request.query, "tenant_id");
-  if (ctxTenant && queryTenant && queryTenant !== ctxTenant) {
-    return safeError(
-      MICROVM_ERROR_TENANT_BINDING_VIOLATION,
-      "apptheory: microvm controller route tenant binding mismatch",
-      ctx.requestId,
-    );
-  }
-  const namespace =
-    firstHeaderValueFromMap(ctx.request.headers, "x-namespace-id") ||
-    firstQueryValue(ctx.request.query, "namespace");
+  // Tenant and namespace binding on the MicroVM controller surface; see
+  // microVMControllerRequestFromHTTP.
+  const binding = microVMControllerVerifiedBinding(ctx, controller);
+  if (binding instanceof MicroVMSafeError) return binding;
+  const mismatch = microVMControllerCallerBindingMismatch(ctx, binding, "", "");
+  if (mismatch) return mismatch;
   const proxyPath = String(ctx.param("proxy") ?? "").trim() || "/";
   return {
     request_id: String(ctx.requestId ?? "").trim(),
-    tenant_id: ctxTenant || queryTenant,
-    namespace,
+    tenant_id: binding.tenantId,
+    namespace: binding.namespace,
     auth_context: {
-      subject: String(ctx.authIdentity ?? "").trim(),
-      tenant_id: ctxTenant,
-      namespace,
+      subject: binding.subject,
+      tenant_id: binding.tenantId,
+      namespace: binding.namespace,
     },
     session_id: String(ctx.param("session_id") ?? "").trim(),
     method: String(ctx.request.method ?? "")

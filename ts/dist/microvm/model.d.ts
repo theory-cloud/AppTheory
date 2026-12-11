@@ -641,6 +641,14 @@ export interface MicroVMControllerOptions {
     execution_role_arn?: string;
     logging?: MicroVMProviderLogging;
     deployment_defaults?: MicroVMControllerDeploymentDefaults;
+    /**
+     * Names the verified-principal claim that is authoritative for the MicroVM
+     * namespace on the controller HTTP surface. The tenant comes from the app's
+     * configured tenant claim and the namespace from this claim; both are read from
+     * the verified principal, never from the request body, headers or query. A
+     * controller that names no namespace claim refuses every controller request.
+     */
+    namespace_claim?: string;
 }
 export interface MicroVMClientCall {
     command: MicroVMCommandName | string;
@@ -655,5 +663,7 @@ export interface AWSLambdaMicroVMClientOptions {
 export interface MicroVMControllerRouteTarget {
     handle: (request: MicroVMControllerRequest) => MicroVMControllerResponse | Promise<MicroVMControllerResponse>;
     invoke?: (request: MicroVMControllerInvokeRequest) => MicroVMProviderInvokeOutput | Promise<MicroVMProviderInvokeOutput>;
+    /** The verified-principal claim that is authoritative for the namespace. */
+    namespaceClaim?: string;
 }
 //# sourceMappingURL=model.d.ts.map

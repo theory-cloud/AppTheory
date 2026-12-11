@@ -2417,3 +2417,73 @@ test("the Python bundler refuses a project with nothing to install", () => {
     fs.rmSync(workspace, { recursive: true, force: true });
   }
 });
+
+// The asset output is cleared before it is refilled, and it arrives from the CDK
+// bundler or from a command line, so the bundler proves the path is one it may
+// clear. These controls name the catastrophic shapes - $HOME, the filesystem
+// root, the working directory, the project root, a path that contains the
+// project, and a symlink - and require a refusal with the target left intact, so
+// a scaffold that stops failing closed fails here (Factory docs/162).
+test("both bundlers refuse to clear a home, root, working-directory or project path", () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "apptheory-bundle-refuse-"));
+  const previousHome = process.env.HOME;
+  try {
+    const sandboxHome = path.join(workspace, "home");
+    const projectRoot = path.join(workspace, "project");
+    const victim = path.join(sandboxHome, "victim");
+    fs.mkdirSync(projectRoot, { recursive: true });
+    fs.mkdirSync(victim, { recursive: true });
+    fs.writeFileSync(path.join(victim, "keep.txt"), "survives\n");
+    writeSources(projectRoot);
+    writePackage(projectRoot, { name: "refuse-project", version: "1.0.0", dependencies: {} });
+    // os.homedir() reads $HOME, so the home-shaped case names the case's own
+    // home and never the operator's.
+    process.env.HOME = sandboxHome;
+
+    const pyStub = path.join(workspace, "python3");
+    fs.writeFileSync(pyStub, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const previousPython = process.env.APPTHEORY_PYTHON;
+    process.env.APPTHEORY_PYTHON = pyStub;
+    try {
+      for (const [label, bundle] of [
+        ["TypeScript", tsBundle()],
+        ["Python", require(path.join(REPO_ROOT, PY_BUNDLE))],
+      ]) {
+        for (const [shape, target] of [
+          ["$HOME", sandboxHome],
+          ["the filesystem root", path.parse(workspace).root],
+          ["the working directory", process.cwd()],
+          ["the project root", projectRoot],
+          ["a path containing the project", workspace],
+        ]) {
+          assert.throws(
+            () => bundle.stage(projectRoot, target),
+            /refusing to clear/,
+            `${label} bundler must refuse ${shape}`,
+          );
+        }
+        const link = path.join(workspace, `symlink-${label}`);
+        fs.symlinkSync(sandboxHome, link);
+        assert.throws(
+          () => bundle.stage(projectRoot, link),
+          /refusing to clear/,
+          `${label} bundler must refuse a symlinked output`,
+        );
+      }
+    } finally {
+      if (previousPython === undefined) delete process.env.APPTHEORY_PYTHON;
+      else process.env.APPTHEORY_PYTHON = previousPython;
+    }
+
+    assert.equal(
+      fs.readFileSync(path.join(victim, "keep.txt"), "utf8"),
+      "survives\n",
+      "a refused output must be left byte-for-byte intact",
+    );
+    assert.ok(fs.existsSync(path.join(projectRoot, "src", "handler.mjs")), "the project must survive");
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});

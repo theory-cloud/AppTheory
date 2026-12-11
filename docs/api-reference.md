@@ -346,6 +346,14 @@ Go runtime note:
   backends:
   - `x-api-key` → `api_key:hmac-sha256:<hex>`
   - `Authorization: Bearer ...` → `bearer:hmac-sha256:<hex>`
+- The default identity order is `x-api-key`, then `Authorization: Bearer ...`, then `AuthIdentity`, then `TenantID`,
+  then the constant `anonymous`. A request with none of those shares the `anonymous` bucket with every other such
+  request, so the default limit is not per-caller on a public route: set `ExtractIdentifier` (or resolve an identity)
+  when it has to be.
+- `pkg/limited/middleware.Middleware(...)` is a separate type and its defaults differ: credential-derived identity is
+  opt-in (`Options.AllowCredentialIdentity`, default false) and forwarded headers are ignored unless
+  `Options.TrustedProxyCIDRs` is set, so its default identity is the direct client address. It does not key on API keys
+  by default.
 - `AuthIdentity`, `TenantID`, and explicit `ExtractIdentifier` overrides are unchanged.
 - This avoids storing raw credentials in rate-limit tables, but it also changes observed key values and resets any
   existing credential-backed buckets on first deploy.
@@ -637,7 +645,7 @@ they should not be treated as the canonical external root.
 This index is maintained with `scripts/verify-api-docs.sh` so handwritten docs cannot drift from `api-snapshots/go.txt`.
 
 <details>
-<summary>1356 exported top-level symbols</summary>
+<summary>1360 exported top-level symbols</summary>
 
 ```text
 AccountAssertion, AccountAssertionAssumeFailed, AccountAssertionMismatch, AccountAssertionNotConfigured, AccountAssertionState, AccountAssertionUnavailable,
@@ -675,7 +683,8 @@ DecodeLoggingProfileJSON, DecodeLoggingProfileYAML, DefaultAuthorizationCodeTTL,
 DefaultConfig, DefaultControllerContract, DefaultEmbeddingDimensions, DefaultEnvironmentErrorNotifications, DefaultEventBusConfig, DefaultFrontDoorSecretTTL, DefaultLifecycleContract,
 DefaultLoggingProfile, DefaultOperationContract, DefaultProviderStateMappings, DefaultQueryTopK, DefaultRateLimitWindow, DefaultRealLifecycleContract,
 DefaultRefreshBudget, DefaultRefreshGraceWindow, DefaultRouteRefreshBrokerTTL, DefaultRouteRefreshLockTTL, DefaultSessionProviderID,
-DefaultSessionRegistryContract, DefaultSessionRegistryTableName, DefaultTitanEmbedTextModelID, DefaultTransactionTTL, DeleteInput, DetectProtocolVersion,
+DefaultSessionRegistryContract, DefaultSessionRegistryTableName, DefaultTitanEmbedTextModelID, DefaultTransactionCapacity, DefaultTransactionPerSourceCapacity,
+DefaultTransactionTTL, DeleteInput, DetectProtocolVersion,
 DetectProtocolVersionForMessage, DiscoverResult, Discovery, DynamicClientRegistrationPolicy, DynamicClientRegistrationRequest,
 DynamicClientRegistrationResponse, DynamoDBEventBus, DynamoDBStreamEvent, DynamoDBStreamEventOptions, DynamoDBStreamHandler, DynamoDBStreamRecordOptions,
 DynamoDBStreamRecordSummary, DynamoJobLedger, DynamoRateLimiter, DynamoSessionStore, DynamoStreamStore, DynamoStreamStoreOption, DynamoTaskStore, Embedder,
@@ -701,7 +710,7 @@ ErrorCodeTenantBindingViolation, ErrorCodeTokenSafetyViolation, ErrorCodeUnauthe
 ErrorEnvelopeFromError, ErrorNotifier, ErrorType, ErrorTypeConflict, ErrorTypeInternal, ErrorTypeInvalidInput, ErrorTypeNotFound, ErrorTypeRateLimit,
 ErrRecordKeyRequired, ErrRefreshTokenExpired, ErrRefreshTokenNotFound, ErrSessionCapacityExceeded, ErrSessionExpired, ErrSessionNotFound,
 ErrStreamAggregateBackfillRequired, ErrStreamAggregateCapacityExceeded, ErrStreamAppendConflict, ErrStreamEventTooLarge, ErrStreamNotFound,
-ErrStreamTransactionRequired, ErrTaskNotFound, ErrTaskTerminal, ErrTransactionExpired, ErrTransactionNotFound, ErrUnsupportedOperation, EscapeHatches, ETag,
+ErrStreamTransactionRequired, ErrTaskNotFound, ErrTaskTerminal, ErrTransactionCapacityExceeded, ErrTransactionExpired, ErrTransactionNotFound, ErrUnsupportedOperation, EscapeHatches, ETag,
 Event, EventBridgeEvent, EventBridgeEventOptions, EventBridgeHandler, EventBridgePattern, EventBridgeRule, EventBridgeScheduledWorkloadResultSummary,
 EventBridgeScheduledWorkloadSummary, EventBridgeSelector, EventBridgeWorkloadEnvelope, EventBus, EventBusConfig, EventContext, EventHandler, EventMiddleware,
 EventQuery, FacadeConfig, Factory, FakeClient, FakeEmbedder, FakeProvider, FakeSNSClient, FakeStore, FakeStreamerClient, FixedWindowStrategy, FrontDoorSecretReader,
@@ -821,7 +830,8 @@ VerifyVersionedArtifact, VersionedArtifact, VersionedArtifactRequest, WebSocketC
 WebSocketHandler, WindowConfig, WindowLimit, WithAPI, WithAuthHook, WithAuthPrincipalHook, WithAWSConfig, WithAWSLambdaMicroVMClock,
 WithAWSLambdaMicroVMRegion, WithCacheableResultConfig, WithCapabilityConfig, WithClock, WithCompletionHooks, WithControllerClock,
 WithControllerDeploymentDefaults, WithControllerExecutionRoleArn, WithControllerID, WithControllerIDGenerator, WithControllerLogging,
-WithControllerProviderID, WithControllerSessionTTL, WithCORS, WithDeclinedGETValidationFirst, WithDeviceAuthorizationEndpoint,
+WithControllerNamespaceClaim, WithControllerProviderID, WithControllerSessionTTL, WithCORS, WithDeclinedGETValidationFirst,
+WithDeviceAuthorizationEndpoint,
 WithDynamoStreamSpillEncryption, WithEMFClock, WithEMFNamespace, WithEMFService, WithEMFWriter, WithEnvironmentErrorNotifications, WithErrorNotifier,
 WithExtensionCapabilities, WithHTTPErrorFormat, WithIdentifier, WithIDGenerator, WithInitialSessionListenerBudget, WithInitialSessionListenerEnabled,
 WithLegacyHTTPErrorShape, WithLifecycleContract, WithLifecycleHandler, WithLimits, WithLogger, WithLoggingLevelHook, WithObservability, WithOriginValidator,

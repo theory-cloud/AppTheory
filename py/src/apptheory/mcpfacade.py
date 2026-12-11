@@ -93,6 +93,7 @@ from apptheory.oauth.store import (
     RouteRefreshBrokerRecord,
     RouteRefreshBrokerStore,
     RouteRefreshFamilyRotation,
+    TransactionCapacityExceededError,
     TransactionRecord,
     TransactionStore,
     hash_key,
@@ -1559,24 +1560,43 @@ class _FrontDoorSecretCache:
         self._value = ""
         self._fetched_at = 0.0
         self._last_read_at = 0.0
+        self._last_error: BaseException | None = None
 
     def secret(self, *, force: bool) -> str:
-        """The cached value while fresh, otherwise a read; ``force`` is floored."""
+        """The cached value while fresh, otherwise a read; ``force`` is floored.
+
+        The floor bounds the failure path too: once a read leaves the cache
+        without a value (read error, empty value, or a value outside the
+        documented alphabet), further requests inside the floor re-raise the
+        refusal instead of driving another Parameter Store call. The route stays
+        closed either way.
+        """
         with self._lock:
             now = time.monotonic()
             if not force and self._value and now - self._fetched_at < self._ttl_seconds:
                 return self._value
             if force and self._value and now - self._last_read_at < _FRONT_DOOR_SECRET_REFRESH_FLOOR_SECONDS:
                 return self._value
+            if (
+                not self._value
+                and self._last_read_at > 0.0
+                and now - self._last_read_at < _FRONT_DOOR_SECRET_REFRESH_FLOOR_SECONDS
+            ):
+                raise _FrontDoorSecretUnavailable() from self._last_error
             self._last_read_at = now
             try:
                 value = self._read(self._name)
             except Exception as exc:
+                self._value = ""
+                self._last_error = exc
                 raise _FrontDoorSecretUnavailable() from exc
             if not isinstance(value, str) or not _FRONT_DOOR_SECRET.match(value):
+                self._value = ""
+                self._last_error = None
                 raise _FrontDoorSecretUnavailable()
             self._value = value
             self._fetched_at = now
+            self._last_error = None
             return value
 
 
@@ -1869,10 +1889,20 @@ def _build_registrations(config: _NormalizedConfig, inventory: RouteInventory) -
                 posture=surface_posture,
             )
         )
+    # The callback route is wrapped like every other facade route: its refusals
+    # are the ones a real client hits most often (a replayed state, a mismatched
+    # iss, a revoked handle), so leaving it unwrapped was the one 4xx on the
+    # facade surface with no telemetry at all. The event carries the status and a
+    # closed reason slug only -- never a code, a state, or a token from the query
+    # string.
     if inventory.callback_pattern != "" and config.callback_handler is not None:
         registrations.append(
             _RouteRegistration(
-                "GET", inventory.callback_pattern, config.callback_handler, False, posture=surface_posture
+                "GET",
+                inventory.callback_pattern,
+                _observe_facade_refusal(config.refusal_hook, config.callback_handler),
+                False,
+                posture=surface_posture,
             )
         )
     if inventory.callback_pattern != "" and config.front_channel is not None:
@@ -1880,7 +1910,7 @@ def _build_registrations(config: _NormalizedConfig, inventory: RouteInventory) -
             _RouteRegistration(
                 "GET",
                 inventory.callback_pattern,
-                _front_channel_callback_handler(config),
+                _observe_facade_refusal(config.refusal_hook, _front_channel_callback_handler(config)),
                 False,
                 posture=surface_posture,
             )
@@ -2667,7 +2697,14 @@ def _handle_authorize_inner(config: _NormalizedConfig, kind: str, ctx: Context) 
         agent_id=endpoint.agent_id,
         status=_FRONT_CHANNEL_TRANSACTION_STATUS_PENDING,
     )
-    front.stores.transaction.put(transaction)
+    try:
+        front.stores.transaction.put(transaction)
+    except TransactionCapacityExceededError:
+        # The store's outstanding-transaction bound is a bounded, retryable refusal
+        # of this caller, not an internal failure: answering 500 would report a
+        # capacity decision as a bug, and redirecting would pretend a transaction
+        # was stored. Nothing is stored when this refusal is raised.
+        return _facade_error_page(503, "temporarily_unavailable")
 
     try:
         upstream_url = front.provider.authorization_url(

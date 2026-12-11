@@ -754,14 +754,20 @@ An app-supplied auxiliary service, such as a local OIDC test IdP, can get its
 own certificate from the same CA with a documented command:
 
 ```bash
-# Create or report the CA that `run --tls --data-dir <dir>` will use.
-apptheory-local tls ca --data-dir <data-dir>
+# Create or report the CA that `run --tls --data-dir <dir> [--shared-dir <dir>]` will use.
+apptheory-local tls ca --data-dir <data-dir> [--shared-dir <dir>]
 
 # Issue a server certificate for an auxiliary *.localhost name.
-apptheory-local tls leaf --data-dir <data-dir> --name idp.localhost --out <dir>/idp
+apptheory-local tls leaf --data-dir <data-dir> --name idp.localhost --out <dir>/idp [--shared-dir <dir>]
 # cert: <dir>/idp/cert.pem
 # key:  <dir>/idp/key.pem   (0600)
 ```
+
+Pass `--shared-dir` whenever the run does: the CA is one decision, so the command
+and the run resolve it the same way — `<shared-dir>/ca` when a shared directory is
+named, an existing run CA under the data directory reopened rather than replaced,
+otherwise `<data-dir>/tls`. Signing with a CA the run does not load is what leaves
+an auxiliary service holding a certificate no function container trusts.
 
 Start the service with those files. The browser reaches it at
 `https://idp.localhost:<port>` and trusts it through the same CA; a function

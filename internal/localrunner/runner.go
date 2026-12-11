@@ -183,7 +183,10 @@ type Runner struct {
 	appHash    string
 	namePrefix string
 	scratch    string
-	images     map[string]string
+	// scratchRoot is the owned root the run scratch is created under. Every
+	// recursive delete of run state is proved to sit inside it (docs/162).
+	scratchRoot string
+	images      map[string]string
 	// imageEnvs caches the environment each runtime image declares, so layer
 	// paths can be prepended to the image's own PATH and LD_LIBRARY_PATH.
 	imageEnvs map[string]map[string]string
@@ -380,6 +383,10 @@ func NewRunner(options Options) (*Runner, error) {
 		ttlTables:               map[string]ttlTable{},
 		eventBus:                newEventBridgeBus(clock),
 	}
+	// The bus is one of the run's control fronts: it verifies every PutEvents
+	// against the credentials this run issued, so it is bound to the run it
+	// serves here, where both exist, and never later.
+	runner.eventBus.bindRun(runner)
 	runner.namePrefix = sanitizeNamePrefix(options.NamePrefix, "apptheory-local-"+runner.appHash)
 	runner.sharedNetwork = strings.TrimSpace(options.SharedNetwork) != ""
 	if runner.sharedNetwork {
@@ -387,6 +394,7 @@ func NewRunner(options Options) (*Runner, error) {
 	} else {
 		runner.network = runner.namePrefix + "-net"
 	}
+	runner.scratchRoot = options.ScratchDir
 	runner.scratch = filepath.Join(options.ScratchDir, "runs", runner.appHash+"-"+runner.runID)
 	if err := ensureSharedPath(runner.scratch); err != nil {
 		return nil, err
@@ -740,8 +748,13 @@ func (r *Runner) Scratch() string {
 
 // CleanScratch removes the run's scratch directory. It is safe to call more than
 // once and never touches containers or the network.
+//
+// The delete is proved to sit inside the configured scratch root before it runs,
+// so an unsafe target is reported instead of removed (docs/162).
 func (r *Runner) CleanScratch() {
-	_ = os.RemoveAll(r.scratch) //nolint:errcheck // scratch cleanup is best effort
+	if err := removeOwnedTree(r.scratchRoot, r.scratch); err != nil {
+		r.logf("clean the run scratch directory: %v", err)
+	}
 }
 
 // Plan synthesizes the app (unless an assembly was supplied) and derives the
@@ -1096,7 +1109,9 @@ func (r *Runner) cleanupFunc() func() {
 			cancel()
 		}
 		r.stopIAMPlane()
-		_ = os.RemoveAll(r.scratch) //nolint:errcheck // scratch cleanup is best effort
+		if err := removeOwnedTree(r.scratchRoot, r.scratch); err != nil {
+			r.logf("clean the run scratch directory: %v", err)
+		}
 	}
 }
 
@@ -1276,7 +1291,7 @@ func (r *Runner) prepareScratch(spec *Spec) error {
 			continue
 		}
 		optDir := filepath.Join(r.scratch, "layers", sanitizeName(function.LogicalID))
-		if err := os.RemoveAll(optDir); err != nil {
+		if err := removeOwnedTree(r.scratch, optDir); err != nil {
 			return fmt.Errorf("reset the layer directory for %s: %w", function.LogicalID, err)
 		}
 		if err := os.MkdirAll(optDir, 0o750); err != nil {
@@ -1757,6 +1772,13 @@ func (r *Runner) Down(ctx context.Context) (int, error) {
 
 // PlanJSON renders the derived surface for machines (the examples harness and
 // future tooling).
+//
+// The plan is a diagnostic document, not an input to a run, so it never carries a
+// secret-bearing value: a CloudFront origin custom header is where an origin-lock
+// secret is delivered, and a CodeBuild project's Environment.Variables is where a
+// resolved SSM parameter or an intrinsic lands. Both are redacted to their names,
+// which is what a reader needs to understand the surface and is not enough to
+// replay it (THE-3780 rows 26 and 84).
 func (r *Runner) PlanJSON(spec *Spec) ([]byte, error) {
 	listeners, err := r.PublicSurfacePlans(spec)
 	if err != nil {
@@ -1766,8 +1788,59 @@ func (r *Runner) PlanJSON(spec *Spec) ([]byte, error) {
 		*Spec
 		RuntimeMode string              `json:"runtimeMode"`
 		Listeners   []PublicSurfacePlan `json:"listeners"`
-	}{Spec: spec, RuntimeMode: r.RuntimeMode(), Listeners: listeners}
+	}{Spec: redactSecrets(spec), RuntimeMode: r.RuntimeMode(), Listeners: listeners}
 	return json.MarshalIndent(document, "", "  ")
+}
+
+// redactSecrets returns a copy of spec whose secret-bearing values are replaced by
+// their names. The copy shares nothing that is mutated, so a caller's spec is
+// unchanged.
+func redactSecrets(spec *Spec) *Spec {
+	if spec == nil {
+		return nil
+	}
+	clone := *spec
+	if spec.CodeBuildProjects != nil {
+		projects := make([]CodeBuildProjectSpec, 0, len(spec.CodeBuildProjects))
+		for _, project := range spec.CodeBuildProjects {
+			copied := project
+			if len(project.EnvironmentVariables) > 0 {
+				copied.RedactedEnvironmentVariables = sortedKeys(project.EnvironmentVariables)
+				copied.EnvironmentVariables = nil
+			}
+			projects = append(projects, copied)
+		}
+		clone.CodeBuildProjects = projects
+	}
+	if spec.CloudFront != nil {
+		distributions := make([]*localcloudfront.Distribution, 0, len(spec.CloudFront))
+		for _, distribution := range spec.CloudFront {
+			if distribution == nil {
+				distributions = append(distributions, nil)
+				continue
+			}
+			copied := *distribution
+			if len(distribution.Origins) > 0 {
+				origins := make([]*localcloudfront.DistributionOrigin, 0, len(distribution.Origins))
+				for _, origin := range distribution.Origins {
+					if origin == nil {
+						origins = append(origins, nil)
+						continue
+					}
+					originCopy := *origin
+					if len(origin.CustomHeaders) > 0 {
+						originCopy.RedactedCustomHeaders = sortedKeys(origin.CustomHeaders)
+						originCopy.CustomHeaders = nil
+					}
+					origins = append(origins, &originCopy)
+				}
+				copied.Origins = origins
+			}
+			distributions = append(distributions, &copied)
+		}
+		clone.CloudFront = distributions
+	}
+	return &clone
 }
 
 // RuntimeMode names the transport the run uses for its function containers.

@@ -12,6 +12,9 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 root="$(pwd -P)"
 
+# shellcheck source=scripts/lib/cleanup-safety.sh
+source "scripts/lib/cleanup-safety.sh"
+
 keep=0
 for arg in "$@"; do
   case "${arg}" in
@@ -25,9 +28,34 @@ if ! command -v rsync >/dev/null 2>&1; then
   exit 2
 fi
 
-scratch="${APPTHEORY_CDK_SYNTH_COPY_DIR:-${HOME}/.cache/apptheory-cdk-synth-location-independent}"
+# The copy is scratch the gate owns: it lives under this gate's own directory
+# beneath $HOME/.cache, and it is the only thing this gate deletes. The gate owns
+# that directory and not the shared cache around it, because an owned root is
+# never an ancestor of a protected location and never carries a checkout - a
+# shared cache holds other tools' trees and can hold a nested repository
+# (Factory docs/162, AT1384-CLN-ROOT-CLAIM). An override that names $HOME, the
+# filesystem root, the working directory or the checkout - or that resolves
+# outside the gate's own directory - is refused before anything is removed, so a
+# mistyped override cannot reach `rm -rf`. The default is a directory inside the
+# gate's own root, so the default run deletes a strict descendant and never the
+# root itself.
+cache_root="${HOME}/.cache"
+state_root="${cache_root}/apptheory-cdk-synth-location-independent"
+scratch="${APPTHEORY_CDK_SYNTH_COPY_DIR:-${state_root}/copy}"
 copy="${scratch}/repo"
-rm -rf "${scratch}"
+if [[ "${scratch}" != "${state_root}/"* || "${scratch}" == "${state_root}/" ]]; then
+  echo "cdk-synth-location-independent: FAIL (APPTHEORY_CDK_SYNTH_COPY_DIR must be a directory inside ${state_root}; ${scratch} is refused before any delete)" >&2
+  exit 2
+fi
+mkdir -p -- "${state_root}"
+if ! state_root_real="$(cleanup_safety_owned_root "${state_root}" "synth scratch root")"; then
+  echo "cdk-synth-location-independent: FAIL (${state_root} is not an owned scratch root)" >&2
+  exit 2
+fi
+if ! cleanup_safety_rm_rf "${state_root_real}" "${scratch}" "synth copy scratch"; then
+  echo "cdk-synth-location-independent: FAIL (refusing to clear ${scratch}: see cleanup-safety above)" >&2
+  exit 2
+fi
 mkdir -p "${copy}"
 
 # Exclude every dependency tree, build output and VCS/agent materialization so
@@ -68,6 +96,9 @@ if ! (cd "${copy}" && bash scripts/verify-cdk-synth.sh); then
 fi
 
 if [[ "${keep}" -eq 0 ]]; then
-  rm -rf "${scratch}"
+  if ! cleanup_safety_rm_rf "${state_root_real}" "${scratch}" "synth copy scratch"; then
+    echo "cdk-synth-location-independent: FAIL (could not clear ${scratch})" >&2
+    exit 2
+  fi
 fi
 echo "cdk-synth-location-independent: PASS"

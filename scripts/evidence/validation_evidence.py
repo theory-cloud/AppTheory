@@ -17,7 +17,10 @@ tracked profile, never with the verifier runner: CI is an evidence verifier, not
 the environment under test for portable source, packaging and journey claims. A
 record also names the profile it was produced for, so a floor proof is reused
 across every later release event for the same inputs and never doubles as a
-different floor's proof.
+different floor's proof. The consumed coverage a composed record attributes is
+identified the same way: the dependency record carries its own proof profile, so
+a proof produced under a tracked profile this run's selection cannot name is
+still honoured, and one the record does not carry is never invented.
 
 Collection is incremental. ``collect --all`` enumerates the required coverage,
 then schedules only missing, failed, stale or affected gates. A second run over
@@ -61,6 +64,17 @@ including the tar's member order, modes, mtimes and contents -- stays bound. A
 path whose shape the projection does not describe keeps its raw bytes, so it
 fails closed instead of being silently accepted.
 
+The tarball is a checked-in, pull-request-committable input, so the projection
+never trusts it on its own: every packed member is checked against the tracked
+file at the same relative path under the pack root (the clean directory of the
+declared assembly), after the same projections the member receives. A pack that
+disagrees with the tree, or that carries a member the tree does not contain, is
+refused by name as ``jsii-tarball-untrusted`` rather than accepted as the release
+lane's artifact. The read is also header-bounded: members are walked with
+``archive.next()`` and charged against the member-count and unpacked-byte
+budgets before the reader advances across a payload, so a small pack declaring a
+huge unpacked size is refused from its headers instead of being inflated first.
+
 Each gate carries its own declared input scope. A gate record stores a scope
 digest computed over exactly that scope, with release-only files normalized by
 substituting the recorded version literal and release-notes and release-derived
@@ -70,7 +84,11 @@ does. A file that matches no product scope and no declared non-product path is a
 unknown input: every product gate falls back to broad execution instead of
 silently reusing proof.
 
-Exit codes: 0 PASS, 1 FAIL, 2 BLOCKED, 130 interrupted, 143 terminated.
+Exit codes: 0 PASS, 1 FAIL, 2 BLOCKED, 130 interrupted, 143 terminated. A gate
+command that exits 2 is the repository's BLOCKED convention -- the work could not
+run -- so it is recorded as BLOCKED with its reason, the run exits 2, and the
+record is never reusable proof. A real failure is never softened into a block,
+and a block is never published as a pass.
 """
 
 from __future__ import annotations
@@ -84,6 +102,7 @@ import os
 import platform
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -93,7 +112,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 SCHEMA_VERSION = 1
@@ -106,6 +125,8 @@ EXIT_INTERRUPTED = 130
 EXIT_TERMINATED = 143
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 GATE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+# The capture file name the collector writes: <gate>-<command>-<UTC>-<pid>.log.
+CAPTURE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*-[0-9]{8}T[0-9]{6}Z-[0-9]+\.log$")
 PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
 ENVIRONMENT_DIMENSIONS = ("go", "node", "python", "platform")
 ENVIRONMENT_ALIASES = {
@@ -179,10 +200,29 @@ COMMAND_KEYS = {
     "durationSeconds",
     "logDigest",
     "logRef",
+    "logAuthority",
     "inputsDigest",
     "executed",
     "reused",
 }
+
+# A `logDigest` is a claim about log content, so the record has to say where that
+# content lives and therefore whether anybody but the producing host can check it
+# (AT1391-R0-F3). Two authorities are possible here:
+#
+#   durable    -- the log is carried by the commit, so every consumer of the
+#                 record can recompute the digest from the verified root;
+#   host-local -- the log stays on the producing host because the capture
+#                 directory is git-ignored on purpose (build output is tens of
+#                 megabytes per run and a re-collection adds another file). The
+#                 digest stays as honest provenance for the run that produced it
+#                 and is explicitly *not* a checkable claim.
+#
+# The distinction is recorded, never inferred at verification time: inference is
+# how an unverifiable digest keeps looking checkable.
+LOG_AUTHORITY_DURABLE = "durable"
+LOG_AUTHORITY_HOST_LOCAL = "host-local"
+LOG_AUTHORITY_VALUES = (LOG_AUTHORITY_DURABLE, LOG_AUTHORITY_HOST_LOCAL)
 
 
 class EvidenceError(Exception):
@@ -259,6 +299,183 @@ def sha256_bytes(data: bytes) -> str:
 
 def canonical_json(value: Any) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def commit_carries_path(root: Path, relative_path: str) -> bool:
+    """True when the commit checked out at ``root`` actually carries this path.
+
+    A digest is only checkable by a consumer if the content it describes travels
+    with the commit. ``git cat-file -e HEAD:<path>`` answers exactly that
+    question: it reads the commit's tree, not the working tree and not the index,
+    so an uncommitted or ignored file is never mistaken for durable content. Any
+    inability to answer (no git, no checkout, no HEAD) is reported as "not
+    carried", because an unprovable durable claim must fail closed rather than
+    inherit trust from the absence of an answer.
+    """
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(root), "cat-file", "-e", f"HEAD:{relative_path}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return False
+    return completed.returncode == 0
+
+
+def log_authority_for(root: Path, relative_path: str) -> str:
+    """Classify where a captured log lives, at collection time.
+
+    The collector asks the commit, not the collector: a log that the commit
+    already carries is ``durable``, and everything else is honestly
+    ``host-local``. A log that is committed later keeps the weaker declaration it
+    was written with; that direction only ever weakens the claim, so it can never
+    turn an unrecomputable digest into an apparently checkable one.
+    """
+    if commit_carries_path(root, relative_path):
+        return LOG_AUTHORITY_DURABLE
+    return LOG_AUTHORITY_HOST_LOCAL
+
+
+def is_capture_reference(log_ref: str, gate_id: str, local_log_directory: str) -> bool:
+    """True when ``log_ref`` names a capture this collector could have written.
+
+    The collector writes ``<local_log_directory>/<gate>-<command>-<UTC>-<pid>.log``.
+    Requiring that shape keeps a ``host-local`` declaration from being a place to
+    park an arbitrary path with an arbitrary digest: the reference must at least
+    be one the collector's own writer produces, under the registry's declared
+    capture directory.
+    """
+    directory = local_log_directory.strip("/")
+    if not directory:
+        return False
+    prefix = directory + "/"
+    if not log_ref.startswith(prefix):
+        return False
+    name = log_ref[len(prefix) :]
+    if "/" in name or not name.startswith(f"{gate_id}-"):
+        return False
+    return bool(CAPTURE_NAME_RE.fullmatch(name))
+
+
+def resolve_log_path(root: Path, log_ref: str) -> Path:
+    """Resolve a record's ``logRef`` inside the verified root, or refuse it.
+
+    A record may not reach outside the tree it is verified against: an absolute
+    reference or a ``..`` segment is how a log digest would point at content the
+    verifier was never asked about.
+    """
+    candidate = PurePosixPath(log_ref)
+    if not log_ref or candidate.is_absolute() or ".." in candidate.parts:
+        raise EvidenceError(f"recorded logRef {log_ref!r} is not a path inside the verified tree")
+    return (root / Path(*candidate.parts)).resolve()
+
+
+def verify_command_log(
+    root: Path,
+    command: dict[str, Any],
+    gate_id: str,
+    local_log_directory: str,
+) -> dict[str, Any]:
+    """Bind one command entry to the log content it names, or refuse the claim.
+
+    Returns the audit note describing what could actually be checked. Raises
+    ``EvidenceError`` on every shape that would let a record claim more than it
+    can prove:
+
+    * no ``logAuthority`` declaration -- an undeclared digest is exactly the
+      defect this rule exists for, because it reads as checkable while nothing
+      establishes that it is;
+    * an unknown authority -- a value this verifier does not implement is not a
+      permission slip;
+    * a ``durable`` log the commit does not carry, or one that is absent from the
+      checkout;
+    * a ``host-local`` reference that is not a capture the collector could have
+      written -- anything outside the declared capture directory, or an
+      off-convention name, would let a hand-written digest point at content that
+      no run ever produced;
+    * any present log whose bytes disagree with the recorded digest, under either
+      authority. A present log that contradicts its own record is a forgery
+      signal, not a retention detail.
+
+    What this cannot do, stated plainly: a ``host-local`` digest for a
+    plausible-shaped capture that is absent from this host is unprovable, because
+    the content was never committed. That is why the authority is recorded and
+    surfaced in CI instead of being inferred from a digest that looks
+    authoritative.
+    """
+    command_id = str(command.get("id", ""))
+    log_ref = str(command.get("logRef") or "")
+    log_digest = str(command.get("logDigest") or "")
+    authority = command.get("logAuthority")
+    if not log_ref or not log_digest:
+        raise EvidenceError(f"recorded command {command_id!r} names no log")
+    if authority is None:
+        raise EvidenceError(
+            f"recorded command {command_id!r} declares no logAuthority "
+            "(durable|host-local); a log digest without a declared authority "
+            "claims a reach nobody has established"
+        )
+    if authority not in LOG_AUTHORITY_VALUES:
+        raise EvidenceError(
+            f"recorded command {command_id!r} declares unknown logAuthority {authority!r}"
+        )
+    if authority == LOG_AUTHORITY_HOST_LOCAL and not is_capture_reference(
+        log_ref, gate_id, local_log_directory
+    ):
+        raise EvidenceError(
+            f"log-reference-not-a-capture: {log_ref} (gate {gate_id}) is declared "
+            f"host-local but is not a capture under {local_log_directory} that this "
+            "collector could have written"
+        )
+    log_path = resolve_log_path(root, log_ref)
+    carried = commit_carries_path(root, log_ref)
+    present = log_path.is_file()
+    if authority == LOG_AUTHORITY_DURABLE and not carried:
+        raise EvidenceError(
+            f"log-durable-not-committed: {log_ref} is declared durable but the "
+            f"commit at the verified root does not carry it (gate {gate_id})"
+        )
+    if authority == LOG_AUTHORITY_DURABLE and not present:
+        raise EvidenceError(
+            f"log-durable-missing: {log_ref} is declared durable but absent from "
+            f"the verified root (gate {gate_id})"
+        )
+    if present:
+        actual = sha256_bytes(log_path.read_bytes())
+        if actual != log_digest:
+            raise EvidenceError(
+                f"log-digest-mismatch: {log_ref} records {log_digest} but its "
+                f"present content hashes to {actual} (gate {gate_id})"
+            )
+        # The digest is reproduced from content that exists right here. That is a
+        # real cross-check, but it is only a *consumer-recomputable* claim when the
+        # content travels with the commit.
+        return {
+            "gate": gate_id,
+            "command": command_id,
+            "authority": authority,
+            "logRef": log_ref,
+            "recomputable": authority == LOG_AUTHORITY_DURABLE,
+            "checked": (
+                "digest reproduced from the committed log content"
+                if authority == LOG_AUTHORITY_DURABLE
+                else "digest reproduced from the log present on this host; the "
+                "commit does not carry that log, so its consumers cannot check it"
+            ),
+        }
+    return {
+        "gate": gate_id,
+        "command": command_id,
+        "authority": authority,
+        "logRef": log_ref,
+        "recomputable": False,
+        "checked": (
+            "declared host-local: retained on the producing host only, so the "
+            "digest is provenance and makes no checkable claim"
+        ),
+    }
 
 
 def environment_dimensions(gate: dict[str, Any], gate_id: str) -> list[str]:
@@ -408,6 +625,22 @@ def repo_files(root: Path) -> list[str]:
     return sorted({path for path in completed.stdout.decode("utf-8", "surrogateescape").split("\0") if path})
 
 
+def committable_mode(st_mode: int) -> int:
+    """The mode a commit can actually carry for this entry.
+
+    Git records exactly one permission fact about a regular file -- whether it
+    is executable -- and none about its owner, group or world bits. The
+    fingerprint has to say the same thing, or a proof recorded on a host whose
+    umask (or a tool that created the file 0o600) differs from the checkout's
+    would carry a digest that no clean checkout can ever reproduce. That is not
+    a stricter check, it is a false one: it fails a green tree, and it fails in
+    the direction that teaches people to re-collect until it goes green.
+    """
+    if stat.S_ISLNK(st_mode):
+        return 0o777
+    return 0o755 if st_mode & 0o111 else 0o644
+
+
 def read_input_bytes(root: Path, relative: str) -> tuple[int, bytes]:
     path = root / relative
     try:
@@ -415,11 +648,11 @@ def read_input_bytes(root: Path, relative: str) -> tuple[int, bytes]:
     except FileNotFoundError as exc:
         raise EvidenceError(f"relevant input is missing from the working tree: {relative}") from exc
     if os.path.islink(path):
-        return metadata.st_mode & 0o7777, b"symlink:" + os.readlink(path).encode("utf-8", "surrogateescape")
+        return committable_mode(metadata.st_mode), b"symlink:" + os.readlink(path).encode("utf-8", "surrogateescape")
     if not os.path.isfile(path):
         raise EvidenceError(f"relevant input is not a regular file: {relative}")
     try:
-        return metadata.st_mode & 0o7777, path.read_bytes()
+        return committable_mode(metadata.st_mode), path.read_bytes()
     except OSError as exc:
         raise EvidenceError(f"cannot read relevant input {relative}: {exc}") from exc
 
@@ -675,6 +908,33 @@ def normalize_jsii_tarball_bytes(data: bytes, version: str) -> bytes | None:
     only, safe relative paths, hard caps. Any other shape returns ``None`` so the
     caller binds the raw archive bytes instead, which fails closed.
     """
+    projection = jsii_tarball_projection(data, version)
+    return None if projection is None else projection.lines
+
+
+@dataclass(frozen=True)
+class JsiiTarballProjection:
+    """What one packed jsii tarball contributes, and the members it carries."""
+
+    lines: bytes
+    members: tuple[tuple[str, str], ...]
+
+
+def jsii_tarball_projection(data: bytes, version: str) -> JsiiTarballProjection | None:
+    """Project a packed tarball one member header at a time, never past budget.
+
+    ``tarfile`` reaches a member header by seeking the gzip stream, and a forward
+    seek expands -- and discards -- every byte it skips. Walking ``getmembers()``
+    first therefore inflates the whole declared payload before any budget sees
+    it: a 2.3 MB pack declaring 512 MiB costs the full 512 MiB of decompression.
+    This walks ``archive.next()`` instead and charges each header against the
+    remaining member-count and unpacked-byte budget *before* advancing, which is
+    the order ``runtime/aws/artifact.go`` already uses for fetched artifacts. A
+    pack that declares more than the budget allows is refused from its headers.
+
+    Every member fact that stays bound is recorded in ``members`` so the caller
+    can check the pack against the tracked tree it was packed from.
+    """
     if len(data) > JSII_TARBALL_MAX_BYTES:
         return None
     try:
@@ -682,18 +942,25 @@ def normalize_jsii_tarball_bytes(data: bytes, version: str) -> bytes | None:
     except (tarfile.TarError, OSError, EOFError):
         return None
     lines: list[bytes] = []
+    members: list[tuple[str, str]] = []
     unpacked = 0
     with archive:
-        try:
-            members = archive.getmembers()
-        except (tarfile.TarError, OSError, EOFError):
-            return None
-        if not members or len(members) > JSII_TARBALL_MAX_MEMBERS:
-            return None
-        for index, member in enumerate(members):
+        while True:
+            try:
+                member = archive.next()
+            except (tarfile.TarError, OSError, EOFError):
+                return None
+            if member is None:
+                break
+            # The budgets are charged from the header, before the next member
+            # advances the stream across this one's payload.
+            if len(members) + 1 > JSII_TARBALL_MAX_MEMBERS:
+                return None
             if not member.isfile() or not tarball_member_path_is_safe(member.name):
                 return None
-            unpacked += max(member.size, 0)
+            if member.size < 0:
+                return None
+            unpacked += member.size
             if unpacked > JSII_TARBALL_MAX_UNPACKED_BYTES:
                 return None
             handle = archive.extractfile(member)
@@ -710,11 +977,100 @@ def normalize_jsii_tarball_bytes(data: bytes, version: str) -> bytes | None:
             else:
                 payload = normalize_release_bytes(payload, version)
             name = normalize_release_bytes(member.name.encode("utf-8"), version)
+            digest = sha256_bytes(payload)
             lines.append(
                 b"%06d\t%s\t%o\t%d\t%s\n"
-                % (index, name, member.mode, member.mtime, sha256_bytes(payload).encode("ascii"))
+                % (len(members), name, member.mode, member.mtime, digest.encode("ascii"))
             )
-    return RELEASE_DERIVED_HEADER + b"".join(lines)
+            members.append((member.name, digest))
+    if not members:
+        return None
+    return JsiiTarballProjection(
+        lines=RELEASE_DERIVED_HEADER + b"".join(lines), members=tuple(members)
+    )
+
+
+def tracked_pack_anchor(registry: Registry) -> tuple[str, str]:
+    """The tracked directory a jsii pack is packed from, and its assembly name.
+
+    The reviewed ``jsii-assembly`` projection names the assembly the release lane
+    rebuilds; the pack of that library is the tarball beside it. An empty anchor
+    means the registry does not describe a pack root, so only members that
+    collide with a tracked path can be checked.
+    """
+    entries = [
+        entry
+        for entry, projection in release_derived_entries(registry.data).items()
+        if projection == "jsii-assembly" and RELEASE_DERIVED_VERSION_TOKEN not in entry
+    ]
+    if len(entries) != 1:
+        return "", ""
+    entry = entries[0]
+    directory, _, name = entry.rpartition("/")
+    if not directory:
+        return "", name
+    return directory + "/", name
+
+
+def projected_tracked_digest(
+    candidate: str, files: dict[str, "FileEntry"], assembly_path: str, version: str
+) -> str | None:
+    """The digest a pack member must carry to agree with its tracked source."""
+    entry = files.get(candidate)
+    if entry is None:
+        return None
+    if candidate == assembly_path:
+        return sha256_bytes(normalize_jsii_assembly_bytes(entry.data, version))
+    return sha256_bytes(normalize_release_bytes(entry.data, version))
+
+
+def verify_packed_jsii_tarball(
+    relative: str,
+    members: tuple[tuple[str, str], ...],
+    files: dict[str, "FileEntry"],
+    registry: Registry,
+    version: str,
+) -> None:
+    """Refuse a committed pack that is not the pack of its tracked tree.
+
+    The tarball is a checked-in, pull-request-committable input, so its bytes
+    cannot be trusted merely because the projection can read them. Every packed
+    member is compared with the tracked file at the same relative path under the
+    pack root, after exactly the projections the member itself receives, so a
+    replaced pack -- or one that smuggles a member the tree does not contain --
+    is refused by name instead of being accepted as the release lane's artifact.
+    A pack that does not carry the tracked assembly cannot claim that root, so
+    only its colliding members are checked. Because the pack is one global input
+    of every record, a refused pack refuses the whole snapshot: nothing can be
+    collected or verified over an input the collector will not vouch for.
+    """
+    anchor_root, assembly_name = tracked_pack_anchor(registry)
+    assembly_path = f"{anchor_root}{assembly_name}" if assembly_name else ""
+    tracked_assembly = (
+        projected_tracked_digest(assembly_path, files, assembly_path, version) if assembly_path else None
+    )
+    anchored = bool(assembly_name) and any(
+        name == f"package/{assembly_name}" and digest == tracked_assembly for name, digest in members
+    )
+    for name, digest in members:
+        if not name.startswith("package/"):
+            continue
+        candidate = f"{anchor_root}{name[len('package/'):]}"
+        tracked = projected_tracked_digest(candidate, files, assembly_path, version)
+        if tracked is None:
+            if not anchored:
+                continue
+            raise EvidenceError(
+                f"jsii-tarball-untrusted: packed member {name!r} of {relative!r} has no tracked "
+                f"source at {candidate!r}; a pack that carries the tracked {assembly_path} assembly "
+                f"may only carry files from {anchor_root}"
+            )
+        if tracked != digest:
+            raise EvidenceError(
+                f"jsii-tarball-untrusted: packed member {name!r} of {relative!r} disagrees with "
+                f"tracked {candidate!r} (packed {digest} tracked {tracked}); the committed pack "
+                "must be the tracked tree's pack"
+            )
 
 
 def normalize_release_derived_path(relative: str, version: str) -> str:
@@ -777,6 +1133,7 @@ def load_snapshot(root: Path, registry: Registry) -> Snapshot:
     release_lines: list[bytes] = []
     normalized_lines: list[bytes] = []
     dependency_lines: list[bytes] = []
+    packed_members: dict[str, tuple[tuple[str, str], ...]] = {}
     source_count = release_count = dependency_count = 0
 
     for relative in repo_files(root):
@@ -804,7 +1161,16 @@ def load_snapshot(root: Path, registry: Registry) -> Snapshot:
             normalized_path = relative
             if derived is not None:
                 projection = derived[1]
-                projected = normalize_release_derived_bytes(relative, projection, data, version)
+                projected: bytes | None
+                if projection == "jsii-tarball":
+                    # Keep the member facts, so the pack can be checked against
+                    # the tracked tree it claims to pack.
+                    packed = jsii_tarball_projection(data, version)
+                    projected = None if packed is None else packed.lines
+                    if packed is not None:
+                        packed_members[relative] = packed.members
+                else:
+                    projected = normalize_release_derived_bytes(relative, projection, data, version)
                 normalized = data if projected is None else projected
                 normalized_path = normalize_release_derived_path(relative, version)
             elif release_notes:
@@ -820,6 +1186,8 @@ def load_snapshot(root: Path, registry: Registry) -> Snapshot:
             source_lines.append(b"%d\t%s\t%s\n" % (mode, relative.encode("utf-8"), content_digest.encode("ascii")))
 
     require_single_release_derived_artifacts(files, registry)
+    for relative, members in sorted(packed_members.items()):
+        verify_packed_jsii_tarball(relative, members, files, registry, version)
 
     return Snapshot(
         files=files,
@@ -1255,9 +1623,22 @@ class RunSummary:
     input_changed: bool = False
 
     def exit_code(self) -> int:
+        """The run's exit code, with FAIL and BLOCKED kept distinct.
+
+        A block is the repository's exit-2 convention: the work could not run,
+        so the collection made no claim. It is not a pass -- a blocked record is
+        never reusable proof -- and it is not a failure, which would report a
+        disproved claim that was never tested. A real failure always outranks a
+        block, so a run that also disproved something still exits 1.
+        """
         if self.cancelled:
             return EXIT_INTERRUPTED
-        if self.input_changed or self.failed or self.blocked or any(result.verdict != "PASS" for result in self.executed):
+        verdicts = [result.verdict for result in self.executed]
+        if self.input_changed or self.failed or any(verdict == "FAIL" for verdict in verdicts):
+            return EXIT_FAIL
+        if self.blocked or any(verdict == "BLOCKED" for verdict in verdicts):
+            return EXIT_BLOCKED
+        if any(verdict != "PASS" for verdict in verdicts):
             return EXIT_FAIL
         return EXIT_PASS
 
@@ -1315,6 +1696,54 @@ def dependency_scan_state(record: dict[str, Any], gate: dict[str, Any], snapshot
     return True, ""
 
 
+def consumed_dependency_identity(
+    root: Path,
+    registry: Registry,
+    consumed_gate: str,
+    attributed_digest: str,
+    preferred_profile: str,
+) -> tuple[str, dict[str, Any], Path] | None:
+    """Identify a consumed gate's record by the record itself, not by selection.
+
+    A composed record names the dependency it consumed and the scope digest that
+    proof covered. The proof profile is a property of the record -- it is the
+    environment the dependency actually ran in -- so resolving it from this run's
+    selection loses (or misreports) a proof the dependency genuinely carries,
+    including one produced under a fallback profile. The record at the current
+    selection is tried first, so the ordinary same-profile case is unchanged,
+    then every other profile the consumed gate declares; a record whose own
+    identity carries the attributed digest wins. A PASS record is preferred over
+    a FAIL or BLOCKED one that covers the same digest, and anything that matches
+    nothing is not coverage at all.
+    """
+    gate = registry.gates.get(consumed_gate)
+    if not isinstance(gate, dict):
+        return None
+    candidates = [preferred_profile]
+    for profile_id in gate_profile_ids(gate, consumed_gate):
+        if profile_id not in candidates:
+            candidates.append(profile_id)
+    matches: list[tuple[str, dict[str, Any], Path]] = []
+    for profile_id in candidates:
+        path = record_path_for(root, registry, consumed_gate, profile_id)
+        if not path.is_file():
+            continue
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(record, dict) or record.get("profile") != profile_id:
+            continue
+        scope = record.get("scope")
+        if not isinstance(scope, dict) or scope.get("digest") != attributed_digest:
+            continue
+        matches.append((profile_id, record, path))
+    for match in matches:
+        if match[1].get("verdict") == "PASS":
+            return match
+    return matches[0] if matches else None
+
+
 def record_applicable(
     record: dict[str, Any] | None,
     gate_id: str,
@@ -1333,6 +1762,11 @@ def record_applicable(
         return False, f"record is for proof profile {record.get('profile')!r}, not {profile_id!r}"
     if record.get("verdict") != "PASS":
         return False, f"recorded verdict is {record.get('verdict')}"
+    if not isinstance(record.get("consumed"), list):
+        # Present, not necessarily non-empty: a leaf gate with no same-profile
+        # dependency record ran for real, and its empty list says so. A missing
+        # key says nothing, so it is not applicable.
+        return False, "record has no consumed coverage attribution (recollect)"
     if record_tainted(record):
         return False, "record was tainted by a during-run edit"
     recorded_scope = record.get("scope")
@@ -1399,6 +1833,11 @@ def reusable_command_results(
             continue
         if not DIGEST_RE.fullmatch(str(entry.get("logDigest", ""))):
             continue
+        # Reuse only an entry whose log claim is already declared, so a reused
+        # entry can never carry an undeclared or unknown authority into a record
+        # that verification would then have to refuse (AT1391-R0-F3).
+        if entry.get("logAuthority") not in LOG_AUTHORITY_VALUES:
+            continue
         reusable[command["id"]] = dict(entry)
     return reusable
 
@@ -1414,11 +1853,17 @@ def build_plans(
     unknown = unmatched_inputs(snapshot, registry)
     scope_cache: dict[str, tuple[str, int, dict[str, str]]] = {}
 
-    def gate_scope(gate_id: str) -> tuple[str, int, dict[str, str]]:
-        if gate_id in scope_cache:
-            return scope_cache[gate_id]
+    def gate_scope(gate_id: str, profile_id: str) -> tuple[str, int, dict[str, str]]:
+        # The profile is an argument, not a lookup into this run's selection: a
+        # composed record names dependencies this run may not collect, and the
+        # scope of one of those is still well defined by the registry (the same
+        # way verification resolves it). Looking the dependency up in the
+        # selection raised an uncaught KeyError on a single-gate collection over a
+        # composed record (THE-3790).
+        cache_key = f"{gate_id}@{profile_id}"
+        if cache_key in scope_cache:
+            return scope_cache[cache_key]
         gate = registry.gates[gate_id]
-        profile_id = profile_ids[gate_id]
         paths = gate.get("paths")
         if not isinstance(paths, list) or not paths:
             raise EvidenceError(f"gate {gate_id!r} must declare a non-empty input scope")
@@ -1429,14 +1874,14 @@ def build_plans(
             command["id"]: command_inputs_digest(command, gate, scope, declared_environment, dimensions)
             for command in gate_commands(gate)
         }
-        scope_cache[gate_id] = (scope, scope_count, command_digests)
-        return scope_cache[gate_id]
+        scope_cache[cache_key] = (scope, scope_count, command_digests)
+        return scope_cache[cache_key]
 
     plans: list[GatePlan] = []
     for gate_id in gate_ids:
         gate = registry.gates[gate_id]
         profile_id = profile_ids[gate_id]
-        scope, scope_count, command_digests = gate_scope(gate_id)
+        scope, scope_count, command_digests = gate_scope(gate_id, profile_id)
         declared_environment = profile_environment(registry, profile_id)
         prior = None if force else load_prior_record(root, registry, gate_id, profile_id)
         applicable, reason = record_applicable(
@@ -1467,10 +1912,25 @@ def build_plans(
                     applicable = False
                     reason = f"recorded coverage names undeclared dependency {consumed_gate!r}"
                     break
-                consumed_scope, _, _ = gate_scope(consumed_gate)
+                identity = consumed_dependency_identity(
+                    root, registry, consumed_gate, str(item.get("digest")), profile_id
+                )
+                if identity is None:
+                    applicable = False
+                    reason = (
+                        f"recorded coverage names {consumed_gate}, but no record of that gate carries "
+                        f"the attributed proof for any proof profile it declares; "
+                        "inputs changed, re-execute the composed set"
+                    )
+                    break
+                consumed_profile, _, _ = identity
+                consumed_scope, _, _ = gate_scope(consumed_gate, consumed_profile)
                 if item.get("digest") != consumed_scope:
                     applicable = False
-                    reason = f"consumed record for {consumed_gate} does not match current inputs"
+                    reason = (
+                        f"consumed record for {consumed_gate} does not match current inputs; "
+                        "inputs changed, re-execute this gate"
+                    )
                     break
         reusable = (
             {}
@@ -1641,6 +2101,7 @@ def execute_command(
     if cancel.is_set():
         raise RunCancelled()
     finished = utc_now()
+    log_ref = str(log_path.relative_to(root))
     result: dict[str, Any] = {
         "id": command["id"],
         "argv": command["argv"],
@@ -1649,7 +2110,11 @@ def execute_command(
         "finishedAt": format_timestamp(finished),
         "durationSeconds": round((finished - started).total_seconds(), 3),
         "logDigest": sha256_bytes(log_path.read_bytes()),
-        "logRef": str(log_path.relative_to(root)),
+        "logRef": log_ref,
+        # Declared from the commit's own contents, never assumed: see
+        # log_authority_for. This is what keeps a host-local digest from being
+        # read as a checkable claim later (AT1391-R0-F3).
+        "logAuthority": log_authority_for(root, log_ref),
         "executed": True,
         "reused": False,
     }
@@ -1771,6 +2236,22 @@ def write_record(root: Path, registry: Registry, record: dict[str, Any]) -> Path
     return target
 
 
+def command_outcome(exit_code: Any) -> str:
+    """Classify one command exit code with the repository's exit convention.
+
+    ``0`` passed, ``2`` is the repository's BLOCKED convention -- the command has
+    a prerequisite it cannot satisfy and the gate made no claim -- and every
+    other non-zero code failed. A blocked command must not be recorded as a
+    failure, because nothing about the claim was disproved, and it must not be
+    recorded as a pass. ``1`` stays a failure, so nothing is softened.
+    """
+    if exit_code == EXIT_PASS:
+        return "pass"
+    if exit_code == EXIT_BLOCKED:
+        return "blocked"
+    return "fail"
+
+
 def execute_gate_commands(
     root: Path,
     registry: Registry,
@@ -1778,13 +2259,14 @@ def execute_gate_commands(
     environment: dict[str, Any],
     processes: ProcessRegistry,
     cancel: threading.Event,
-) -> tuple[list[dict[str, Any]], list[dict[str, str]], int, int, list[str]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, str]], int, int, list[str], list[str]]:
     """Execute (or reuse) a plan's commands and return the honest command entries."""
     command_entries: list[dict[str, Any]] = []
     consumed: list[dict[str, str]] = []
     executed = 0
     reused = 0
     failures: list[str] = []
+    blocked: list[str] = []
     for command_plan in plan.commands:
         command = command_plan.definition
         if command_plan.reusable is not None:
@@ -1815,11 +2297,14 @@ def execute_gate_commands(
         )
         consumed.extend(entry.pop("_consumed", []))
         entry["inputsDigest"] = command_plan.inputs_digest
-        if entry.get("exitCode") != 0:
+        outcome = command_outcome(entry.get("exitCode"))
+        if outcome == "blocked":
+            blocked.append(f"{command['id']} exit={entry.get('exitCode')}")
+        elif outcome == "fail":
             failures.append(f"{command['id']} exit={entry.get('exitCode')}")
         command_entries.append(entry)
         executed += 1
-    return command_entries, consumed, executed, reused, failures
+    return command_entries, consumed, executed, reused, failures, blocked
 
 
 def produced_record_problem(
@@ -1919,7 +2404,7 @@ def run_gate_plan(
     cancel: threading.Event,
     reviews: list[dict[str, str]],
 ) -> GateRunResult:
-    commands, consumed, _executed, _reused, failures = execute_gate_commands(
+    commands, consumed, _executed, _reused, failures, blocked = execute_gate_commands(
         root=root,
         registry=registry,
         plan=plan,
@@ -1927,8 +2412,20 @@ def run_gate_plan(
         processes=processes,
         cancel=cancel,
     )
-    verdict = "FAIL" if failures else "PASS"
-    reason = ("command failed: " + ", ".join(failures)) if failures else ""
+    # A failure outranks a block: one disproved claim is a failure even when
+    # another command could not run. A pure block records BLOCKED, which is
+    # never reusable proof.
+    if failures:
+        verdict = "FAIL"
+        reason = "command failed: " + ", ".join(failures)
+        if blocked:
+            reason += "; command blocked: " + ", ".join(blocked)
+    elif blocked:
+        verdict = "BLOCKED"
+        reason = "command blocked: " + ", ".join(blocked)
+    else:
+        verdict = "PASS"
+        reason = ""
     return finalize_gate_record(
         root=root,
         registry=registry,
@@ -2093,6 +2590,21 @@ def select_gate_ids(registry: Registry, args: argparse.Namespace) -> list[str]:
     return gate_ids
 
 
+def plan_reason_text(plan: GatePlan) -> str:
+    """Return the printed reason for a gate this run will not reuse.
+
+    A reason that says the inputs moved is only useful if it also says what to do
+    about it, so the actionable half is appended here rather than in every place
+    that reports a stale input (THE-3790).
+    """
+    if plan.applicable:
+        return ""
+    reason = plan.reason or "no applicable record"
+    if "inputs changed" in reason and "re-execute" not in reason:
+        reason = f"{reason}, re-execute this gate"
+    return f" reason={reason}"
+
+
 def print_plan(plans: list[GatePlan], registry: Registry) -> None:
     for plan in sorted(plans, key=lambda item: item.gate_id):
         action = "verified" if plan.applicable else "would-run"
@@ -2100,7 +2612,7 @@ def print_plan(plans: list[GatePlan], registry: Registry) -> None:
             f"validation-evidence: gate={plan.gate_id} profile={plan.profile_id} action={action} "
             f"scope={plan.scope_digest} files={plan.scope_count} "
             f"depends={','.join(plan.depends_on) or '-'} resources={','.join(sorted(plan.resources))}"
-            + (f" reason={plan.reason}" if not plan.applicable else ""),
+            + plan_reason_text(plan),
             file=sys.stderr,
         )
 
@@ -2266,6 +2778,13 @@ def collect(args: argparse.Namespace) -> int:
             f"(source={before.source_digest}; release={before.release_digest}; "
             f"executed={executed} verified={len(summary.verified)})"
         )
+    elif code == EXIT_BLOCKED:
+        print(
+            "validation-evidence: BLOCKED (blocked: "
+            + ", ".join(summary.blocked)
+            + "; a blocked gate records BLOCKED and is never reusable proof)",
+            file=sys.stderr,
+        )
     else:
         detail = ", ".join(summary.failed + summary.blocked) or "input change"
         print(
@@ -2283,6 +2802,8 @@ def validate_record_shape(
     gate: dict[str, Any],
     record: Any,
     profile_id: str,
+    root: Path,
+    log_notes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     if not isinstance(record, dict):
         raise EvidenceError("record must be a JSON object")
@@ -2298,6 +2819,11 @@ def validate_record_shape(
         "source",
         "releaseOnly",
         "commands",
+        # The coverage attribution is a required fact, not an optional one. A
+        # composed record that omits it asserts a dependency it never names, and
+        # an absent key is exactly how a re-recorded proof drops the leaf it
+        # claims to have consumed (THE-3780 row 53).
+        "consumed",
     } - set(record)
     if extra:
         raise EvidenceError(f"record has unknown keys: {', '.join(sorted(extra))}")
@@ -2317,9 +2843,11 @@ def validate_record_shape(
         raise EvidenceError(f"record profile {record['profile']!r} is not supported by gate {gate_id!r}")
     if record["profile"] not in registry.profiles:
         raise EvidenceError(f"record profile {record['profile']!r} is not declared in the tracked registry")
-    if record["verdict"] not in {"PASS", "FAIL"}:
-        raise EvidenceError("record verdict must be PASS or FAIL")
+    if record["verdict"] not in {"PASS", "FAIL", "BLOCKED"}:
+        raise EvidenceError("record verdict must be PASS, FAIL or BLOCKED")
     if record["verdict"] != "PASS":
+        # BLOCKED is recorded honestly and is never reusable proof: the work it
+        # names did not run, so it cannot carry a claim either.
         raise EvidenceError(f"recorded verdict is {record['verdict']}: {record.get('reason') or 'no reason recorded'}")
 
     scope = record["scope"]
@@ -2365,6 +2893,13 @@ def validate_record_shape(
         finished = parse_timestamp(recorded.get("finishedAt"), f"command {expected['id']} finishedAt")
         if finished < started:
             raise EvidenceError(f"recorded command {expected['id']!r} finished before it started")
+        # The log claim is part of the record's shape: an undeclared authority, an
+        # unknown one, a "durable" log the commit does not carry, or content that
+        # contradicts its own digest all fail closed here, so no consumer can be
+        # handed a digest that looks checkable and is not (AT1391-R0-F3).
+        note = verify_command_log(root, recorded, gate_id, registry.local_log_directory)
+        if log_notes is not None:
+            log_notes.append(note)
 
     recorded_at = parse_timestamp(record["recordedAt"], "recordedAt")
     now = utc_now()
@@ -2434,7 +2969,27 @@ def verify(args: argparse.Namespace) -> int:
         record = json.loads(record_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise EvidenceError(f"malformed evidence record: {exc}") from exc
-    record = validate_record_shape(registry, gate_id, gate, record, profile_id)
+    log_notes: list[dict[str, Any]] = []
+    record = validate_record_shape(
+        registry, gate_id, gate, record, profile_id, root, log_notes
+    )
+    # Printed on every verification, pass or fail path, so the reach of the log
+    # claim is visible in CI instead of being inferred from a digest that looks
+    # authoritative (AT1391-R0-F3).
+    for note in log_notes:
+        if note["recomputable"]:
+            print(
+                f"validation-evidence: log {note['logRef']} (gate {note['gate']}, "
+                f"command {note['command']}) is consumer-recomputable: {note['checked']}",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"validation-evidence: log {note['logRef']} (gate {note['gate']}, "
+                f"command {note['command']}) is {note['authority']}, not a checkable "
+                f"claim: {note['checked']}",
+                file=sys.stderr,
+            )
 
     snapshot = load_snapshot(root, registry)
     dimensions = environment_dimensions(gate, gate_id)
@@ -2476,23 +3031,24 @@ def verify(args: argparse.Namespace) -> int:
         dependency_gate = registry.gates.get(consumed_gate)
         if dependency_gate is None:
             raise EvidenceError(f"consumed dependency {consumed_gate!r} is not an approved gate")
-        dependency_profile = resolve_profile(registry, consumed_gate, profile_id)
-        if dependency_profile != profile_id:
+        # The consumed proof names its own profile: the record is the identity,
+        # and this run's selection cannot rename or discard it.
+        identity = consumed_dependency_identity(
+            root, registry, consumed_gate, str(item.get("digest")), profile_id
+        )
+        if identity is None:
             raise EvidenceError(
-                f"consumed dependency {consumed_gate!r} is not proven for profile {profile_id!r}"
+                f"consumed dependency {consumed_gate!r} has no record carrying the attributed proof "
+                f"for any proof profile it declares; the composed proof is not applicable"
             )
-        dependency_record_path = record_path_for(root, registry, consumed_gate, profile_id)
-        if not dependency_record_path.is_file():
-            raise EvidenceError(
-                f"consumed dependency {consumed_gate!r} has no record for profile {profile_id!r}; "
-                "the composed proof is not applicable"
-            )
+        dependency_profile, dependency_record, dependency_record_path = identity
         dependency_record = validate_record_shape(
             registry,
             consumed_gate,
             dependency_gate,
             json.loads(dependency_record_path.read_text(encoding="utf-8")),
-            profile_id,
+            dependency_profile,
+            root,
         )
         dependency_scope, _ = scope_digest(
             snapshot, [str(item) for item in dependency_gate.get("paths", [])]
@@ -2506,7 +3062,7 @@ def verify(args: argparse.Namespace) -> int:
                 command,
                 dependency_gate,
                 dependency_scope,
-                profile_environment(registry, profile_id),
+                profile_environment(registry, dependency_profile),
                 environment_dimensions(dependency_gate, consumed_gate),
             )
             for command in gate_commands(dependency_gate)
@@ -2515,10 +3071,10 @@ def verify(args: argparse.Namespace) -> int:
             dependency_record,
             consumed_gate,
             dependency_gate,
-            profile_id,
+            dependency_profile,
             dependency_scope,
             dependency_digests,
-            declared_environment,
+            profile_environment(registry, dependency_profile),
             snapshot,
         )
         if not dependency_ok:
@@ -2644,7 +3200,7 @@ def run_gate(args: argparse.Namespace) -> int:
     previous_int = signal.signal(signal.SIGINT, handle_signal)
     previous_term = signal.signal(signal.SIGTERM, handle_signal)
     try:
-        commands, consumed, executed, reused, failures = execute_gate_commands(
+        commands, consumed, executed, reused, failures, blocked = execute_gate_commands(
             root=root,
             registry=registry,
             plan=plan,
@@ -2667,6 +3223,16 @@ def run_gate(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return EXIT_FAIL
+        if blocked:
+            # A refused prerequisite is not a failed claim, but a generated-delta
+            # smoke that never ran is not proof either.
+            print(
+                "validation-evidence: BLOCKED (executed "
+                + ", ".join(blocked)
+                + "; the smoke made no claim)",
+                file=sys.stderr,
+            )
+            return EXIT_BLOCKED
         print(
             f"validation-evidence: PASS (executed {executed} approved command(s) for gate={gate_id} "
             f"profile={profile_id}; generated-delta smoke is never reusable evidence)"
@@ -2681,6 +3247,11 @@ def run_gate(args: argparse.Namespace) -> int:
     elif failures:
         verdict = "FAIL"
         reason = "command failed: " + ", ".join(failures)
+        if blocked:
+            reason += "; command blocked: " + ", ".join(blocked)
+    elif blocked:
+        verdict = "BLOCKED"
+        reason = "command blocked: " + ", ".join(blocked)
     else:
         verdict = "PASS"
         reason = ""
@@ -2698,6 +3269,13 @@ def run_gate(args: argparse.Namespace) -> int:
         verify_when_pass=True,
     )
     record_ref = str(result.record_path.relative_to(root)) if result.record_path else "?"
+    if result.verdict == "BLOCKED":
+        print(
+            f"validation-evidence: BLOCKED (gate={gate_id} profile={profile_id} record={record_ref} "
+            f"{result.reason})",
+            file=sys.stderr,
+        )
+        return EXIT_BLOCKED
     if result.verdict != "PASS":
         print(
             f"validation-evidence: FAIL (gate={gate_id} profile={profile_id} record={record_ref} "
@@ -2754,7 +3332,12 @@ def finalize(args: argparse.Namespace) -> int:
         if not record_path.is_file():
             continue
         record = validate_record_shape(
-            registry, gate_id, gate, json.loads(record_path.read_text(encoding="utf-8")), profile_id
+            registry,
+            gate_id,
+            gate,
+            json.loads(record_path.read_text(encoding="utf-8")),
+            profile_id,
+            root,
         )
         existing = {(item.get("ref"), item.get("kind")) for item in record.get("reviews", []) if isinstance(item, dict)}
         for ref in args.review_ref:

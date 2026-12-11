@@ -20,9 +20,13 @@ Rules enforced here:
   against a mock.
 
 Concurrency isolation: the compose project name and the host ports are derived
-per checkout from the checkout path, leased exclusively, and overridable only
-through this harness's ``--slot``/``--port`` options. Two checkouts on one host
-therefore never share or recreate each other's DynamoDB.
+per checkout from the checkout path and the lease id, leased exclusively, and
+overridable only through this harness's ``--slot``/``--port`` options. The run
+identity is part of every name this harness addresses, so two checkouts can
+never address each other's project, and a slot is reserved by an atomic claim
+(one exclusive create) rather than by a probe that happens to see the ports
+free. Two checkouts on one host therefore never share or recreate each other's
+DynamoDB.
 """
 
 from __future__ import annotations
@@ -38,6 +42,7 @@ import http.server
 import json
 import os
 import re
+import secrets
 import select
 import shutil
 import smtplib
@@ -58,6 +63,14 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urlencode, urlsplit
 
+# The one path this harness takes to delete a directory. Every scratch root it
+# creates is a strict descendant of STATE_DIR, and the guard proves that
+# containment before the delete instead of trusting a caller-controlled value
+# (Factory docs/162). `sys.path` already holds this directory because the
+# harness runs as a script and its tests insert it.
+from private_files import copy_private_file  # noqa: E402  (a script sibling next to this file)
+from cleanup_safety import make_scratch, remove_tree  # noqa: E402
+
 try:  # The field-level encryption row decrypts with the real AWS Encryption SDK.
     import aws_encryption_sdk
     from aws_encryption_sdk.identifiers import CommitmentPolicy, EncryptionKeyType, WrappingAlgorithm
@@ -72,6 +85,10 @@ ROOT = Path(__file__).resolve().parents[2]
 HARNESS_DIR = Path(__file__).resolve().parent
 MANIFEST_PATH = HARNESS_DIR / "examples-local.json"
 STATE_DIR = Path.home() / ".cache" / "apptheory-examples-local"
+# PROJECT_PREFIX starts every compose project this harness creates, and
+# SLOT_CLAIM_DIR holds the per-slot claims that reserve a slot atomically.
+PROJECT_PREFIX = "apptheory-examples-local"
+SLOT_CLAIM_DIR = "slots"
 
 CLASSES = ("L1", "L2", "L3", "I")
 MILESTONES = ("A3a", "A3b", "A4", "A5a", "A5b")
@@ -183,6 +200,8 @@ LOCAL_RUNNER_RUNTIMES = {"go": "provided.al2023", "ts": "nodejs24.x", "py": "pyt
 # three real runtime images.
 LOCAL_RUNNER_RESPONSES: dict[str, dict] = {}
 DIGEST_PIN_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
+# A published DynamoDB Local binding reads `127.0.0.1:<port>->8000/tcp`.
+LOOPBACK_BINDING_RE = re.compile(r"127\.0\.0\.1:(\d+)->")
 LAMBDA_IMAGE_PREFIXES = {
     "go": "public.ecr.aws/lambda/provided:",
     "node": "public.ecr.aws/lambda/nodejs:",
@@ -246,6 +265,10 @@ class Lease:
     project: str
     http_port: int
     aux_port: int
+    # lease_id is this acquisition's own identity: together with the checkout
+    # path it is the naming key every project and slot claim this run makes
+    # carries, so no second run (of this checkout or another) can address them.
+    lease_id: str = ""
     owned: bool = True
     external: bool = False
     lock_fd: int = -1
@@ -766,6 +789,97 @@ def checkout_identifier(root: Path) -> str:
     return digest[:8]
 
 
+def lease_identifier() -> str:
+    """One acquisition's own id: the run identity half of every name it owns.
+
+    The lease id is fresh per acquisition and is part of the project name and of
+    the slot claim's content, so a name computed for one run can never address
+    another run's container -- a later run of this same checkout included.
+    """
+    return f"{os.getpid():x}{secrets.token_hex(3)}"
+
+
+def project_suffix(slot: int, port: int) -> str:
+    """The addressed resource: a profile slot, or a pinned DynamoDB port."""
+    return f"s{slot}" if slot >= 0 else f"p{port}"
+
+
+def lease_project(checkout: str, lease_id: str, slot: int, port: int) -> str:
+    """The compose project name one run owns, keyed by checkout and lease id."""
+    suffix = project_suffix(slot, port)
+    if not lease_id:
+        # A hand-built lease (a test fixture, or a name recorded before the lease
+        # id joined the key) keeps the historical shape.
+        return f"{PROJECT_PREFIX}-{checkout}-{suffix}"
+    return f"{PROJECT_PREFIX}-{checkout}-{lease_id}-{suffix}"
+
+
+def legacy_project(checkout: str, slot: int, port: int) -> str:
+    """The project name a run of this checkout used before the lease id."""
+    return f"{PROJECT_PREFIX}-{checkout}-{project_suffix(slot, port)}"
+
+
+def owned_project_prefix(checkout: str) -> str:
+    """Every name this checkout owns starts with this key, by construction."""
+    return f"{PROJECT_PREFIX}-{checkout}-"
+
+
+def owns_project(checkout: str, project: str) -> bool:
+    return project.startswith(owned_project_prefix(checkout))
+
+
+def require_owned_project(checkout: str, project: str) -> str:
+    """Refuse a name this checkout's key does not start, instead of addressing it."""
+    if not project:
+        raise HarnessFailure("an owned project name is required")
+    if not owns_project(checkout, project):
+        raise HarnessFailure(
+            f"{project} is not this checkout's: every project this harness stops starts "
+            f"with {owned_project_prefix(checkout)}"
+        )
+    return project
+
+
+def docker_owned_projects(checkout: str) -> dict[str, int]:
+    """Every compose project this checkout owns that the daemon is still running.
+
+    A lease and a claim record are both files, and a run that is killed between
+    `compose up` and writing them leaves a project no file names. Enumerating only
+    the files would leave that project running -- exactly the residue that made a
+    bare `make examples-local-down` insufficient -- so the daemon's own compose
+    project labels are read as well.
+
+    Only this checkout's key is enumerated: a project whose label does not start
+    with it belongs to another checkout and is never returned, so it can never be
+    addressed. The endpoint port is read from the published binding so the
+    teardown's compose invocation still points at the right endpoint.
+    """
+    result = subprocess.run(
+        [
+            "docker",
+            "ps",
+            "--filter",
+            "label=com.docker.compose.project",
+            "--format",
+            '{{.Label "com.docker.compose.project"}}\t{{.Ports}}',
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return {}
+    projects: dict[str, int] = {}
+    for line in result.stdout.splitlines():
+        project, _, ports = line.partition("\t")
+        project = project.strip()
+        if not project or not owns_project(checkout, project):
+            continue
+        match = LOOPBACK_BINDING_RE.search(ports)
+        projects[project] = int(match.group(1)) if match else 0
+    return projects
+
+
 def slot_ports(profile: dict, slot: int) -> tuple[int, int, int]:
     ports = profile["ports"]
     base = int(ports["first"]) + int(ports["stride"]) * slot
@@ -809,6 +923,7 @@ def write_lease(lease: Lease, compose_file: Path) -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     payload = {
         "checkout": lease.checkout,
+        "leaseId": lease.lease_id,
         "slot": lease.slot,
         "port": lease.port,
         "project": lease.project,
@@ -816,6 +931,114 @@ def write_lease(lease: Lease, compose_file: Path) -> None:
         "writtenAt": int(time.time()),
     }
     _lease_path(lease.checkout).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def _claims_dir() -> Path:
+    return STATE_DIR / SLOT_CLAIM_DIR
+
+
+def slot_claim_path(slot: int, port: int = 0) -> Path:
+    """The claim file one addressed resource (a slot, or a pinned port) lives in."""
+    key = f"slot-{slot}" if slot >= 0 else f"port-{port}"
+    return _claims_dir() / f"{key}.json"
+
+
+def read_slot_claim(slot: int, port: int = 0) -> dict | None:
+    try:
+        return json.loads(slot_claim_path(slot, port).read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+
+
+def read_owned_claims(checkout: str) -> list[dict]:
+    """Every claim this checkout's key names; another checkout's are not read."""
+    claims: list[dict] = []
+    try:
+        entries = sorted(_claims_dir().glob("*.json"))
+    except OSError:
+        return claims
+    for entry in entries:
+        try:
+            claim = json.loads(entry.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(claim, dict) and claim.get("checkout") == checkout:
+            claims.append(claim)
+    return claims
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def claim_holds_slot(claim: dict | None) -> bool:
+    """Whether a claim is held by a live producer other than this process."""
+    if not claim:
+        return False
+    pid = int(claim.get("pid", 0) or 0)
+    if pid == os.getpid():
+        # One harness process serves exactly one checkout, so a claim this
+        # process wrote is its own to replace; it is never another run's.
+        return False
+    return _pid_alive(pid)
+
+
+def claim_slot(lease: Lease, slot: int, port: int) -> dict:
+    """Reserve one slot for this run with a single exclusive create.
+
+    The claim is the exclusion: exactly one run can create the file, so two
+    checkouts that both find the ports free cannot both take the slot. A claim
+    whose producer is gone is stale and is replaced; a live claim is refused by
+    name. The claim records the run identity, so teardown can enumerate what this
+    checkout owns instead of guessing from one recorded lease.
+    """
+    path = slot_claim_path(slot, port)
+    claim = {
+        "checkout": lease.checkout,
+        "leaseId": lease.lease_id,
+        "project": lease.project,
+        "slot": slot,
+        "port": port,
+        "pid": os.getpid(),
+        "claimedAt": int(time.time()),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for _attempt in range(2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            held = read_slot_claim(slot, port)
+            if claim_holds_slot(held):
+                raise HarnessFailure(
+                    f"{project_suffix(slot, port)} is claimed by checkout {held.get('checkout')} "
+                    f"(pid {held.get('pid')}, {held.get('project')}); stop that run first or "
+                    "pick another slot"
+                ) from None
+            path.unlink(missing_ok=True)
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(claim, handle, indent=2)
+            handle.write("\n")
+        return claim
+    raise HarnessFailure(f"{project_suffix(slot, port)} is claimed by another run")
+
+
+def release_slot_claim(checkout: str, slot: int, port: int = 0) -> None:
+    """Release one claim this checkout holds."""
+    claim = read_slot_claim(slot, port)
+    if claim is not None and claim.get("checkout") != checkout:
+        return
+    slot_claim_path(slot, port).unlink(missing_ok=True)
 
 
 def lane_bind_ports(port_base: int, aux_port: int) -> tuple[int, ...]:
@@ -830,20 +1053,43 @@ def lane_bind_ports(port_base: int, aux_port: int) -> tuple[int, ...]:
     return (port_base, aux_port, port_base + 2)
 
 
-def _slot_available(profile: dict, checkout: str, slot: int, *, reclaim_owned: bool) -> bool:
-    """Whether one slot's ports can be used by this lease.
+def owned_slot_project(checkout: str, slot: int, port: int) -> str:
+    """The project this checkout already holds for one slot, if any.
 
-    A serial run may reclaim the checkout's own profile container (preflight
-    recreates it with an empty database). A multi-worker run must not touch a
-    container another run left behind, so every lane in its span has to be
-    genuinely free. The check covers every port a lane can bind, including the
-    unpinned Function URL port, not just the DynamoDB/HTTP/aux triple.
+    The run identity is part of every name, so "our own container" is found
+    through this checkout's own claim or recorded lease -- not through a name a
+    second run could also compute.
     """
+    claim = read_slot_claim(slot, port)
+    if claim is not None and claim.get("checkout") == checkout and claim.get("project"):
+        return str(claim["project"])
+    recorded = read_lease(checkout)
+    recorded_slot = None if recorded is None else recorded.get("slot")
+    if recorded_slot is not None and recorded.get("project") and int(recorded_slot) == slot:
+        return str(recorded["project"])
+    return legacy_project(checkout, slot, port)
+
+
+def _slot_available(profile: dict, checkout: str, slot: int, *, reclaim_owned: bool) -> bool:
+    """Whether one slot can be used by this lease.
+
+    A slot another checkout claimed is not available, whatever the ports say:
+    the claim is the reservation, and the port probe only catches a process this
+    harness did not start. A serial run may reclaim the checkout's own profile
+    container (preflight recreates it with an empty database). A multi-worker run
+    must not touch a container another run left behind, so every lane in its span
+    has to be genuinely free. The port check covers every port a lane can bind,
+    including the unpinned Function URL port, not just the DynamoDB/HTTP/aux
+    triple.
+    """
+    if claim_holds_slot(read_slot_claim(slot)):
+        return False
     base, http, aux = slot_ports(profile, slot)
     busy = any(port_open("127.0.0.1", value) for value in (base, *lane_bind_ports(http, aux)))
+    project = owned_slot_project(checkout, slot, base)
     if reclaim_owned:
-        return (not busy) or _project_owns(f"apptheory-examples-local-{checkout}-s{slot}")
-    return (not busy) and not _project_owns(f"apptheory-examples-local-{checkout}-s{slot}")
+        return (not busy) or _project_owns(project)
+    return (not busy) and not _project_owns(project)
 
 
 def _require_free_lane(
@@ -851,7 +1097,14 @@ def _require_free_lane(
 ) -> None:
     """Refuse a lane whose container or listeners another run still holds."""
     base, http, aux = slot_ports(profile, slot)
-    project = f"apptheory-examples-local-{checkout}-s{slot}"
+    project = owned_slot_project(checkout, slot, base)
+    claim = read_slot_claim(slot)
+    if claim_holds_slot(claim):
+        raise HarnessFailure(
+            f"worker lane {lane_number} needs slot s{slot}, which checkout {claim.get('checkout')} "
+            f"claimed for {claim.get('project')} (pid {claim.get('pid')}); lower EXAMPLES_WORKERS "
+            "or stop that run first"
+        )
     if _project_owns(project):
         raise HarnessFailure(
             f"worker lane {lane_number} needs slot s{slot}, which {project} already owns; "
@@ -957,19 +1210,24 @@ def acquire_lease(
             )
         base, http, aux = slot_ports(profile, chosen)
 
-    project = (
-        f"apptheory-examples-local-{checkout}-s{chosen}"
-        if chosen >= 0
-        else f"apptheory-examples-local-{checkout}-p{base}"
-    )
-    return Lease(
+    # The project name carries the run identity (this checkout's key and this
+    # acquisition's lease id), and the slot is reserved by an exclusive create:
+    # two checkouts that both see the ports free cannot both take the same slot,
+    # and neither can name the other's project. An external run starts no
+    # container, so it reserves nothing.
+    lease = Lease(
         checkout=checkout,
         slot=chosen,
         port=base,
-        project=project,
+        project="",
         http_port=http,
         aux_port=aux,
+        lease_id=lease_identifier(),
     )
+    lease.project = lease_project(lease.checkout, lease.lease_id, lease.slot, lease.port)
+    if not external:
+        claim_slot(lease, lease.slot, lease.port)
+    return lease
 
 
 def _project_owns(project: str) -> bool:
@@ -985,6 +1243,76 @@ def _project_owns(project: str) -> bool:
 def _docker_available() -> bool:
     result = subprocess.run(["docker", "info"], capture_output=True, text=True, check=False)
     return result.returncode == 0
+
+
+# Every example row runs arm64 artifacts: the handlers are built
+# GOOS=linux GOARCH=arm64, the Lambda runtime images are the provided.al2023
+# arm64 pins, and the CodeBuild rows map onto the published aarch64 Amazon Linux
+# images. An amd64 daemon therefore fails row by row, which reads like dozens of
+# unrelated regressions instead of one host mismatch.
+REQUIRED_DOCKER_ARCH = "arm64"
+
+# Docker reports the daemon architecture as Go spells it. The aliases below are
+# only spelling: no value here changes what the harness runs.
+_DOCKER_ARCH_ALIASES = {
+    "aarch64": "arm64",
+    "arm64": "arm64",
+    "armv8": "arm64",
+    "armv8l": "arm64",
+    "x86_64": "amd64",
+    "amd64": "amd64",
+    "x64": "amd64",
+}
+
+
+def canonical_docker_arch(value: str) -> str:
+    """Spell one reported architecture the way this preflight compares it."""
+    return _DOCKER_ARCH_ALIASES.get((value or "").strip().lower(), (value or "").strip().lower())
+
+
+def docker_server_architecture() -> str:
+    """The Docker daemon's own architecture, or "" when it cannot be probed.
+
+    Read-only: this asks the daemon the harness would use and never switches the
+    Docker context, exports DOCKER_DEFAULT_PLATFORM, or retags an image, so the
+    preflight cannot change what a later command (or another checkout) runs
+    against. A daemon that cannot be reached returns "" and keeps the existing
+    "Docker is unavailable" path.
+    """
+    try:
+        result = subprocess.run(
+            ["docker", "version", "--format", "{{.Server.Arch}}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if result.returncode != 0:
+        return ""
+    return canonical_docker_arch(result.stdout)
+
+
+def require_docker_architecture() -> None:
+    """Refuse an incompatible Docker host once, before any example runs.
+
+    This is one named error naming the architecture the harness needs, so an
+    amd64 host reads as this one host mismatch instead of ~85 row failures that
+    would each be blamed on an example. Nothing global is mutated: the operator
+    selects the Docker context, not the harness.
+    """
+    architecture = docker_server_architecture()
+    if not architecture or architecture == REQUIRED_DOCKER_ARCH:
+        return
+    raise HarnessFailure(
+        f"Docker server architecture is {architecture}, but every examples-local row runs "
+        f"{REQUIRED_DOCKER_ARCH} artifacts (GOARCH={REQUIRED_DOCKER_ARCH} Lambda binaries, "
+        f"provided.al2023 {REQUIRED_DOCKER_ARCH} runtime images, aarch64 CodeBuild images): "
+        f"run this harness against an {REQUIRED_DOCKER_ARCH} Docker daemon (Docker Desktop or "
+        f"Colima on {REQUIRED_DOCKER_ARCH}, or an {REQUIRED_DOCKER_ARCH} host) and rerun; the "
+        f"harness never switches your Docker context or global platform for you"
+    )
 
 
 def build_env(lease: Lease) -> dict:
@@ -1057,6 +1385,10 @@ def compose(
 def preflight(harness: Harness, profile: dict, compose_file: Path) -> None:
     lease = harness.lease
     endpoint = f"http://127.0.0.1:{lease.port}"
+    # The architecture gate comes first: a host running the wrong architecture
+    # fails every row for one reason, so name that reason before any example,
+    # container or port work happens.
+    require_docker_architecture()
     docker_here = _docker_available()
 
     if docker_here and not lease.external:
@@ -1426,6 +1758,10 @@ def run_web_function(harness: Harness) -> str:
             page = _assert_web_function_page(base)
             stream = _assert_web_function_stream(base)
             overlap = _assert_web_function_overlap(base)
+            malformed = _assert_web_function_malformed_target(base, port)
+            tests = run_example_node_tests(
+                "examples/cdk/web-function", "app/server.test.mjs", "web-function app/server.test.mjs"
+            )
         finally:
             _stop_process(process)
             log.close()
@@ -1436,12 +1772,94 @@ def run_web_function(harness: Harness) -> str:
             [f"web-function listening on 127.0.0.1:{port}"],
             "web-function server startup",
         )
-        return f"{page}; {stream}; {overlap}"
+        return f"{page}; {stream}; {overlap}; {malformed}; {tests}"
     finally:
         try:
             os.unlink(log.name)
         except FileNotFoundError:
             pass
+
+
+def run_example_node_tests(example_dir: str, test_file: str, label: str) -> str:
+    """Run one example's own `node --test` journey as part of its row.
+
+    The example's checked-in test is not a second opinion beside the row: the row
+    executes it, so a test that stops asserting fails the row instead of lingering
+    as a file nobody runs.
+    """
+    completed = subprocess.run(
+        ["node", "--test", test_file],
+        cwd=str(ROOT / example_dir),
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    if completed.returncode != 0:
+        raise HarnessFailure(
+            f"{label}: node --test failed with exit {completed.returncode}",
+            (completed.stdout + completed.stderr).strip(),
+        )
+    passes = completed.stdout.count("\u2714 ")
+    return f"{label} passed its node --test journey ({passes} cases)"
+
+
+def _raw_http_target(port: int, target: str, timeout: float = 10) -> str:
+    """Send one raw request target over a socket and return the raw response.
+
+    A well-behaved HTTP client cannot construct `//`, so the only way to prove the
+    server survives it is to write the request line by hand.
+    """
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as sock:
+        sock.sendall(
+            f"GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode()
+        )
+        chunks: list[bytes] = []
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    return b"".join(chunks).decode("latin-1")
+
+
+def _assert_web_function_malformed_target(base: str, port: int) -> str:
+    """One unauthenticated request must not take the environment down.
+
+    The example serves many requests from one process. `//` used to reach an
+    unguarded `new URL(rawTarget, base)`, which throws ERR_INVALID_URL inside the
+    request listener; an uncaught throw there ends the process. So the row sends
+    the malformed targets a client would never build, requires a deliberate 4xx
+    for each, and then requires the same process to answer its page, its health
+    route and its 404 afterwards.
+    """
+    refused: list[str] = []
+    for target in ("//", "//health", "///", "/a//b"):
+        raw = _raw_http_target(port, target)
+        if not raw:
+            raise HarnessFailure(f"web-function GET {target!r}: the server closed the connection")
+        status_line = raw.split("\r\n", 1)[0]
+        if not re.match(r"^HTTP/1\.1 4\d\d ", status_line):
+            raise HarnessFailure(
+                f"web-function GET {target!r}: want a deliberate 4xx, got {status_line!r}"
+            )
+        refused.append(target)
+
+    status, body, headers = http_request("GET", f"{base}/health")
+    if status != 200 or body != "ok":
+        raise HarnessFailure(
+            f"web-function health after a malformed target answered {status} {body!r} "
+            "(the process did not survive the request)"
+        )
+    status, body, _ = http_request("GET", f"{base}/")
+    if status != 200 or "AppTheory Web Function" not in body:
+        raise HarnessFailure(f"web-function page after a malformed target answered {status}")
+    status, _, _ = http_request("GET", f"{base}/missing")
+    if status != 404:
+        raise HarnessFailure(f"web-function unknown route after a malformed target answered {status}")
+    return (
+        f"malformed targets {', '.join(repr(t) for t in refused)} refused with 4xx and the process "
+        "still served the page, health and a 404 afterwards"
+    )
 
 
 def _assert_web_function_page(base: str) -> str:
@@ -2293,12 +2711,17 @@ def run_dev_loop_watch_two_edit(harness: Harness) -> str:
 
 
 def _data_dir(harness: Harness, name: str) -> str:
-    """Create a data directory under $HOME so Docker can bind-mount it."""
-    return tempfile.mkdtemp(prefix=f"apptheory-local-data-{name}-", dir=str(Path.home()))
+    """Create a data directory under the harness state root so Docker can bind-mount it.
+
+    STATE_DIR is `$HOME/.cache/apptheory-examples-local`, which the Docker VM
+    shares and this harness owns; a directory made directly in $HOME would put a
+    recursive delete one level under the operator's home for no benefit.
+    """
+    return str(make_scratch(STATE_DIR, f"apptheory-local-data-{name}-"))
 
 
 def _remove_data_dir(path: str) -> None:
-    shutil.rmtree(path, ignore_errors=True)
+    remove_tree(path, STATE_DIR, label="examples-local data directory")
 
 
 def run_data_dir_dynamodb(harness: Harness) -> str:
@@ -2896,6 +3319,19 @@ def _run_multilang_sns(
         time.sleep(0.2)
     if record is None:
         raise HarnessFailure(f"multilang {lang}: the SNS record never reached the handler")
+    # Row 38: the handler still verifies and handles the notification, but the
+    # unauthenticated GET that exposes the last one carries a receipt, never the
+    # content. The metadata a caller can safely read stays; the payload, the
+    # subject, the attribute values and the unsubscribe token are replaced by a
+    # byte count and a digest, so the harness proves the same notification
+    # arrived without the demo handing it back.
+    def digest(value: str) -> tuple[int, str]:
+        return len(value.encode("utf-8")), hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+    attribute = (record.get("messageAttributes") or {}).get("eventType") or {}
+    message_bytes, message_digest = digest(message)
+    subject_bytes, subject_digest = digest(subject)
+    attribute_bytes, attribute_digest = digest("language-sns")
     if (
         record.get("shapeOk") is not True
         or record.get("lang") != lang
@@ -2903,16 +3339,27 @@ def _run_multilang_sns(
         or record.get("type") != "Notification"
         or record.get("messageId") != published
         or record.get("topicArn") != topic["arn"]
-        or record.get("subject") != subject
-        or record.get("message") != message
         or record.get("signatureVersion") != "1"
         or not record.get("timestamp")
-        or "SubscriptionArn=" not in str(record.get("unsubscribeUrl") or "")
         or not str(record.get("eventSubscriptionArn") or "").startswith(str(topic["arn"]) + ":")
-        or (record.get("messageAttributes") or {}).get("eventType", {}).get("Type") != "String"
-        or (record.get("messageAttributes") or {}).get("eventType", {}).get("Value") != "language-sns"
+        or (record.get("messageBytes"), record.get("messageSha256")) != (message_bytes, message_digest)
+        or (record.get("subjectBytes"), record.get("subjectSha256")) != (subject_bytes, subject_digest)
+        or attribute.get("Type") != "String"
+        or (attribute.get("valueBytes"), attribute.get("valueSha256")) != (attribute_bytes, attribute_digest)
+        or sorted(record.get("redacted") or [])
+        != sorted(["message", "messageAttributes.*.Value", "subject", "unsubscribeUrl"])
     ):
-        raise HarnessFailure(f"multilang {lang}: unexpected SNS record: {record}")
+        raise HarnessFailure(f"multilang {lang}: unexpected SNS receipt: {record}")
+    disclosed = [name for name in ("message", "subject", "unsubscribeUrl") if name in record]
+    disclosed += [
+        f"messageAttributes.{name}.Value"
+        for name, entry in (record.get("messageAttributes") or {}).items()
+        if isinstance(entry, dict) and "Value" in entry
+    ]
+    if disclosed:
+        raise HarnessFailure(
+            f"multilang {lang}: the public route republished notification content: {disclosed}"
+        )
     subscription = next(
         (
             candidate
@@ -2924,7 +3371,7 @@ def _run_multilang_sns(
     if subscription is None:
         raise HarnessFailure(f"multilang {lang}: the plan has no SNS subscription for the handler")
     _wait_for_delivery(session, subscription["logicalId"], delivered=1)
-    return f"(message id, topic ARN, subject, timestamp, UnsubscribeUrl and String attribute)"
+    return f"(message id, topic ARN, timestamp and a digest receipt for the subject, payload and attribute)"
 
 
 class WebSocketHandshakeRefused(Exception):
@@ -3270,7 +3717,7 @@ def _run_multilang_http(harness: Harness, lang: str) -> str:
             f"REST API served hello and the 3 SSE events incrementally (first chunk {sse_first:.2f}s, "
             f"last {sse_last:.2f}s); {websocket_detail}; "
             f"the CDK SQS mapping delivered one real ElasticMQ message to the {lang} handler and deleted it; "
-            f"the SNS Lambda subscription delivered the documented record {sns_record}; {eventbridge_detail}; {stream_detail}"
+            f"the SNS Lambda subscription delivered and verified the notification as a receipt {sns_record}; {eventbridge_detail}; {stream_detail}"
         )
     finally:
         stop_local_session(harness, session)
@@ -3456,7 +3903,15 @@ def run_restv1(harness: Harness, kind: str) -> str:
             expect_status(status, 200, "restv1 OPTIONS /inventory/item-1", "")
             if headers.get("access-control-allow-origin") != "*":
                 raise HarnessFailure(f"restv1 OPTIONS: declared CORS headers missing: {headers}")
-            return "inventory GET/PUT/DELETE served with path parameters, a 404 refusal and a declared CORS preflight"
+            tests = run_example_node_tests(
+                "examples/cdk/restv1-router",
+                "handlers/inventory.test.mjs",
+                "restv1 handlers/inventory.test.mjs",
+            )
+            return (
+                "inventory GET/PUT/DELETE served with path parameters, a 404 refusal and a declared "
+                f"CORS preflight; {tests}"
+            )
         if kind == "sse":
             status, raw, headers, chunks = http_stream_request("GET", f"{base}/sse", timeout=90)
             text = raw.decode("utf-8", "replace")
@@ -4382,22 +4837,77 @@ def run_lambda_role_authorizers(harness: Harness) -> str:
             )
             expect_status(status, want, f"rest token authorizer {label}", text)
 
-        # The REQUEST authorizer declares two identity sources and caches the
-        # policy for 60 seconds.
+        # The REQUEST authorizer declares three identity sources — the
+        # Authorization header it decides on, the tenant and the scope — and
+        # caches the policy for 60 seconds.
         status, payload, _ = _json_request(
             "GET",
             f"{rest_base}/request?scope=read",
-            headers={"X-Tenant": "t-1"},
+            headers={"X-Tenant": "t-1", "Authorization": "allow"},
         )
         expect_status(status, 200, "rest request authorizer allow", json.dumps(payload))
-        if (payload.get("authorizer") or {}).get("tenant") != "t-1":
-            raise HarnessFailure(f"rest request authorizer context = {payload.get('authorizer')}")
+        allowed_context = payload.get("authorizer") or {}
+        if allowed_context.get("tenant") != "t-1":
+            raise HarnessFailure(f"rest request authorizer context = {allowed_context}")
+        first_authorization = allowed_context.get("authorization_id")
+        if not first_authorization:
+            raise HarnessFailure(
+                f"rest request authorizer context carries no credential digest = {allowed_context}"
+            )
+        if first_authorization != hashlib.sha256(b"allow").hexdigest():
+            raise HarnessFailure(
+                "the request authorizer context does not carry the digest of the credential it decided on"
+            )
+
+        # Row 58: the identity source includes the credential, so a different
+        # Authorization with the same tenant and scope is a different cache key
+        # and gets its own decision instead of the first caller's.
+        status, payload, _ = _json_request(
+            "GET",
+            f"{rest_base}/request?scope=read",
+            headers={"X-Tenant": "t-1", "Authorization": "other-credential"},
+        )
+        expect_status(status, 200, "rest request authorizer other credential", json.dumps(payload))
+        other_context = payload.get("authorizer") or {}
+        if other_context.get("authorization_id") == first_authorization:
+            raise HarnessFailure(
+                "two callers with different credentials and the same tenant and scope shared one "
+                f"authorization: {other_context}"
+            )
+        if other_context.get("authorization_id") != hashlib.sha256(b"other-credential").hexdigest():
+            raise HarnessFailure(
+                f"the second caller's authorization names another credential: {other_context}"
+            )
+
+        # The same three sources are the cache key: repeating the first caller's
+        # request serves the cached policy without invoking the authorizer.
+        status, payload, _ = _json_request(
+            "GET",
+            f"{rest_base}/request?scope=read",
+            headers={"X-Tenant": "t-1", "Authorization": "allow"},
+        )
+        expect_status(status, 200, "rest request authorizer cached", json.dumps(payload))
+        repeated = payload.get("authorizer") or {}
+        if (repeated.get("authorization_id"), repeated.get("invocation")) != (
+            first_authorization,
+            allowed_context.get("invocation"),
+        ):
+            raise HarnessFailure(
+                f"the cached request authorization was recomputed: {repeated} after {allowed_context}"
+            )
+
         status, text, _ = http_request(
-            "GET", f"{rest_base}/request", headers={"X-Tenant": "t-1"}
+            "GET", f"{rest_base}/request", headers={"X-Tenant": "t-1", "Authorization": "allow"}
         )
         expect_status(status, 401, "rest request authorizer missing query source", text)
         status, text, _ = http_request(
-            "GET", f"{rest_base}/request?scope=read", headers={"X-Tenant": "deny"}
+            "GET", f"{rest_base}/request?scope=read", headers={"X-Tenant": "t-1"}
+        )
+        expect_status(status, 401, "rest request authorizer missing credential source", text)
+        status, text, _ = http_request(
+            "GET",
+            f"{rest_base}/request?scope=read",
+            headers={"X-Tenant": "deny", "Authorization": "allow"},
         )
         expect_status(status, 403, "rest request authorizer deny", text)
 
@@ -5700,8 +6210,7 @@ def local_app_distribution(run: LocalAppRun, prefix: str) -> tuple[str, str]:
 
 
 def _cloudfront_scratch(name: str) -> Path:
-    directory = Path(tempfile.mkdtemp(prefix=f"cloudfront-{name}-", dir=str(STATE_DIR)))
-    return directory
+    return make_scratch(STATE_DIR, f"cloudfront-{name}-")
 
 
 def generate_rsa_keypair(directory: Path) -> tuple[Path, Path]:
@@ -8050,7 +8559,7 @@ def run_media_cdn_gateway(harness: Harness) -> str:
         finally:
             stop_local_session(harness, session)
     finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+        remove_tree(scratch, STATE_DIR, label="examples-local scratch")
 
 
 
@@ -8099,7 +8608,10 @@ def run_edge_gateway(harness: Harness) -> str:
 
     try:
         fle_public_key, fle_public_private = generate_rsa_keypair(scratch)
-        fle_private_key.write_bytes(fle_public_private.read_bytes())
+        # The generated key is 0600; a plain copy would widen it to the umask
+        # default for the whole write, so the isolated copy keeps its mode from
+        # the first byte.
+        copy_private_file(fle_public_private, fle_private_key)
         fle_public_base64 = base64.b64encode(fle_public_key.read_bytes()).decode("ascii")
         fle_private_pem = fle_private_key.read_bytes()
 
@@ -8360,11 +8872,11 @@ def run_edge_gateway(harness: Harness) -> str:
     finally:
         origin_server.shutdown()
         origin_server.server_close()
-        shutil.rmtree(scratch, ignore_errors=True)
+        remove_tree(scratch, STATE_DIR, label="examples-local scratch")
 
 
 def run_ssr_assets_manifest(harness: Harness) -> str:
-    staging = Path(tempfile.mkdtemp(prefix="a5b-manifest-", dir=str(STATE_DIR)))
+    staging = make_scratch(STATE_DIR, "a5b-manifest-")
     try:
         manifest_path = staging / "manifest.json"
         result = harness.run(
@@ -8398,12 +8910,12 @@ def run_ssr_assets_manifest(harness: Harness) -> str:
         finally:
             stop_local_app(harness, run)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        remove_tree(staging, STATE_DIR, label="examples-local staging")
 
 
 def run_ssr_assets_upload(harness: Harness) -> str:
     require_aws_cli()
-    staging = Path(tempfile.mkdtemp(prefix="a5b-upload-", dir=str(STATE_DIR)))
+    staging = make_scratch(STATE_DIR, "a5b-upload-")
     try:
         assets = staging / "assets"
         shutil.copytree(ROOT / "examples/cdk/ssr-site/assets", assets)
@@ -8479,7 +8991,7 @@ def run_ssr_assets_upload(harness: Harness) -> str:
         finally:
             stop_local_session(harness, session)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        remove_tree(staging, STATE_DIR, label="examples-local staging")
 
 
 def one_http_v2_url(spec: dict, run: LocalAppRun) -> str:
@@ -9548,6 +10060,7 @@ APP_RUNNERS: dict[str, tuple[str, ...]] = {
         "mcp-facade-retry-storm",
         "mcp-facade-genuine-replay",
         "mcp-facade-legacy-continuity",
+        "mcp-facade-seam-refusals",
     ),
     "local-resources": (
         "local-resources-custom",
@@ -9767,6 +10280,7 @@ def plan_worker_lanes(profile: dict, lease: Lease, requested: int) -> list[Worke
                 lane_number=index + 1,
                 include_dynamodb=False,
             )
+            claim_slot(lease, slot, base)
         else:
             slot = -1
             http = lease.http_port + index * stride
@@ -9974,36 +10488,92 @@ def print_failure(label: str, failure: HarnessFailure) -> None:
             print(f"        | {line}")
 
 
+def owned_projects(
+    profile: dict, checkout: str, recorded: dict | None, claims: list[dict], args: argparse.Namespace
+) -> list[tuple[str, int]]:
+    """Every compose project this checkout owns, with the port its endpoint used.
+
+    A project is owned by construction: its name starts with this checkout's key,
+    which is derived from the checkout path, so a name that does not match
+    belongs to another checkout and is never addressed. The enumeration covers
+    the recorded lease, every claim this checkout left behind, and every legacy
+    slot name an earlier run of this checkout could have used -- not only the one
+    lease a killed run happened to leave in place.
+    """
+    ports: dict[str, int] = {}
+    if recorded:
+        project = str(recorded.get("project", ""))
+        if project:
+            ports[require_owned_project(checkout, project)] = int(recorded.get("port", 0) or 0)
+    for claim in claims:
+        project = str(claim.get("project", ""))
+        if project:
+            ports[require_owned_project(checkout, project)] = int(claim.get("port", 0) or 0)
+    for slot in range(slot_count(profile)):
+        base = slot_ports(profile, slot)[0]
+        ports.setdefault(legacy_project(checkout, slot, base), base)
+    pinned = 0
+    if args.port is not None:
+        pinned = int(args.port)
+    elif recorded and int(recorded.get("slot", 0) or 0) < 0:
+        # The recorded run pinned a DynamoDB port instead of taking a slot.
+        pinned = int(recorded.get("port", 0) or 0)
+    if pinned:
+        ports.setdefault(legacy_project(checkout, -1, pinned), pinned)
+    return sorted(ports.items())
+
+
 def run_down(profile: dict, compose_file: Path, args: argparse.Namespace) -> int:
     if args.external:
         print("examples-local-down: nothing to stop (the DynamoDB Local endpoint is externally managed)")
         return 0
     checkout = checkout_identifier(ROOT)
     recorded = read_lease(checkout)
-    if args.port is not None:
-        lease = acquire_lease(profile, checkout, slot=None, port=args.port)
-        project, port = lease.project, lease.port
-    elif recorded:
-        project, port = str(recorded["project"]), int(recorded["port"])
-    else:
-        lease = acquire_lease(profile, checkout, slot=args.slot, port=None)
-        project, port = lease.project, lease.port
+    claims = read_owned_claims(checkout)
+    # A run that is still producing owns its containers: stopping them under it
+    # truncates a live row, so teardown refuses and names the producer instead.
+    for claim in claims:
+        if not claim_holds_slot(claim):
+            continue
+        print(
+            f"examples-local-down: FAIL (checkout {checkout} is still producing: pid {claim.get('pid')} "
+            f"holds {claim.get('project')} on {project_suffix(int(claim.get('slot', -1)), int(claim.get('port', 0) or 0))}); "
+            "stop that run first",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        projects = owned_projects(profile, checkout, recorded, claims, args)
+    except HarnessFailure as failure:
+        print(f"examples-local-down: FAIL ({failure.message})", file=sys.stderr)
+        return 1
 
     if not _docker_available():
         print("examples-local-down: FAIL (Docker is unavailable; start Colima/Docker first)", file=sys.stderr)
         return 1
-    print(f"examples-local-down: stopping {project} (DynamoDB Local on 127.0.0.1:{port})")
-    result = subprocess.run(
-        ["docker", "compose", "-f", str(compose_file), "-p", project, "down", "-v"],
-        env={**os.environ, "APPTHEORY_LOCAL_DDB_PORT": str(port)},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
-        print(result.stderr.strip(), file=sys.stderr)
-        print("examples-local-down: FAIL", file=sys.stderr)
-        return 1
+    # A project left by a killed run has no lease and no claim, so the records
+    # above cannot name it. Ask the daemon which of this checkout's compose
+    # projects are still up and stop those too; a name outside this checkout's
+    # key is never returned by the enumeration, so it is never addressed.
+    ports_by_project = {project: port for project, port in projects}
+    for project, port in docker_owned_projects(checkout).items():
+        ports_by_project.setdefault(project, port)
+    projects = sorted(ports_by_project.items())
+    for project, port in projects:
+        print(f"examples-local-down: stopping {project} (DynamoDB Local on 127.0.0.1:{port})")
+        result = subprocess.run(
+            ["docker", "compose", "-f", str(compose_file), "-p", project, "down", "-v"],
+            env={**os.environ, "APPTHEORY_LOCAL_DDB_PORT": str(port)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            print(result.stderr.strip(), file=sys.stderr)
+            print("examples-local-down: FAIL", file=sys.stderr)
+            return 1
+    for claim in claims:
+        release_slot_claim(checkout, int(claim.get("slot", -1)), int(claim.get("port", 0) or 0))
     _lease_path(checkout).unlink(missing_ok=True)
     print("examples-local-down: PASS")
     return 0
@@ -10679,7 +11249,12 @@ def run_local_iam_shared_plane(harness: Harness) -> str:
     # Run A defines the caller role; run B defines the role A assumes and the API
     # A calls. Both share one IAM plane, which is what makes the trust decision
     # and the credential verification agree across processes.
-    shared = tempfile.mkdtemp(prefix="a4-w3m1-iam-plane-")
+    #
+    # The scratch is made under STATE_DIR by the same helper the other shared
+    # rows use: the row deletes it through the guard, and a directory made
+    # beside the system temp root is not a strict descendant of the root the
+    # guard owns. Factory docs/162.
+    shared = _shared_scratch("a4-w3m1-iam-plane-")
     caller = _iam_caller(harness, "go")
     peer = start_local_session(
         harness,
@@ -10736,7 +11311,7 @@ def run_local_iam_shared_plane(harness: Harness) -> str:
             stop_local_session(harness, session)
     finally:
         stop_local_session(harness, peer)
-        shutil.rmtree(shared, ignore_errors=True)
+        remove_tree(shared, STATE_DIR, label="examples-local shared scratch")
 
 
 def _session_credentials(session: LocalSession, caller: str, role_arn: str) -> dict:
@@ -10811,10 +11386,14 @@ def _session_api(session: LocalSession, logical_id: str) -> dict:
     raise HarnessFailure(f"the session serves no surface {logical_id}")
 
 
-def _home_scratch(prefix: str) -> str:
-    """A scratch directory under $HOME, which Docker can bind-mount and which
-    the row deletes."""
-    return tempfile.mkdtemp(prefix=prefix, dir=str(Path.home()))
+def _shared_scratch(prefix: str) -> str:
+    """A scratch directory under the harness state root, which Docker can bind-mount.
+
+    It lives under STATE_DIR - `$HOME/.cache/apptheory-examples-local` - so the
+    row deletes a strict descendant of a root the harness owns rather than a
+    directory made beside the operator's home.
+    """
+    return str(make_scratch(STATE_DIR, prefix))
 
 
 def _down_shared_network(harness: Harness, app: str, network: str) -> None:
@@ -10928,7 +11507,7 @@ def run_local_port_refusals(harness: Harness) -> str:
 
 
 def run_local_co_residence_ca(harness: Harness) -> str:
-    shared = _home_scratch("a4-w3m1-ca-")
+    shared = _shared_scratch("a4-w3m1-ca-")
     base = harness.port_base
     peer_plan = plan_local_app(harness, LOCAL_IAM_PEER_APP)
     peer_rest_id = _plan_api_id(peer_plan, "restv1")
@@ -10984,13 +11563,13 @@ def run_local_co_residence_ca(harness: Harness) -> str:
             stop_local_session(harness, auth)
     finally:
         stop_local_session(harness, peer)
-        shutil.rmtree(shared, ignore_errors=True)
+        remove_tree(shared, STATE_DIR, label="examples-local shared scratch")
 
 
 def run_local_co_residence_iam(harness: Harness) -> str:
     base = harness.port_base
     peer_base = base + 40
-    shared = _home_scratch("a4-w3m1-co-residence-")
+    shared = _shared_scratch("a4-w3m1-co-residence-")
     network = f"a4-w3m1-x3-{os.getpid()}-{int(time.time() * 1000)}"
     peer_plan = plan_local_app(harness, LOCAL_IAM_PEER_APP)
     peer_rest_id = _plan_api_id(peer_plan, "restv1")
@@ -11066,7 +11645,7 @@ def run_local_co_residence_iam(harness: Harness) -> str:
     finally:
         stop_local_session(harness, peer)
         _down_shared_network(harness, LOCAL_IAM_PEER_APP, network)
-        shutil.rmtree(shared, ignore_errors=True)
+        remove_tree(shared, STATE_DIR, label="examples-local shared scratch")
 
 
 # --- LOCAL-W3-X6: S3 versioning and shared-network backend scoping --------
@@ -11472,13 +12051,55 @@ MCP_FACADE_SEQUENCES = {
     "mcp-facade-retry-storm": "retry-storm",
     "mcp-facade-genuine-replay": "genuine-replay",
     "mcp-facade-legacy-continuity": "legacy-continuity",
+    "mcp-facade-seam-refusals": "seam-refusals",
 }
+
+
+def mcp_facade_admin_token() -> str:
+    """A fresh seam credential per row.
+
+    The example's ``/_state*`` surface is a test seam: the run mounts it only when
+    the context asks for it and every seam route requires this credential. A value
+    generated per row means no replay can rely on a credential that is written
+    down anywhere, and the example's own Go tests prove an anonymous or
+    miscredentialed caller is refused.
+    """
+    return secrets.token_urlsafe(24)
+
+
+def mcp_facade_sequence_argv(
+    script: Path,
+    *,
+    base_url: str,
+    ca_file: str,
+    admin_token: str,
+) -> list[str]:
+    """The argv one replay script is executed with.
+
+    The seam credential is passed as ``--admin-token=<value>``, one argv element,
+    rather than as the two elements ``--admin-token`` and its value. The
+    credential comes from ``secrets.token_urlsafe``, whose alphabet includes
+    ``-``: a value that happens to start with one is read by argparse as another
+    option, so the row died with ``argument --admin-token: expected one
+    argument`` and exit 2 before it ever reached the app — for that row only, on
+    that run. The single-element form is read as a value whatever the value is.
+    """
+    return [
+        sys.executable,
+        str(script),
+        "--base-url",
+        base_url,
+        "--ca",
+        ca_file,
+        f"--admin-token={admin_token}",
+    ]
 
 
 def run_mcp_facade_sequence(harness: Harness, sequence: str) -> str:
     """Start one isolated run of the example and replay one sequence on it."""
     base = harness.port_base
     base_url = f"https://{MCP_FACADE_TLS_HOST}:{base}"
+    admin_token = mcp_facade_admin_token()
     session = start_local_session(
         harness,
         MCP_FACADE_APP,
@@ -11486,7 +12107,7 @@ def run_mcp_facade_sequence(harness: Harness, sequence: str) -> str:
         tls=True,
         tls_host=MCP_FACADE_TLS_HOST,
         port_base=base,
-        context={"publicBaseUrl": base_url},
+        context={"publicBaseUrl": base_url, "testSeams": "1", "adminToken": admin_token},
     )
     try:
         api = next(
@@ -11502,14 +12123,12 @@ def run_mcp_facade_sequence(harness: Harness, sequence: str) -> str:
         if not script.is_file():
             raise HarnessFailure(f"the replay script is missing: {script}")
         completed = subprocess.run(
-            [
-                sys.executable,
-                str(script),
-                "--base-url",
-                base_url,
-                "--ca",
-                ca_file,
-            ],
+            mcp_facade_sequence_argv(
+                script,
+                base_url=base_url,
+                ca_file=ca_file,
+                admin_token=admin_token,
+            ),
             cwd=str(ROOT),
             env=harness.env,
             capture_output=True,
@@ -11561,6 +12180,7 @@ RUNNERS.update(
         "mcp-facade-retry-storm": lambda harness: run_mcp_facade_sequence(harness, "retry-storm"),
         "mcp-facade-genuine-replay": lambda harness: run_mcp_facade_sequence(harness, "genuine-replay"),
         "mcp-facade-legacy-continuity": lambda harness: run_mcp_facade_sequence(harness, "legacy-continuity"),
+        "mcp-facade-seam-refusals": lambda harness: run_mcp_facade_sequence(harness, "seam-refusals"),
     }
 )
 

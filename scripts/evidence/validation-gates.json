@@ -17,7 +17,7 @@
     "default": {
       "description": "Operator-approved producing host for portable source, packaging and local-journey proofs; Go pin, Node 24, Python 3.14 on macOS arm64",
       "environment": {
-        "go": "go1.27.4",
+        "go": "go1.27.5",
         "node": "24",
         "python": "3.14",
         "platform": {
@@ -29,7 +29,7 @@
     "floor-node22": {
       "description": "Node 22 runtime-floor compatibility for node-bound portable claims (ts pack, CDK Go bindings)",
       "environment": {
-        "go": "go1.27.4",
+        "go": "go1.27.5",
         "node": "22",
         "python": "3.12",
         "platform": {
@@ -41,7 +41,7 @@
     "floor-py3.12": {
       "description": "Python 3.12 runtime-floor compatibility for the Python package build",
       "environment": {
-        "go": "go1.27.4",
+        "go": "go1.27.5",
         "node": "24",
         "python": "3.12",
         "platform": {
@@ -53,7 +53,7 @@
     "floor-node22-py3.12": {
       "description": "Combined Node 22 / Python 3.12 runtime-floor compatibility for the Go/TS/Python contract corpus",
       "environment": {
-        "go": "go1.27.4",
+        "go": "go1.27.5",
         "node": "22",
         "python": "3.12",
         "platform": {
@@ -65,7 +65,7 @@
     "floor-node22-py3.14": {
       "description": "Combined Node 22 / Python 3.14 runtime-floor compatibility for the Go/TS/Python contract corpus",
       "environment": {
-        "go": "go1.27.4",
+        "go": "go1.27.5",
         "node": "22",
         "python": "3.14",
         "platform": {
@@ -77,7 +77,7 @@
     "floor-node24-py3.12": {
       "description": "Combined Node 24 / Python 3.12 runtime-floor compatibility for the Go/TS/Python contract corpus",
       "environment": {
-        "go": "go1.27.4",
+        "go": "go1.27.5",
         "node": "24",
         "python": "3.12",
         "platform": {
@@ -89,7 +89,7 @@
     "node26-py3.15": {
       "description": "Newest supported runtime lines (Node 26 / Python 3.15) for the package builds, the contract corpus and the CDK Go bindings; an addition to the tested set, never a floor",
       "environment": {
-        "go": "go1.27.4",
+        "go": "go1.27.5",
         "node": "26",
         "python": "3.15",
         "platform": {
@@ -101,7 +101,7 @@
     "linux-x64": {
       "description": "Linux x64 CI producer for platform-bound build proof; a record under this profile is labeled Linux and never substitutes for the macOS default",
       "environment": {
-        "go": "go1.27.4",
+        "go": "go1.27.5",
         "node": "24",
         "python": "3.14",
         "platform": {

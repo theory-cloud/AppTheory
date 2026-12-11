@@ -398,6 +398,10 @@ func AppTheoryResourceNaming_ValidateSelector(selector *string) {
 }
 
 // Assemble the published manifest (the preview minus `notMatchedNow`).
+//
+// The tenant attribution comes from the naming context values, which are the
+// one source of truth for the namespace, app and stage every entry under it
+// belongs to.
 func AppTheoryResourceNaming_VisibilityManifest(values *AppTheoryNamingContextValues, rules *AppTheoryVisibilityRules, sources *[]*string) *AppTheoryVisibilityManifest {
 	_init_.Initialize()
 

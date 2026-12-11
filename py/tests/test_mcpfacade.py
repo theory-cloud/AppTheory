@@ -1571,3 +1571,58 @@ class OriginValidationConformanceTests(unittest.TestCase):
                     self.assertEqual(canonical, row["canonical"])
                 else:
                     self.assertIsNone(canonical, f"{row['raw']} must be rejected")
+
+
+class CallbackRefusalTelemetryTests(unittest.TestCase):
+    # Row 55: the upstream callback route was registered unwrapped, so a callback
+    # refusal -- a replayed state, a mismatched iss, a revoked handle -- was the
+    # one 4xx on the facade surface with no telemetry at all.
+    def _config(self, handler, events):
+        config = _valid_config("public_base_url")
+        config.transport_posture = "runtime-bearer"
+        config.require_bearer_token = RequireBearerTokenOptions(
+            resource_metadata_url="https://front.example.com/.well-known/oauth-protected-resource/acme/mcp",
+            validator=lambda _ctx, _token: None,
+        )
+        config.callback_handler = handler
+        config.refusal_hook = events.append
+        return config
+
+    def test_repro_at55_a_callback_refusal_emits_one_bounded_event(self) -> None:
+        events: list[object] = []
+
+        def refusing(_ctx):
+            return Response(
+                status=400,
+                headers={"content-type": ["application/json"]},
+                cookies=[],
+                body=b'{"error":"invalid_request","error_description":"state does not match"}',
+                is_base64=False,
+            )
+
+        app = create_app(tier="p0")
+        inventory = register_mcp_facade(app, self._config(refusing, events))
+        self.assertEqual(_serve(app, "GET", inventory.callback_pattern).status, 400)
+        self.assertEqual(len(events), 1, "a callback refusal must reach the telemetry hook")
+        event = events[0]
+        self.assertEqual(event.status, 400)
+        self.assertEqual(event.reason, "invalid_request")
+        self.assertEqual(event.path, inventory.callback_pattern)
+        self.assertNotIn("?", event.path, "the event never carries the query string")
+
+    def test_repro_at55_a_served_callback_emits_nothing(self) -> None:
+        events: list[object] = []
+
+        def served(_ctx):
+            return Response(
+                status=302,
+                headers={"location": ["/done"]},
+                cookies=[],
+                body=b"",
+                is_base64=False,
+            )
+
+        app = create_app(tier="p0")
+        inventory = register_mcp_facade(app, self._config(served, events))
+        self.assertEqual(_serve(app, "GET", inventory.callback_pattern).status, 302)
+        self.assertEqual(events, [], "a served callback reports no refusal")

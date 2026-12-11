@@ -339,17 +339,41 @@ export declare class BrokerSuccessorExistsError extends Error {
 export declare class BrokerLegacyLineageUnsupportedError extends Error {
     constructor(message?: string);
 }
+/**
+ * Bounds on outstanding authorize transactions.
+ *
+ * An authorize transaction is created by an unauthenticated GET and is deleted
+ * only when it is consumed, so without a bound one source can allocate records
+ * that nobody ever consumes. These mirror the Go reference store and the
+ * in-memory MCP session/stream stores, and they are framework constants rather
+ * than configuration a deployment can remove.
+ */
+export declare const DEFAULT_TRANSACTION_PER_SOURCE_CAPACITY = 32;
+export declare const DEFAULT_TRANSACTION_CAPACITY = 4096;
+/** The store refused to create a transaction past its outstanding bound. */
+export declare class TransactionCapacityExceededError extends Error {
+    constructor(message?: string);
+}
 export interface MemoryTransactionStoreOptions {
     now?: () => Date;
     ttlSeconds?: number;
+    /** Outstanding transactions one source may hold; non-positive keeps the default. */
+    perSourceCapacity?: number;
+    /** Outstanding transactions the store may hold; non-positive keeps the default. */
+    capacity?: number;
 }
 /** In-memory reference TransactionStore. */
 export declare class MemoryTransactionStore implements TransactionStore {
     private readonly records;
     private readonly now;
     private readonly ttlSeconds;
+    private readonly perSourceCapacity;
+    private readonly capacity;
     constructor(options?: MemoryTransactionStoreOptions);
+    /** Drops every expired record and returns how many it dropped. */
+    sweepExpired(): number;
     put(record: TransactionRecord): Promise<void>;
+    private liveFor;
     /**
      * Consume-once. The record leaves the store whichever way the consume ends,
      * so an expired consume is terminal too: the caller sees `expired` once and

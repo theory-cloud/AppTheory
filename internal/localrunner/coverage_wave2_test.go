@@ -299,7 +299,9 @@ func TestProvisionLogGroupsAndTTLStart(t *testing.T) {
 
 func TestEventBridgeHTTPAndTargetEdges(t *testing.T) {
 	clock := NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	bus := newEventBridgeBus(clock)
+	// The bus verifies the caller's signature and its run (row 37), so a POST
+	// signs exactly as a function container's SDK client does.
+	bus, credential := at37TestBus(t, clock)
 	runtime := &eventBridgeRuleRuntime{
 		rule: RuleSpec{LogicalID: "Rule", BusName: "default", EventPattern: json.RawMessage(`{"source":["app.test"]}`)},
 		fire: func(context.Context, map[string]any) {},
@@ -311,6 +313,9 @@ func TestEventBridgeHTTPAndTargetEdges(t *testing.T) {
 		request := httptest.NewRequestWithContext(context.Background(), method, "/", strings.NewReader(body))
 		if target != "" {
 			request.Header.Set("X-Amz-Target", target)
+		}
+		if method == http.MethodPost {
+			at22Sign(t, request, credential, "events", body)
 		}
 		recorder := httptest.NewRecorder()
 		bus.serveEventBridgeHTTP(context.Background(), recorder, request)

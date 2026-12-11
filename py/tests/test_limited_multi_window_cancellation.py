@@ -168,7 +168,18 @@ class TestLimitedMultiWindowCancellation(unittest.TestCase):
         fail_closed_outcomes = {case["expect"]["fail_closed"] for case in self.cases}
         self.assertIn("soft_denial", fail_open_outcomes)
         self.assertIn("soft_denial", fail_closed_outcomes)
-        self.assertIn("admitted", fail_open_outcomes)
+        # The only admission in the table is a recognized throttling failure: a
+        # limiter that could not count must not admit, and admitting on an
+        # unrecognized failure is the dependency-bypass this row records.
+        throttled = {case["expect"]["fail_open"] for case in self.cases if case["class"] == "throttle"}
+        self.assertEqual(throttled, {"admitted"})
+        for case in self.cases:
+            if case["class"] != "throttle":
+                self.assertEqual(
+                    case["expect"]["fail_open"],
+                    "soft_denial" if case["class"] == "condition_failure" else "internal_error",
+                    f"{case['id']}: fail_open",
+                )
         self.assertIn("internal_error", fail_closed_outcomes)
 
         for case in self.cases:

@@ -182,10 +182,23 @@ type restMethodProperties struct {
 }
 
 // restIntegrationResponse is a declared REST MOCK integration response. CDK
-// emits one for a CORS preflight method.
+// emits one for a CORS preflight method, and a MOCK endpoint that answers with a
+// fixed document (AppTheoryMcpProtectedResource's metadata endpoint) declares
+// that document in ResponseTemplates.
+//
+// https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-apigateway-method.html
 type restIntegrationResponse struct {
 	StatusCode         string            `json:"StatusCode"`
 	ResponseParameters map[string]string `json:"ResponseParameters"`
+	// ResponseTemplates maps a response content type to the template API
+	// Gateway renders for it. A MOCK integration has no backend and no
+	// template context, so the template text is the body it declares, exactly as
+	// CDK writes a fixed JSON document.
+	ResponseTemplates map[string]string `json:"ResponseTemplates"`
+	// ContentHandling is CONVERT_TO_TEXT or CONVERT_TO_BINARY on a deployment;
+	// the local transport answers text, so a binary declaration is reported
+	// rather than silently mis-served.
+	ContentHandling string `json:"ContentHandling"`
 }
 
 type restStageProperties struct {

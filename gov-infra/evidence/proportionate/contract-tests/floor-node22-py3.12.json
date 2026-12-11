@@ -5,38 +5,40 @@
         "bash",
         "scripts/verify-api-snapshots.sh"
       ],
-      "durationSeconds": 0.385,
+      "durationSeconds": 0.622,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-29T04:21:37Z",
+      "finishedAt": "2026-12-11T11:10:12Z",
       "id": "api-snapshots",
-      "inputsDigest": "sha256:7a61beb202f551b48333e4754499f77afc43a67b5516e62346c60f093b4f391a",
+      "inputsDigest": "sha256:8ff61d7acb86b96f8ccb24186e21853b9045438c69f4baf5d1cd3ec197b6c0e2",
+      "logAuthority": "host-local",
       "logDigest": "sha256:b17e1296373b7df42af02ec9c5b739b85a211832a965a53883d2195a43e69d35",
-      "logRef": "gov-infra/evidence/proportionate/local/contract-tests-api-snapshots-20261129T042137Z-12951.log",
+      "logRef": "gov-infra/evidence/proportionate/local/contract-tests-api-snapshots-20261211T111011Z-30687.log",
       "reused": false,
-      "startedAt": "2026-11-29T04:21:37Z"
+      "startedAt": "2026-12-11T11:10:11Z"
     },
     {
       "argv": [
         "bash",
         "scripts/verify-contract-tests.sh"
       ],
-      "durationSeconds": 35.555,
+      "durationSeconds": 36.343,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-11-29T04:22:13Z",
+      "finishedAt": "2026-12-11T11:10:48Z",
       "id": "contract-fixtures",
-      "inputsDigest": "sha256:39e4d7e5a2b147066e3855c5b2c77ec3e123bdd7d7bf28ff853526ac97dd44a1",
-      "logDigest": "sha256:a2c045055429f6538016dea4691768427c06d3ac756e071bf2b46c7476dad2c9",
-      "logRef": "gov-infra/evidence/proportionate/local/contract-tests-contract-fixtures-20261129T042137Z-12951.log",
+      "inputsDigest": "sha256:ff593f0c02960fec63a71d46accb0caa84e7c9198882e12c7db60dd3ccf751a2",
+      "logAuthority": "host-local",
+      "logDigest": "sha256:32f504a26819b3a5bf41263d4f4fe4122be34a2fe4c87702a487f797f8862a1d",
+      "logRef": "gov-infra/evidence/proportionate/local/contract-tests-contract-fixtures-20261211T111012Z-30687.log",
       "reused": false,
-      "startedAt": "2026-11-29T04:21:37Z"
+      "startedAt": "2026-12-11T11:10:12Z"
     }
   ],
   "consumed": [],
   "description": "API snapshots and the cross-language contract fixture corpus",
   "environment": {
-    "go": "go1.27.4",
+    "go": "go1.27.5",
     "node": "v22.23.3",
     "platform": {
       "arch": "arm64",
@@ -52,18 +54,18 @@
   },
   "profile": "floor-node22-py3.12",
   "reason": "",
-  "recordedAt": "2026-11-29T04:22:13Z",
+  "recordedAt": "2026-12-11T11:10:48Z",
   "releaseOnly": {
-    "digest": "sha256:07ed82ec7f5fc9b73c1dca373ccd444544ffd25801d83ceb218b24bb1250f918",
-    "fileCount": 562,
-    "normalizedDigest": "sha256:c18fe927e0445bd43917944da5ce7ee6a6e1c519496a713ac3ee34051dc85fa8",
-    "version": "7.5.0"
+    "digest": "sha256:449c275fbda8a8eb6c0217fb2e49ae775cd25612c6301f1e0b0f232d3ba87277",
+    "fileCount": 566,
+    "normalizedDigest": "sha256:cf3a41f3b395c8e1803502395877ee7c807029bed9b6aa1eb0b8606b1e0e75ce",
+    "version": "7.7.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:311d820785d051e8c479c48fc5e5dc9a92729c68fb734518156d82acd52162bf",
-    "fileCount": 1428,
+    "digest": "sha256:a37062a9ec9761c4bc0c1d1550dd3977e7d01c7403dc7df4064c84485309d3ed",
+    "fileCount": 1438,
     "paths": [
       "api-snapshots/",
       "contract-tests/",
@@ -82,8 +84,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:877415df3d1b71cde0ef30dda4c030a303a5cca141d13d3b40fccdc9dfde6af9",
-    "fileCount": 2883
+    "digest": "sha256:4bce5e5e7f29bfa4e0b659a9d71604254e546644c96b58aa12cb6a2378b5008c",
+    "fileCount": 2956
   },
   "verdict": "PASS"
 }

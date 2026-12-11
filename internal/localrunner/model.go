@@ -154,11 +154,18 @@ type FunctionSpec struct {
 }
 
 // MockResponse is a REST API MOCK integration: the template declares the
-// status and headers the transport returns instead of invoking a function. CDK
-// uses it for CORS preflight.
+// status, headers and body the transport returns instead of invoking a
+// function. CDK uses it for CORS preflight and for a fixed document such as the
+// MCP protected-resource metadata.
 type MockResponse struct {
 	StatusCode int               `json:"statusCode"`
 	Headers    map[string]string `json:"headers,omitempty"`
+	// Body is the response body the template declares in the integration
+	// response's ResponseTemplates. A mock with no template declares no body.
+	Body string `json:"body,omitempty"`
+	// ContentType is the content type the body was declared under. The
+	// transport sets it only when the body is written.
+	ContentType string `json:"contentType,omitempty"`
 }
 
 // Route is one HTTP route bound to a function.
@@ -540,9 +547,12 @@ type CodeBuildProjectSpec struct {
 	// SourceType is the project's Source.Type, for example NO_SOURCE.
 	SourceType string `json:"sourceType,omitempty"`
 	// EnvironmentVariables are the project's literal Environment.Variables.
-	EnvironmentVariables map[string]string `json:"environmentVariables,omitempty"`
-	Privileged           bool              `json:"privileged,omitempty"`
-	TimeoutMinutes       int               `json:"timeoutMinutes,omitempty"`
+	// They may hold a resolved SSM parameter or an intrinsic, so a serialized plan
+	// publishes only RedactedEnvironmentVariables, the names (THE-3780 row 26).
+	EnvironmentVariables         map[string]string `json:"environmentVariables,omitempty"`
+	RedactedEnvironmentVariables []string          `json:"redactedEnvironmentVariables,omitempty"`
+	Privileged                   bool              `json:"privileged,omitempty"`
+	TimeoutMinutes               int               `json:"timeoutMinutes,omitempty"`
 	// Deviations name project features the local agent does not reproduce.
 	Deviations []string `json:"deviations,omitempty"`
 }

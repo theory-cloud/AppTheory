@@ -1,7 +1,10 @@
 import * as events from "aws-cdk-lib/aws-events";
 import * as targets from "aws-cdk-lib/aws-events-targets";
+import * as iam from "aws-cdk-lib/aws-iam";
 import type * as lambda from "aws-cdk-lib/aws-lambda";
 import { Construct } from "constructs";
+
+import { defaultEventBusArn } from "./private/default-event-bus";
 
 export interface AppTheoryEventBridgeRuleTargetProps {
   /**
@@ -51,6 +54,22 @@ export interface AppTheoryEventBridgeRuleTargetProps {
    * Passed through to `aws-events-targets.LambdaFunction`.
    */
   readonly targetProps?: targets.LambdaFunctionProps;
+
+  /**
+   * Whether to grant the target `events:PutEvents` on the bus the rule runs on.
+   *
+   * An event-pattern route publishes back to the bus its rule matched; without
+   * the grant the publish fails at run time with AccessDenied while synthesis
+   * says nothing. The grant is exactly `events:PutEvents` on exactly the rule's
+   * bus ARN — the explicit `eventBus` when one is passed, the account default
+   * bus otherwise — never a wildcard and never `events:*`.
+   *
+   * Set false for a handler this construct cannot modify (an imported function
+   * with no local role) or for one that genuinely never publishes.
+   *
+   * @default true
+   */
+  readonly grantPutEvents?: boolean;
 }
 
 /**
@@ -82,6 +101,18 @@ export class AppTheoryEventBridgeRuleTarget extends Construct {
     });
 
     this.rule.addTarget(new targets.LambdaFunction(props.handler, props.targetProps));
+
+    // Residual row 75: the target was wired and nothing else was granted, so a
+    // handler that publishes to the bus its own rule matched had no permission
+    // to do it. One action, one resource: the bus this rule is attached to.
+    if (props.grantPutEvents ?? true) {
+      props.handler.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ["events:PutEvents"],
+          resources: [props.eventBus ? props.eventBus.eventBusArn : defaultEventBusArn(this)],
+        }),
+      );
+    }
   }
 }
 

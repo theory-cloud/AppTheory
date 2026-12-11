@@ -18,6 +18,11 @@ new LocalMcpAuthFacadeStack(app, "AppTheoryLocalMcpAuthFacade", {
   handleTTL: app.node.tryGetContext("handleTTL"),
   graceWindow: app.node.tryGetContext("graceWindow"),
   accessTTL: app.node.tryGetContext("accessTTL"),
+  // The example-only test seam is off unless the local run asks for it, and it
+  // is never mounted without the admin credential the replay presents. A plain
+  // synth carries neither, so the pinned template has no seam.
+  testSeams: app.node.tryGetContext("testSeams"),
+  adminToken: app.node.tryGetContext("adminToken"),
 });
 
 app.synth();

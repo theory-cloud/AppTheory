@@ -95,6 +95,14 @@ for handwritten_test in bindings_test.go generated_sync_test.go naming_synth_tes
   fi
 done
 
-(cd "${module_root}" && go test ./... >/dev/null)
+# The test output is what names a real failure; discarding it turns a broken
+# generated module into a silent non-zero exit that takes an hour to localise.
+go_test_log="$(mktemp)"
+trap 'rm -f "${go_test_log}"' EXIT
+if ! (cd "${module_root}" && go test ./... >"${go_test_log}" 2>&1); then
+  echo "cdk-go: FAIL (go test ./... failed in ${module_root}; tail of the log follows)" >&2
+  tail -n 20 "${go_test_log}" >&2 || true
+  exit 1
+fi
 
 echo "cdk-go: PASS (${observed_module}; ${go_module_state})"

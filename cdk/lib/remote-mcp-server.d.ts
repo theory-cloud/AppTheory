@@ -189,19 +189,38 @@ export interface AppTheoryRemoteMcpServerProps {
      * not replace the app-level OAuth middleware, which still owns the RFC 9728
      * discovery challenge and bearer-token validation.
      *
-     * When omitted, the routes keep API Gateway's open default
-     * (`AuthorizationType.NONE`).
+     * The construct fails closed: pass this, or `publicTransport: true`. There is
+     * no silent default, because API Gateway's default is an open method, so an
+     * MCP transport behind no edge control would be a server anyone on the
+     * internet can drive.
      *
-     * @default undefined (no authorizer)
+     * @default undefined (requires `publicTransport: true`)
      */
     readonly authorizer?: apigateway.IAuthorizer;
+    /**
+     * Whether the MCP transport is deliberately public.
+     *
+     * This is the named public choice the construct requires when no `authorizer`
+     * is passed. Set it to `true` only for a transport that is meant to be
+     * reachable without API Gateway authorization — a local harness, a public
+     * demo, or an endpoint whose only control is the runtime's own bearer
+     * middleware. The methods then synthesize `AuthorizationType.NONE`, exactly
+     * as a public deployment needs, and the deployment says so in one place a
+     * reviewer can grep for.
+     *
+     * Mutually exclusive with `authorizer`: a transport that carries an authorizer
+     * is not public, and passing both is a contradiction the construct refuses.
+     *
+     * @default false
+     */
+    readonly publicTransport?: boolean;
     /**
      * Optional API Gateway authorization type for the MCP routes.
      *
      * Usually omitted: when `authorizer` is set, API Gateway derives the type
      * from the authorizer itself. Set this explicitly to override that inference.
      *
-     * @default undefined (derived from `authorizer`, or `NONE` when no authorizer is set)
+     * @default undefined (derived from `authorizer`, or `NONE` when `publicTransport` is true)
      */
     readonly authorizationType?: apigateway.AuthorizationType;
 }

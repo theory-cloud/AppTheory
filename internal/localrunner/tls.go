@@ -245,11 +245,6 @@ func (r *Runner) initTLS(spec *Spec) error {
 			return err
 		}
 	}
-	dir := filepath.Join(r.scratch, tlsCADirName)
-	persistent := r.dataDir != ""
-	if persistent {
-		dir = filepath.Join(r.dataDir, tlsCADirName)
-	}
 	// A co-resident run shares one CA with its peers, so a function in one run
 	// verifies the leaves another run serves. The shared directory is the same
 	// one the IAM plane uses, and the CA sits beside it:
@@ -257,10 +252,12 @@ func (r *Runner) initTLS(spec *Spec) error {
 	//	<shared-dir>/iam/...   the shared IAM plane
 	//	<shared-dir>/ca/       the shared CA (ca.pem, ca-key.pem, trust-bundle.pem)
 	//
-	// A run without --shared-dir keeps today's location exactly.
-	if shared := strings.TrimSpace(r.options.SharedDir); shared != "" {
-		dir = filepath.Join(shared, sharedCADirName)
-		persistent = true
+	// A run without --shared-dir keeps today's location exactly. tlsCAStateDir is
+	// the one place that decides, and the `tls ca|leaf` commands resolve through
+	// it too, so an auxiliary service can never be signed by a CA no run loads.
+	dir, persistent, err := tlsCAStateDir(r.scratch, r.dataDir, r.options.SharedDir)
+	if err != nil {
+		return err
 	}
 	state, err := newLocalCASigner(dir)
 	if err != nil {
@@ -725,18 +722,42 @@ func publicKeyID(public *ecdsa.PublicKey) []byte {
 	return sum[:]
 }
 
-// writePrivateFile writes a key with 0600.
+// writePrivateFile writes a key with 0600 from the first byte.
+//
+// The file is created in the destination directory with its final mode, filled,
+// synced, and only then renamed into place, so a reader never observes a
+// partially written or more broadly readable key and a crash cannot leave one
+// behind at the umask default (THE-3780 row 05, F4).
 func writePrivateFile(path string, contents []byte) error {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) //nolint:gosec // a private key file
+	directory := filepath.Dir(path)
+	file, err := os.CreateTemp(directory, "."+filepath.Base(path)+".*")
 	if err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
+	temporary := file.Name()
+	cleanup := func() {
+		_ = file.Close()         //nolint:errcheck // the reported error is the caller's
+		_ = os.Remove(temporary) //nolint:errcheck // best-effort removal of our own temporary
+	}
+	if err := file.Chmod(0o600); err != nil { //nolint:gosec // a private key file
+		cleanup()
+		return fmt.Errorf("write %s: %w", path, err)
+	}
 	if _, err := file.Write(contents); err != nil {
-		_ = file.Close() //nolint:errcheck // the write error is what matters
+		cleanup()
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	if err := file.Sync(); err != nil {
+		cleanup()
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 	if err := file.Close(); err != nil {
+		_ = os.Remove(temporary) //nolint:errcheck // best-effort removal of our own temporary
 		return fmt.Errorf("write %s: %w", path, err)
 	}
-	return os.Chmod(path, 0o600) //nolint:gosec // an existing file keeps its older mode without this
+	if err := os.Rename(temporary, path); err != nil {
+		_ = os.Remove(temporary) //nolint:errcheck // best-effort removal of our own temporary
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
 }

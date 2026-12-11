@@ -185,18 +185,7 @@ func (d *KinesisDeliverer) pollerOptions(env DelivererEnv) streamPollerOptions {
 				env.Logf("Kinesis stream %s: FilterCriteria could not be evaluated: %v", d.source.ID, err)
 				return false
 			}
-			if _, decoded := target["data"]; !decoded {
-				touches, touchesErr := filterCriteriaTouchesKey(d.mapping.FilterCriteria, "data")
-				if touchesErr != nil {
-					env.State.Failed(touchesErr)
-					env.Logf("Kinesis stream %s: FilterCriteria could not be evaluated: %v", d.source.ID, touchesErr)
-					return false
-				}
-				if touches {
-					return false
-				}
-			}
-			matched, err := recordMatchesEventFilters(d.mapping.FilterCriteria, target)
+			matched, err := kinesisRecordMatches(d.mapping.FilterCriteria, target)
 			if err != nil {
 				env.State.Failed(err)
 				env.Logf("Kinesis stream %s: FilterCriteria could not be evaluated: %v", d.source.ID, err)
@@ -439,19 +428,30 @@ func kinesisRecordMap(record streamRecord, streamARN string) (map[string]any, er
 	return target, nil
 }
 
-// filterCriteriaTouchesKey reports whether any filter pattern addresses the
-// given top-level key. Kinesis drops a record whose data payload is not valid
-// JSON when the filter pattern has data properties; checking the key before
-// evaluation also covers patterns such as {"data":[{"exists":false}]}, which
-// the record map alone would otherwise satisfy.
+// kinesisRecordMatches evaluates a Kinesis mapping's FilterCriteria one pattern
+// at a time. FilterCriteria is a list of OR-ed patterns, so a pattern that
+// addresses `data` cannot match a record whose payload is not decodable JSON,
+// while the other patterns are still evaluated: a metadata-only pattern that
+// matches must deliver the record. Evaluating the data patterns as non-matching
+// (rather than dropping the record) also keeps {"data":[{"exists":false}]} from
+// matching a payload that is present but undecodable.
 // https://docs.aws.amazon.com/lambda/latest/dg/with-kinesis-filtering.html
-func filterCriteriaTouchesKey(criteria json.RawMessage, key string) (bool, error) {
+func kinesisRecordMatches(criteria json.RawMessage, target map[string]any) (bool, error) {
 	patterns, err := decodeEventFilterPatterns(criteria)
 	if err != nil {
 		return false, err
 	}
+	if len(patterns) == 0 {
+		// No usable pattern accepts every record, exactly as
+		// recordMatchesEventFilters does.
+		return true, nil
+	}
+	_, decodable := target["data"]
 	for _, pattern := range patterns {
-		if _, ok := pattern[key]; ok {
+		if _, addressesData := pattern["data"]; addressesData && !decodable {
+			continue
+		}
+		if eventPatternMatches(pattern, target) {
 			return true, nil
 		}
 	}

@@ -10,11 +10,23 @@ import (
 )
 
 const (
-	controllerTenantBindingMismatchMessage = "apptheory: microvm controller route tenant binding mismatch"
-	controllerTenantNotVerifiedMessage     = "apptheory: microvm controller route tenant is not derived from the verified claim"
+	controllerTenantBindingMismatchMessage    = "apptheory: microvm controller route tenant binding mismatch"
+	controllerTenantNotVerifiedMessage        = "apptheory: microvm controller route tenant is not derived from the verified claim"
+	controllerNamespaceBindingMismatchMessage = "apptheory: microvm controller route namespace binding mismatch"
+	controllerNamespaceNotVerifiedMessage     = "apptheory: microvm controller route namespace is not derived from the verified claim"
 )
 
 // RegisterControllerRoutes registers the canonical M16 MicroVM controller HTTP routes on an AppTheory app.
+//
+// Every route requires an authenticated principal whose claims carry the tenant
+// and the namespace the request is authorized under: the tenant from the claim
+// named by apptheory.WithTenantClaim, the namespace from the claim named by
+// WithControllerNamespaceClaim. Caller-supplied tenant and namespace values (the
+// x-tenant-id / x-namespace-id headers, the tenant_id / namespace body fields and
+// query parameters) are only cross-checked against that binding; they never
+// authorize a request. An app with no principal-aware resolver, and a controller
+// that names no namespace claim, refuse every controller request with
+// m16.microvm.tenant_binding_violation.
 func RegisterControllerRoutes(app *apptheory.App, controller *Controller) (*apptheory.App, error) {
 	if app == nil {
 		return nil, errors.New("apptheory: microvm controller route registration requires an app")
@@ -87,7 +99,7 @@ type controllerRoutePayload struct {
 
 func controllerRouteHandler(controller *Controller, command Command) apptheory.Handler {
 	return func(ctx *apptheory.Context) (*apptheory.Response, error) {
-		request, safe := controllerRequestFromHTTP(ctx, command)
+		request, safe := controllerRequestFromHTTP(ctx, controller, command)
 		if safe.Code != "" {
 			return controllerHTTPResponse(controllerErrorResponse(request, safe)), nil
 		}
@@ -102,7 +114,7 @@ func controllerRouteHandler(controller *Controller, command Command) apptheory.H
 
 func controllerInvokeRouteHandler(controller *Controller) apptheory.Handler {
 	return func(ctx *apptheory.Context) (*apptheory.Response, error) {
-		request, safe := controllerInvokeRequestFromHTTP(ctx)
+		request, safe := controllerInvokeRequestFromHTTP(ctx, controller)
 		if safe.Code != "" {
 			return controllerHTTPResponse(controllerErrorResponse(ControllerRequest{
 				Command:     CommandInvoke,
@@ -129,7 +141,7 @@ func controllerInvokeRouteHandler(controller *Controller) apptheory.Handler {
 	}
 }
 
-func controllerRequestFromHTTP(ctx *apptheory.Context, command Command) (ControllerRequest, SafeError) {
+func controllerRequestFromHTTP(ctx *apptheory.Context, controller *Controller, command Command) (ControllerRequest, SafeError) {
 	request := ControllerRequest{Command: normalizeCommand(command)}
 	if ctx == nil {
 		err := safeError(ErrorCodeInvalidControllerRequest, "apptheory: microvm controller route context is missing", "")
@@ -150,41 +162,33 @@ func controllerRequestFromHTTP(ctx *apptheory.Context, command Command) (Control
 		err := safeError(ErrorCodeTenantBindingViolation, "apptheory: microvm controller route session binding mismatch", request.RequestID)
 		return request, err
 	}
-	// Tenant binding on the MicroVM controller surface.
+	// Tenant and namespace binding on the MicroVM controller surface.
 	//
-	// When the app is configured with a principal-aware resolver, the tenant MUST be
-	// derived from the verified principal claim (WithTenantClaim). A caller-supplied
-	// tenant that disagrees with the verified claim — the x-tenant-id header, the
-	// tenant_id body field, or the tenant_id query parameter — is rejected with
-	// m16.microvm.tenant_binding_violation.
+	// Both are derived from the verified principal — the tenant from the claim named
+	// by apptheory.WithTenantClaim, the namespace from the claim named by
+	// WithControllerNamespaceClaim — and never from the request body, headers or
+	// query. A caller-supplied tenant or namespace is only cross-checked, and a
+	// disagreement is rejected with m16.microvm.tenant_binding_violation.
 	//
-	// LEGACY MODE (no principal-aware resolver configured): there is no verified
-	// tenant, and the caller-supplied x-tenant-id header / tenant query parameter
-	// remains the only tenant source. That path is UNAUTHENTICATED by design and is
-	// retained only for backward compatibility.
-	if safe := controllerTenantBindingError(ctx); safe.Code != "" {
+	// There is no compatibility path. An app that binds no verified tenant, and a
+	// controller that names no namespace claim, refuse the request: the surface
+	// never authorizes a session under a caller-chosen tenant or namespace.
+	binding, safe := controllerVerifiedBinding(ctx, controller)
+	if safe.Code != "" {
 		request.RequestID = strings.TrimSpace(ctx.RequestID)
 		return request, safe
 	}
-	if ctx.TenantID != "" && strings.TrimSpace(payload.TenantID) != "" && strings.TrimSpace(payload.TenantID) != strings.TrimSpace(ctx.TenantID) {
+	if safe := controllerCallerBindingMismatch(ctx, binding, payload.TenantID, payload.Namespace); safe.Code != "" {
 		request.RequestID = strings.TrimSpace(ctx.RequestID)
-		err := safeError(ErrorCodeTenantBindingViolation, controllerTenantBindingMismatchMessage, request.RequestID)
-		return request, err
-	}
-	if ctx.TenantID != "" && strings.TrimSpace(ctx.Query("tenant_id")) != "" && strings.TrimSpace(ctx.Query("tenant_id")) != strings.TrimSpace(ctx.TenantID) {
-		request.RequestID = strings.TrimSpace(ctx.RequestID)
-		err := safeError(ErrorCodeTenantBindingViolation, controllerTenantBindingMismatchMessage, request.RequestID)
-		return request, err
+		return request, safe
 	}
 	sessionID := defaultString(pathSessionID, bodySessionID)
-	tenantID := defaultString(strings.TrimSpace(ctx.TenantID), defaultString(payload.TenantID, ctx.Query("tenant_id")))
-	namespace := defaultString(strings.TrimSpace(payload.Namespace), defaultString(ctx.Header("x-namespace-id"), ctx.Query("namespace")))
 	request = ControllerRequest{
 		Command:                     normalizeCommand(command),
 		RequestID:                   strings.TrimSpace(ctx.RequestID),
-		TenantID:                    tenantID,
-		Namespace:                   namespace,
-		AuthContext:                 AuthContext{Subject: strings.TrimSpace(ctx.AuthIdentity), TenantID: strings.TrimSpace(ctx.TenantID), Namespace: namespace},
+		TenantID:                    binding.TenantID,
+		Namespace:                   binding.Namespace,
+		AuthContext:                 AuthContext{Subject: binding.Subject, TenantID: binding.TenantID, Namespace: binding.Namespace},
 		SessionID:                   sessionID,
 		ImageRef:                    payload.ImageRef,
 		ImageVersion:                payload.ImageVersion,
@@ -202,44 +206,33 @@ func controllerRequestFromHTTP(ctx *apptheory.Context, command Command) (Control
 	return request, SafeError{}
 }
 
-func controllerInvokeRequestFromHTTP(ctx *apptheory.Context) (ControllerInvokeRequest, SafeError) {
+func controllerInvokeRequestFromHTTP(ctx *apptheory.Context, controller *Controller) (ControllerInvokeRequest, SafeError) {
 	request := ControllerInvokeRequest{}
 	if ctx == nil {
 		err := safeError(ErrorCodeInvalidControllerRequest, "apptheory: microvm controller route context is missing", "")
 		return request, err
 	}
-	// Tenant binding on the MicroVM controller surface.
-	//
-	// When the app is configured with a principal-aware resolver, the tenant MUST be
-	// derived from the verified principal claim (WithTenantClaim). A caller-supplied
-	// tenant that disagrees with the verified claim — the x-tenant-id header or the
-	// tenant_id query parameter — is rejected with
-	// m16.microvm.tenant_binding_violation.
-	//
-	// LEGACY MODE (no principal-aware resolver configured): there is no verified
-	// tenant, and the caller-supplied x-tenant-id header / tenant query parameter
-	// remains the only tenant source. That path is UNAUTHENTICATED by design and is
-	// retained only for backward compatibility.
-	if safe := controllerTenantBindingError(ctx); safe.Code != "" {
+	// Tenant and namespace binding on the MicroVM controller surface; see
+	// controllerRequestFromHTTP.
+	binding, safe := controllerVerifiedBinding(ctx, controller)
+	if safe.Code != "" {
 		request.RequestID = strings.TrimSpace(ctx.RequestID)
 		return request, safe
 	}
-	if ctx.TenantID != "" && strings.TrimSpace(ctx.Query("tenant_id")) != "" && strings.TrimSpace(ctx.Query("tenant_id")) != strings.TrimSpace(ctx.TenantID) {
+	if safe := controllerCallerBindingMismatch(ctx, binding, "", ""); safe.Code != "" {
 		request.RequestID = strings.TrimSpace(ctx.RequestID)
-		err := safeError(ErrorCodeTenantBindingViolation, controllerTenantBindingMismatchMessage, request.RequestID)
-		return request, err
+		return request, safe
 	}
 	sessionID := strings.TrimSpace(ctx.Param("session_id"))
 	proxyPath := strings.TrimSpace(ctx.Param("proxy"))
 	if proxyPath == "" {
 		proxyPath = "/"
 	}
-	namespace := defaultString(ctx.Header("x-namespace-id"), ctx.Query("namespace"))
 	request = ControllerInvokeRequest{
 		RequestID:   strings.TrimSpace(ctx.RequestID),
-		TenantID:    strings.TrimSpace(ctx.TenantID),
-		Namespace:   namespace,
-		AuthContext: AuthContext{Subject: strings.TrimSpace(ctx.AuthIdentity), TenantID: strings.TrimSpace(ctx.TenantID), Namespace: namespace},
+		TenantID:    binding.TenantID,
+		Namespace:   binding.Namespace,
+		AuthContext: AuthContext{Subject: binding.Subject, TenantID: binding.TenantID, Namespace: binding.Namespace},
 		SessionID:   sessionID,
 		Method:      ctx.Request.Method,
 		Path:        proxyPath,
@@ -252,19 +245,96 @@ func controllerInvokeRequestFromHTTP(ctx *apptheory.Context) (ControllerInvokeRe
 	return normalizeControllerInvokeRequest(request), SafeError{}
 }
 
-// controllerTenantBindingError fails closed when the request tenant is not
-// derived from the verified principal claim. It returns an empty SafeError when
-// tenant binding is not required or the request satisfies it.
-func controllerTenantBindingError(ctx *apptheory.Context) SafeError {
-	if !ctx.TenantBindingRequired {
-		return SafeError{}
+// controllerBinding is the authorized identity a controller route request is
+// keyed and authorized under. Both values come from the verified principal's
+// claims; neither is read from the request body, headers or query.
+type controllerBinding struct {
+	TenantID  string
+	Namespace string
+	Subject   string
+}
+
+// controllerVerifiedBinding resolves the tenant and namespace a controller route
+// is authorized under. It fails closed.
+//
+// The tenant is the verified-principal claim named by apptheory.WithTenantClaim
+// and the namespace is the verified-principal claim named by
+// WithControllerNamespaceClaim. There is no compatibility path: an app with no
+// principal-aware resolver binds no verified tenant, and a controller that names
+// no namespace claim binds no verified namespace, so both refuse the request
+// rather than trust the caller's x-tenant-id / x-namespace-id header, tenant_id /
+// namespace body field or query value.
+func controllerVerifiedBinding(ctx *apptheory.Context, controller *Controller) (controllerBinding, SafeError) {
+	requestID := ""
+	if ctx != nil {
+		requestID = strings.TrimSpace(ctx.RequestID)
 	}
+	if ctx == nil || !ctx.TenantBindingRequired || !ctx.TenantBound {
+		return controllerBinding{}, safeError(ErrorCodeTenantBindingViolation, controllerTenantNotVerifiedMessage, requestID)
+	}
+	binding := controllerBinding{
+		TenantID: strings.TrimSpace(ctx.TenantID),
+		Subject:  strings.TrimSpace(ctx.AuthIdentity),
+	}
+	if binding.TenantID == "" {
+		return controllerBinding{}, safeError(ErrorCodeTenantBindingViolation, controllerTenantNotVerifiedMessage, requestID)
+	}
+	claim := ""
+	if controller != nil {
+		claim = strings.TrimSpace(controller.namespaceClaim)
+	}
+	if claim == "" {
+		return controllerBinding{}, safeError(ErrorCodeTenantBindingViolation, controllerNamespaceNotVerifiedMessage, requestID)
+	}
+	binding.Namespace = controllerVerifiedClaimString(ctx, claim)
+	if binding.Namespace == "" {
+		return controllerBinding{}, safeError(ErrorCodeTenantBindingViolation, controllerNamespaceNotVerifiedMessage, requestID)
+	}
+	return binding, SafeError{}
+}
+
+// controllerVerifiedClaimString reads a non-empty string claim from the verified
+// principal.
+func controllerVerifiedClaimString(ctx *apptheory.Context, claim string) string {
+	if ctx == nil || ctx.AuthPrincipal == nil || claim == "" {
+		return ""
+	}
+	value, ok := ctx.AuthPrincipal.Claims[claim]
+	if !ok {
+		return ""
+	}
+	text, ok := value.(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(text)
+}
+
+// controllerCallerBindingMismatch rejects every caller-supplied tenant or
+// namespace that disagrees with the verified binding. Caller values are only ever
+// cross-checked; they never become the value the request is authorized or keyed
+// under.
+func controllerCallerBindingMismatch(ctx *apptheory.Context, binding controllerBinding, bodyTenantID, bodyNamespace string) SafeError {
 	requestID := strings.TrimSpace(ctx.RequestID)
-	if !ctx.TenantBound {
-		return safeError(ErrorCodeTenantBindingViolation, controllerTenantNotVerifiedMessage, requestID)
+	tenantCandidates := []string{
+		strings.TrimSpace(ctx.Header("x-tenant-id")),
+		strings.TrimSpace(bodyTenantID),
+		strings.TrimSpace(ctx.Query("tenant_id")),
 	}
-	if headerTenant := strings.TrimSpace(ctx.Header("x-tenant-id")); headerTenant != "" && headerTenant != strings.TrimSpace(ctx.TenantID) {
-		return safeError(ErrorCodeTenantBindingViolation, controllerTenantBindingMismatchMessage, requestID)
+	for _, candidate := range tenantCandidates {
+		if candidate != "" && candidate != binding.TenantID {
+			return safeError(ErrorCodeTenantBindingViolation, controllerTenantBindingMismatchMessage, requestID)
+		}
+	}
+	namespaceCandidates := []string{
+		strings.TrimSpace(ctx.Header("x-namespace-id")),
+		strings.TrimSpace(bodyNamespace),
+		strings.TrimSpace(ctx.Query("namespace")),
+	}
+	for _, candidate := range namespaceCandidates {
+		if candidate != "" && candidate != binding.Namespace {
+			return safeError(ErrorCodeTenantBindingViolation, controllerNamespaceBindingMismatchMessage, requestID)
+		}
 	}
 	return SafeError{}
 }

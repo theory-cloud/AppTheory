@@ -1923,8 +1923,16 @@ class MicroVMLifecycleTests(unittest.TestCase):
             id_generator=lambda: "route-session",
             clock=lambda: 10.0,
             logging={"disabled": True},
+            namespace_claim="namespace_id",
         )
-        runtime = app.create_app(tier="p1", auth_hook=lambda ctx: f"identity:{ctx.tenant_id}")
+        runtime = app.create_app(
+            tier="p1",
+            auth_principal_hook=lambda _ctx: app.AuthPrincipal(
+                identity="identity:tenant-1",
+                claims={"tenant_id": "tenant-1", "namespace_id": "namespace-1"},
+            ),
+            tenant_claim="tenant_id",
+        )
         app.register_microvm_controller_routes(runtime, controller)
 
         def serve(method: str, path: str, body: dict[str, object], *, tenant_id: str = "tenant-1") -> app.Response:
@@ -2000,8 +2008,16 @@ class MicroVMLifecycleTests(unittest.TestCase):
             id_generator=lambda: "owner-session",
             clock=lambda: 10.0,
             logging={"disabled": True},
+            namespace_claim="namespace_id",
         )
-        owner = app.create_app(tier="p1", auth_hook=lambda ctx: "identity:owner")
+        owner = app.create_app(
+            tier="p1",
+            auth_principal_hook=lambda _ctx: app.AuthPrincipal(
+                identity="identity:owner",
+                claims={"tenant_id": "tenant-1", "namespace_id": "namespace-1"},
+            ),
+            tenant_claim="tenant_id",
+        )
         app.register_microvm_controller_routes(owner, controller)
 
         run = owner.serve(
@@ -2026,7 +2042,14 @@ class MicroVMLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(200, run.status)
 
-        other = app.create_app(tier="p1", auth_hook=lambda ctx: "identity:other")
+        other = app.create_app(
+            tier="p1",
+            auth_principal_hook=lambda _ctx: app.AuthPrincipal(
+                identity="identity:other",
+                claims={"tenant_id": "tenant-1", "namespace_id": "namespace-1"},
+            ),
+            tenant_claim="tenant_id",
+        )
         app.register_microvm_controller_routes(other, controller)
         denied = other.serve(
             app.Request(
@@ -2051,6 +2074,7 @@ class MicroVMLifecycleTests(unittest.TestCase):
             id_generator=lambda: "claim-session",
             clock=lambda: 10.0,
             logging={"disabled": True},
+            namespace_claim="namespace_id",
         )
 
         def claim_runtime(claims: dict[str, object]) -> app.App:
@@ -2094,7 +2118,7 @@ class MicroVMLifecycleTests(unittest.TestCase):
         for case in ("header", "body"):
             payload = {**run_body, "tenant_id": "tenant-2"}
             rejection = serve(
-                claim_runtime({"tenant_id": "tenant-1"}),
+                claim_runtime({"tenant_id": "tenant-1", "namespace_id": "namespace-1"}),
                 "POST",
                 "/microvms",
                 payload,
@@ -2118,7 +2142,7 @@ class MicroVMLifecycleTests(unittest.TestCase):
             json.loads(unbound.body.decode())["error"]["code"],
         )
 
-        invoke_mismatch = claim_runtime({"tenant_id": "tenant-1"}).serve(
+        invoke_mismatch = claim_runtime({"tenant_id": "tenant-1", "namespace_id": "namespace-1"}).serve(
             app.Request(
                 method="GET",
                 path="/microvms/claim-session/invoke/hello",
@@ -2133,7 +2157,7 @@ class MicroVMLifecycleTests(unittest.TestCase):
         )
 
         bound = serve(
-            claim_runtime({"tenant_id": "tenant-1"}),
+            claim_runtime({"tenant_id": "tenant-1", "namespace_id": "namespace-1"}),
             "POST",
             "/microvms",
             {**run_body, "tenant_id": "tenant-1"},

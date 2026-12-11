@@ -169,7 +169,7 @@ func evaluate(raw json.RawMessage) (any, error) {
 		}
 		return toGeneric(preview), nil
 	case "manifest":
-		manifest, err := naming.ManifestBuild(rulesOf(sc.Rules), sc.Sources)
+		manifest, err := naming.ManifestBuild(contextOf(sc), rulesOf(sc.Rules), sc.Sources)
 		if err != nil {
 			return nil, err
 		}

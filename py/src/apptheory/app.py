@@ -907,7 +907,7 @@ class App:
             return resp, "app.unauthorized"
 
         request_ctx.auth_identity = str(principal.identity).strip()
-        self._bind_verified_tenant(request_ctx, principal.claims)
+        self._bind_verified_principal(request_ctx, principal.claims)
         return None
 
     def _authenticate(self, request_ctx: Context) -> AuthPrincipal | None:
@@ -934,6 +934,15 @@ class App:
 
     def _tenant_binding_required(self) -> bool:
         return self._auth_principal_hook is not None or self._secure_principal_resolver is not None
+
+    def _bind_verified_principal(self, request_ctx: Context, claims: dict[str, Any] | None) -> None:
+        """Publish the verified principal's claims, then bind the configured tenant claim.
+
+        Surfaces that bind identity (tenant, namespace) read the claim from here rather
+        than from the request.
+        """
+        request_ctx.principal_claims = dict(claims or {})
+        self._bind_verified_tenant(request_ctx, claims)
 
     def _bind_verified_tenant(self, request_ctx: Context, claims: dict[str, Any] | None) -> None:
         claim = self._tenant_claim
@@ -977,7 +986,7 @@ class App:
             raise AppError("app.unauthorized", "unauthorized")
         request_ctx._secure_principal = clone_secure_principal(principal)
         request_ctx.auth_identity = principal.identity
-        self._bind_verified_tenant(request_ctx, principal.claims)
+        self._bind_verified_principal(request_ctx, principal.claims)
         required_scopes = list(scopes or [])
         if kind == AuthPostureKind.AUTHENTICATED and any(scope not in principal.scopes for scope in required_scopes):
             raise AppError("app.forbidden", "forbidden")

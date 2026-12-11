@@ -30,10 +30,18 @@ func (a *App) Handle(method, pattern string, handler Handler, opts ...RouteOptio
 // HandleStrict registers a route and returns registration errors instead of panicking.
 //
 // Fluent registration fails closed with a startup panic. The Strict variants are
-// the supported error-returning registration API for callers that register
-// conditionally and want to log the failure and continue: they return the same
-// canonical AppTheoryError the fluent path panics with, so a caller can branch on
-// it rather than recovering.
+// the supported error-returning registration API for callers that build a route
+// table conditionally: they return the same canonical AppTheoryError the fluent
+// path panics with, so startup can report the failure as a value rather than
+// recover a panic.
+//
+// A refused registration registers nothing for that entry and leaves every route
+// that did register serving, so a caller that logs the error and continues is
+// serving a partial route table. The runtime publishes no completeness signal, it
+// cannot tell whether the missing route was security-relevant, and a request whose
+// own route was refused can still be answered by a less specific route that is
+// still registered. Treat a refused registration as a startup failure unless the
+// missing route is provably not security-relevant; see docs/core-patterns.md.
 func (a *App) HandleStrict(method, pattern string, handler Handler, opts ...RouteOption) (*App, error) {
 	if a == nil {
 		return nil, errors.New("apptheory: app is nil")
@@ -396,13 +404,13 @@ func (a *App) servePortableMatch(tier Tier, normalized Request, match *routeMatc
 	}
 
 	if resp, errorCode, ok := a.authorizePortableRoute(match.Route, requestCtx, state.requestID, opts.errorResponder); ok {
-		state.tenantID = requestCtx.TenantID
+		state.tenantID = a.authenticatedTenant(requestCtx)
 		state.errorCode = errorCode
 		return resp
 	}
 	// Authentication rebinds TenantID to the verified claim. Record the tenant the
 	// request was actually authorized under, not the caller-supplied header value.
-	state.tenantID = requestCtx.TenantID
+	state.tenantID = a.authenticatedTenant(requestCtx)
 
 	if out, guardErr := applyRouteGuards(match.Route.Guards, requestCtx); guardErr != nil {
 		state.errorCode = errorCodeForError(guardErr)
@@ -479,6 +487,27 @@ func (a *App) serveRouteGuardsP0(guards []RouteGuard, requestCtx *Context, reque
 		return a.respondToServeError(opts, normErr, request, opts.fallbackRequestID), true
 	}
 	return resp, true
+}
+
+// authenticatedTenant is the tenant a request may be logged and traced under.
+//
+// When the app authenticates, only a claim-derived tenant qualifies: a
+// caller-selected X-Tenant-Id (or query value) stays visible as
+// RequestedTenantID so it can be correlated, but it is never presented as the
+// tenant the request was authorized under. An app with no authenticator keeps
+// the header-derived tenant, because there the header is the whole tenancy
+// model rather than an unverified claim about it.
+func (a *App) authenticatedTenant(ctx *Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if !a.tenantBindingRequired() {
+		return ctx.TenantID
+	}
+	if ctx.TenantBound {
+		return ctx.TenantID
+	}
+	return ""
 }
 
 func (a *App) authorizePortableRoute(matched route, requestCtx *Context, requestID string, errorResponder requestErrorResponder) (Response, string, bool) {

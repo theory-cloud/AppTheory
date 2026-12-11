@@ -189,8 +189,14 @@ require_contains "${ci}" "  pull_request_review:" \
   "the code-owner review must be able to report the generated release PR contexts"
 require_contains "${ci}" "    types: [submitted]" \
   "the review trigger must subscribe to the approval activity"
-require_contains "${ci}" "    branches: [premain, main]" \
-  "the review trigger must cover both release branches"
+# pull_request_review supports no branch filter, so the lane's base coverage is
+# the base each required job names in its own if:, which cmd/ci-guard evaluates
+# (THE-3780 rows 66 and 67). A filter written on the trigger is not modelled and
+# must not come back.
+require_not_contains "${ci}" "    branches: [premain, main]" \
+  "the review trigger must carry no branch filter: the event does not support one, so it scopes nothing"
+require_not_contains "${ci}" "    branches-ignore:" \
+  "the review trigger must carry no branch filter: the event does not support one, so it scopes nothing"
 require_not_contains "${ci}" "workflow_dispatch" \
   "CI must carry no dispatch trigger; a dispatched run never satisfies a required check"
 require_not_contains "${ci}" "inputs.release_" \
@@ -217,8 +223,8 @@ for retired_check in \
   require_not_contains ".github/release-lane.json" "${retired_check}" \
     "generated release PR required checks must not wait on product jobs that skip the release-only transformation"
 done
-require_not_contains ".github/release-lane.json" "Rubric (full gate set)" \
-  "generated release PR required checks must exclude the full rubric"
+require_not_contains ".github/release-lane.json" "Rubric evidence" \
+  "generated release PR required checks must exclude the full rubric, under the name it verifies"
 require_not_contains ".github/release-lane.json" "Verify deterministic builds" \
   "generated release PR required checks must exclude skipped deterministic builds"
 

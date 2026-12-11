@@ -93,39 +93,36 @@ assert_release_pins() {
 
 assert_go_module_pin() {
   local dir="$1"
-  python3 - "${dir}" <<'PY'
+  python3 - "${dir}" "${ROOT:-$(pwd)}" <<'PY'
 import pathlib
-import re
 import sys
 
 project = pathlib.Path(sys.argv[1])
-go_mod = project.joinpath("go.mod").read_text()
-match = re.search(
-    r"^require (github\.com/theory-cloud/apptheory(?:/v[2-9][0-9]*)?) (v([0-9]+)\.[^\s]+)$",
-    go_mod,
-    re.MULTILINE,
+repo_root = pathlib.Path(sys.argv[2])
+sys.path.insert(0, str(repo_root / "scripts"))
+import require_identity
+
+go_mod = project.joinpath("go.mod").read_text(encoding="utf-8")
+errors = require_identity.identity_errors(go_mod)
+if errors:
+    raise SystemExit("scaffold: FAIL (" + project.name + "/go.mod " + "; ".join(errors) + ")")
+try:
+    module = require_identity.expected_module(go_mod)
+except require_identity.RequireParseError as exc:
+    raise SystemExit(f"scaffold: FAIL ({project}/go.mod {exc.message})") from exc
+import_errors = require_identity.import_errors(
+    sorted(project.rglob("*.go")), module
 )
-if match is None:
-    raise SystemExit(f"scaffold: FAIL ({project}/go.mod does not contain a valid AppTheory require line)")
-module, version, version_major_text = match.groups()
-version_major = int(version_major_text)
-expected_module = "github.com/theory-cloud/" + "apptheory"
-if version_major >= 2:
-    expected_module += f"/v{version_major}"
-if module != expected_module:
-    raise SystemExit(
-        f"scaffold: FAIL ({project}/go.mod module {module} does not match version major {version_major})"
+if import_errors:
+    raise SystemExit("scaffold: FAIL (" + "; ".join(import_errors) + ")")
+versions = [
+    requirement.version
+    for requirement in require_identity.apptheory_requirements(
+        require_identity.parse_requirements(go_mod)
     )
-for source in project.rglob("*.go"):
-    text = source.read_text()
-    for imported_module in re.findall(
-        r'"(github\.com/theory-cloud/apptheory(?:/v[2-9][0-9]*)?)/', text
-    ):
-        if imported_module != expected_module:
-            raise SystemExit(
-                f"scaffold: FAIL ({source} imports {imported_module}, expected {expected_module})"
-            )
-print(f"scaffold: valid Go pin {module} {version}")
+    if requirement.module == module
+]
+print(f"scaffold: valid Go pin {module} {versions[0]}")
 PY
 }
 

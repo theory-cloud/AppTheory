@@ -4,6 +4,8 @@ export declare class MicroVMController {
     private readonly controllerID;
     private readonly clock;
     private readonly ids;
+    /** Verified-principal claim that is authoritative for the namespace. */
+    readonly namespaceClaim: string;
     constructor(client: MicroVMClient, options?: MicroVMControllerOptions);
     handle(request: MicroVMControllerRequest): Promise<MicroVMControllerResponse>;
     private handleCreate;
@@ -23,6 +25,8 @@ export declare class MicroVMRealController implements MicroVMControllerRouteTarg
     private readonly clock;
     private readonly ids;
     private readonly ttlMs;
+    /** Verified-principal claim that is authoritative for the namespace. */
+    readonly namespaceClaim: string;
     constructor(provider: MicroVMProvider, registry: MicroVMSessionRegistry, options?: MicroVMControllerOptions);
     handle(request: MicroVMControllerRequest): Promise<MicroVMControllerResponse>;
     invoke(request: MicroVMControllerInvokeRequest): Promise<MicroVMProviderInvokeOutput>;

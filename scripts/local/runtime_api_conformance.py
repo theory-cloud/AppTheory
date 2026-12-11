@@ -33,6 +33,8 @@ import sys
 import time
 from pathlib import Path
 
+from cleanup_safety import UnsafeCleanup, owned_work_root, remove_tree  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "scripts" / "local" / "conformance" / "handlers"
 PASS_MARKER = "runtime-api-conformance: PASS"
@@ -457,8 +459,22 @@ def main(argv: list[str] | None = None) -> int:
 
     # Colima shares $HOME, not the system temporary directory; the runner
     # refuses a code directory outside $HOME and the checkout.
-    workdir = Path(args.workdir) if args.workdir else Path.home() / ".cache" / f"apptheory-runtime-api-conformance-{os.getpid()}"
-    shutil.rmtree(workdir, ignore_errors=True)
+    # The work directory is created, filled with generated handlers and cleared
+    # again. It comes from a flag, so it is proved to be a directory this script
+    # owns before anything is written or removed beneath it, and every delete
+    # below goes through the same guard (Factory docs/162).
+    try:
+        workdir = owned_work_root(
+            args.workdir
+            if args.workdir
+            else Path.home() / ".cache" / f"apptheory-runtime-api-conformance-{os.getpid()}",
+            label="work directory",
+            protect=(ROOT,),
+        )
+        remove_tree(workdir, workdir.parent, label="stale conformance work directory")
+    except UnsafeCleanup as refusal:
+        print(f"{FAIL_MARKER}: refusing --workdir: {refusal}", file=sys.stderr)
+        return 2
     workdir.mkdir(parents=True, exist_ok=True)
     runner = Path(args.runner)
     profile = Path(args.profile)
@@ -521,10 +537,7 @@ def main(argv: list[str] | None = None) -> int:
         print(FAIL_MARKER)
         return 1
     finally:
-        if args.workdir is None:
-            shutil.rmtree(workdir, ignore_errors=True)
-        else:
-            shutil.rmtree(workdir, ignore_errors=True)
+        remove_tree(workdir, workdir.parent, label="conformance work directory")
 
 
 if __name__ == "__main__":

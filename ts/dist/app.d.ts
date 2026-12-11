@@ -247,6 +247,7 @@ export declare class App {
     private _authorizeSecure;
     private _tenantBindingRequired;
     private _authenticate;
+    private _bindVerifiedPrincipal;
     private _bindVerifiedTenant;
     /** Registers a WebSocket route handler by route key. */
     webSocket(routeKey: string, handler: Handler): this;

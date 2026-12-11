@@ -121,6 +121,29 @@ func TestControllerFailsClosedForTenantBindingAndRegistryHooks(t *testing.T) {
 	}
 }
 
+// The controller binds the namespace to the verified principal, so a caller that
+// names a namespace outside its claim is refused exactly like a tenant mismatch —
+// this is the namespace half of the same binding the demo principal resolves.
+func TestControllerRefusesCallerNamespaceOutsideTheVerifiedClaim(t *testing.T) {
+	app, err := buildApp(withIDGenerator(newSequentialIDs("namespace-test")))
+	if err != nil {
+		t.Fatalf("buildApp returned error: %v", err)
+	}
+
+	mismatch := invokeWithTenant(t, app, "POST", "/microvms", nil, runBody("tenant-1", "namespace-2"), "tenant-1", "namespace-1", true)
+	if mismatch.StatusCode != 403 {
+		t.Fatalf("expected namespace mismatch to fail closed with 403, got %d body=%s", mismatch.StatusCode, mismatch.Body)
+	}
+	if !strings.Contains(mismatch.Body, microvm.ErrorCodeTenantBindingViolation) {
+		t.Fatalf("expected tenant binding violation, got %s", mismatch.Body)
+	}
+
+	bound := invokeOK(t, app, "POST", "/microvms", nil, runBody("tenant-1", "namespace-1"))
+	if bound.Namespace != "namespace-1" {
+		t.Fatalf("expected the verified namespace on the session, got %q", bound.Namespace)
+	}
+}
+
 func TestListStaysTenantBoundThroughRegistryKnownSessions(t *testing.T) {
 	app, err := buildApp(withIDGenerator(newSequentialIDs("tenant-bound")))
 	if err != nil {

@@ -125,9 +125,29 @@ func checkRateLimit(ctx context.Context, limiter limited.RateLimiter, key limite
 	return decision, nil
 }
 
+// defaultRateLimitIdentifier resolves the limiter identity for one request.
+//
+// The validated identity comes first, deliberately: it is the only source a
+// caller cannot choose. A credential-derived identity is taken from the
+// credential before it is validated, so a caller that already carries a
+// validated identity could otherwise escape its own bucket for free by adding an
+// `x-api-key` or `Authorization` header — a fresh value per request is a fresh
+// bucket per request (scan row 47). Ordering the validated identity first closes
+// that escape and leaves the fallbacks below it exactly as documented.
+//
+// The remaining order is credential, then tenant, then `anonymous`. Both of the
+// middle sources can be caller-selected on a route whose auth hook did not set
+// them, which is the documented limit of this default: a route that must hold a
+// limit against an unauthenticated caller supplies its own `ExtractIdentifier`
+// (or mounts the limiter behind authentication). See
+// docs/features/http-runtime.md "Rate-limit / load-shed hooks".
 func defaultRateLimitIdentifier(ctx *Context) string {
 	if ctx == nil {
 		return anonymousRateLimitIdentifier
+	}
+
+	if id := strings.TrimSpace(ctx.AuthIdentity); id != "" {
+		return id
 	}
 
 	if apiKey := firstHeaderValue(ctx.Request.Headers, "x-api-key"); apiKey != "" {
@@ -139,10 +159,6 @@ func defaultRateLimitIdentifier(ctx *Context) string {
 		if token := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer ")); token != "" {
 			return fingerprintRateLimitCredentialIdentifier("bearer", token)
 		}
-	}
-
-	if id := strings.TrimSpace(ctx.AuthIdentity); id != "" {
-		return id
 	}
 
 	if tenant := strings.TrimSpace(ctx.TenantID); tenant != "" {

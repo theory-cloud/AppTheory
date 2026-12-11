@@ -351,15 +351,17 @@ func TestFunctionByInvokeNameResolvesANameAndAnArn(t *testing.T) {
 
 func TestLambdaInvokeFrontDispatchesToTheContainer(t *testing.T) {
 	invoked := make(chan []byte, 1)
-	runner := &Runner{
-		options: Options{},
-		spec: &Spec{
-			Functions: []FunctionSpec{{LogicalID: "Worker", Stack: "S"}},
-			Resources: []ResourceSpec{
-				{Stack: "S", LogicalID: "Worker", Type: typeLambdaFunction, Properties: json.RawMessage(`{"FunctionName":"worker"}`)},
-			},
+	// The front verifies the caller's signature and the run that issued the
+	// credential (row 22), so the test signs exactly as a function container's
+	// SDK client does.
+	runner := iamTestRunner(t)
+	runner.spec = &Spec{
+		Functions: []FunctionSpec{{LogicalID: "Worker", Stack: "S"}},
+		Resources: []ResourceSpec{
+			{Stack: "S", LogicalID: "Worker", Type: typeLambdaFunction, Properties: json.RawMessage(`{"FunctionName":"worker"}`)},
 		},
 	}
+	credential := at22Credential(t, runner)
 	front := &lambdaInvokeFront{runner: runner, invokerFor: func(id string) (Invoker, bool) {
 		if id != "Worker" {
 			return nil, false
@@ -370,6 +372,7 @@ func TestLambdaInvokeFrontDispatchesToTheContainer(t *testing.T) {
 		}}, true
 	}}
 	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, lambdaInvokePathPrefix+"worker"+lambdaInvokePathSuffix, strings.NewReader(`{"hello":"world"}`))
+	at22Sign(t, request, credential, "lambda", `{"hello":"world"}`)
 	recorder := httptest.NewRecorder()
 	front.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK {
@@ -388,18 +391,30 @@ func TestLambdaInvokeFrontDispatchesToTheContainer(t *testing.T) {
 	}
 
 	missing := httptest.NewRecorder()
-	front.ServeHTTP(missing, httptest.NewRequestWithContext(context.Background(), http.MethodPost, lambdaInvokePathPrefix+"missing"+lambdaInvokePathSuffix, nil))
+	missingRequest := httptest.NewRequestWithContext(context.Background(), http.MethodPost, lambdaInvokePathPrefix+"missing"+lambdaInvokePathSuffix, nil)
+	at22Sign(t, missingRequest, credential, "lambda", "")
+	front.ServeHTTP(missing, missingRequest)
 	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), "ResourceNotFoundException") {
 		t.Fatalf("an unknown function must be a named 404, got %d: %s", missing.Code, missing.Body.String())
 	}
 	badPath := httptest.NewRecorder()
-	front.ServeHTTP(badPath, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/nope", nil))
+	badPathRequest := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/nope", nil)
+	at22Sign(t, badPathRequest, credential, "lambda", "")
+	front.ServeHTTP(badPath, badPathRequest)
 	if badPath.Code != http.StatusNotFound {
 		t.Fatalf("an unknown path must be 404, got %d", badPath.Code)
 	}
+	// The read half of the same resource is served (GetFunction), so an
+	// unsigned read is refused by the signature check, not by its method, and an
+	// unsupported method is still a named 405.
 	get := httptest.NewRecorder()
-	front.ServeHTTP(get, httptest.NewRequestWithContext(context.Background(), http.MethodGet, lambdaInvokePathPrefix+"worker"+lambdaInvokePathSuffix, nil))
-	if get.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("a GET must be refused, got %d", get.Code)
+	front.ServeHTTP(get, httptest.NewRequestWithContext(context.Background(), http.MethodGet, lambdaInvokePathPrefix+"worker", nil))
+	if get.Code != http.StatusForbidden {
+		t.Fatalf("an unsigned configuration read must be refused, got %d", get.Code)
+	}
+	unsupported := httptest.NewRecorder()
+	front.ServeHTTP(unsupported, httptest.NewRequestWithContext(context.Background(), http.MethodDelete, lambdaInvokePathPrefix+"worker"+lambdaInvokePathSuffix, nil))
+	if unsupported.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("an unsupported method must be refused, got %d", unsupported.Code)
 	}
 }

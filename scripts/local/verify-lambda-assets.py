@@ -28,9 +28,9 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -38,9 +38,28 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Callable
+
+from cleanup_safety import UnsafeCleanup, owned_root, owned_work_root, remove_tree  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_WORK = Path.home() / ".cache" / "apptheory-lambda-assets"
+# The work root the run resolved from --work-dir. `synthesize` runs inside a
+# loop, so the proven root is carried here instead of being re-derived from an
+# unproven value.
+WORK_ROOT: list[Path] = [DEFAULT_WORK]
+
+
+def resolve_work_root(raw: Path) -> Path:
+    """Prove `--work-dir` is a directory this script owns before using it.
+
+    The default (`$HOME/.cache/apptheory-lambda-assets`) is the documented owned
+    root; an override is held to the same proof a delete needs, and the checkout
+    is protected because synthesized assets must never land in it.
+    """
+    return owned_work_root(raw, label="work directory", protect=(ROOT,))
+
+
 SYNTH_TIMEOUT = 900
 INVOKE_TIMEOUT = 120
 READY_TIMEOUT = 120
@@ -235,7 +254,7 @@ def ensure_example_dependencies(example_dir: Path) -> None:
 def synthesize(case: AssetCase, out_dir: Path) -> Path:
     example_dir = ROOT / case.example
     ensure_example_dependencies(example_dir)
-    shutil.rmtree(out_dir, ignore_errors=True)
+    remove_tree(out_dir, WORK_ROOT[0], label=f"{case.name} synthesis output")
     out_dir.mkdir(parents=True, exist_ok=True)
     result = run(
         [
@@ -340,10 +359,37 @@ def host_port(name: str) -> int:
         raise AssetFailure(f"{name}: unexpected published port {result.stdout.strip()!r}") from exc
 
 
-def invoke(name: str, port: int, case: AssetCase) -> dict:
-    deadline = time.monotonic() + READY_TIMEOUT
+# These are the ways a container that is still binding its port answers, and the
+# loop below exists to retry them until READY_TIMEOUT. A reset while the response
+# head is read arrives as `http.client.RemoteDisconnected` -- an HTTPException,
+# not a URLError -- and used to escape this loop as a traceback, so a woken
+# runtime was reported as a broken asset instead of a retried attempt.
+RETRYABLE_INVOKE_ERRORS: tuple[type[BaseException], ...] = (
+    urllib.error.URLError,
+    TimeoutError,
+    ConnectionError,
+    http.client.HTTPException,
+    json.JSONDecodeError,
+)
+
+
+def invoke(
+    name: str,
+    port: int,
+    case: AssetCase,
+    *,
+    opener: Callable[..., Any] | None = None,
+    monotonic: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
+    log_reader: Callable[[], object] | None = None,
+) -> dict:
+    opener = urllib.request.urlopen if opener is None else opener
+    monotonic = time.monotonic if monotonic is None else monotonic
+    sleep = time.sleep if sleep is None else sleep
+    log_reader = (lambda: run(["docker", "logs", name], timeout=60)) if log_reader is None else log_reader
+    deadline = monotonic() + READY_TIMEOUT
     last_error = ""
-    while time.monotonic() < deadline:
+    while monotonic() < deadline:
         request = urllib.request.Request(
             f"http://127.0.0.1:{port}{INVOCATION_PATH}",
             data=event_body(case),
@@ -351,15 +397,14 @@ def invoke(name: str, port: int, case: AssetCase) -> dict:
             headers={"content-type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=INVOKE_TIMEOUT) as response:
+            with opener(request, timeout=INVOKE_TIMEOUT) as response:
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             last_error = f"HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')}"
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-            last_error = str(exc)
-        time.sleep(0.5)
-    logs = run(["docker", "logs", name], timeout=60)
-    raise AssetFailure(f"{case.name}: runtime never answered ({last_error})", combined(logs))
+        except RETRYABLE_INVOKE_ERRORS as exc:
+            last_error = f"{type(exc).__name__}: {exc}"
+        sleep(0.5)
+    raise AssetFailure(f"{case.name}: runtime never answered ({last_error})", combined(log_reader()))
 
 
 def assert_invocation(case: AssetCase, result: dict) -> None:
@@ -392,7 +437,7 @@ def run_case(case: AssetCase, work_dir: Path, checkout: str, keep: bool) -> str:
     finally:
         remove_container(name)
         if not keep:
-            shutil.rmtree(work_dir / case.name, ignore_errors=True)
+            remove_tree(work_dir / case.name, work_dir, label=f"{case.name} built asset")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -400,6 +445,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--work-dir", type=Path, default=DEFAULT_WORK)
     parser.add_argument("--keep", action="store_true", help="keep the synthesized assets for inspection")
     args = parser.parse_args(argv)
+
+    # The work root is created, filled with synthesized assets and cleared again.
+    # It comes from a flag, so it is proved to be a directory this script owns
+    # before anything is written or removed beneath it: an empty, relative,
+    # symlinked, $HOME, root, working-directory or checkout value is refused
+    # (Factory docs/162).
+    try:
+        work_root = resolve_work_root(args.work_dir)
+    except UnsafeCleanup as refusal:
+        print(f"lambda-assets: FAIL (refusing --work-dir: {refusal})", file=sys.stderr)
+        return 1
+    WORK_ROOT[0] = work_root
+    args.work_dir = work_root
 
     if subprocess.run(["docker", "info"], capture_output=True, text=True, check=False).returncode != 0:
         print("lambda-assets: FAIL (Docker is unavailable; start Colima/Docker first)", file=sys.stderr)
@@ -442,8 +500,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  PASS  {detail}")
 
     if not args.keep:
+        # The work root is the one directory this script owns, so removing it is
+        # allowed only while it is still that same proven directory and is empty.
+        work_root_path = owned_root(WORK_ROOT[0])
+        if work_root_path == Path(work_root_path.anchor).resolve():
+            raise UnsafeCleanup(f"refusing to remove the filesystem root {work_root_path}")
         try:
-            args.work_dir.rmdir()
+            work_root_path.rmdir()
         except OSError:
             pass
     print("lambda-assets: PASS")

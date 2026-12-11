@@ -13,6 +13,8 @@ on:
   pull_request:
     branches: [staging, premain, main]
     types: [opened, synchronize, reopened, ready_for_review]
+  pull_request_review:
+    types: [submitted]
   workflow_dispatch:
     inputs:
       release_pr_number:
@@ -25,7 +27,7 @@ jobs:
       - run: echo ok
   release-train-promotion:
     name: Release train promotion gate
-    if: github.event_name == 'pull_request'
+    if: (github.event_name == 'pull_request' || github.event_name == 'pull_request_review') && (github.event.pull_request.base.ref == 'premain' || github.event.pull_request.base.ref == 'main')
     runs-on: ubuntu-latest
     steps:
       - run: echo ok
@@ -114,6 +116,7 @@ func evaluateText(t *testing.T, text string) ([]string, error) {
 	failures = append(failures, checkNoGatingPush(workflow)...)
 	failures = append(failures, checkNoDeadJobs(jobs)...)
 	failures = append(failures, checkRequiredReleaseContexts(jobs)...)
+	failures = append(failures, checkReviewLaneCoverage(workflow, jobs)...)
 	failures = append(failures, checkExactConditions(jobs)...)
 	failures = append(failures, checkBackmergeExemption(jobs)...)
 	failures = append(failures, checkCanary(jobs)...)
@@ -480,8 +483,7 @@ func TestGuardRejectsUnknownNeed(t *testing.T) {
 // report on a premain or main review, because the code-owner approval is the one
 // eligible event a generated release pull request can produce.
 func TestGuardRejectsUnlistedReleaseJobOnPullRequestReview(t *testing.T) {
-	text := strings.Replace(baseWorkflow, "  workflow_dispatch:\n",
-		"  pull_request_review:\n    types: [submitted]\n  workflow_dispatch:\n", 1)
+	text := baseWorkflow
 	text += "\n  sneaky-review:\n    name: Sneaky review\n    if: github.event_name == 'pull_request_review' && github.event.pull_request.base.ref == 'premain'\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo sneaky\n"
 	mustFailWith(t, text, "runs on a pull request into premain or main")
 }
@@ -489,8 +491,8 @@ func TestGuardRejectsUnlistedReleaseJobOnPullRequestReview(t *testing.T) {
 // TestGuardRejectsUnmodeledReviewActivity keeps the review trigger narrow: only
 // the submitted activity (the approval) is modeled.
 func TestGuardRejectsUnmodeledReviewActivity(t *testing.T) {
-	text := strings.Replace(baseWorkflow, "  workflow_dispatch:\n",
-		"  pull_request_review:\n    types: [dismissed]\n  workflow_dispatch:\n", 1)
+	text := strings.Replace(baseWorkflow, "  pull_request_review:\n    types: [submitted]\n",
+		"  pull_request_review:\n    types: [dismissed]\n", 1)
 	if _, err := evaluateText(t, text); err == nil || !strings.Contains(err.Error(), "only the submitted activity type is modeled") {
 		t.Fatalf("an unmodeled review activity must fail closed, got: %v", err)
 	}
@@ -627,4 +629,76 @@ func TestGuardRejectsBackmergeHeadBindingsWidened(t *testing.T) {
 		t.Fatal("head repository: fixture was not modified")
 	}
 	mustFailWith(t, text, "PR_HEAD_REPOSITORY")
+}
+
+// TestGuardRejectsReviewBranchFilter pins THE-3780 row 67: pull_request_review
+// supports no branch filter, so a `branches:` key there scopes nothing the
+// classifier can trust. It was previously recorded as the review lane's base
+// coverage, which meant a filter GitHub may ignore decided which bases the guard
+// believed were covered.
+func TestGuardRejectsReviewBranchFilter(t *testing.T) {
+	text := strings.Replace(baseWorkflow,
+		"  pull_request_review:\n    types: [submitted]\n",
+		"  pull_request_review:\n    types: [submitted]\n    branches: [premain, main]\n", 1)
+	mustFailWith(t, text, "the event supports no branch filter")
+}
+
+// TestGuardRejectsBranchPatternInAFilter pins THE-3780 row 25: every branch
+// filter is compared as an exact name, so a glob or a negation is refused
+// instead of being recorded as a branch that does not exist.
+func TestGuardRejectsBranchPatternInAFilter(t *testing.T) {
+	for _, want := range []string{"premain*", "main/**", "!premain", "release-please--branches--p?emain"} {
+		mutated := strings.Replace(baseWorkflow, "branches: [staging, premain, main]",
+			"branches: [staging, '"+want+"', main]", 1)
+		mustFailWith(t, mutated, "is a pattern")
+	}
+}
+
+// TestGuardAcceptsExactBranchNames is the ordinary-success control for row 25:
+// the exact enumeration still classifies, so the refusal is aimed at patterns
+// rather than at branch filters in general.
+func TestGuardAcceptsExactBranchNames(t *testing.T) {
+	mustPass(t, baseWorkflow)
+}
+
+// TestGuardRejectsAReviewMentionThatIsNotAReviewBase pins THE-3780 row 66: the
+// review lane's coverage is decided by evaluating each job's condition under the
+// review event. A condition that merely contains the branch name -- here a
+// predicate that excludes the head branch -- must not read as covering it.
+func TestGuardRejectsAReviewMentionThatIsNotAReviewBase(t *testing.T) {
+	mentionOnly := &jobClass{
+		id:      "release-train-promotion",
+		name:    "Release train promotion gate",
+		ifText:  "github.event.pull_request.head.ref != 'premain'",
+		prBases: map[string]bool{premainBranch: true, mainBranch: true},
+		prReviewBases: map[string]bool{
+			mainBranch: true,
+		},
+	}
+	wf := &workflowFile{path: ciWorkflowPath, ctx: triggerContext{hasPullRequestReview: true}}
+	failures := checkReviewLaneCoverage(wf, []classifiedJob{{id: mentionOnly.id, class: mentionOnly}})
+	if len(failures) != 1 {
+		t.Fatalf("a review lane that mentions premain without covering it must fail once, got: %v", failures)
+	}
+	if !strings.Contains(failures[0], `"premain"`) {
+		t.Fatalf("the failure must name the uncovered base, got: %v", failures)
+	}
+
+	covered := &jobClass{
+		id:            "release-train-promotion",
+		name:          "Release train promotion gate",
+		prReviewBases: map[string]bool{premainBranch: true, mainBranch: true},
+	}
+	wf = &workflowFile{path: ciWorkflowPath, ctx: triggerContext{hasPullRequestReview: true}}
+	if failures := checkReviewLaneCoverage(wf, []classifiedJob{{id: covered.id, class: covered}}); len(failures) != 0 {
+		t.Fatalf("a job that reports on both release-branch reviews must pass, got: %v", failures)
+	}
+}
+
+// TestGuardRejectsAMissingReviewTrigger keeps the review lane honest from the
+// other side: ci.yml without the trigger still looks green on every pull request
+// while its required contexts never report on a generated release pull request.
+func TestGuardRejectsAMissingReviewTrigger(t *testing.T) {
+	text := strings.Replace(baseWorkflow, "  pull_request_review:\n    types: [submitted]\n", "", 1)
+	mustFailWith(t, text, "must declare the pull_request_review: submitted trigger")
 }
