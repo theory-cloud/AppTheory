@@ -152,6 +152,38 @@ RELEASE_HEADER = b"apptheory-validation-release-v1\n"
 NORMALIZED_HEADER = b"apptheory-validation-release-normalized-v1\n"
 RELEASE_DERIVED_HEADER = b"apptheory-validation-release-derived-v1\n"
 SCOPE_HEADER = b"apptheory-validation-scope-v1\n"
+# The dependency projection has two spellings of the same file set. The raw one
+# is the historical identity every committed record already carries, so its
+# header and its exact bytes may never move; the normalized one is the same set
+# with only AppTheory's own version fields projected out, which is what lets a
+# release-version bump stay verifiable without re-running the scan. It is
+# structural rather than a literal substitution precisely because a dependency
+# claim must not absorb a third-party value that happens to spell the version
+# (ADV-AT1403-01): see normalize_dependency_input_bytes.
+DEPENDENCY_NORMALIZED_HEADER = b"apptheory-validation-dependency-normalized-v1\n"
+
+# The version slots a release actually rewrites for AppTheory's own packages.
+# Every other byte of a security input stays exactly as written, so a third-party
+# spec that spells the tracked version cannot move through the projection.
+DEPENDENCY_OWN_VERSION_SENTINEL = VERSION_TOKEN.decode("ascii")
+DEPENDENCY_OWN_PACKAGE_NAMES = ("@theory-cloud/apptheory-cdk", "@theory-cloud/apptheory")
+DEPENDENCY_OWN_MANIFESTS = ("ts/package.json", "cdk/package.json")
+DEPENDENCY_OWN_LOCKFILES = ("ts/package-lock.json", "cdk/package-lock.json")
+DEPENDENCY_EXAMPLE_LOCK_PATTERN = "examples/cdk/*/package-lock.json"
+DEPENDENCY_PYPROJECT = "py/pyproject.toml"
+DEPENDENCY_NODE_MODULES_PREFIX = "node_modules/"
+DEPENDENCY_NODE_MODULES_INFIX = "/node_modules/"
+TOML_TABLE_RE = re.compile(r"^\s*\[\[?(?P<name>[^\[\]]+)\]\]?\s*$")
+TOML_PROJECT_VERSION_RE = re.compile(
+    r"^(?P<prefix>\s*version\s*=\s*)(?P<quote>[\"'])(?P<value>[^\"']*)(?P=quote)(?P<rest>.*)$"
+)
+
+# How a dependency-scan record was accepted. The distinct spellings exist so a
+# reader can tell "the security inputs are byte-identical" from "the security
+# inputs differ only by the release version literal"; collapsing them would make
+# the weaker claim indistinguishable from the stronger one.
+DEPENDENCY_MODE_EXACT = "dependency-scan-verified"
+DEPENDENCY_MODE_RELEASE_TRANSFORMATION = "dependency-scan-release-transformation-verified"
 
 DEFAULT_RUNNER = {
     "maxWorkers": 2,
@@ -189,6 +221,12 @@ RECORD_KEYS = {
     "consumed",
     "reviews",
     "producer",
+}
+
+DEPENDENCY_KEYS = {
+    "digest",
+    "normalizedDigest",
+    "fileCount",
 }
 
 COMMAND_KEYS = {
@@ -850,6 +888,170 @@ def normalize_release_only_bytes(relative: str, data: bytes, version: str) -> by
     return normalize_release_bytes(data, version)
 
 
+def parse_dependency_json_bytes(data: bytes) -> Any | None:
+    """Parse a dependency input's JSON, or ``None`` when it is not one document.
+
+    Every refusal here is deliberate and closed: an unparseable document, a
+    repeated key (a consumer that reads the last one and a consumer that reads
+    the first see different documents) and a non-finite number all return
+    ``None``, which the caller turns into "no projection". A file the projection
+    cannot read is a file whose bytes must match exactly, never one that inherits
+    the release allowance by accident.
+    """
+
+    def reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        document: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in document:
+                raise ValueError(f"repeated key {key!r}")
+            document[key] = value
+        return document
+
+    def reject_constant(literal: str) -> Any:
+        raise ValueError(f"non-standard literal {literal!r}")
+
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    try:
+        return json.loads(text, object_pairs_hook=reject_duplicate_keys, parse_constant=reject_constant)
+    except (ValueError, json.JSONDecodeError):
+        return None
+
+
+def canonical_dependency_json_bytes(document: Any) -> bytes | None:
+    """Re-serialize a projected dependency document, or ``None`` if it cannot be.
+
+    Key order is normalized because a release lane that maintains a JSON file
+    parses and writes it back; the *set* of keys and every value stay bound.
+    """
+    try:
+        return json.dumps(
+            document, ensure_ascii=True, allow_nan=False, sort_keys=True, separators=(",", ":")
+        ).encode("ascii")
+    except (TypeError, ValueError):
+        return None
+
+
+def normalize_dependency_pyproject_bytes(data: bytes, version: str) -> bytes:
+    """Project ``[project] version`` and nothing else out of a TOML manifest.
+
+    The table matters: ``py/pyproject.toml`` carries version-looking strings in
+    dependency constraints, in build requirements and in tool sections, and a
+    release moves exactly one of them. A section header is the structural
+    boundary available without a TOML parser dependency; an assignment outside
+    ``[project]`` is never projected, so a third-party pin cannot be mistaken for
+    AppTheory's own version. A file that is not UTF-8 is returned unchanged.
+    """
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data
+    table = ""
+    projected: list[str] = []
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        ending = line[len(body) :]
+        header = TOML_TABLE_RE.match(body)
+        if header:
+            table = header.group("name").strip()
+            projected.append(line)
+            continue
+        if table == "project":
+            assignment = TOML_PROJECT_VERSION_RE.match(body)
+            if assignment and assignment.group("value") == version:
+                body = (
+                    f"{assignment.group('prefix')}{assignment.group('quote')}"
+                    f"{DEPENDENCY_OWN_VERSION_SENTINEL}{assignment.group('quote')}"
+                    f"{assignment.group('rest')}"
+                )
+        projected.append(body + ending)
+    return "".join(projected).encode("utf-8")
+
+
+def normalize_dependency_input_bytes(relative: str, data: bytes, version: str) -> bytes:
+    """Project one security input to what its *dependency content* contributes.
+
+    ``normalize_release_bytes`` replaces every occurrence of the tracked version
+    literal. That is the right question for a scope digest -- "did this file move
+    on this release?" -- and the wrong one for a dependency claim -- "did this
+    dependency move?" -- because a third-party spec that happens to spell
+    ``7.7.0`` projects onto the same token as AppTheory's own ``7.7.0``. A
+    release that moved that spec to ``7.8.0-rc`` at the same time would then look
+    like a pure release version bump (ADV-AT1403-01), and so would ``17.7.0``,
+    ``~7.7.0`` and ``github:org/repo#v7.7.0``.
+
+    The projection is therefore structural and position-aware: it parses the
+    file and replaces only the slots a release actually rewrites for AppTheory's
+    own package --
+
+    * ``ts/package.json`` / ``cdk/package.json``: the top-level ``version`` only.
+      Every dependency map is left exactly as written.
+    * ``ts/package-lock.json`` / ``cdk/package-lock.json``: the top-level
+      ``version`` and ``packages[""].version`` only. Every ``node_modules``
+      entry is left exactly as written.
+    * ``examples/cdk/*/package-lock.json``: the local ``packages`` entries that
+      are not ``node_modules`` paths and that name an AppTheory package -- the
+      ``../../../cdk`` / ``../../../ts`` links a release lane rewrites. Their
+      ``version`` is the only field touched; ``dependencies``, ``resolved``,
+      ``integrity`` and every third-party package stay as written.
+    * ``py/pyproject.toml``: the ``version`` assignment in the ``[project]``
+      table only.
+
+    Everything else -- ``go.mod``, ``go.sum``, ``requirements*.txt``, an
+    unparseable document, or any future release-only input whose structure is
+    not one of the shapes above -- returns its bytes unchanged. No projection
+    means any change to it is a dependency change, which is the fail-closed
+    direction: an unknown security input cannot inherit the release allowance by
+    being unknown.
+    """
+    if not version:
+        return data
+    if relative in DEPENDENCY_OWN_MANIFESTS:
+        document = parse_dependency_json_bytes(data)
+        if not isinstance(document, dict):
+            return data
+        if document.get("version") == version:
+            document["version"] = DEPENDENCY_OWN_VERSION_SENTINEL
+        canonical = canonical_dependency_json_bytes(document)
+        return data if canonical is None else canonical
+    if relative in DEPENDENCY_OWN_LOCKFILES:
+        document = parse_dependency_json_bytes(data)
+        if not isinstance(document, dict):
+            return data
+        if document.get("version") == version:
+            document["version"] = DEPENDENCY_OWN_VERSION_SENTINEL
+        packages = document.get("packages")
+        root = packages.get("") if isinstance(packages, dict) else None
+        if isinstance(root, dict) and root.get("version") == version:
+            root["version"] = DEPENDENCY_OWN_VERSION_SENTINEL
+        canonical = canonical_dependency_json_bytes(document)
+        return data if canonical is None else canonical
+    if fnmatch.fnmatchcase(relative, DEPENDENCY_EXAMPLE_LOCK_PATTERN):
+        document = parse_dependency_json_bytes(data)
+        if not isinstance(document, dict):
+            return data
+        packages = document.get("packages")
+        if isinstance(packages, dict):
+            for key, entry in packages.items():
+                if not isinstance(key, str) or not isinstance(entry, dict):
+                    continue
+                if key.startswith(DEPENDENCY_NODE_MODULES_PREFIX):
+                    continue
+                if DEPENDENCY_NODE_MODULES_INFIX in key:
+                    continue
+                if entry.get("name") not in DEPENDENCY_OWN_PACKAGE_NAMES:
+                    continue
+                if entry.get("version") == version:
+                    entry["version"] = DEPENDENCY_OWN_VERSION_SENTINEL
+        canonical = canonical_dependency_json_bytes(document)
+        return data if canonical is None else canonical
+    if relative == DEPENDENCY_PYPROJECT:
+        return normalize_dependency_pyproject_bytes(data, version)
+    return data
+
+
 def normalize_release_notes_bytes(relative: str, data: bytes) -> bytes:
     """Project a release-notes file to what it contributes to product proof.
 
@@ -1119,6 +1321,7 @@ class Snapshot:
     release_count: int
     release_version: str
     dependency_digest: str
+    dependency_normalized_digest: str
     dependency_count: int
 
     def global_identity(self) -> tuple[str, str, str]:
@@ -1133,6 +1336,7 @@ def load_snapshot(root: Path, registry: Registry) -> Snapshot:
     release_lines: list[bytes] = []
     normalized_lines: list[bytes] = []
     dependency_lines: list[bytes] = []
+    dependency_normalized_lines: list[bytes] = []
     packed_members: dict[str, tuple[tuple[str, str], ...]] = {}
     source_count = release_count = dependency_count = 0
 
@@ -1143,6 +1347,7 @@ def load_snapshot(root: Path, registry: Registry) -> Snapshot:
         release_only = matches_release_only(relative, registry)
         release_notes = release_only and matches_release_notes(relative, registry)
         derived = matches_release_derived(relative, registry) if release_only else None
+        security_input = matches_security_input(relative, registry)
         files[relative] = FileEntry(
             mode=mode,
             data=data,
@@ -1152,7 +1357,7 @@ def load_snapshot(root: Path, registry: Registry) -> Snapshot:
             release_derived_entry=derived[0] if derived else "",
         )
         content_digest = sha256_bytes(data)
-        if matches_security_input(relative, registry):
+        if security_input:
             dependency_count += 1
             dependency_lines.append(b"%d\t%s\t%s\n" % (mode, relative.encode("utf-8"), content_digest.encode("ascii")))
         if release_only:
@@ -1181,9 +1386,30 @@ def load_snapshot(root: Path, registry: Registry) -> Snapshot:
                 b"%d\t%s\t%s\n"
                 % (mode, normalized_path.encode("utf-8"), sha256_bytes(normalized).encode("ascii"))
             )
+            if security_input:
+                # Not the release-only projection: a dependency claim must move
+                # only where a release rewrites AppTheory's own version fields,
+                # never on a third-party value that happens to spell the version.
+                dependency_normalized_lines.append(
+                    b"%d\t%s\t%s\n"
+                    % (
+                        mode,
+                        relative.encode("utf-8"),
+                        sha256_bytes(
+                            normalize_dependency_input_bytes(relative, data, version)
+                        ).encode("ascii"),
+                    )
+                )
         else:
             source_count += 1
             source_lines.append(b"%d\t%s\t%s\n" % (mode, relative.encode("utf-8"), content_digest.encode("ascii")))
+            if security_input:
+                # A non-release-only dependency input has no version projection:
+                # its bytes are its identity, exactly as they are in the raw
+                # dependency digest.
+                dependency_normalized_lines.append(
+                    b"%d\t%s\t%s\n" % (mode, relative.encode("utf-8"), content_digest.encode("ascii"))
+                )
 
     require_single_release_derived_artifacts(files, registry)
     for relative, members in sorted(packed_members.items()):
@@ -1198,6 +1424,9 @@ def load_snapshot(root: Path, registry: Registry) -> Snapshot:
         release_count=release_count,
         release_version=version,
         dependency_digest=sha256_bytes(SOURCE_HEADER + b"".join(sorted(dependency_lines))),
+        dependency_normalized_digest=sha256_bytes(
+            DEPENDENCY_NORMALIZED_HEADER + b"".join(sorted(dependency_normalized_lines))
+        ),
         dependency_count=dependency_count,
     )
 
@@ -1677,23 +1906,235 @@ def record_tainted(record: dict[str, Any]) -> bool:
     return "changed during the run" in reason
 
 
-def dependency_scan_state(record: dict[str, Any], gate: dict[str, Any], snapshot: Snapshot) -> tuple[bool, str]:
+def security_inputs_outside_scope(snapshot: Snapshot, gate: dict[str, Any], registry: Registry) -> list[str]:
+    """Dependency inputs the gate's declared scope does not read.
+
+    The release-transformation allowance below leans on one thing that is already
+    proven equal to the candidate tree: the gate's own scope digest. That
+    reasoning only holds when the scope reads *every* dependency input. A
+    dependency input outside the gate's paths would be a file whose bytes nothing
+    binds, so the allowance would silently extend proof over content no record
+    ever looked at. It is therefore a hard precondition, and one that is
+    re-derived from this tree rather than trusted from the registry: adding a
+    ``securityInputs`` entry without adding it to the gate's paths fails closed
+    here instead of passing on a stale assumption.
+    """
+    patterns = [str(item) for item in gate.get("paths", [])]
+    return sorted(
+        relative
+        for relative in snapshot.files
+        if matches_security_input(relative, registry) and not matches_any(relative, patterns)
+    )
+
+
+@dataclass(frozen=True)
+class DependencyBinding:
+    """The single decision about whether a dependency-scan record binds this tree.
+
+    ``reason`` is a bare human reason, so both call sites can present the same
+    text without re-deriving the rule. ``inputs_changed`` distinguishes "the
+    security inputs are not the ones this record scanned" from "the scan is no
+    longer fresh", because the two have different remedies.
+    """
+
+    ok: bool
+    reason: str
+    mode: str
+    inputs_changed: bool
+
+
+def release_version_residue_detail(snapshot: Snapshot, registry: Registry) -> str:
+    """Why a record without a structural projection cannot bind this tree.
+
+    A v1 record carries no ``dependency.normalizedDigest``, so the only thing
+    known about the tree it scanned is that the *blind* release projection --
+    every occurrence of the version literal, anywhere -- lined up. That
+    projection cannot distinguish AppTheory's own version from a third-party spec
+    that happens to spell it, which is how a real dependency change
+    (``"left-pad": "7.7.0"`` to ``"7.8.0-rc"``) rode a release undetected
+    (ADV-AT1403-01).
+
+    The residue test restores the distinction without touching the projection the
+    committed record was produced under. For every release-only dependency input
+    in the candidate tree:
+
+    * the raw bytes may not contain the version token at all, so no value in the
+      scanned tree could have been the token that the candidate reads as such;
+    * after the structural projection replaces AppTheory's own version fields,
+      the release version may not appear anywhere else -- as ``7.8.0-rc``, or
+      inside ``17.8.0-rc``, ``~7.8.0-rc`` or ``#v7.8.0-rc``, since a substring is
+      a substring.
+
+    Both hold, and any byte sequence that differed between the scanned tree and
+    this tree would have had to spell the release version (or the token) right
+    here: the blind projection maps the old and new literal onto one token, so a
+    differing region must contain one of them. With none present, every
+    third-party byte is identical to what the scan covered.
+    """
+    literal = snapshot.release_version.encode("utf-8")
+    if not literal:
+        return "the tracked release version is missing, so no release transformation can be identified"
+    for relative in sorted(snapshot.files):
+        entry = snapshot.files[relative]
+        if not entry.release_only or not matches_security_input(relative, registry):
+            continue
+        if VERSION_TOKEN in entry.data:
+            return (
+                f"release-only dependency input {relative!r} already carries the release version token, "
+                "so the release projection cannot be trusted for it"
+            )
+        projected = normalize_dependency_input_bytes(relative, entry.data, snapshot.release_version)
+        if literal in projected:
+            return (
+                f"release-only dependency input {relative!r} carries the release version "
+                f"{snapshot.release_version} outside AppTheory's own version fields, so a third-party "
+                "change could hide inside the release transformation"
+            )
+    return ""
+
+
+def release_transformation_detail(
+    record: dict[str, Any],
+    gate: dict[str, Any],
+    snapshot: Snapshot,
+    scope: str,
+    registry: Registry,
+) -> str:
+    """Why this record's dependency delta is *not* a pure release transformation.
+
+    Returns an empty string exactly when a release-version implementation may be
+    trusted for a dependency question it never re-scanned, which requires all of:
+
+    * the record's scope digest binds this tree's gate scope, so the files the
+      gate reads were proven equal by ``scope_digest`` -- for a release-only file
+      that means equal after the release version is projected out, and for every
+      other file that means byte-identical;
+    * the gate scope reads every dependency input, so that proof covers 100% of
+      them;
+    * the release-only inputs actually moved and moved *only* by the release
+      version literal, compared on the release-normalized projection;
+    * the dependency input set is the same size, so no input was added or
+      removed;
+    * when the record carries its own structural dependency projection, that
+      digest matches too. A record produced before the projection existed does not
+      carry it; requiring it would invalidate proof that is still true, so its
+      absence falls back to the residue test below, which is what makes the
+      release allowance safe for those records as well.
+
+    A present key is a claim even when its value is null: an explicit
+    ``"normalizedDigest": null`` is not the v1 shape, it is a claim that cannot
+    be compared, so it fails closed here as well as in ``validate_record_shape``
+    (ADV-AT1403-03).
+    """
+    recorded_scope = record.get("scope")
+    if not isinstance(recorded_scope, dict) or recorded_scope.get("digest") != scope:
+        return "the record's scope digest does not bind this tree's gate scope"
+    outside = security_inputs_outside_scope(snapshot, gate, registry)
+    if outside:
+        return (
+            "the gate scope does not read every dependency input, so this proof cannot cover it: "
+            + ", ".join(outside[:5])
+        )
+    release = record.get("releaseOnly")
+    if not isinstance(release, dict):
+        return "the record carries no release-only projection"
+    if release.get("digest") == snapshot.release_digest:
+        return (
+            "the release-only inputs did not move, so a dependency delta is a real dependency change"
+        )
+    if release.get("normalizedDigest") != snapshot.release_normalized_digest:
+        return "the release-only inputs differ by more than the release version literal"
+    dependency = record.get("dependency")
+    if not isinstance(dependency, dict):
+        return "the record carries no dependency projection"
+    if dependency.get("fileCount") != snapshot.dependency_count:
+        return (
+            "the dependency input set changed size: recorded "
+            f"{dependency.get('fileCount')} candidate {snapshot.dependency_count}"
+        )
+    if "normalizedDigest" in dependency:
+        if dependency["normalizedDigest"] != snapshot.dependency_normalized_digest:
+            return "the dependency inputs differ by more than the release version literal"
+        return ""
+    return release_version_residue_detail(snapshot, registry)
+
+
+def dependency_binding_state(
+    record: dict[str, Any],
+    gate: dict[str, Any],
+    snapshot: Snapshot,
+    scope: str,
+    registry: Registry,
+) -> DependencyBinding:
+    """Decide once whether a dependency-scan record applies to this tree.
+
+    Both the record's own gate (``verify_gate``) and every gate that consumes it
+    (``dependency_scan_state`` for a composed dependency) ask this question, and
+    they must answer it identically: a record that one path accepts is one the
+    other must accept, or a composed proof would be weaker than the leaf it
+    claims. The decision lives here, once.
+
+    Two ways a record can bind this tree:
+
+    * exact -- the raw dependency digest matches, so every security input is
+      byte-identical to what the scan actually ran against;
+    * release transformation -- the raw digest moved, but only because the
+      release version literal moved inside release-only dependency inputs. See
+      ``release_transformation_detail`` for the conditions, all of which fail
+      closed.
+
+    The scan-age bound is enforced on both paths. A verified transformation is
+    still a claim about a scan that has to exist and be recent; letting the
+    allowance outlive the 24-hour bound would make the freshness rule optional
+    for exactly the releases it exists for. The bound is also two-sided here:
+    ``validate_record_shape`` refuses a future-dated scan, but the composed path
+    asks this decision directly, so a record that has not been scanned yet must
+    be refused here too rather than relying on another caller (ADV-AT1403-02).
+    """
     dependency = record.get("dependency")
     scan = record.get("scan")
-    if not isinstance(dependency, dict) or dependency.get("digest") != snapshot.dependency_digest:
-        return False, "dependency inputs changed"
+    if not isinstance(dependency, dict) or not DIGEST_RE.fullmatch(str(dependency.get("digest", ""))):
+        return DependencyBinding(
+            False, "the record carries no usable dependency digest", "", inputs_changed=True
+        )
     if not isinstance(scan, dict):
-        return False, "scan freshness missing"
+        return DependencyBinding(False, "scan freshness missing", "", inputs_changed=False)
     max_age = int(gate.get("maxAgeSeconds", -1))
     if max_age <= 0:
-        return False, "tracked maxAgeSeconds missing"
+        return DependencyBinding(False, "tracked maxAgeSeconds missing", "", inputs_changed=False)
     try:
         scanned_at = parse_timestamp(scan.get("scannedAt"), "scan.scannedAt")
     except EvidenceError as exc:
-        return False, str(exc)
-    if utc_now() - scanned_at > timedelta(seconds=max_age):
-        return False, "dependency scan is stale"
-    return True, ""
+        return DependencyBinding(False, str(exc), "", inputs_changed=False)
+    now = utc_now()
+    if scanned_at - now > timedelta(seconds=registry.clock_skew_seconds):
+        return DependencyBinding(False, "scan.scannedAt is in the future", "", inputs_changed=False)
+
+    exact = dependency.get("digest") == snapshot.dependency_digest
+    if exact:
+        mode = DEPENDENCY_MODE_EXACT
+    else:
+        detail = release_transformation_detail(record, gate, snapshot, scope, registry)
+        if detail:
+            return DependencyBinding(
+                False, f"dependency inputs changed: {detail}", "", inputs_changed=True
+            )
+        mode = DEPENDENCY_MODE_RELEASE_TRANSFORMATION
+
+    if now - scanned_at > timedelta(seconds=max_age):
+        return DependencyBinding(False, "dependency scan is stale", "", inputs_changed=False)
+    return DependencyBinding(True, "", mode, inputs_changed=False)
+
+
+def dependency_scan_state(
+    record: dict[str, Any],
+    gate: dict[str, Any],
+    snapshot: Snapshot,
+    scope: str,
+    registry: Registry,
+) -> tuple[bool, str]:
+    binding = dependency_binding_state(record, gate, snapshot, scope, registry)
+    return binding.ok, binding.reason
 
 
 def consumed_dependency_identity(
@@ -1753,6 +2194,7 @@ def record_applicable(
     command_digests: dict[str, str],
     declared_environment: dict[str, Any],
     snapshot: Snapshot,
+    registry: Registry,
 ) -> tuple[bool, str]:
     if record is None:
         return False, "no record"
@@ -1781,7 +2223,7 @@ def record_applicable(
     if mismatch:
         return False, f"environment-mismatch: {mismatch}"
     if gate["kind"] == "dependency-scan":
-        fresh, reason = dependency_scan_state(record, gate, snapshot)
+        fresh, reason = dependency_scan_state(record, gate, snapshot, scope, registry)
         if not fresh:
             return False, reason
     entries = record.get("commands")
@@ -1803,9 +2245,11 @@ def reusable_command_results(
     gate_id: str,
     gate: dict[str, Any],
     profile_id: str,
+    scope: str,
     command_digests: dict[str, str],
     declared_environment: dict[str, Any],
     snapshot: Snapshot,
+    registry: Registry,
 ) -> dict[str, dict[str, Any]]:
     if record is None or record.get("kind") != gate["kind"]:
         return {}
@@ -1819,7 +2263,7 @@ def reusable_command_results(
     if mismatch:
         return {}
     if gate["kind"] == "dependency-scan":
-        fresh, _ = dependency_scan_state(record, gate, snapshot)
+        fresh, _ = dependency_scan_state(record, gate, snapshot, scope, registry)
         if not fresh:
             return {}
     reusable: dict[str, dict[str, Any]] = {}
@@ -1893,6 +2337,7 @@ def build_plans(
             command_digests,
             declared_environment,
             snapshot,
+            registry,
         )
         if unknown and gate.get("kind") == "source":
             applicable = False
@@ -1940,9 +2385,11 @@ def build_plans(
                 gate_id,
                 gate,
                 profile_id,
+                scope,
                 command_digests,
                 declared_environment,
                 snapshot,
+                registry,
             )
         )
         resources: set[str] = set()
@@ -2209,6 +2656,14 @@ def build_record(
     if gate["kind"] == "dependency-scan":
         record["dependency"] = {
             "digest": snapshot.dependency_digest,
+            # The raw digest cannot survive a release-version bump, and asking a
+            # release lane to re-run a vulnerability scan for its own version
+            # literal is what made every generated release pull request fail its
+            # promotion gate. The normalized digest is the same input set with
+            # only the tracked release version projected out, so it is the fact a
+            # later release-version comparison needs. It is optional on read: the
+            # records already committed do not carry it and they are still true.
+            "normalizedDigest": snapshot.dependency_normalized_digest,
             "fileCount": snapshot.dependency_count,
         }
         record["scan"] = {
@@ -2336,6 +2791,7 @@ def produced_record_problem(
         digests,
         profile_environment(registry, plan.profile_id),
         snapshot,
+        registry,
     )
     return "" if applicable else reason
 
@@ -2928,6 +3384,19 @@ def validate_record_shape(
         scan = record.get("scan")
         if not isinstance(dependency, dict) or not DIGEST_RE.fullmatch(str(dependency.get("digest", ""))):
             raise EvidenceError("dependency-scan record lacks a valid dependency digest")
+        unknown_dependency = set(dependency) - DEPENDENCY_KEYS
+        if unknown_dependency:
+            raise EvidenceError(
+                "dependency-scan record has unknown dependency keys: "
+                + ", ".join(sorted(unknown_dependency))
+            )
+        # ``normalizedDigest`` is optional so that a record produced before it
+        # existed verifies on the same rule it always did; a present one is a
+        # claim, so it must be a well-formed digest.
+        if "normalizedDigest" in dependency and not DIGEST_RE.fullmatch(
+            str(dependency.get("normalizedDigest", ""))
+        ):
+            raise EvidenceError("dependency-scan record has a malformed normalized dependency digest")
         if not isinstance(scan, dict):
             raise EvidenceError("dependency-scan record lacks scan freshness")
         scanned_at = parse_timestamp(scan.get("scannedAt"), "scan.scannedAt")
@@ -3076,6 +3545,7 @@ def verify(args: argparse.Namespace) -> int:
             dependency_digests,
             profile_environment(registry, dependency_profile),
             snapshot,
+            registry,
         )
         if not dependency_ok:
             raise EvidenceError(
@@ -3084,16 +3554,16 @@ def verify(args: argparse.Namespace) -> int:
 
     mode = "evidence-verified"
     if gate["kind"] == "dependency-scan":
-        dependency = record["dependency"]
-        if dependency["digest"] != snapshot.dependency_digest:
-            raise EvidenceError(
-                "dependency-inputs-changed: recorded "
-                f"{dependency['digest']} candidate {snapshot.dependency_digest}"
-            )
-        fresh, reason = dependency_scan_state(record, gate, snapshot)
-        if not fresh:
-            raise EvidenceError(f"dependency-scan-not-reusable: {reason}")
-        mode = "dependency-scan-verified"
+        binding = dependency_binding_state(record, gate, snapshot, scope, registry)
+        if not binding.ok:
+            if binding.inputs_changed:
+                raise EvidenceError(
+                    "dependency-inputs-changed: recorded "
+                    f"{(record.get('dependency') or {}).get('digest')} "
+                    f"candidate {snapshot.dependency_digest} ({binding.reason})"
+                )
+            raise EvidenceError(f"dependency-scan-not-reusable: {binding.reason}")
+        mode = binding.mode
     else:
         source_changed = record["source"]["digest"] != snapshot.source_digest
         release = record["releaseOnly"]
