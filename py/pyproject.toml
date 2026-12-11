@@ -11,7 +11,7 @@ readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
-  "tabletheory-py @ https://github.com/theory-cloud/TableTheory/releases/download/v7.0.2/tabletheory_py-7.0.2-py3-none-any.whl#sha256=9784338bc0d520a955d35a52b62498bb8030d8842d247adfefaa1bc083114101",
+  "tabletheory-py @ https://github.com/theory-cloud/TableTheory/releases/download/v7.1.0/tabletheory_py-7.1.0-py3-none-any.whl#sha256=421b9150959fb12d81aff8f0ee82670a7d76fff677abf24e34430c069d1d0395",
 ]
 
 [tool.setuptools]

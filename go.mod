@@ -1,6 +1,8 @@
 module github.com/theory-cloud/apptheory/v7
 
-go 1.27.4
+go 1.27
+
+toolchain go1.27.5
 
 require (
 	github.com/aws/aws-lambda-go v1.55.1
@@ -24,7 +26,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sts v1.55.0
 	github.com/oklog/ulid/v2 v2.1.2
 	github.com/stretchr/testify v1.12.1
-	github.com/theory-cloud/tabletheory/v7 v7.0.2
+	github.com/theory-cloud/tabletheory/v7 v7.1.0
 	go.uber.org/zap v1.28.0
 	gopkg.in/yaml.v3 v3.0.1
 	pgregory.net/rapid v1.3.0

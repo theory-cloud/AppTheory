@@ -36,11 +36,21 @@ concurrency:
   group: ci-${{ github.event_name }}-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Every job declared here can run on a pull request, and every one declares
+# `timeout-minutes: 10`. A job without a declared timeout inherits GitHub's
+# 360-minute default, so a wedged verification could hold a pull request for six
+# hours before anyone was told. None of these jobs has work to do that takes ten
+# minutes: each one reads a committed record or a cheap invariant, so ten
+# minutes is a ceiling on a failure, not a budget for work. The same cap applies
+# to the local-harness check in examples-local.yml and to the Pages build, which
+# renders the docs site without deploying. The release and publish workflows are
+# deliberately left alone: they build real artifacts under their own budgets.
 jobs:
   release-train-promotion:
     name: Release train promotion gate
     if: (github.event_name == 'pull_request' || github.event_name == 'pull_request_review') && (github.event.pull_request.base.ref == 'premain' || github.event.pull_request.base.ref == 'main')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout trusted release gate code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,95 +103,6 @@ jobs:
             --github-head-repository "${PR_HEAD_REPOSITORY}" \
             "${pr_title_args[@]}"
 
-  attestation-lane:
-    name: Attestation lane (isolated execution + readback)
-    # The reference producer runs on every staging pull request against that
-    # pull request's own head, with the verifier code of the protected ref. The
-    # encoded policy is adopted: it demands a merge-eligible verdict from the
-    # protected verifier (`lane.protectedDemand`), while a candidate-driven lane
-    # may only ever answer `review-only`. The demand is read from the verifier
-    # checkout, so a pull request that changes this policy cannot make its own
-    # run eligible: its verdict is decided by the policy already on the
-    # protected ref (contract invariant 6, THE-3780 R3-1b). Review-only is a
-    # class, not a tolerated failure — the lane exits 0 only after a real
-    # isolated execution was read back and bound. It is still not a required
-    # check: making the attestation a merge condition is an operator ruleset
-    # action (THE-3780 rows 03/18).
-    if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      # Verifier code comes from the protected staging lane, never from the pull
-      # request it verifies: the same two-checkout shape the promotion gates use.
-      # While staging does not yet carry the lane the step falls through to the
-      # candidate's copy, which the lane itself accepts only in bootstrap mode
-      # (AT1391-R0-F2).
-      - name: Checkout the protected verifier code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-          ref: refs/heads/staging
-          path: verifier
-      # The executed and attested source is the pull request head, never the
-      # platform's merge commit: a merge ref is not a `refs/pull/<n>/head`
-      # source, and attesting it would name a tree the reviewer never saw.
-      - name: Checkout the pull request head
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 1
-          path: content
-      - name: Bind the executable source to the pull request head
-        working-directory: content
-        env:
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          head="$(git rev-parse HEAD)"
-          if [[ "${head}" != "${PR_HEAD_SHA}" ]]; then
-            echo "attestation: FAIL (checked-out source ${head} is not the pull request head ${PR_HEAD_SHA})" >&2
-            exit 1
-          fi
-          echo "attestation: source ${head} tree $(git rev-parse 'HEAD^{tree}')"
-      - name: Run the reference evidence lane
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GITHUB_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_RUN_ID: ${{ github.run_id }}
-          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
-          GITHUB_API_URL: ${{ github.api_url }}
-          GITHUB_EVENT_PATH: ${{ github.event_path }}
-          GITHUB_EVENT_NAME: ${{ github.event_name }}
-          APPTHEORY_ATTESTATION_REF: refs/pull/${{ github.event.pull_request.number }}/head
-          APPTHEORY_ATTESTATION_EVENT: pull_request
-          APPTHEORY_ATTESTATION_PROTECTED_REF: refs/heads/staging
-          APPTHEORY_ATTESTATION_RUNNER_KIND: fresh_ci_container
-        run: |
-          set -euo pipefail
-          git config --global --add safe.directory "${GITHUB_WORKSPACE}/verifier"
-          git config --global --add safe.directory "${GITHUB_WORKSPACE}/content"
-          if [[ -f verifier/scripts/gov-attestation/run-lane.sh ]]; then
-            # The protected ref carries the lane: its own copy drives the run and
-            # is the only thing that may answer the encoded demand.
-            bash verifier/scripts/gov-attestation/run-lane.sh \
-              --content-dir "${GITHUB_WORKSPACE}/content" \
-              --protected-dir "${GITHUB_WORKSPACE}/verifier" \
-              --verifier-mode protected
-          else
-            # Bootstrap: staging does not carry the lane yet, so the candidate's
-            # copy runs it in the review-only class and refuses as soon as the
-            # protected ref carries a verifier.
-            bash content/scripts/gov-attestation/run-lane.sh \
-              --content-dir "${GITHUB_WORKSPACE}/content" \
-              --verifier-mode bootstrap
-          fi
-
   promotion-gates:
     name: Promotion gate evidence
     # A promotion pull request carries content staging already proved, so the
@@ -193,7 +114,7 @@ jobs:
     # the pull request's own.
     if: (github.event_name == 'pull_request' || github.event_name == 'pull_request_review') && (github.event.pull_request.base.ref == 'premain' || github.event.pull_request.base.ref == 'main')
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - name: Checkout trusted verifier code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -233,6 +154,7 @@ jobs:
     # job-level if: here, because a condition is how a required always-executing
     # gate gets vacated while its name stays green.
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -243,7 +165,7 @@ jobs:
       # toolchain is provisioned before them.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
       # These invariants always execute on the new commit. They are deliberately
       # not evidence-aware: their whole value is re-reading the current merge,
       # signature and workflow wiring.
@@ -295,13 +217,14 @@ jobs:
     # own base and head. A staging pull request still never matches this job.
     if: (github.event_name == 'pull_request' || github.event_name == 'pull_request_review') && (github.event.pull_request.base.ref == 'premain' || github.event.pull_request.base.ref == 'main') && (github.event.pull_request.head.ref == 'release-please--branches--premain' || github.event.pull_request.head.ref == 'release-please--branches--main')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: true
           cache-dependency-path: |
             go.sum
@@ -333,6 +256,7 @@ jobs:
     name: Runtime line matrix (Node ${{ matrix.node-version }}, Python ${{ matrix.python-version }})
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -375,6 +299,7 @@ jobs:
     name: CDK line matrix (Node ${{ matrix.node-version }})
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -408,6 +333,7 @@ jobs:
     name: Consumer install (packed artifacts)
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Both records are verified: the approved producing host proves the
@@ -424,6 +350,7 @@ jobs:
     name: Prerelease readiness (staging → premain)
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'premain' && github.event.pull_request.head.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -441,6 +368,7 @@ jobs:
     name: Release eligibility (staging → premain)
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'premain' && github.event.pull_request.head.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -481,6 +409,7 @@ jobs:
     # review cannot report this context a second time beside the pull-request run.
     if: (github.event_name == 'pull_request' || github.event.pull_request.base.ref == 'premain' || github.event.pull_request.base.ref == 'main') && (github.event_name != 'pull_request' || github.event.pull_request.draft == false || (github.event.pull_request.head.ref != 'release-please--branches--premain' && github.event.pull_request.head.ref != 'release-please--branches--main'))
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify versions match VERSION
@@ -500,6 +429,7 @@ jobs:
     name: Go (test + vet)
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify the recorded Go test and vet run
@@ -509,6 +439,7 @@ jobs:
     name: TypeScript (npm pack)
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify the recorded dist-drift and package run
@@ -518,6 +449,7 @@ jobs:
     name: Python (build wheel + sdist)
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify the recorded package build
@@ -527,6 +459,7 @@ jobs:
     name: Verify deterministic builds
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify the recorded double-build comparison
@@ -536,6 +469,7 @@ jobs:
     name: CDK Go binding drift
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -548,15 +482,24 @@ jobs:
     name: Contract tests (fixtures)
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify the recorded API snapshot and contract run
         run: bash scripts/evidence/verify-gate.sh --gate contract-tests --profile default
 
+  # An evidence check is named for the evidence it verifies, and this job
+  # verifies the recorded rubric record. The job id stays `rubric`, so nothing
+  # that reads the job by id moves; the check context a required status check
+  # binds to is the display name, so the `staging` ruleset's required context
+  # moves from `Rubric (full gate set)` to `Rubric evidence` when this lands.
+  # Factory coordinates that ruleset change at merge time; this repository
+  # changes no ruleset itself.
   rubric:
-    name: Rubric (full gate set)
+    name: Rubric evidence
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify the recorded full rubric

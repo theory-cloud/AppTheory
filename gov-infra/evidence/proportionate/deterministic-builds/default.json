@@ -5,23 +5,23 @@
         "bash",
         "scripts/verify-builds.sh"
       ],
-      "durationSeconds": 67.135,
+      "durationSeconds": 77.513,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-09T16:10:38Z",
+      "finishedAt": "2026-12-11T10:59:08Z",
       "id": "deterministic-builds",
-      "inputsDigest": "sha256:017c311ee6a670616c0c50224f865594fbbf6cda39cd5add114f63dc4b399079",
+      "inputsDigest": "sha256:6faf1943358660ca847755a4c984e541c3fec16d9c4a4cc4620a3aca854cf7d8",
       "logAuthority": "host-local",
-      "logDigest": "sha256:dd4bcc996a4d7e1fbf5610180e7f70158608d74f6fbe9642f8ab99e8ad9ae32a",
-      "logRef": "gov-infra/evidence/proportionate/local/deterministic-builds-deterministic-builds-20261209T160931Z-43229.log",
+      "logDigest": "sha256:67c1552a2fab19ceeded9387e05001b37b633ffd1bde2754e3ad403450552d18",
+      "logRef": "gov-infra/evidence/proportionate/local/deterministic-builds-deterministic-builds-20261211T105751Z-23039.log",
       "reused": false,
-      "startedAt": "2026-12-09T16:09:31Z"
+      "startedAt": "2026-12-11T10:57:51Z"
     }
   ],
   "consumed": [],
   "description": "Deterministic release artifact builds (built twice and compared) on the approved producing host",
   "environment": {
-    "go": "go1.27.4",
+    "go": "go1.27.5",
     "node": "v24.21.0",
     "platform": {
       "arch": "arm64",
@@ -37,17 +37,17 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-09T16:10:38Z",
+  "recordedAt": "2026-12-11T10:59:08Z",
   "releaseOnly": {
-    "digest": "sha256:de0f492fdb9b74b96f852731026fc94256f2092331db61992b0c64732e28d96a",
+    "digest": "sha256:329278ced4faa165a740235d95287912c8b4201ce050665c25709cd2e289aa17",
     "fileCount": 566,
-    "normalizedDigest": "sha256:2da1bfe31b98052ce501681a7402bd81e891f0495cf08270ee5c0262e557c350",
+    "normalizedDigest": "sha256:148d1e1d408b2bb5c5f09dadd0284074987e242a9a0d65ebdf7977e246a3cfaa",
     "version": "7.7.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:87da110bab4a734e49f3c3b7ef5a138a295dd726a145880f8f79c64ef77d5210",
+    "digest": "sha256:594372fcdbb3ba97588ce9b8ffa5c52c4e77b2932fa258d6f03ea775d3a5a5af",
     "fileCount": 994,
     "paths": [
       "VERSION",
@@ -70,8 +70,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:35a3c7eb2574a2d4b54144620d2556c7611d63c9fa6f632e7ffe27c7a794d75a",
-    "fileCount": 2970
+    "digest": "sha256:d6dedfcb49536287b502ae926feaa3ff89c6f7a7beba2952b13d3647e3643317",
+    "fileCount": 2956
   },
   "verdict": "PASS"
 }

@@ -60,14 +60,14 @@ and a host that satisfies neither profile refuses to execute.
 
 | Profile | Go | Node | Python | Producing host | Used by |
 | --- | --- | --- | --- | --- | --- |
-| `default` | `go1.27.4` | 24 | 3.14 | darwin/arm64 (approved producing host) | every product gate, packaging and journey proof |
-| `floor-node22` | `go1.27.4` | 22 | 3.12 | linux/x64 (intended CI floor) | `ts`, `cdk-go-drift` |
-| `floor-py3.12` | `go1.27.4` | 24 | 3.12 | linux/x64 | `py` |
-| `floor-node22-py3.12` | `go1.27.4` | 22 | 3.12 | linux/x64 | `contract-tests` |
-| `floor-node22-py3.14` | `go1.27.4` | 22 | 3.14 | linux/x64 | `contract-tests` |
-| `floor-node24-py3.12` | `go1.27.4` | 24 | 3.12 | linux/x64 | `contract-tests` |
-| `node26-py3.15` | `go1.27.4` | 26 | 3.15 | linux/x64 (intended CI floor) | `ts`, `py`, `contract-tests`, `cdk-go-drift`, `consumer-install` |
-| `linux-x64` | `go1.27.4` | 24 | 3.14 | linux/x64 (CI fallback producer) | `deterministic-builds` |
+| `default` | `go1.27.5` | 24 | 3.14 | darwin/arm64 (approved producing host) | every product gate, packaging and journey proof |
+| `floor-node22` | `go1.27.5` | 22 | 3.12 | linux/x64 (intended CI floor) | `ts`, `cdk-go-drift` |
+| `floor-py3.12` | `go1.27.5` | 24 | 3.12 | linux/x64 | `py` |
+| `floor-node22-py3.12` | `go1.27.5` | 22 | 3.12 | linux/x64 | `contract-tests` |
+| `floor-node22-py3.14` | `go1.27.5` | 22 | 3.14 | linux/x64 | `contract-tests` |
+| `floor-node24-py3.12` | `go1.27.5` | 24 | 3.12 | linux/x64 | `contract-tests` |
+| `node26-py3.15` | `go1.27.5` | 26 | 3.15 | linux/x64 (intended CI floor) | `ts`, `py`, `contract-tests`, `cdk-go-drift`, `consumer-install` |
+| `linux-x64` | `go1.27.5` | 24 | 3.14 | linux/x64 (CI fallback producer) | `deterministic-builds` |
 
 A record is bound to exactly one profile (`gov-infra/evidence/proportionate/<gate>/<profile>.json`)
 and stores the raw probed environment it ran in. A profile proves a claim once
@@ -527,7 +527,7 @@ ignored; the record carries only their digest and a reference.
   "reason": "",
   "recordedAt": "2026-11-12T18:00:00Z",
   "environment": {
-    "go": "go1.27.4",
+    "go": "go1.27.5",
     "node": "v24.21.0",
     "python": "3.14.3",
     "platform": {"os": "darwin", "arch": "arm64"}
@@ -714,7 +714,8 @@ Every evidence-aware job prints one unambiguous line and a job-summary entry:
 - `gate <id> (profile <id>): no applicable evidence record (<reason>)` followed by
   `produce evidence locally: run 'scripts/evidence/collect.sh --gate <gate> --profile <profile>' ...`.
 
-The staging required context keeps its name, `Rubric (full gate set)`. A green
+The staging required evidence contexts are named for the evidence they verify:
+`Rubric evidence` and `Examples harness evidence`. A green
 state means the recorded proof was verified for the candidate inputs and the
 tracked profile, not that the command was executed in that run. When no committed
 record applies, the job is red and names the local collection command; a red job
@@ -773,7 +774,7 @@ schedule trigger, a job no modeled trigger can reach, or a job that starts
 executing a gate command.
 
 The staging required contexts are exactly the checks that report on every
-staging pull request: `Rubric (full gate set)`, `Examples (local harness)`,
+staging pull request: `Rubric evidence`, `Examples harness evidence`,
 `Version alignment` and `Release/security gates`. On `premain` and `main` the
 required context is the head-branch check `Release train promotion gate`, which
 keeps its accepted heads (`staging`, and the generated

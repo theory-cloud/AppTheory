@@ -200,6 +200,34 @@ done
 python3 scripts/lib/canonicalize-jsii-tarballs.py "${destination}/jsii" "${tmp_dir}/jsii-reference"
 
 find "${destination}" -type f -name '*.go' -print0 | xargs -0 gofmt -w
+
+# jsii-pacmak emits the consumer floor (`go 1.26.0`) and nothing else, so without
+# this the generated module would be the one module in this repository selecting
+# a different toolchain from the root module. Pin it here rather than by hand: a
+# hand edit to a generated file is drift by definition and the drift check
+# refuses it. The pin is read from the root module's own `toolchain` line, so the
+# Go pin is still declared in exactly one place.
+toolchain_pin="$(awk '/^toolchain[[:space:]]+/{print $2; exit}' go.mod)"
+if [[ -z "${toolchain_pin}" ]]; then
+  echo "update-cdk-generated: FAIL (the root go.mod declares no toolchain pin to carry into ${module_root}/go.mod)" >&2
+  exit 1
+fi
+python3 - "${module_root}/go.mod" "${toolchain_pin}" <<'PY'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+directive = "toolchain " + sys.argv[2]
+lines = path.read_text(encoding="utf-8").split(chr(10))
+if any(line.strip() == directive for line in lines):
+    raise SystemExit(0)
+index = next((i for i, line in enumerate(lines) if line.startswith("go ")), None)
+if index is None:
+    raise SystemExit("update-cdk-generated: FAIL (%s declares no go directive)" % (path,))
+lines[index + 1:index + 1] = ["", directive]
+path.write_text(chr(10).join(lines), encoding="utf-8")
+PY
+
 (cd "${module_root}" && go mod tidy >/dev/null)
 
 echo "update-cdk-generated: PASS (${generated_module}; ${go_module_state})"

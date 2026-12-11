@@ -223,8 +223,8 @@ for retired_check in \
   require_not_contains ".github/release-lane.json" "${retired_check}" \
     "generated release PR required checks must not wait on product jobs that skip the release-only transformation"
 done
-require_not_contains ".github/release-lane.json" "Rubric (full gate set)" \
-  "generated release PR required checks must exclude the full rubric"
+require_not_contains ".github/release-lane.json" "Rubric evidence" \
+  "generated release PR required checks must exclude the full rubric, under the name it verifies"
 require_not_contains ".github/release-lane.json" "Verify deterministic builds" \
   "generated release PR required checks must exclude skipped deterministic builds"
 

@@ -1,3 +1,14 @@
+> **Superseded.** This is the dated record of the consumer's observed-head binding, the last
+> change made to the lane, and it is no longer a description of how this repository produces
+> evidence. The lane it describes was removed in [#1397](https://github.com/theory-
+> cloud/AppTheory/pull/1397) (`asgn_20261211_at_go_pins_tabletheory_7_1_0`): the operator held
+> that a contained evidence producer defeats the purpose of producing evidence locally.
+> `scripts/gov-attestation/`, `scripts/verify-attestation.sh` and the `attestation-lane` job no
+> longer exist, so every path this document names under `scripts/gov-attestation/` is gone. What
+> it records - what the lane was, what it executed and what it refused - is kept because it is the
+> provenance of the controls that were removed. The current model is described in:
+> [validation-evidence.md](../development/validation-evidence.md).
+
 # AppTheory R3-1d: consumer observed-head binding — implementation record
 
 Assignment `asgn_20261209_at_r3_1_reference_producer` (Linear THE-3780, framework-first

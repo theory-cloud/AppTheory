@@ -545,17 +545,17 @@ reset_fixture
 mutate ci.yml drop_concurrency_cancel
 expect_fail "ci.yml without cancel-in-progress" "must declare cancel-in-progress"
 
-# L. A new job that executes the evidence lane on the staging pull request
-# without being a recorded execution lane fails: the only jobs allowed to run
-# there are the recorded fast checks, the recorded evidence-aware jobs, and the
-# two recorded execution-lane jobs whose reasons are pinned in cmd/ci-guard.
+# L. A new job that executes something on the staging pull request without
+# being a recorded check fails: the only jobs allowed to run there are the
+# recorded fast checks and the recorded evidence-aware jobs, exactly as
+# cmd/ci-guard pins them. Executing is not a class a job can claim by name.
 reset_fixture
 mutate ci.yml append "  unreviewed-lane:
     name: Unreviewed lane
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
     steps:
-      - run: bash scripts/gov-attestation/run-lane.sh"
+      - run: bash scripts/run-an-unrecorded-check.sh"
 expect_fail "unrecorded execution lane on the staging pull request" "neither verifies a recorded gate result"
 
 # L. THE-3780 rows 25, 66 and 67: the review lane's base coverage is decided by

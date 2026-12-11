@@ -950,12 +950,11 @@ require_contains(
     "release train promotion verifier must run from trusted protected release gate code",
 )
 # The ban on checking out the pull request head is scoped to the jobs that run
-# protected verifier code: those must never execute candidate content. The
-# attestation lane is the opposite case by design — it executes the candidate
-# plan in an isolated workspace precisely so the run can be attested — and it
-# must name the head explicitly, because the platform default checkout is the
-# merge ref, which is not a `refs/pull/<number>/head` source and is not the tree
-# a reviewer saw.
+# protected verifier code: those must never execute candidate content. No job
+# carries the exception any more. The execution lane that used to need the head
+# checkout - it ran the candidate plan in an isolated workspace so the run could
+# be attested - is removed, and evidence for a pull request is produced by the
+# steward locally and verified here, never executed from the head.
 for protected_job in ("release-train-promotion", "release-security-gates", "version-alignment"):
     require_job_not_contains(
         ".github/workflows/ci.yml",
@@ -963,12 +962,6 @@ for protected_job in ("release-train-promotion", "release-security-gates", "vers
         "ref: ${{ github.event.pull_request.head.sha }}",
         f"{protected_job} must not execute verifier code from the untrusted PR head",
     )
-require_job_contains(
-    ".github/workflows/ci.yml",
-    "attestation-lane",
-    "ref: ${{ github.event.pull_request.head.sha }}",
-    "the attestation lane must execute and attest the pull request head, never the platform merge ref",
-)
 require_not_contains(
     ".github/workflows/ci.yml",
     "refs/pull/${PR_NUMBER}/head:${pr_head_data_ref}",

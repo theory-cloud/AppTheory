@@ -12,13 +12,13 @@ const evidenceRegistryFixture = `{
   "evidenceDirectory": "gov-infra/evidence/proportionate",
   "localLogDirectory": "gov-infra/evidence/proportionate/local",
   "proofProfiles": {
-    "default": {"environment": {"go": "go1.27.4", "node": "24", "python": "3.14", "platform": {"os": "darwin", "arch": "arm64"}}},
-    "floor-node22": {"environment": {"go": "go1.27.4", "node": "22", "python": "3.12", "platform": {"os": "linux", "arch": "x64"}}},
-    "floor-py3.12": {"environment": {"go": "go1.27.4", "node": "24", "python": "3.12", "platform": {"os": "linux", "arch": "x64"}}},
-    "floor-node22-py3.12": {"environment": {"go": "go1.27.4", "node": "22", "python": "3.12", "platform": {"os": "linux", "arch": "x64"}}},
-    "floor-node22-py3.14": {"environment": {"go": "go1.27.4", "node": "22", "python": "3.14", "platform": {"os": "linux", "arch": "x64"}}},
-    "floor-node24-py3.12": {"environment": {"go": "go1.27.4", "node": "24", "python": "3.12", "platform": {"os": "linux", "arch": "x64"}}},
-    "node26-py3.15": {"environment": {"go": "go1.27.4", "node": "26", "python": "3.15", "platform": {"os": "linux", "arch": "x64"}}}
+    "default": {"environment": {"go": "go1.27.5", "node": "24", "python": "3.14", "platform": {"os": "darwin", "arch": "arm64"}}},
+    "floor-node22": {"environment": {"go": "go1.27.5", "node": "22", "python": "3.12", "platform": {"os": "linux", "arch": "x64"}}},
+    "floor-py3.12": {"environment": {"go": "go1.27.5", "node": "24", "python": "3.12", "platform": {"os": "linux", "arch": "x64"}}},
+    "floor-node22-py3.12": {"environment": {"go": "go1.27.5", "node": "22", "python": "3.12", "platform": {"os": "linux", "arch": "x64"}}},
+    "floor-node22-py3.14": {"environment": {"go": "go1.27.5", "node": "22", "python": "3.14", "platform": {"os": "linux", "arch": "x64"}}},
+    "floor-node24-py3.12": {"environment": {"go": "go1.27.5", "node": "24", "python": "3.12", "platform": {"os": "linux", "arch": "x64"}}},
+    "node26-py3.15": {"environment": {"go": "go1.27.5", "node": "26", "python": "3.15", "platform": {"os": "linux", "arch": "x64"}}}
   },
   "gates": {
     "rubric": {"kind": "source", "profiles": ["default"], "commands": [{"id": "rubric", "argv": ["make", "rubric"]}]},
