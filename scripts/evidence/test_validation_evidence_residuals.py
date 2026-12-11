@@ -63,6 +63,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -1301,9 +1302,29 @@ class DependencyScanReleaseTransformTests(unittest.TestCase):
 
     @staticmethod
     def lock_json(version: str, extra: dict[str, Any] | None = None) -> str:
-        document: dict[str, Any] = {"name": "sample", "version": version, "lockfileVersion": 3}
+        """An example lockfile in the shape a release lane actually rewrites.
+
+        PR #1398's real diff moved exactly one line in each example lock: the
+        local CDK package entry. The root entry has no version of its own and
+        every ``node_modules`` entry belongs to a third party, so neither is an
+        AppTheory version slot -- which is what makes a third-party change
+        beside a release distinguishable from the release itself.
+        """
+        document: dict[str, Any] = {
+            "name": "sample",
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"name": "sample"},
+                "../../../cdk": {
+                    "name": "@theory-cloud/apptheory-cdk",
+                    "version": version,
+                    "dev": True,
+                },
+            },
+        }
         if extra:
-            document.update(extra)
+            document.update({key: value for key, value in extra.items() if key != "packages"})
+            document["packages"].update(extra.get("packages") or {})
         return json.dumps(document, indent=2) + "\n"
 
     def build_registry(self, security_exact: list[str] | None = None, gate_paths: list[str] | None = None) -> Path:
@@ -1604,6 +1625,332 @@ class DependencyScanReleaseTransformTests(unittest.TestCase):
         self.assertIn(binding.reason, applicable[1])
 
 
+# --- DEP-COLLISION: a release transformation may not hide a dependency change -
+#
+# ``normalize_release_bytes`` replaces every occurrence of the tracked version
+# literal, so a third-party spec that happens to *spell* the old version moves
+# through the same projection as AppTheory's own version fields: ``"left-pad":
+# "7.7.0"`` and ``"left-pad": "7.8.0-rc"`` both project onto the version token,
+# and so do ``17.7.0``, ``~7.7.0`` and ``github:org/repo#v7.7.0``. A record that
+# binds two trees that way would accept a real dependency change as a release,
+# in the new format (which carries ``dependency.normalizedDigest``) and in the
+# v1 format (which does not, and falls back to the release-only projection).
+# The dependency projection is therefore structural and position-aware: only
+# AppTheory's own version slots may move, and a file it cannot project fails
+# closed instead of being wildcard-replaced.
+
+COLLISION_SCAN_VERSION = "7.7.0"
+COLLISION_RELEASE_VERSION = "7.8.0-rc"
+COLLISION_QUIET_PARTY = {"manifest": "1.3.0", "lock": "1.3.0", "py": "1.0.0", "example": "1.3.0"}
+
+
+class DependencyReleaseVersionLiteralCollisionTests(unittest.TestCase):
+    """A third-party change wearing the release version still fails closed.
+
+    Each row below reproduces a real shape of the collision: the same literal
+    inside a manifest dependency, inside a lockfile entry, inside a Python
+    version pin and inside an example lockfile. Every row runs twice, once
+    against a record that carries ``dependency.normalizedDigest`` (what a
+    current collector writes) and once against the v1 shape committed records
+    already have, because the two take different code paths to the decision.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="evidence-dependency-collision."))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)], check=False)
+        self.root = self.tmp / "repo"
+        init_repo(self.root)
+        (self.root / "evidence").mkdir(parents=True, exist_ok=True)
+        write(self.root, "evidence/.gitkeep")
+        # A dependency input with no release projection: its bytes are its
+        # identity, exactly as in the real registry's go.mod.
+        write(self.root, "go.mod", "module example.invalid/fixture\n\ngo 1.24.0\n")
+        self.version = COLLISION_SCAN_VERSION
+        self.own = {key: COLLISION_SCAN_VERSION for key in COLLISION_QUIET_PARTY}
+        self.party = dict(COLLISION_QUIET_PARTY)
+        self.write_tree()
+        self.registry = self.build_registry()
+        commit_all(self.root, "fix: seed the release-version collision fixture")
+
+    # -- fixtures shaped like the real release-only inputs --------------------
+
+    def write_tree(self) -> None:
+        write(self.root, "VERSION", self.version + "\n")
+        write(self.root, "ts/package.json", self.manifest(self.own["manifest"], self.party["manifest"]))
+        write(self.root, "ts/package-lock.json", self.lockfile(self.own["lock"], self.party["lock"]))
+        write(self.root, "py/pyproject.toml", self.pyproject(self.own["py"], self.party["py"]))
+        write(
+            self.root,
+            "examples/cdk/sample/package-lock.json",
+            self.example_lock(self.own["example"], self.party["example"]),
+        )
+
+    @staticmethod
+    def manifest(version: str, third_party: str) -> str:
+        document = {
+            "name": "@theory-cloud/apptheory",
+            "version": version,
+            "dependencies": {"left-pad": third_party},
+        }
+        return json.dumps(document, indent=2) + "\n"
+
+    @staticmethod
+    def lockfile(version: str, third_party: str) -> str:
+        document = {
+            "name": "@theory-cloud/apptheory",
+            "version": version,
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"name": "@theory-cloud/apptheory", "version": version},
+                "node_modules/left-pad": {"version": third_party},
+            },
+        }
+        return json.dumps(document, indent=2) + "\n"
+
+    @staticmethod
+    def pyproject(version: str, third_party: str) -> str:
+        return (
+            "[build-system]\n"
+            'requires = ["setuptools>=75"]\n'
+            'build-backend = "setuptools.build_meta"\n'
+            "\n"
+            "[project]\n"
+            'name = "apptheory"\n'
+            f'version = "{version}"\n'
+            'requires-python = ">=3.12"\n'
+            "dependencies = [\n"
+            f'  "foo=={third_party}",\n'
+            "]\n"
+        )
+
+    @staticmethod
+    def example_lock(version: str, third_party: str) -> str:
+        document = {
+            "name": "@theory-cloud/apptheory-cdk-sample-example",
+            "lockfileVersion": 3,
+            "packages": {
+                "": {
+                    "name": "@theory-cloud/apptheory-cdk-sample-example",
+                    "devDependencies": {"@theory-cloud/apptheory-cdk": "file:../../../cdk"},
+                },
+                "../../../cdk": {
+                    "name": "@theory-cloud/apptheory-cdk",
+                    "version": version,
+                    "dev": True,
+                },
+                "node_modules/left-pad": {"version": third_party},
+            },
+        }
+        return json.dumps(document, indent=2) + "\n"
+
+    def build_registry(self) -> Path:
+        registry = base_registry()
+        registry["nonProductPaths"] = ["docs/"]
+        registry["releaseOnly"] = {
+            "exact": ["VERSION", "ts/package.json", "ts/package-lock.json", "py/pyproject.toml"],
+            "prefixes": [],
+            "patterns": ["examples/cdk/*/package-lock.json"],
+        }
+        registry["securityInputs"] = {
+            "exact": ["go.mod", "ts/package.json", "ts/package-lock.json", "py/pyproject.toml"],
+            "patterns": ["examples/cdk/*/package-lock.json"],
+        }
+        registry["proofProfiles"] = {"default": {"environment": live_profile_environment()}}
+        registry["gates"] = {
+            "scan": {
+                "kind": "dependency-scan",
+                "environment": "toolchain",
+                "resource": "network",
+                "maxAgeSeconds": 86400,
+                "paths": [
+                    "go.mod",
+                    "ts/package.json",
+                    "ts/package-lock.json",
+                    "py/pyproject.toml",
+                    "examples/cdk/*/package-lock.json",
+                ],
+                "commands": [{"id": "scan", "argv": ["true"]}],
+            }
+        }
+        return write_registry(self.tmp / "registry.json", registry)
+
+    # -- driving the real entry points ---------------------------------------
+
+    @property
+    def record_path(self) -> Path:
+        return self.root / "evidence" / "scan" / "default.json"
+
+    def read_record(self) -> dict[str, Any]:
+        return json.loads(self.record_path.read_text(encoding="utf-8"))
+
+    def write_record(self, record: dict[str, Any]) -> None:
+        self.record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    def collect(self) -> subprocess.CompletedProcess:
+        return run_evidence(self.registry, "collect", "--gate", "scan", root=self.root)
+
+    def verify(self) -> subprocess.CompletedProcess:
+        return run_evidence(self.registry, "verify", "--gate", "scan", "--profile", "default", root=self.root)
+
+    def collect_record(self) -> dict[str, Any]:
+        collected = self.collect()
+        self.assertEqual(collected.returncode, 0, combined(collected))
+        record = self.read_record()
+        self.assertIn(
+            "normalizedDigest",
+            record["dependency"],
+            "a newly collected record must carry the dependency projection",
+        )
+        return record
+
+    def release_transformation(self) -> None:
+        """Exactly what the release lane does to AppTheory's own version slots."""
+        self.version = COLLISION_RELEASE_VERSION
+        self.own = {key: COLLISION_RELEASE_VERSION for key in self.own}
+        self.write_tree()
+
+    def commit_tree(self, message: str) -> None:
+        """Commit this scenario's tree, tolerating a tree that is already clean."""
+        status = subprocess.run(
+            ["git", "status", "--porcelain=v1", "--untracked-files=all"],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout
+        pending = [line for line in status.splitlines() if not line[3:].startswith("evidence/")]
+        if pending:
+            commit_all(self.root, message)
+
+    def decisions(self, record: dict[str, Any]) -> tuple[Any, tuple[bool, str]]:
+        registry = evidence.load_registry(self.registry)
+        snapshot = evidence.load_snapshot(self.root, registry)
+        gate = registry.gates["scan"]
+        scope, _ = evidence.scope_digest(snapshot, [str(item) for item in gate["paths"]])
+        return (
+            evidence.dependency_binding_state(record, gate, snapshot, scope, registry),
+            evidence.dependency_scan_state(record, gate, snapshot, scope, registry),
+        )
+
+    def run_scenario(
+        self, scanned_party: dict[str, str], released_party: dict[str, str]
+    ) -> list[tuple[str, int, str]]:
+        """One collision, scanned as tree A and verified as tree B, both formats."""
+        outcomes: list[tuple[str, int, str]] = []
+        for shape in ("new-format", "v1-format"):
+            self.version = COLLISION_SCAN_VERSION
+            self.own = {key: COLLISION_SCAN_VERSION for key in self.own}
+            self.party = dict(scanned_party)
+            self.write_tree()
+            self.commit_tree(f"fix: seed the {shape} collision scan tree")
+            record = self.collect_record()
+            if shape == "v1-format":
+                # The shape every record committed before the projection existed
+                # has: no normalized dependency digest to compare.
+                del record["dependency"]["normalizedDigest"]
+                self.write_record(record)
+            self.release_transformation()
+            self.party = dict(released_party)
+            self.write_tree()
+            refused = self.verify()
+            outcomes.append((shape, refused.returncode, combined(refused)))
+        return outcomes
+
+    def assert_collision_refused(
+        self, label: str, scanned_party: dict[str, str], released_party: dict[str, str]
+    ) -> None:
+        for shape, code, output in self.run_scenario(scanned_party, released_party):
+            # Each record shape is its own subtest so a failure in one format is
+            # reported for that format instead of masking the other: the two take
+            # different paths to the decision, and both have to fail closed.
+            with self.subTest(shape=shape):
+                self.assertNotEqual(
+                    code,
+                    0,
+                    f"{label} ({shape}) must fail closed; the release transformation accepted it:\n{output}",
+                )
+                # The refusal has to be the dependency decision, not an accident
+                # of some other check: a change dressed as the release version is
+                # an input change.
+                self.assertIn("dependency-inputs-changed", output, f"{label} ({shape}):\n{output}")
+
+    # -- row 1: the exact reported reproduction -------------------------------
+
+    def test_a_third_party_spec_equal_to_the_scanned_version_is_refused(self) -> None:
+        for target in ("manifest", "lock"):
+            with self.subTest(target=target):
+                scanned = dict(COLLISION_QUIET_PARTY, **{target: COLLISION_SCAN_VERSION})
+                released = dict(COLLISION_QUIET_PARTY, **{target: COLLISION_RELEASE_VERSION})
+                self.assert_collision_refused(
+                    f"a {target} spec spelled exactly like the scanned version", scanned, released
+                )
+
+    # -- row 2: the same collision in substring form --------------------------
+
+    def test_a_third_party_spec_that_contains_the_scanned_version_is_refused(self) -> None:
+        for scanned_spec, released_spec in (
+            ("~" + COLLISION_SCAN_VERSION, "~" + COLLISION_RELEASE_VERSION),
+            ("1" + COLLISION_SCAN_VERSION, "1" + COLLISION_RELEASE_VERSION),
+            ("github:org/repo#v" + COLLISION_SCAN_VERSION, "github:org/repo#v" + COLLISION_RELEASE_VERSION),
+        ):
+            for target in ("manifest", "lock"):
+                with self.subTest(spec=scanned_spec, target=target):
+                    scanned = dict(COLLISION_QUIET_PARTY, **{target: scanned_spec})
+                    released = dict(COLLISION_QUIET_PARTY, **{target: released_spec})
+                    self.assert_collision_refused(
+                        f"a {target} spec containing the scanned version ({scanned_spec})", scanned, released
+                    )
+
+    # -- row 3: a Python pin, where the version slot is a TOML table ----------
+
+    def test_a_python_dependency_pin_equal_to_the_scanned_version_is_refused(self) -> None:
+        scanned = dict(COLLISION_QUIET_PARTY, py=COLLISION_SCAN_VERSION)
+        released = dict(COLLISION_QUIET_PARTY, py=COLLISION_RELEASE_VERSION)
+        self.assert_collision_refused("a pyproject dependency pin", scanned, released)
+
+    # -- row 4: an example lockfile's third-party entry -----------------------
+
+    def test_an_example_lockfile_dependency_equal_to_the_scanned_version_is_refused(self) -> None:
+        scanned = dict(COLLISION_QUIET_PARTY, example=COLLISION_SCAN_VERSION)
+        released = dict(COLLISION_QUIET_PARTY, example=COLLISION_RELEASE_VERSION)
+        self.assert_collision_refused("an example lockfile third-party entry", scanned, released)
+
+    # -- row 5: the low findings ----------------------------------------------
+
+    def test_a_future_scan_timestamp_is_refused_by_the_shared_decision(self) -> None:
+        self.commit_tree("fix: seed the future-timestamp scenario")
+        record = self.collect_record()
+        # ``validate_record_shape`` bounds the skew, but the reuse decision is
+        # asked directly by composed gates too, so it must refuse on its own.
+        record["scan"]["scannedAt"] = evidence.format_timestamp(evidence.utc_now() + timedelta(hours=2))
+        binding, scan_state = self.decisions(record)
+        self.assertFalse(binding.ok, "a future-dated scan must not be reusable")
+        self.assertIn("future", binding.reason)
+        self.assertEqual(scan_state, (False, binding.reason))
+        # Inside the tracked 300-second allowance the same record still binds.
+        record["scan"]["scannedAt"] = evidence.format_timestamp(evidence.utc_now() + timedelta(seconds=120))
+        binding, scan_state = self.decisions(record)
+        self.assertTrue(binding.ok, binding.reason)
+        self.assertEqual(scan_state, (True, ""))
+
+    def test_an_explicit_null_dependency_projection_is_refused(self) -> None:
+        self.commit_tree("fix: seed the explicit-null scenario")
+        record = self.collect_record()
+        self.release_transformation()
+        # A present key with a null value is a claim that cannot be checked; an
+        # absent key is the v1 shape and stays backward compatible.
+        record["dependency"]["normalizedDigest"] = None
+        binding, scan_state = self.decisions(record)
+        self.assertFalse(binding.ok, "an explicit null projection must not bind")
+        self.assertIn("more than the release version literal", binding.reason)
+        self.assertEqual(scan_state, (False, binding.reason))
+        del record["dependency"]["normalizedDigest"]
+        binding, scan_state = self.decisions(record)
+        self.assertTrue(binding.ok, binding.reason)
+        self.assertEqual(binding.mode, "dependency-scan-release-transformation-verified")
+        self.assertEqual(scan_state, (True, ""))
+
+
 def main() -> int:
     loader = unittest.TestLoader()
     suite = unittest.TestSuite()
@@ -1616,6 +1963,7 @@ def main() -> int:
         InputFingerprintReproducibilityTests,
         LogDigestAuthorityTests,
         DependencyScanReleaseTransformTests,
+        DependencyReleaseVersionLiteralCollisionTests,
     ):
         suite.addTests(loader.loadTestsFromTestCase(case))
     result = unittest.TextTestRunner(verbosity=2).run(suite)

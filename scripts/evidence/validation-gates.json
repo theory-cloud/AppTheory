@@ -628,7 +628,7 @@
       "kind": "dependency-scan",
       "environment": ["go", "node", "python"],
       "profiles": ["default"],
-      "description": "Dependency vulnerability refresh bounded by the tracked max age, verified on the promotion pull request so a stale scan record fails there; a pure release-version transformation of release-only dependency inputs is verified from the record's release-normalized dependency projection instead of requiring a re-scan, and every other dependency delta still fails closed",
+      "description": "Dependency vulnerability refresh bounded by the tracked max age, verified on the promotion pull request so a stale scan record fails there; a pure release-version transformation of release-only dependency inputs is verified from the record's structural dependency projection, where only AppTheory's own version fields may move and a record without that projection additionally proves no release version survives anywhere else in those inputs, instead of requiring a re-scan, and every other dependency delta still fails closed",
       "maxAgeSeconds": 86400,
       "resource": "network",
       "paths": [
