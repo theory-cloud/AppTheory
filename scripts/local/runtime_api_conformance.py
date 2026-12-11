@@ -103,18 +103,25 @@ class SuiteFailure(Exception):
         self.output = output
 
 
-def docker_arch() -> str:
-    result = subprocess.run(
-        ["docker", "version", "--format", "{{.Server.Arch}}"], capture_output=True, text=True, check=False
-    )
-    if result.returncode != 0:
-        raise SuiteFailure("docker is unavailable", result.stderr.strip())
-    arch = result.stdout.strip().lower()
-    if arch in ("arm64", "aarch64"):
-        return "arm64"
-    if arch in ("amd64", "x86_64"):
-        return "amd64"
-    raise SuiteFailure(f"unsupported docker architecture {arch!r}")
+def select_daemon(runner: Path) -> tuple[dict, str]:
+    """Select the container daemon the suite runs on, once, through the runner.
+
+    The architecture comes from that daemon, not from a name and not from
+    whichever docker context the host has active: the runner discovers every
+    daemon it can reach, asks each one what it serves and refuses when none or
+    several serve the architecture the proof needs. The selection is pinned in
+    this process's environment, so every container the suite starts -- and the
+    runner invocations it drives -- reach the same daemon.
+    """
+    try:
+        profile = docker_daemon.select(runner)
+    except docker_daemon.DockerDaemonUnavailable as refusal:
+        raise SuiteFailure("no container daemon could be selected", str(refusal)) from refusal
+    docker_daemon.pin(profile)
+    arch = str(profile.get("serverArch") or "").strip()
+    if arch not in ("arm64", "amd64"):
+        raise SuiteFailure(f"the selected daemon reports an unsupported architecture {arch!r}", docker_daemon.describe(profile))
+    return profile, arch
 
 
 def build_handlers(workdir: Path, arch: str) -> dict[str, dict[str, Path]]:
@@ -482,8 +489,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{FAIL_MARKER}: the runner binary {runner} does not exist", file=sys.stderr)
         return 2
     try:
-        arch = docker_arch()
-        print(f"runtime API conformance: {len(languages)} language(s), docker {arch}")
+        profile, arch = select_daemon(runner)
+        print(f"runtime API conformance: {len(languages)} language(s), container daemon {docker_daemon.describe(profile)}")
         handlers = build_handlers(workdir, arch)
         results: dict = {}
         for language in languages:

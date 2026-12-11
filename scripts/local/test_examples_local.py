@@ -2808,14 +2808,24 @@ class WorkerFlagTests(unittest.TestCase):
                                             with mock.patch.object(harness, "write_lease"):
                                                 with mock.patch.object(harness, "preflight"):
                                                     with mock.patch.object(harness, "prepare"):
+                                                        # main builds the runner, selects the
+                                                        # container daemon and only then
+                                                        # preflights and prepares: both new
+                                                        # steps are mocked here.
                                                         with mock.patch.object(
-                                                            harness, "RowScheduler", FakeScheduler
+                                                            harness, "prepare_local_runner"
                                                         ):
-                                                            out = io.StringIO()
-                                                            with contextlib.redirect_stdout(out):
-                                                                status = harness.main(
-                                                                    ["--only", "only-row", "--workers", "1"]
-                                                                )
+                                                            with mock.patch.object(
+                                                                harness, "select_container_daemon"
+                                                            ):
+                                                                with mock.patch.object(
+                                                                    harness, "RowScheduler", FakeScheduler
+                                                                ):
+                                                                    out = io.StringIO()
+                                                                    with contextlib.redirect_stdout(out):
+                                                                        status = harness.main(
+                                                                            ["--only", "only-row", "--workers", "1"]
+                                                                        )
         self.assertEqual(0, status)
         self.assertEqual([("only-row", "only-row")], seen["tasks"])
         self.assertIn("filter:     only-row", out.getvalue())
@@ -3414,13 +3424,22 @@ class TeardownOwnershipTests(unittest.TestCase):
         )
         return path
 
-    def stopped_projects(self, *, daemon_projects: list[tuple[str, str]] | None = None) -> list[str]:
+    def stopped_projects(
+        self,
+        *,
+        daemon_projects: list[tuple[str, str]] | None = None,
+        patch_selection: bool = True,
+    ) -> list[str]:
         """Run the real teardown with a stubbed daemon.
 
         The stub answers both the compose stop and the daemon enumeration the
         teardown performs. ``daemon_projects`` is what the daemon reports as
         running: ``(compose project label, published ports)`` pairs, so a test can
         present a project no lease and no claim names, or another checkout's.
+
+        Teardown also selects its daemon before it addresses one, so the selection
+        is stubbed too unless a test is proving the selection itself
+        (``patch_selection=False``).
         """
 
         projects = list(daemon_projects or [])
@@ -3438,13 +3457,54 @@ class TeardownOwnershipTests(unittest.TestCase):
                 return completed
             return Completed()
 
-        with mock.patch.object(harness.subprocess, "run", stub):
-            status = harness.run_down(self.profile, self.compose_file, self.args)
+        selection = (
+            mock.patch.object(harness, "select_container_daemon", return_value={})
+            if patch_selection
+            else contextlib.nullcontext()
+        )
+        with selection:
+            with mock.patch.object(harness.subprocess, "run", stub):
+                status = harness.run_down(self.profile, self.compose_file, self.args)
         stopped = []
         for argv in self.commands:
             if "-p" in argv:
                 stopped.append(argv[argv.index("-p") + 1])
         return stopped, status
+
+    def test_repro_ATNI4_teardown_selects_the_daemon_before_it_addresses_the_host(self) -> None:
+        """Teardown addresses the daemon the harness selected, not the host's context.
+
+        The same rule a run follows: the selection is made once, it is pinned in
+        this process's environment, and the host's own docker configuration is
+        never read for it and never changed.
+        """
+        profile = {
+            "schema": "apptheory_local_docker_profile.v1",
+            "hostArch": "arm64",
+            "requiredArch": "arm64",
+            "mode": "discovered",
+            "source": "context",
+            "endpoint": "unix:///stub/selected/docker.sock",
+            "serverArch": "arm64",
+            "considered": [],
+        }
+        saved = {name: os.environ.get(name) for name in harness.docker_daemon.SELECTOR_VARIABLES}
+        os.environ["DOCKER_CONTEXT"] = "colima-ck-amd64-producer"
+
+        def restore() -> None:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
+        self.addCleanup(restore)
+        with mock.patch.object(harness.docker_daemon, "select", return_value=profile) as selected:
+            stopped, status = self.stopped_projects(patch_selection=False)
+        self.assertEqual(0, status, stopped)
+        self.assertEqual(1, selected.call_count, "teardown must select its daemon exactly once")
+        self.assertEqual("unix:///stub/selected/docker.sock", os.environ.get("DOCKER_HOST"))
+        self.assertNotIn("DOCKER_CONTEXT", os.environ, "another selector must not survive the selection")
 
     def test_repro_ATNI4_teardown_stops_every_owned_project_not_only_the_recorded_lease(self) -> None:
         """Teardown owns every project this checkout named, not one lease's project."""

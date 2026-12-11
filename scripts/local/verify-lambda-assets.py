@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from cleanup_safety import UnsafeCleanup, owned_root, owned_work_root, remove_tree  # noqa: E402
+import docker_daemon  # noqa: E402  (a script sibling next to this file)
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_WORK = Path.home() / ".cache" / "apptheory-lambda-assets"
@@ -459,8 +460,20 @@ def main(argv: list[str] | None = None) -> int:
     WORK_ROOT[0] = work_root
     args.work_dir = work_root
 
+    # The container daemon is selected once, by the runner, and pinned for every
+    # child process this script starts. The host's own docker context is never
+    # read for the decision and never changed, so the daemon that runs these
+    # assets is the one the record names.
+    try:
+        runner = docker_daemon.ensure_local_runner(ROOT)
+        daemon = docker_daemon.select(runner)
+    except docker_daemon.DockerDaemonUnavailable as refusal:
+        print(f"lambda-assets: FAIL ({refusal})", file=sys.stderr)
+        return 1
+    docker_daemon.pin(daemon)
+    print(f"lambda-assets: container daemon {docker_daemon.describe(daemon)}")
     if subprocess.run(["docker", "info"], capture_output=True, text=True, check=False).returncode != 0:
-        print("lambda-assets: FAIL (Docker is unavailable; start Colima/Docker first)", file=sys.stderr)
+        print("lambda-assets: FAIL (the selected container daemon does not answer)", file=sys.stderr)
         return 1
 
     checkout = hashlib.sha256(str(ROOT.resolve()).encode("utf-8")).hexdigest()[:8]
