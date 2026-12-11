@@ -70,6 +70,7 @@ from urllib.parse import urlencode, urlsplit
 # harness runs as a script and its tests insert it.
 from private_files import copy_private_file  # noqa: E402  (a script sibling next to this file)
 from cleanup_safety import make_scratch, remove_tree  # noqa: E402
+import docker_daemon  # noqa: E402  (a script sibling next to this file)
 
 try:  # The field-level encryption row decrypts with the real AWS Encryption SDK.
     import aws_encryption_sdk
@@ -124,7 +125,9 @@ DEFAULT_EXAMPLES_WORKERS = 4
 MAX_EXAMPLES_WORKERS = 4
 RATE_LIMIT_TABLE = "rate-limits"
 LOCAL_RUNNER_APP = "examples/cdk/hello-world"
-LOCAL_RUNNER_BIN = STATE_DIR / "bin" / "apptheory-local"
+# The runner binary lives in the harness-owned cache, and it is the binary the
+# daemon selection answers from: one path, one binary, one selection.
+LOCAL_RUNNER_BIN = docker_daemon.LOCAL_RUNNER_BIN
 MULTILANG_APP = "examples/cdk/multilang"
 LESSER_PARITY_APP = "examples/cdk/lesser-parity"
 RESTV1_APP = "examples/cdk/restv1-router"
@@ -1295,12 +1298,15 @@ def docker_server_architecture() -> str:
 
 
 def require_docker_architecture() -> None:
-    """Refuse an incompatible Docker host once, before any example runs.
+    """Prove the selected daemon serves the architecture every row needs.
 
-    This is one named error naming the architecture the harness needs, so an
-    amd64 host reads as this one host mismatch instead of ~85 row failures that
-    would each be blamed on an example. Nothing global is mutated: the operator
-    selects the Docker context, not the harness.
+    The harness has already selected its daemon once (``select_container_daemon``
+    asks the runner, which refuses a daemon of another architecture), so this is a
+    second, local statement of the same requirement rather than the choice: it
+    turns a disagreement into one named error instead of ~85 row failures that
+    would each be blamed on an example. Nothing global is mutated: the harness
+    selects the daemon for its own children and never changes the host's docker
+    context or platform.
     """
     architecture = docker_server_architecture()
     if not architecture or architecture == REQUIRED_DOCKER_ARCH:
@@ -1309,9 +1315,9 @@ def require_docker_architecture() -> None:
         f"Docker server architecture is {architecture}, but every examples-local row runs "
         f"{REQUIRED_DOCKER_ARCH} artifacts (GOARCH={REQUIRED_DOCKER_ARCH} Lambda binaries, "
         f"provided.al2023 {REQUIRED_DOCKER_ARCH} runtime images, aarch64 CodeBuild images): "
-        f"run this harness against an {REQUIRED_DOCKER_ARCH} Docker daemon (Docker Desktop or "
-        f"Colima on {REQUIRED_DOCKER_ARCH}, or an {REQUIRED_DOCKER_ARCH} host) and rerun; the "
-        f"harness never switches your Docker context or global platform for you"
+        f"the harness selects a native {REQUIRED_DOCKER_ARCH} daemon for its own commands and "
+        f"refuses to run these rows under emulation; point DOCKER_HOST at an "
+        f"{REQUIRED_DOCKER_ARCH} daemon (or start a profile that serves one) and rerun"
     )
 
 
@@ -1515,6 +1521,36 @@ def prepare_local_runner(harness: Harness) -> Path:
     if not cdk_cli.exists():
         raise HarnessFailure(f"the CDK CLI is still missing: {cdk_cli}")
     return LOCAL_RUNNER_BIN
+
+
+def select_container_daemon(harnesses: list[Harness]) -> dict:
+    """Select the container daemon once and pin it for every child process.
+
+    The selection is the runner's own (``apptheory-local docker-profile``), so
+    this harness and the runner it drives cannot disagree about which daemon the
+    run uses, and it is made after the runner is built because the runner is what
+    answers. The result reaches every child -- the runner included -- through
+    this process's environment and through each lane's environment, so no docker
+    command can fall back to whichever context the host happens to have active.
+    Nothing here changes the host: no ``docker context use``, no colima lifecycle
+    command, no file outside this harness's own cache.
+
+    A refusal stops the run before a lease-backed container, port or backend is
+    touched, and it prints what the runner saw.
+    """
+    try:
+        # The binary that answers has to be this checkout's: a cached runner
+        # from an older tree would answer with an older model. `go build` is a
+        # no-op when nothing changed.
+        binary = docker_daemon.ensure_local_runner(ROOT)
+        profile = docker_daemon.select(binary)
+    except docker_daemon.DockerDaemonUnavailable as refusal:
+        raise HarnessFailure(f"no container daemon could be selected: {refusal}") from refusal
+    docker_daemon.pin(profile)
+    for harness in harnesses:
+        docker_daemon.pin(profile, harness.env)
+    print(f"  PASS  container daemon {docker_daemon.describe(profile)}")
+    return profile
 
 
 # --- runners ----------------------------------------------------------------
@@ -10548,8 +10584,16 @@ def run_down(profile: dict, compose_file: Path, args: argparse.Namespace) -> int
         print(f"examples-local-down: FAIL ({failure.message})", file=sys.stderr)
         return 1
 
+    # Teardown selects its daemon the same way a run does: the containers it
+    # stops are the ones this checkout started, and they live on the daemon the
+    # harness selected rather than on whichever context the host has active.
+    try:
+        select_container_daemon([])
+    except HarnessFailure as failure:
+        print(f"examples-local-down: FAIL ({failure.message})", file=sys.stderr)
+        return 1
     if not _docker_available():
-        print("examples-local-down: FAIL (Docker is unavailable; start Colima/Docker first)", file=sys.stderr)
+        print("examples-local-down: FAIL (no container daemon answers)", file=sys.stderr)
         return 1
     # A project left by a killed run has no lease and no claim, so the records
     # above cannot name it. Ask the daemon which of this checkout's compose
@@ -10704,6 +10748,11 @@ def main(argv: list[str] | None = None) -> int:
     print()
     print("preflight")
     try:
+        # The selection comes first, because it is what decides which daemon
+        # every later docker command reaches. It is the runner's own answer, so
+        # the runner is built (or refreshed) before it is asked, and the result
+        # then reaches preflight, every row and every container.
+        select_container_daemon(harnesses)
         preflight(harness, profile, compose_file)
         prepare(harness)
     except HarnessFailure as failure:

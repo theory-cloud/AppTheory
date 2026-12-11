@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -18,17 +19,92 @@ import (
 // Docker talks to the Docker CLI. The local runner never uses the SDK: every
 // container, network and port operation is an explicit CLI call with a name and
 // label the runner owns.
+//
+// Every one of those calls is pinned to the daemon one selection named
+// (dockerprofile.go). The client resolves that selection once, on its first
+// command, and each child process then runs with the selected endpoint as
+// DOCKER_HOST and the caller's other selectors removed, so no call can reach
+// whichever docker context the host happens to have active.
 type Docker struct {
+	// exec runs one docker CLI command. It is a field because it is the process
+	// boundary a test replaces; production leaves it at (*Docker).run.
 	exec func(ctx context.Context, argv []string) (string, string, error)
+	// resolve runs the one selection this client is pinned to, and env is what
+	// it returned. A client a test built directly leaves resolve nil: it
+	// replaces exec and starts no process.
+	resolve func(ctx context.Context) ([]string, error)
+	once    sync.Once
+	env     []string
+	envErr  error
 }
 
-// NewDocker returns a Docker client backed by the docker CLI on PATH.
-func NewDocker() *Docker {
-	return &Docker{exec: runCommand}
+// NewDocker returns a Docker client pinned to the daemon the caller's selection
+// names.
+func NewDocker(selection DockerSelection) *Docker {
+	docker := &Docker{resolve: selectionResolver(selection)}
+	docker.exec = docker.run
+	return docker
 }
 
-func runCommand(ctx context.Context, argv []string) (string, string, error) {
+// selectionResolver resolves a selection once and renders the environment every
+// docker child process runs with. It is the one place a run says which daemon it
+// used: the run's log names the endpoint, the architecture that endpoint
+// reported and how it was chosen.
+func selectionResolver(selection DockerSelection) func(ctx context.Context) ([]string, error) {
+	return func(ctx context.Context) ([]string, error) {
+		profile, err := SelectDockerDaemon(ctx, selection)
+		if err != nil {
+			return nil, err
+		}
+		if selection.Log != nil {
+			// The selection line is progress, not a result: a log writer that
+			// fails cannot change which daemon this run uses.
+			_, _ = fmt.Fprintf(selection.Log, "local-run: docker daemon %s\n", profile.Summary()) //nolint:errcheck // progress logging
+		}
+		base := selection.Environ
+		if base == nil {
+			base = os.Environ()
+		}
+		return profile.CommandEnvironment(base), nil
+	}
+}
+
+// environment resolves the selection once and returns the environment every
+// docker child process this client starts runs with.
+func (d *Docker) environment(ctx context.Context) ([]string, error) {
+	if d.resolve == nil {
+		return nil, nil
+	}
+	d.once.Do(func() { d.env, d.envErr = d.resolve(ctx) })
+	return d.env, d.envErr
+}
+
+// newCommand is the only place this type builds a docker child process, so no
+// docker CLI call can escape the selection: the process always carries the
+// selected daemon's environment.
+func (d *Docker) newCommand(ctx context.Context, argv []string) (*exec.Cmd, error) {
+	environment, err := d.environment(ctx)
+	if err != nil {
+		return nil, err
+	}
 	command := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // argv is built from fixed docker subcommands and runner-owned names
+	if environment != nil {
+		command.Env = environment
+	}
+	return command, nil
+}
+
+// run executes one docker CLI command and collects its output.
+func (d *Docker) run(ctx context.Context, argv []string) (string, string, error) {
+	command, err := d.newCommand(ctx, argv)
+	if err != nil {
+		return "", "", err
+	}
+	return runAndCollect(command)
+}
+
+// runAndCollect runs one prepared command and keeps its stdout and stderr.
+func runAndCollect(command *exec.Cmd) (string, string, error) {
 	var stdout, stderr strings.Builder
 	command.Stdout = &stdout
 	command.Stderr = &stderr
@@ -385,7 +461,12 @@ func firstNonEmpty(values ...string) string {
 // for --timestamps; the caller parses it. The command is killed with the
 // context, so a stopped run leaves no follower behind.
 func (d *Docker) FollowLogs(ctx context.Context, name string, since time.Time, onLine func(string)) error {
-	command := exec.CommandContext(ctx, "docker", "logs", "--follow", "--timestamps", "--since", since.UTC().Format(time.RFC3339Nano), name) //nolint:gosec // name is a runner-owned container
+	command, err := d.newCommand(ctx, []string{
+		"docker", "logs", "--follow", "--timestamps", "--since", since.UTC().Format(time.RFC3339Nano), name,
+	})
+	if err != nil {
+		return fmt.Errorf("follow logs of %s: %w", name, err)
+	}
 	stdout, err := command.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("follow logs of %s: %w", name, err)
