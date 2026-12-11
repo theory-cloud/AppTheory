@@ -367,6 +367,41 @@ fi
 pass_count=$((pass_count + 1))
 echo "test-validation-evidence: PASS fork PR fails closed without executing"
 
+# 0a. The CI entry point fails closed on a record that exists but does not apply
+#     to this tree. A product byte changed after collection is not the same case
+#     as a missing record: a verifier that only refuses absence would pass a
+#     pull request whose evidence describes a different tree. The refusal names
+#     the local collection command, and the committed record is left exactly as
+#     it was -- verification never re-produces evidence.
+printf 'tampered-after-collection\n' >>"${scratch}/src.txt"
+stale_status=0
+stale_output="$(
+  cd "${scratch}" &&
+    bash scripts/evidence/verify-gate.sh --gate unit --profile default 2>&1
+)" || stale_status=$?
+if [[ "${stale_status:-0}" -eq 0 ]]; then
+  echo "test-validation-evidence: FAIL (the CI entry point accepted a record that does not apply to this tree)" >&2
+  echo "${stale_output}" >&2
+  exit 1
+fi
+for needle in "no applicable evidence record" "produce evidence locally"; do
+  if [[ "${stale_output}" != *"${needle}"* ]]; then
+    echo "test-validation-evidence: FAIL (a stale record did not name ${needle})" >&2
+    echo "${stale_output}" >&2
+    exit 1
+  fi
+done
+if ! grep -Fq '"verdict": "PASS"' "${scratch}/evidence/unit/default.json"; then
+  echo "test-validation-evidence: FAIL (the CI entry point rewrote the record instead of refusing it)" >&2
+  exit 1
+fi
+(
+  cd "${scratch}"
+  git checkout -q -- src.txt
+)
+pass_count=$((pass_count + 1))
+echo "test-validation-evidence: PASS CI entry point refuses a record that does not apply to this tree"
+
 # 2. Same tree, different commit SHA.
 (
   cd "${scratch}"
