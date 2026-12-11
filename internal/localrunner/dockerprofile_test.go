@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -523,5 +524,351 @@ func assertEnvironment(t *testing.T, environment []string, entry string) {
 	t.Helper()
 	if !containsEntry(environment, entry) {
 		t.Fatalf("environment must carry %q: %v", entry, environment)
+	}
+}
+
+// TestDockerSelectionUsesAnExplicitAmbientDockerContext covers the other ambient
+// selector: a caller that exported DOCKER_CONTEXT named that daemon, and the
+// selection reads its endpoint from the context and verifies what it serves.
+func TestDockerSelectionUsesAnExplicitAmbientDockerContext(t *testing.T) {
+	host := nativeHost()
+	profile, err := SelectDockerDaemon(context.Background(), selectionFor(host, DockerSelection{
+		Environ:      []string{"DOCKER_CONTEXT=colima-ck-amd64-evidence"},
+		RequiredArch: archAMD64,
+	}))
+	if err != nil {
+		t.Fatalf("an explicit amd64 context serves an amd64 proof: %v", err)
+	}
+	if profile.Mode != DockerModeExplicit || profile.Source != DockerSourceAmbientContext {
+		t.Fatalf("unexpected mode/source: %q/%q", profile.Mode, profile.Source)
+	}
+	if profile.Endpoint != evidenceSocket || profile.ServerArch != archAMD64 {
+		t.Fatalf("unexpected selection: %+v", profile)
+	}
+}
+
+// TestDockerSelectionRefusesAnAmbientContextOfAnotherArchitecture covers an
+// ambient DOCKER_CONTEXT naming a daemon the proof cannot use.
+func TestDockerSelectionRefusesAnAmbientContextOfAnotherArchitecture(t *testing.T) {
+	host := nativeHost()
+	_, err := SelectDockerDaemon(context.Background(), selectionFor(host, DockerSelection{
+		Environ:      []string{"DOCKER_CONTEXT=colima"},
+		RequiredArch: archAMD64,
+	}))
+	assertRefusal(t, err, "DOCKER_CONTEXT", colimaSocket, "arm64")
+}
+
+// TestDockerSelectionRefusesAnUnreachableExplicitSelection covers an explicit
+// endpoint that answers nothing: the refusal names what it saw instead of an
+// architecture.
+func TestDockerSelectionRefusesAnUnreachableExplicitSelection(t *testing.T) {
+	host := nativeHost()
+	_, err := SelectDockerDaemon(context.Background(), selectionFor(host, DockerSelection{
+		FlagHost: "unix:///nonexistent/docker.sock",
+	}))
+	assertRefusal(t, err, "unix:///nonexistent/docker.sock", "nothing (")
+}
+
+// TestDockerSelectionRefusesArchitecturesItCannotName covers a host and a
+// requirement outside arm64/amd64.
+func TestDockerSelectionRefusesArchitecturesItCannotName(t *testing.T) {
+	host := nativeHost()
+	_, err := SelectDockerDaemon(context.Background(), DockerSelection{
+		HostArch: "riscv64",
+		Environ:  []string{},
+		Probe:    host.command,
+	})
+	assertRefusal(t, err, "riscv64", "not one this harness names")
+	_, err = SelectDockerDaemon(context.Background(), DockerSelection{
+		HostArch:     archARM64,
+		RequiredArch: "ppc64le",
+		Environ:      []string{},
+		Probe:        host.command,
+	})
+	assertRefusal(t, err, "ppc64le")
+}
+
+// TestDockerProberDefaultsAreTheRealOnes covers the defaults a selection runs
+// with when the caller states nothing.
+func TestDockerProberDefaultsAreTheRealOnes(t *testing.T) {
+	prober := newDockerProber(DockerSelection{})
+	if prober.probe == nil {
+		t.Fatal("the probe must default to the real docker CLI")
+	}
+	if prober.timeout != dockerProbeTimeout {
+		t.Fatalf("timeout default = %s, want %s", prober.timeout, dockerProbeTimeout)
+	}
+	if prober.environ == nil {
+		t.Fatal("the environment default must be this process's")
+	}
+	if prober.home == "" {
+		t.Fatal("the home default must be the user's home directory")
+	}
+}
+
+// TestDockerProbeRunsWithoutTheSelectors covers the probe's own environment: it
+// asks the daemon its arguments name, so an ambient selection cannot answer for
+// it.
+func TestDockerProbeRunsWithoutTheSelectors(t *testing.T) {
+	t.Setenv("DOCKER_HOST", "unix:///ambient/should-not-reach-the-probe")
+	t.Setenv("DOCKER_CONTEXT", "colima-ck-amd64-evidence")
+	stdout, _, err := runDockerProbe(context.Background(), []string{"/usr/bin/env"})
+	if err != nil {
+		t.Fatalf("runDockerProbe: %v", err)
+	}
+	for _, entry := range strings.Split(stdout, "\n") {
+		if strings.HasPrefix(entry, "DOCKER_HOST=") || strings.HasPrefix(entry, "DOCKER_CONTEXT=") {
+			t.Fatalf("the probe inherited a selector: %q", entry)
+		}
+	}
+	if _, _, err := runDockerProbe(context.Background(), []string{"definitely-not-a-command"}); err == nil {
+		t.Fatal("a missing CLI must fail the probe")
+	}
+}
+
+// TestDockerProfileRendersAndDescribesTheRecord covers the rendering helpers a
+// harness and the run log consume.
+func TestDockerProfileRendersAndDescribesTheRecord(t *testing.T) {
+	profile := &DockerProfile{
+		Schema:       DockerProfileSchema,
+		HostArch:     archARM64,
+		RequiredArch: archARM64,
+		Mode:         DockerModeDiscovered,
+		Source:       DockerSourceColimaProfile,
+		Endpoint:     colimaSocket,
+		ServerArch:   archARM64,
+		Considered: []DockerDaemon{
+			{Source: DockerSourceColimaProfile, Name: "default", Endpoint: colimaSocket, ServerArch: archARM64},
+			{Source: DockerSourceContext, Name: "default", Endpoint: "unix:///var/run/docker.sock", Error: "no socket"},
+		},
+	}
+	document, err := profile.JSON()
+	if err != nil {
+		t.Fatalf("JSON: %v", err)
+	}
+	if !strings.Contains(string(document), `"error":"no socket"`) {
+		t.Fatalf("the record must carry why a daemon was unusable: %s", document)
+	}
+	table := profile.Table()
+	if !strings.Contains(table, "unusable (no socket)") || !strings.Contains(table, "server architecture") {
+		t.Fatalf("table: %s", table)
+	}
+	empty := (&DockerProfile{}).Table()
+	if !strings.Contains(empty, "(no reachable daemon)") {
+		t.Fatalf("an empty table must say so: %s", empty)
+	}
+	refusal := &DockerProfileRefused{Reason: "no daemon"}
+	if refusal.Error() != "refuse to select a container daemon: no daemon" {
+		t.Fatalf("a refusal without a profile: %s", refusal.Error())
+	}
+}
+
+// TestColimaProfilesAcceptBothListingShapes covers the CLI's one-object-per-line
+// output, the array form, and a line that is neither.
+func TestColimaProfilesAcceptBothListingShapes(t *testing.T) {
+	lines := strings.Join([]string{
+		`{"name":"default","status":"Running","arch":"aarch64"}`,
+		`{"name":"stopped","status":"Stopped"}`,
+		`not json`,
+		`{"name":7,"status":true}`,
+	}, "\n")
+	profiles := parseColimaProfiles(lines)
+	if len(profiles) != 2 || profiles[0].name != "default" || profiles[1].status != "Stopped" {
+		t.Fatalf("line listing: %+v", profiles)
+	}
+	array := parseColimaProfiles(`[{"name":"a","status":"Running"},{"name":"b","status":"Running"}]`)
+	if len(array) != 2 || array[1].name != "b" {
+		t.Fatalf("array listing: %+v", array)
+	}
+	if got := parseColimaProfiles(""); len(got) != 0 {
+		t.Fatalf("an empty listing has no profiles: %+v", got)
+	}
+}
+
+// TestDockerSelectionSkipsAStoppedColimaProfile covers a profile that is not
+// running: its socket is not asked, because starting it is not this harness's
+// business.
+func TestDockerSelectionSkipsAStoppedColimaProfile(t *testing.T) {
+	host := &fakeHost{daemons: []hostDaemon{
+		{colima: "stopped", endpoint: producerSocket, arch: archAMD64},
+	}}
+	_, err := SelectDockerDaemon(context.Background(), selectionFor(host, DockerSelection{}))
+	assertRefusal(t, err, "no reachable daemon serves arm64")
+	for _, command := range host.commands() {
+		if strings.Contains(command, producerSocket) {
+			t.Fatalf("a stopped profile's socket must not be probed: %s", command)
+		}
+	}
+}
+
+// TestDockerContextEndpointFailureIsReported covers a registered context whose
+// endpoint cannot be read: it is listed with the error, not dropped.
+func TestDockerContextEndpointFailureIsReported(t *testing.T) {
+	host := &fakeHost{daemons: []hostDaemon{
+		{contexts: []string{"colima"}, endpoint: colimaSocket, arch: archARM64},
+	}}
+	broken := &fakeHost{daemons: []hostDaemon{
+		{contexts: []string{"broken"}, endpoint: "unix:///broken/docker.sock", arch: archAMD64},
+	}}
+	selection := selectionFor(host, DockerSelection{})
+	selection.Probe = func(ctx context.Context, argv []string) (string, string, error) {
+		if strings.Contains(strings.Join(argv, " "), "context inspect broken") {
+			return "", "no such context", errors.New("exit status 1")
+		}
+		if strings.Contains(strings.Join(argv, " "), "context inspect") {
+			return colimaSocket + "\n", "", nil
+		}
+		if len(argv) > 1 && argv[1] == "context" && argv[2] == "ls" {
+			return "colima\nbroken\n", "", nil
+		}
+		return archARM64 + "\n", "", nil
+	}
+	profile, err := SelectDockerDaemon(ctxOrBackground(), selection)
+	if err != nil {
+		t.Fatalf("the reachable native daemon must still be selected: %v", err)
+	}
+	found := false
+	for _, daemon := range profile.Considered {
+		if daemon.Name == "broken" {
+			found = true
+			if daemon.Error == "" || daemon.Endpoint != "context:broken" {
+				t.Fatalf("an unreadable context must be listed with its error: %+v", daemon)
+			}
+		}
+	}
+	if !found || len(broken.commands()) != 0 {
+		t.Fatalf("the broken context must be considered: %+v", profile.Considered)
+	}
+}
+
+// TestDockerArchitectureNamesAndAliases covers the spellings this framework
+// accepts and the ones it refuses.
+func TestDockerArchitectureNamesAndAliases(t *testing.T) {
+	accepted := map[string]string{
+		"arm64":    archARM64,
+		"aarch64":  archARM64,
+		"arm64/v8": archARM64,
+		"armv8":    archARM64,
+		"amd64":    archAMD64,
+		"x86_64":   archAMD64,
+		"x64":      archAMD64,
+		"amd64\n":  archAMD64,
+	}
+	for value, want := range accepted {
+		if got := normalizeDockerArch(value); got != want {
+			t.Fatalf("normalizeDockerArch(%q) = %q, want %q", value, got, want)
+		}
+	}
+	for _, value := range []string{"", "riscv64", "s390x"} {
+		if got := normalizeDockerArch(value); got != "" {
+			t.Fatalf("normalizeDockerArch(%q) = %q, want no name", value, got)
+		}
+	}
+	if value := environMap([]string{"A=1", "malformed", "B=2"}); value["A"] != "1" || value["B"] != "2" || len(value) != 2 {
+		t.Fatalf("environMap: %v", value)
+	}
+	if environMap(nil) != nil {
+		t.Fatal("a nil environment must stay nil")
+	}
+}
+
+func ctxOrBackground() context.Context { return context.Background() }
+
+// TestDockerSelectionDefaultsToThisHostsArchitecture covers a caller that states
+// no architecture: the requirement is this host's own.
+func TestDockerSelectionDefaultsToThisHostsArchitecture(t *testing.T) {
+	hostArch := normalizeDockerArch(runtime.GOARCH)
+	host := &fakeHost{daemons: []hostDaemon{
+		{contexts: []string{"colima"}, endpoint: colimaSocket, arch: hostArch},
+	}}
+	profile, err := SelectDockerDaemon(context.Background(), DockerSelection{
+		Environ: []string{},
+		Probe:   host.command,
+	})
+	if err != nil {
+		t.Fatalf("selection: %v", err)
+	}
+	if profile.HostArch != hostArch || profile.RequiredArch != hostArch {
+		t.Fatalf("the host's own architecture is the requirement: %+v", profile)
+	}
+}
+
+// TestDockerSelectionRefusesAnAmbientContextThatDoesNotExist covers a
+// DOCKER_CONTEXT the docker CLI cannot resolve: the refusal names the context and
+// the error, and nothing is selected.
+func TestDockerSelectionRefusesAnAmbientContextThatDoesNotExist(t *testing.T) {
+	_, err := SelectDockerDaemon(context.Background(), selectionFor(nativeHost(), DockerSelection{
+		Environ: []string{"DOCKER_CONTEXT=no-such-profile"},
+	}))
+	assertRefusal(t, err, "DOCKER_CONTEXT", "context:no-such-profile", "no such context")
+}
+
+// TestDockerSelectionKeepsTheArchitectureOneNameManagedToRead covers one daemon
+// that answers under two names: the profile that reports its architecture wins
+// over the context that could not read it.
+func TestDockerSelectionKeepsTheArchitectureOneNameManagedToRead(t *testing.T) {
+	shared := "unix:///Users/host/.colima/shared/docker.sock"
+	host := &fakeHost{daemons: []hostDaemon{
+		{contexts: []string{"shared-context"}, endpoint: shared, arch: archAMD64},
+		{colima: "shared", endpoint: shared, arch: archAMD64, colimaRun: true},
+	}}
+	selection := selectionFor(host, DockerSelection{RequiredArch: archAMD64})
+	selection.Probe = func(ctx context.Context, argv []string) (string, string, error) {
+		joined := strings.Join(argv, " ")
+		if strings.Contains(joined, "--context shared-context") {
+			return "", "context probe refused", errors.New("exit status 1")
+		}
+		return host.command(ctx, argv)
+	}
+	profile, err := SelectDockerDaemon(context.Background(), selection)
+	if err != nil {
+		t.Fatalf("the daemon is reachable under its profile name: %v", err)
+	}
+	if len(profile.Considered) != 1 {
+		t.Fatalf("one endpoint is one daemon: %+v", profile.Considered)
+	}
+	if profile.Considered[0].ServerArch != archAMD64 || profile.Considered[0].Error != "" {
+		t.Fatalf("the architecture another name read must survive the merge: %+v", profile.Considered[0])
+	}
+}
+
+// TestDockerSelectionSkipsANamelessColimaEntry covers a listing entry with no
+// name: it names no daemon, so it is not considered.
+func TestDockerSelectionSkipsANamelessColimaEntry(t *testing.T) {
+	host := &fakeHost{daemons: []hostDaemon{
+		{colima: "", endpoint: "", arch: archARM64},
+		{contexts: []string{"colima"}, endpoint: colimaSocket, arch: archARM64},
+	}}
+	selection := selectionFor(host, DockerSelection{})
+	selection.Probe = func(ctx context.Context, argv []string) (string, string, error) {
+		if argv[0] == "colima" {
+			return `{"name":"","status":"Running"}` + "\n", "", nil
+		}
+		return host.command(ctx, argv)
+	}
+	profile, err := SelectDockerDaemon(context.Background(), selection)
+	if err != nil {
+		t.Fatalf("selection: %v", err)
+	}
+	if len(profile.Considered) != 1 {
+		t.Fatalf("a nameless entry is not a daemon: %+v", profile.Considered)
+	}
+}
+
+// TestDockerSelectionReportsAnArchitectureItCannotName covers a daemon that
+// answers with an architecture outside arm64/amd64: it is unusable and says so.
+func TestDockerSelectionReportsAnArchitectureItCannotName(t *testing.T) {
+	host := &fakeHost{daemons: []hostDaemon{
+		{contexts: []string{"colima"}, endpoint: colimaSocket, arch: "riscv64"},
+		{contexts: []string{"other"}, endpoint: evidenceSocket, arch: archARM64},
+	}}
+	profile, err := SelectDockerDaemon(context.Background(), selectionFor(host, DockerSelection{}))
+	if err != nil {
+		t.Fatalf("the usable daemon must still be selected: %v", err)
+	}
+	for _, daemon := range profile.Considered {
+		if daemon.Name == "colima" && !strings.Contains(daemon.Error, "does not name") {
+			t.Fatalf("an unnamed architecture must be reported: %+v", daemon)
+		}
 	}
 }
