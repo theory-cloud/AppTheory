@@ -342,12 +342,15 @@ apptheory-local run --app ./my-app --docker-host unix:///Users/me/.colima/ck-amd
 ### Ask the runner which daemon it uses
 
 Harnesses and scripts ask instead of guessing. `apptheory-local docker-profile`
-prints the selection as one JSON object (`--format json`, the default) or as one
-shell-safe `DOCKER_HOST=<endpoint>` line (`--format env`):
+prints the selection as one JSON object (`--format json`, the default) or as the
+shell lines that pin it (`--format env`):
 
 ```bash
 $ apptheory-local docker-profile --format env
-DOCKER_HOST=unix:///Users/me/.colima/default/docker.sock
+export DOCKER_HOST=unix:///Users/me/.colima/default/docker.sock
+unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+
+$ eval "$(apptheory-local docker-profile --format env)"
 
 $ apptheory-local docker-profile | jq -c '{mode,source,endpoint,serverArch}'
 {"mode":"discovered","source":"context","endpoint":"unix:///Users/me/.colima/default/docker.sock","serverArch":"arm64"}
@@ -356,11 +359,19 @@ $ apptheory-local docker-profile | jq -c '{mode,source,endpoint,serverArch}'
 `--arch arm64|amd64` asks for another architecture (the default is this host's
 native one) and `--docker-host ENDPOINT` names the daemon explicitly. Success
 exits 0; a refusal exits 1 with the table on stderr and nothing on stdout, so a
-script never acts on a partial answer. A harness that starts `docker` itself
-runs the subcommand once, exports `DOCKER_HOST` from the result into the
-environment of every child that runs `docker` (the runner included) and clears
-the other selectors. The full record is described in
-[the configuration reference](../reference/local-runner-configuration.md#the-container-daemon).
+script never acts on a partial answer.
+
+`--format env` prints `export DOCKER_HOST=<endpoint>` and
+`unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH` because `eval` needs
+both halves: a bare `DOCKER_HOST=...` assignment stays a shell variable that no
+child `docker` process inherits, and a selector the calling shell already
+exported -- a stale `DOCKER_CONTEXT`, `DOCKER_TLS_VERIFY` or `DOCKER_CERT_PATH`
+-- keeps steering the client away from the endpoint this command selected. After
+the `eval`, every child that runs `docker` (the runner included) reaches the
+selected daemon and nothing else. A harness that builds a child's environment
+itself does the same thing in its own language, as
+[the configuration reference](../reference/local-runner-configuration.md#the-container-daemon)
+describes.
 
 ## How it works
 

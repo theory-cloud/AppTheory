@@ -235,9 +235,16 @@ apptheory-local docker-profile [--arch arm64|amd64] [--docker-host ENDPOINT] [--
 
 `--arch` is the architecture the proof needs (default: this host's native one),
 `--docker-host` is an explicit selection, and `--format json` (the default)
-prints one JSON object; `--format env` prints one shell-safe
-`DOCKER_HOST=<endpoint>` line. Success exits 0. A refusal exits 1 with the table
-on stderr and nothing on stdout.
+prints one JSON object. `--format env` prints the two shell lines that pin the
+selection, for `eval "$(apptheory-local docker-profile --format env)"`:
+
+```
+export DOCKER_HOST=<endpoint>
+unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+```
+
+Success exits 0. A refusal exits 1 with the table on stderr and nothing on
+stdout, so a caller never acts on a partial answer.
 
 ```json
 {"schema":"apptheory_local_docker_profile.v1","hostArch":"arm64","requiredArch":"arm64","mode":"discovered","source":"context","endpoint":"unix:///Users/me/.colima/default/docker.sock","serverArch":"arm64","considered":[{"source":"context","name":"colima","endpoint":"unix:///Users/me/.colima/default/docker.sock","serverArch":"arm64"},{"source":"context","name":"colima-ck-amd64-evidence","endpoint":"unix:///Users/me/.colima/ck-amd64-evidence/docker.sock","serverArch":"amd64"}]}
@@ -257,8 +264,11 @@ on stderr and nothing on stdout.
 A consumer harness runs this once per invocation, sets `DOCKER_HOST` from
 `endpoint` in the environment of every child process that runs `docker` -- the
 runner included -- and removes `DOCKER_CONTEXT`, `DOCKER_TLS_VERIFY` and
-`DOCKER_CERT_PATH` so nothing disagrees with the endpoint. `--format env` exists
-for a shell caller that only needs the one line.
+`DOCKER_CERT_PATH` so nothing disagrees with the endpoint. `--format env` is the
+same decision for a shell caller: it prints `export DOCKER_HOST=<endpoint>` and
+`unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH`, because a bare
+assignment is a shell variable no child `docker` process inherits and an
+exported stale selector keeps steering the client.
 
 ## Dev loop
 

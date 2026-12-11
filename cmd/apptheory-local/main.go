@@ -762,16 +762,29 @@ Usage:
   apptheory-local docker-profile [--arch arm64|amd64] [--docker-host endpoint] [--format json|env]
 
   --format json (default)  print one JSON record (schema ` + "`" + localrunner.DockerProfileSchema + "`" + `)
-  --format env             print one shell-safe DOCKER_HOST=<endpoint> line
+  --format env             print the two shell lines that pin the selection:
 
-A consumer harness runs this once per invocation, then exports DOCKER_HOST from
-the result into the environment of every child process that runs docker.
+                             export DOCKER_HOST=<endpoint>
+                             unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+
+A consumer harness runs this once per invocation and evaluates the env form in
+its own shell, which exports DOCKER_HOST to every child process that runs docker
+and clears the selectors a parent shell may have exported:
+
+  eval "$(apptheory-local docker-profile --format env)"
 `
 
 // selectDockerDaemon is the selection this command prints. It is a variable so a
 // test can drive the command's contract (formats, exit codes, stdout silence on a
 // refusal) without a container daemon.
 var selectDockerDaemon = localrunner.SelectDockerDaemon
+
+// dockerProfileClearedVariables are the selectors `--format env` unsets, in the
+// order the child environment clears them: DOCKER_HOST is exported instead, and
+// the context and the TLS pair are removed so nothing the caller's shell already
+// exported can outlive the pin. A test holds this list to
+// DockerProfile.CommandEnvironment, which is the selection's own clearing rule.
+var dockerProfileClearedVariables = []string{"DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"}
 
 // runDockerProfileCommand implements `apptheory-local docker-profile`.
 func runDockerProfileCommand(args []string) int {
@@ -780,7 +793,7 @@ func runDockerProfileCommand(args []string) int {
 	flags.Usage = func() { fmt.Fprint(os.Stderr, dockerProfileUsageText) }
 	arch := flags.String("arch", "", "architecture the proof needs: arm64 or amd64 (default: this host's native architecture)")
 	dockerHost := flags.String("docker-host", "", "select this daemon endpoint explicitly and verify it")
-	format := flags.String("format", "json", "output format: json prints the profile record, env prints one DOCKER_HOST line")
+	format := flags.String("format", "json", "output format: json prints the profile record, env prints shell lines that export DOCKER_HOST and unset the other selectors")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -805,7 +818,18 @@ func runDockerProfileCommand(args []string) int {
 		return 1
 	}
 	if *format == "env" {
-		fmt.Printf("DOCKER_HOST=%s\n", shellQuote(profile.Endpoint))
+		// The two lines are meant to be evaluated in the caller's shell:
+		//   eval "$(apptheory-local docker-profile --format env)"
+		// `export` is what reaches child processes: a bare `DOCKER_HOST=...` is a
+		// shell variable the next docker command never sees. The unset removes
+		// the selectors a parent shell may already have exported, because the
+		// docker client reads the context and the TLS pair alongside DOCKER_HOST,
+		// so a stale one redirects the client or breaks the pinned endpoint
+		// (TableTheory #937 SAN-937-01, ADV-937-04). This is the same clearing
+		// CommandEnvironment and docker_daemon.pin() do for a child's own
+		// environment.
+		fmt.Printf("export DOCKER_HOST=%s\n", shellQuote(profile.Endpoint))
+		fmt.Printf("unset %s\n", strings.Join(dockerProfileClearedVariables, " "))
 		return 0
 	}
 	document, jsonErr := profile.JSON()

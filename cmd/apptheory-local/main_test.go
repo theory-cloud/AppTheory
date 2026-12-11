@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -217,8 +218,10 @@ func TestDockerProfileCommandPrintsTheRecord(t *testing.T) {
 	}
 }
 
-// TestDockerProfileCommandPrintsOneEnvLine covers `--format env`.
-func TestDockerProfileCommandPrintsOneEnvLine(t *testing.T) {
+// TestDockerProfileCommandPrintsTheEnvLines covers `--format env`: the shell
+// lines a caller evaluates, which export DOCKER_HOST and clear the selectors a
+// parent shell may already have exported.
+func TestDockerProfileCommandPrintsTheEnvLines(t *testing.T) {
 	profile := &localrunner.DockerProfile{
 		Schema:     localrunner.DockerProfileSchema,
 		Endpoint:   "unix:///Users/host/.colima/default/docker.sock",
@@ -231,9 +234,123 @@ func TestDockerProfileCommandPrintsOneEnvLine(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("docker-profile exit %d: %s", code, stderr)
 	}
-	expected := "DOCKER_HOST=unix:///Users/host/.colima/default/docker.sock\n"
+	expected := "export DOCKER_HOST=unix:///Users/host/.colima/default/docker.sock\n" +
+		"unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH\n"
 	if stdout != expected {
 		t.Fatalf("stdout = %q, want %q", stdout, expected)
+	}
+}
+
+// TestDockerProfileCommandQuotesAnEndpointWithSpaces covers the quoting: the env
+// form is evaluated by a shell, so an endpoint with a space has to stay one word.
+func TestDockerProfileCommandQuotesAnEndpointWithSpaces(t *testing.T) {
+	profile := &localrunner.DockerProfile{
+		Schema:     localrunner.DockerProfileSchema,
+		Endpoint:   "unix:///Users/host/my sockets/docker.sock",
+		ServerArch: "arm64",
+	}
+	stubDockerProfile(t, profile, nil)
+	code, stdout, stderr := captureStreams(t, func() int {
+		return run([]string{"docker-profile", "--format", "env"})
+	})
+	if code != 0 {
+		t.Fatalf("docker-profile exit %d: %s", code, stderr)
+	}
+	expected := "export DOCKER_HOST='unix:///Users/host/my sockets/docker.sock'\n" +
+		"unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH\n"
+	if stdout != expected {
+		t.Fatalf("stdout = %q, want %q", stdout, expected)
+	}
+}
+
+// TestDockerProfileEnvLinesClearTheSelectorsTheChildEnvironmentClears holds the
+// env form to the selection's own rule. CommandEnvironment removes DOCKER_HOST
+// and every selector that could redirect a child, then sets DOCKER_HOST to the
+// selection; the unset line must name exactly the selectors that removal takes
+// away, so a selector added to one surface cannot be forgotten on the other.
+func TestDockerProfileEnvLinesClearTheSelectorsTheChildEnvironmentClears(t *testing.T) {
+	profile := &localrunner.DockerProfile{
+		Schema:     localrunner.DockerProfileSchema,
+		Endpoint:   "unix:///Users/host/.colima/default/docker.sock",
+		ServerArch: "arm64",
+	}
+	base := []string{
+		"PATH=/usr/bin:/bin",
+		"DOCKER_HOST=unix:///elsewhere/docker.sock",
+		"DOCKER_CONTEXT=colima-ck-amd64-evidence",
+		"DOCKER_TLS_VERIFY=1",
+		"DOCKER_CERT_PATH=/nonexistent",
+	}
+	child := profile.CommandEnvironment(base)
+	childNames := make(map[string]bool, len(child))
+	for _, entry := range child {
+		name, _, _ := strings.Cut(entry, "=")
+		childNames[name] = true
+	}
+	removed := make(map[string]bool)
+	for _, entry := range base {
+		name, _, _ := strings.Cut(entry, "=")
+		if !childNames[name] {
+			removed[name] = true
+		}
+	}
+	// The child carries the pinned DOCKER_HOST; every other selector is gone.
+	if !childNames["DOCKER_HOST"] {
+		t.Fatalf("the child environment does not carry DOCKER_HOST: %v", child)
+	}
+	for _, name := range dockerProfileClearedVariables {
+		if !removed[name] {
+			t.Fatalf("the env form unsets %q, but CommandEnvironment leaves it in the child environment: %v", name, child)
+		}
+	}
+	// DOCKER_HOST is the one selector the child keeps, because the pin sets it.
+	if removed["DOCKER_HOST"] {
+		t.Fatalf("CommandEnvironment must keep DOCKER_HOST (as the pin), not clear it: %v", child)
+	}
+	if len(removed) != len(dockerProfileClearedVariables) {
+		t.Fatalf("CommandEnvironment clears %v; the env form unsets %v", removed, dockerProfileClearedVariables)
+	}
+}
+
+// TestDockerProfileEnvLinesReachAChildProcessUnderEval proves the contract a
+// consumer relies on, in a real POSIX shell: after `eval "$(… --format env)"`,
+// a child process sees the selected DOCKER_HOST and none of the stale selectors,
+// even when the parent shell had exported all of them.
+func TestDockerProfileEnvLinesReachAChildProcessUnderEval(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skipf("no POSIX shell to evaluate the env form: %v", err)
+	}
+	endpoint := "unix:///Users/host/.colima/default/docker.sock"
+	profile := &localrunner.DockerProfile{
+		Schema:     localrunner.DockerProfileSchema,
+		Endpoint:   endpoint,
+		ServerArch: "arm64",
+	}
+	stubDockerProfile(t, profile, nil)
+	code, stdout, stderr := captureStreams(t, func() int {
+		return run([]string{"docker-profile", "--format", "env"})
+	})
+	if code != 0 {
+		t.Fatalf("docker-profile exit %d: %s", code, stderr)
+	}
+
+	command := exec.CommandContext(t.Context(), "sh", "-c",
+		`eval "$APPTHEORY_ENV_FORM"; env | grep -E '^(DOCKER_HOST|DOCKER_CONTEXT|DOCKER_TLS_VERIFY|DOCKER_CERT_PATH)=' | sort`)
+	command.Env = append([]string{
+		"APPTHEORY_ENV_FORM=" + stdout,
+		"PATH=/usr/bin:/bin",
+		"DOCKER_HOST=unix:///stale/docker.sock",
+		"DOCKER_CONTEXT=colima-ck-amd64-evidence",
+		"DOCKER_TLS_VERIFY=1",
+		"DOCKER_CERT_PATH=/nonexistent",
+	}, "HOME="+os.Getenv("HOME"))
+	output, evalErr := command.Output()
+	if evalErr != nil {
+		t.Fatalf("evaluating the env form in sh failed: %v", evalErr)
+	}
+	expected := "DOCKER_HOST=" + endpoint + "\n"
+	if string(output) != expected {
+		t.Fatalf("a child of the evaluated shell sees %q, want %q", string(output), expected)
 	}
 }
 
