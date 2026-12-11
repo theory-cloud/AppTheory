@@ -1,6 +1,8 @@
 module github.com/theory-cloud/apptheory/v7
 
-go 1.27.4
+go 1.27
+
+toolchain go1.27.5
 
 require (
 	github.com/aws/aws-lambda-go v1.55.1

@@ -2,6 +2,8 @@ module github.com/theory-cloud/apptheory/cdk-go/apptheorycdk/v7
 
 go 1.26.0
 
+toolchain go1.27.5
+
 require (
 	github.com/aws/aws-cdk-go/awscdk/v2 v2.278.0
 	github.com/aws/constructs-go/constructs/v10 v10.8.1

@@ -243,7 +243,7 @@ jobs:
       # toolchain is provisioned before them.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
       # These invariants always execute on the new commit. They are deliberately
       # not evidence-aware: their whole value is re-reading the current merge,
       # signature and workflow wiring.
@@ -301,7 +301,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: true
           cache-dependency-path: |
             go.sum

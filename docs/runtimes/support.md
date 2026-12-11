@@ -26,7 +26,7 @@ and they are deliberately not the same number:
 
 | Runtime | Floor (unchanged) | Tested lines | Status |
 | --- | --- | --- | --- |
-| Go | `1.27.4` (`go.mod`) | `1.27.4` | Supported |
+| Go | `1.27.5` (`go.mod` toolchain) | `1.27.5` | Supported |
 | Node.js | `>=22` (`ts/package.json`, `cdk/package.json`) | 22, 24, 26 | 22 **deprecated**; see below. 24 and 26 supported. |
 | Python | `>=3.12` (`py/pyproject.toml`) | 3.12, 3.14, 3.15 | Supported |
 
