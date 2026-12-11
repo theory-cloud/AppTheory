@@ -91,7 +91,7 @@ function keeperReaderTrust(stage) {
  * rules; with no visibility block no role, policy or manifest is created.
  */
 class AppTheoryKeeperVisibility extends constructs_1.Construct {
-    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryKeeperVisibility", version: "7.7.0" };
+    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryKeeperVisibility", version: "7.8.0-rc" };
     /**
      * The reader role Keeper assumes.
      */
