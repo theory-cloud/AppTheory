@@ -2,9 +2,13 @@ package localrunner
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestContainerArgvDetachedFunction(t *testing.T) {
@@ -164,5 +168,44 @@ func TestValidateEndpointRejectsAWSHosts(t *testing.T) {
 	}
 	if err := ValidateEndpoint(Endpoint{Service: "", URL: "http://localhost:1"}); err == nil {
 		t.Fatal("endpoints without a service must fail")
+	}
+}
+
+// TestFollowLogsRunsInTheSelectedDaemonsEnvironment covers the one child process
+// this package builds outside (*Docker).run: a log follower is still a docker
+// command, so it must carry the same DOCKER_HOST and nothing else. The fake
+// `docker` on PATH is what makes the point visible: it prints the environment it
+// was started with, and the assertion is on that output.
+func TestFollowLogsRunsInTheSelectedDaemonsEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake docker CLI is a shell script")
+	}
+	directory := t.TempDir()
+	script := "#!/bin/sh\necho \"follow:$DOCKER_HOST:${DOCKER_CONTEXT-unset}\"\n"
+	// The script is not secret; it only has to be executable.
+	if err := os.WriteFile(filepath.Join(directory, "docker"), []byte(script), 0o755); err != nil { //nolint:gosec // a test fixture that must be executable
+		t.Fatalf("write the fake docker CLI: %v", err)
+	}
+	t.Setenv("PATH", directory+string(os.PathListSeparator)+os.Getenv("PATH"))
+	docker := &Docker{
+		resolve: func(context.Context) ([]string, error) {
+			return []string{"PATH=" + os.Getenv("PATH"), "DOCKER_HOST=" + colimaSocket}, nil
+		},
+	}
+	docker.exec = docker.run
+
+	var lines []string
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := docker.FollowLogs(ctx, "run-fn", time.Now(), func(line string) {
+		lines = append(lines, line)
+	}); err != nil {
+		t.Fatalf("FollowLogs: %v", err)
+	}
+	if len(lines) == 0 {
+		t.Fatal("the follower printed nothing")
+	}
+	if lines[0] != "follow:"+colimaSocket+":unset" {
+		t.Fatalf("the log follower must run against the selected daemon: %q", lines[0])
 	}
 }

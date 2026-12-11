@@ -79,13 +79,21 @@ jobs:
           role-to-assume: ${{ env.AWS_ROLE_ARN }}
           role-session-name: apptheory-${{ github.ref_name }}-${{ github.run_id }}
 
+      # The staging output lives in a directory this run creates under the
+      # runner's own temp directory, never directly in the shared /tmp: the stage
+      # script proves the output's parent as an owned root, and the cleanup guard
+      # refuses a root it cannot prove free of a git checkout. /tmp on a hosted
+      # runner holds entries the runner user cannot enter, so that scan cannot
+      # finish and the refusal is correct (run 48800088663, 2026-12-11). This
+      # flag and the sync script's own default name the same location, and no
+      # operator-set variable is involved.
       - name: Sync AppTheory subtree into shared theorycloud source state
         run: |
           set -euo pipefail
 
           bash scripts/sync-theorycloud-apptheory-subtree.sh \
             --stage "${THEORYCLOUD_STAGE}" \
-            --output /tmp/apptheory-theorycloud
+            --output "${RUNNER_TEMP}/apptheory-theorycloud/subtree"
 
       - name: Trigger shared theorycloud publish
         env:

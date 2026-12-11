@@ -35,6 +35,7 @@ resolution.
 | Local runner | `cmd/apptheory-local` with `internal/localrunner`; `session` provides the JSON command channel |
 | Self-tests | `scripts/local/test_examples_local.py` |
 | Runtime API conformance | `scripts/local/runtime_api_conformance.py` (row `runtime-api-conformance`, L2) |
+| Container daemon selection | `scripts/local/docker_daemon.py`, which asks `apptheory-local docker-profile`; there is no second implementation of the model |
 | CI job | `.github/workflows/examples-local.yml` |
 
 ## Requirements
@@ -439,10 +440,51 @@ integration"
 The suite is described in
 [the runner guide](/examples/local-runner/#conformance-suite).
 
+## The container daemon
+
+The harness does not run on whichever Docker context the last session left
+active on the host, and it does not fix that by changing the host's setting. It
+selects exactly one daemon for the commands it starts, once per invocation, and
+the selection is the runner's own: `scripts/local/docker_daemon.py` asks
+`apptheory-local docker-profile`, so the harness and the runner cannot disagree
+about which daemon the run uses.
+
+The model is stated in full in
+[the runner documentation](local-runner.md#the-container-daemon): discover the
+registered `docker` contexts, an ambient `DOCKER_HOST` and the running `colima`
+profiles; ask each daemon for its architecture instead of trusting a name;
+select the one daemon of the architecture the proof needs (this host's native
+architecture) and refuse -- with the table of what it saw -- when none or several
+do; apply the selection per command; and say what was used.
+
+What the harness does with it:
+
+- it builds the local runner first (the runner is what answers), then runs
+  `docker-profile` once and pins the endpoint in `DOCKER_HOST` for this process
+  and for every lane's child environment, clearing `DOCKER_CONTEXT`,
+  `DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH`;
+- it prints the selection in the preflight block, so a run's transcript names the
+  endpoint, the architecture that endpoint reported and how it was chosen;
+- `verify-lambda-assets.py` and `runtime_api_conformance.py` make the same
+  selection for their own children, so a container they start is on the same
+  daemon as the row that asked for it;
+- teardown (`make examples-local-down`) selects before it stops anything, so it
+  addresses the containers this checkout started on the daemon that owns them;
+- nothing mutates the host: no `docker context use`, no `colima start`, no
+  `colima stop`, and no write outside the harness's own cache and run scratch.
+
+A row that needs another architecture is not supported by pointing the harness
+at another daemon: the rows run arm64 artifacts, the selection is the native
+daemon, and an explicit selection that does not serve it is refused rather than
+run under emulation.
+
 ## Preflight
 
 The run stops before any example if:
 
+- no container daemon of the architecture the rows need can be selected (see
+  [The container daemon](#the-container-daemon)), and the refusal prints every
+  daemon it looked at;
 - DynamoDB Local is not listening and cannot be started from the profile (or,
   with `--external`, does not answer the leased port);
 - a DynamoDB client built from the harness environment resolves to an empty

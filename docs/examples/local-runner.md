@@ -292,7 +292,86 @@ go build -C ~/code/AppTheory -o ~/bin/apptheory-local ./cmd/apptheory-local
   hostname does not resolve before the first handler starts.
 - **No operator environment variables.** Endpoints, image pins and backend
   settings come from flags or the checked-in local profile
-  (`scripts/local/examples-local.json`).
+  (`scripts/local/examples-local.json`). The one exception is the container
+  daemon: an ambient `DOCKER_HOST` or `DOCKER_CONTEXT` is a caller's explicit
+  selection, which the run verifies against the architecture it needs (see
+  [The container daemon](#the-container-daemon)). The host's stored current
+  context is never read for that decision and never changed.
+
+## The container daemon
+
+A local run must not depend on which Docker context the last session left active
+on the host, and it must not fix that by changing the host's setting. It chooses
+the daemon for each command it starts:
+
+1. **Discover** every daemon this host offers: the registered `docker` contexts,
+   an ambient `DOCKER_HOST`, and the running `colima` profiles. A profile that is
+   not registered as a context is still a daemon the operator runs, so it is
+   discovered too; a daemon that answers under several names is one daemon.
+2. **Ask, never trust a name.** Each daemon's architecture is read from that
+   daemon. A context called `colima-amd64` is only known to be amd64 because its
+   daemon said so, and a context named for amd64 that serves arm64 is arm64.
+3. **Select exactly one daemon** of the architecture the proof needs: this host's
+   native architecture, or the architecture a handler was built for when
+   `invoke --handler-dir` declares one. The run refuses, printing the table of
+   what it saw, when no daemon serves that architecture or when several do and
+   none was named. An explicit selection wins and is verified the same way:
+   `--docker-host ENDPOINT`, or an ambient `DOCKER_HOST` or `DOCKER_CONTEXT`.
+4. **Apply per command.** The selection reaches only the processes the run
+   starts: the endpoint as `DOCKER_HOST`, with `DOCKER_CONTEXT`,
+   `DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH` cleared. Every Docker CLI call --
+   containers, networks, images, build steps and log followers -- is built in one
+   place that applies that environment, so no call can escape to the host's
+   current context. The run never executes `docker context use`, `colima start`
+   or `colima stop`, and writes no file outside the run scratch.
+5. **Say what it used.** The run's log names the endpoint, its server
+   architecture and how it was chosen, before any container starts:
+
+   ```
+   local-run: docker daemon endpoint=unix:///Users/me/.colima/default/docker.sock serverArch=arm64 mode=discovered source=context requiredArch=arm64
+   ```
+
+So a host whose current context is an x86_64 daemon still runs the app on the
+native one, nothing runs under emulation, and the current context is exactly as
+it was afterwards. When you *do* want another daemon, name it:
+
+```bash
+apptheory-local run --app ./my-app --docker-host unix:///Users/me/.colima/ck-amd64-evidence/docker.sock
+```
+
+### Ask the runner which daemon it uses
+
+Harnesses and scripts ask instead of guessing. `apptheory-local docker-profile`
+prints the selection as one JSON object (`--format json`, the default) or as the
+shell lines that pin it (`--format env`):
+
+```bash
+$ apptheory-local docker-profile --format env
+export DOCKER_HOST=unix:///Users/me/.colima/default/docker.sock
+unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+
+$ eval "$(apptheory-local docker-profile --format env)"
+
+$ apptheory-local docker-profile | jq -c '{mode,source,endpoint,serverArch}'
+{"mode":"discovered","source":"context","endpoint":"unix:///Users/me/.colima/default/docker.sock","serverArch":"arm64"}
+```
+
+`--arch arm64|amd64` asks for another architecture (the default is this host's
+native one) and `--docker-host ENDPOINT` names the daemon explicitly. Success
+exits 0; a refusal exits 1 with the table on stderr and nothing on stdout, so a
+script never acts on a partial answer.
+
+`--format env` prints `export DOCKER_HOST=<endpoint>` and
+`unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH` because `eval` needs
+both halves: a bare `DOCKER_HOST=...` assignment stays a shell variable that no
+child `docker` process inherits, and a selector the calling shell already
+exported -- a stale `DOCKER_CONTEXT`, `DOCKER_TLS_VERIFY` or `DOCKER_CERT_PATH`
+-- keeps steering the client away from the endpoint this command selected. After
+the `eval`, every child that runs `docker` (the runner included) reaches the
+selected daemon and nothing else. A harness that builds a child's environment
+itself does the same thing in its own language, as
+[the configuration reference](../reference/local-runner-configuration.md#the-container-daemon)
+describes.
 
 ## How it works
 
@@ -329,10 +408,26 @@ go build -C ~/code/AppTheory -o ~/bin/apptheory-local ./cmd/apptheory-local
      render faithfully is reported, and the distribution is refused.
    A REST `MOCK` integration is served from the status and headers the template
    declares (CDK uses it for CORS preflight).
-3. **Resolve images.** The profile's digest-pinned image for each served
+3. **Select the container daemon.** Once, before the first Docker command, the
+   run selects exactly one daemon and every command it issues afterwards talks to
+   that daemon. The runner discovers what this host offers -- the registered
+   docker contexts, an ambient `DOCKER_HOST`, and the running `colima` profiles,
+   which a host often leaves unregistered as contexts -- asks each one for its
+   architecture, and selects the one daemon that serves the architecture the run
+   needs: this host's native architecture, or the architecture a handler was
+   built for when the caller declared one. A daemon of another architecture is
+   refused, not emulated, and a refusal prints the table of what it saw. The
+   selection reaches only the processes the run starts -- the selected endpoint
+   as `DOCKER_HOST`, with `DOCKER_CONTEXT`, `DOCKER_TLS_VERIFY` and
+   `DOCKER_CERT_PATH` cleared -- so a host whose current context is another
+   daemon cannot put the run under emulation. The runner never runs
+   `docker context use`, `colima start` or `colima stop`, and the first line of
+   its log names the daemon it used. See
+   [The container daemon](#the-container-daemon).
+4. **Resolve images.** The profile's digest-pinned image for each served
    function's runtime is selected before any container starts. A missing image
    class or a tag that is not pinned by digest fails here, after synthesis.
-4. **Prepare the run workspace.** Inline `Code.ZipFile` code is materialized
+5. **Prepare the run workspace.** Inline `Code.ZipFile` code is materialized
    under the run scratch directory, every function's layers are merged into one
    `/opt` directory in the template's listed order, then the run's Docker
    network is created: a private bridge, or the network named by
@@ -344,7 +439,7 @@ go build -C ~/code/AppTheory -o ~/bin/apptheory-local ./cmd/apptheory-local
    each other's leaves. See
    [Local HTTPS, OIDC issuers and passkeys](#local-https-oidc-issuers-and-passkeys)
    and [Co-resident runs](#co-resident-runs-one-ca-declared-ports-and-one-network).
-5. **Start backends.** `--backend dynamodb`, `--backend moto`,
+6. **Start backends.** `--backend dynamodb`, `--backend moto`,
    `--backend s3proxy` and `--backend sqs` start the profile's digest-pinned
    emulators on the run's private network. Before it reports a backend ready,
    the runner waits up to 60 seconds for every endpoint configured on that
@@ -363,7 +458,7 @@ go build -C ~/code/AppTheory -o ~/bin/apptheory-local ./cmd/apptheory-local
    through `host.docker.internal`; see
    [KMS signing and key material](#kms-signing-and-key-material) and
    [S3 objects and server-side encryption](#s3-objects-and-server-side-encryption).
-6. **Provision resources.** When the backend is ready, the runner creates every
+7. **Provision resources.** When the backend is ready, the runner creates every
    resource the assembly declares, in this order: S3 buckets; each
    `Custom::CDKBucketDeployment` source copied into its bucket with the declared
    destination prefix and metadata; KMS keys (symmetric and asymmetric) and
@@ -376,7 +471,7 @@ go build -C ~/code/AppTheory -o ~/bin/apptheory-local ./cmd/apptheory-local
    values environment resolution needs. Attributes the local emulator does not
    implement (SSE, PITR, deletion protection, KMS-on-SQS, IAM resource
    policies) are not provisioned; they are not part of the local contract.
-7. **Resolve environment references.** A served function's `Ref`/`Fn::GetAtt`
+8. **Resolve environment references.** A served function's `Ref`/`Fn::GetAtt`
    environment values are resolved to deterministic local values: a DynamoDB
    table name and stream ARN, an SQS queue name or URL, an EventBridge rule
    name, an S3 bucket name or ARN, a Kinesis stream name or ARN, an SSM
@@ -390,10 +485,10 @@ go build -C ~/code/AppTheory -o ~/bin/apptheory-local ./cmd/apptheory-local
    deterministic local placeholder; the session's `describe` returns it, and
    the run never prints it. An expression the runner cannot resolve fails
    closed with the function and variable named.
-8. **Preflight.** A probe container on the run's private network proves the
+9. **Preflight.** A probe container on the run's private network proves the
    credential the runner issued it, every configured endpoint, the DynamoDB SDK
    endpoint when one is configured, and closed DNS.
-9. **Run.** One container per function the CDK definition targets: HTTP routes,
+10. **Run.** One container per function the CDK definition targets: HTTP routes,
    Function URLs, HTTP API authorizers, enabled event-source consumers, enabled
    EventBridge rule targets and Lambda log-subscription destinations. A zip
    function uses the official image for its runtime, digest-pinned in the
@@ -402,7 +497,7 @@ go build -C ~/code/AppTheory -o ~/bin/apptheory-local ./cmd/apptheory-local
    to the runner's Lambda Runtime API (`AWS_LAMBDA_RUNTIME_API` points at it);
    `--rie` runs them under the image's embedded emulator instead. See
    [Lambda Runtime API](#lambda-runtime-api).
-10. **Serve, invoke or session.** One loopback listener per API (and per
+11. **Serve, invoke or session.** One loopback listener per API (and per
     Function URL) builds the provider event for the matched route, runs a
     CUSTOM request authorizer first when the route declares one, invokes the
     handler and decodes the response. A streamed response is forwarded as the
@@ -413,7 +508,7 @@ go build -C ~/code/AppTheory -o ~/bin/apptheory-local ./cmd/apptheory-local
     origin with a named 503. `invoke` instead sends explicit events to one warm
     container. A session keeps every target warm, serves the same HTTP surface,
     and answers the JSON command protocol on stdin/stdout.
-11. **Start event delivery.** The delivery engine registers every derived
+12. **Start event delivery.** The delivery engine registers every derived
     event-source mapping, EventBridge rule, CloudWatch Logs subscription filter
     and SNS subscription, starts one deliverer per source kind that has one, and
     records the others as `not-delivered` with the task that will implement
@@ -424,7 +519,7 @@ go build -C ~/code/AppTheory -o ~/bin/apptheory-local ./cmd/apptheory-local
     takes the run's clock and the delivery concurrency bound; see
     [Event delivery](#event-delivery) and
     [SNS subscription delivery](#sns-subscription-delivery).
-12. **Shut down.** `Ctrl-C` (`SIGINT`) or `SIGTERM` drains and stops the
+13. **Shut down.** `Ctrl-C` (`SIGINT`) or `SIGTERM` drains and stops the
     delivery engine, then stops accepting requests by closing the listeners,
     force-removes the run's containers (which aborts an in-flight invocation),
     closes any connections still in flight, removes the network and deletes the

@@ -440,6 +440,61 @@ else
   report_fail "subtree staging deleted case state"
 fi
 
+# 1b. The TheoryCloud subtree publish stages into a directory the run itself
+#     creates under the runner's temp directory, and that directory is the owned
+#     root the stage script asks the guard to prove. Naming the output directly
+#     in the shared temp directory - the publish path's shape until 2026-12-11 -
+#     asks the guard to vouch for a tree that also holds other people's entries,
+#     and on a GitHub-hosted runner that scan cannot finish, so the correct
+#     refusal stopped the publish that followed the 2026-12-11 promotion
+#     (run 48800088663, step "Sync AppTheory subtree into shared theorycloud
+#     source state"). These two cases are that pair, proved here rather than on
+#     a promotion: the old location refuses with the guard's message, and the
+#     default stages into a parent it creates.
+#
+#     A hosted /tmp is simulated by a shared temp directory that holds an entry
+#     the runner user cannot enter. A scan that cannot finish must stay a
+#     refusal: if the guard ever treats an unfinished scan as a pass, the first
+#     case below fails here instead of on a promotion.
+shared_temp_case="${stage_case}/shared-temp"
+mkdir -p "${shared_temp_case}/foreign"
+chmod 000 "${shared_temp_case}/foreign"
+# The path a default of "<shared temp directory>/apptheory-theorycloud" expands
+# to, which is what the publish workflow passed before this fix.
+old_shape_output="${shared_temp_case}/apptheory-theorycloud"
+if [[ "$(id -u)" -eq 0 ]]; then
+  # root enters every directory, so no scan can be made to fail this way; the
+  # refusal itself is covered by the unowned and protected-location cases.
+  printf '  SKIP  subtree publish refuses an output named directly in a shared temp directory (root can scan every entry)\n'
+else
+  expect_refusal "subtree publish refuses an output named directly in a shared temp directory" \
+    "cannot be proved free of a git checkout" \
+    env THEORYCLOUD_S3_SYNC_DRY_RUN=true THEORYCLOUD_APPTHEORY_SUBTREE_OUTPUT_DIR='' \
+    bash scripts/sync-theorycloud-apptheory-subtree.sh --stage lab --output "${old_shape_output}"
+fi
+chmod 700 "${shared_temp_case}/foreign"
+
+runner_temp_case="${stage_case}/runner-temp"
+default_stage_parent="${runner_temp_case}/apptheory-theorycloud"
+default_stage_output="${default_stage_parent}/subtree"
+if [[ -e "${default_stage_parent}" ]]; then
+  report_fail "the default staging case did not start from an absent staging parent"
+fi
+expect_success "the subtree publish default stages into a parent the run creates" \
+  env RUNNER_TEMP="${runner_temp_case}" THEORYCLOUD_APPTHEORY_SUBTREE_OUTPUT_DIR='' \
+  THEORYCLOUD_S3_SYNC_DRY_RUN=true \
+  bash scripts/sync-theorycloud-apptheory-subtree.sh --stage lab
+# The parent exists because the run created it, it holds only this run's output,
+# and the staged subtree - with the provenance manifest the publish relies on -
+# sits strictly inside it.
+if [[ -d "${default_stage_parent}" ]] \
+  && [[ "$(ls -A "${default_stage_parent}")" == "subtree" ]] \
+  && [[ -f "${default_stage_output}/source-manifest.json" ]]; then
+  report_pass "the default staging output sits strictly inside the parent the run created"
+else
+  report_fail "the default staging output is not strictly inside ${default_stage_parent}"
+fi
+
 # 2. scripts/verify-cdk-synth-location-independent.sh deletes its scratch root,
 #    which an environment override can replace.
 expect_refusal "synth location independence refuses \$HOME as its copy root" "refused before any delete" \
