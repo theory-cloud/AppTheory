@@ -34,6 +34,7 @@ import time
 from pathlib import Path
 
 from cleanup_safety import UnsafeCleanup, owned_work_root, remove_tree  # noqa: E402
+import docker_daemon  # noqa: E402  (a script sibling next to this file)
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "scripts" / "local" / "conformance" / "handlers"
@@ -124,6 +125,16 @@ def select_daemon(runner: Path) -> tuple[dict, str]:
     return profile, arch
 
 
+def lambda_architecture(arch: str) -> str:
+    """The Lambda architecture name for the architecture the daemon serves.
+
+    The runner's `--architecture` accepts arm64 and x86_64; the daemon reports
+    arm64 or amd64. Declaring it keeps the suite on the daemon it selected
+    instead of asking for the x86_64 default a managed runtime implies.
+    """
+    return "arm64" if arch == "arm64" else "x86_64"
+
+
 def build_handlers(workdir: Path, arch: str) -> dict[str, dict[str, Path]]:
     go_arch = "arm64" if arch == "arm64" else "amd64"
     env = {**os.environ, "GOOS": "linux", "GOARCH": go_arch, "CGO_ENABLED": "0"}
@@ -197,10 +208,15 @@ def invoke(
     handler: str,
     events: list[dict],
     *,
+    architecture: str,
     rie: bool,
     function_timeout: int,
     timeout: float = 180.0,
 ) -> tuple[list[dict], str, int]:
+    # The architecture is declared, not inferred: without it the runner assumes a
+    # managed runtime is x86_64 and then refuses a daemon that serves the native
+    # architecture, which is the selection doing its job. The suite built its
+    # handlers for the selected daemon, so it says so.
     argv = [
         str(runner),
         "invoke",
@@ -210,6 +226,8 @@ def invoke(
         runtime,
         "--handler",
         handler,
+        "--architecture",
+        architecture,
         "--profile",
         str(profile),
         "--name-prefix",
@@ -330,6 +348,8 @@ def run_language(
     handlers: dict[str, Path],
     mode: str,
     results: dict,
+    *,
+    architecture: str,
 ) -> None:
     spec = LANGUAGES[language]
     rie = mode == "rie"
@@ -337,7 +357,7 @@ def run_language(
     buffered_cases = [case for case in WARM_CASES if case["name"] != "streaming"]
     buffered_results, stderr, code = invoke(
         runner, profile, prefix, handlers["warm"], spec["runtime"], spec["handler"],
-        [case["event"] for case in buffered_cases], rie=rie, function_timeout=5,
+        [case["event"] for case in buffered_cases], architecture=architecture, rie=rie, function_timeout=5,
     )
     if code != 0 and len(buffered_results) != len(buffered_cases):
         raise SuiteFailure(f"{language}/{mode}: the buffered invocations failed", stderr)
@@ -347,7 +367,7 @@ def run_language(
     if "stream_handler" in spec:
         stream_results, stderr, code = invoke(
             runner, profile, prefix, handlers["warm"], spec["runtime"], spec["stream_handler"],
-            [{"case": "stream"}], rie=rie, function_timeout=5,
+            [{"case": "stream"}], architecture=architecture, rie=rie, function_timeout=5,
         )
         if not stream_results:
             raise SuiteFailure(f"{language}/{mode}: the streaming invocation returned nothing", stderr)
@@ -355,7 +375,7 @@ def run_language(
 
     timeout_results, stderr, code = invoke(
         runner, profile, prefix, handlers["warm"], spec["runtime"], spec["handler"],
-        [{"case": "timeout"}], rie=rie, function_timeout=1, timeout=120.0,
+        [{"case": "timeout"}], architecture=architecture, rie=rie, function_timeout=1, timeout=120.0,
     )
     timeout_result = normalize(timeout_results[0]) if timeout_results else {}
     timeout_detail = " ".join(
@@ -374,7 +394,7 @@ def run_language(
 
     init_results, stderr, code = invoke(
         runner, profile, prefix, handlers["init"], spec["runtime"], spec["handler"],
-        [{"case": "json"}], rie=rie, function_timeout=5, timeout=120.0,
+        [{"case": "json"}], architecture=architecture, rie=rie, function_timeout=5, timeout=120.0,
     )
     init_result = normalize(init_results[0]) if init_results else {}
     init_detail = " ".join(
@@ -489,14 +509,19 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{FAIL_MARKER}: the runner binary {runner} does not exist", file=sys.stderr)
         return 2
     try:
-        profile, arch = select_daemon(runner)
-        print(f"runtime API conformance: {len(languages)} language(s), container daemon {docker_daemon.describe(profile)}")
+        # Named apart from `profile` below: that one is the local execution
+        # profile this suite passes to every runner invocation.
+        daemon, arch = select_daemon(runner)
+        print(f"runtime API conformance: {len(languages)} language(s), container daemon {docker_daemon.describe(daemon)}")
         handlers = build_handlers(workdir, arch)
         results: dict = {}
         for language in languages:
             for mode in ("rie", "runner"):
                 print(f"  {language}/{mode}: running")
-                run_language(runner, profile, f"r3a-conformance-{os.getpid()}", language, handlers[language], mode, results)
+                run_language(
+                    runner, profile, f"r3a-conformance-{os.getpid()}", language, handlers[language], mode, results,
+                    architecture=lambda_architecture(arch),
+                )
         differences, failures = compare(results)
 
         print()
