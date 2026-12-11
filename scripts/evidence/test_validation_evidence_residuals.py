@@ -37,6 +37,17 @@ keeps a positive control beside its negative one so a passing suite cannot mean
   authority, absent under a claimed durable one -- plus the ordinary collection
   and verification path, which must keep passing unchanged.
 
+* DEP-TRANSFORM -- a generated release pull request moves AppTheory's own version
+  literal inside its release-only dependency inputs and nothing else, yet the
+  promotion gate refused the scan record it carried, because the raw dependency
+  digest cannot survive a version bump. The repro is PR #1398 at
+  ``c5948109d`` verified by ``staging@2b82ffb56``. The controls keep the
+  allowance narrow: a third-party dependency edit, a non-release-only input
+  edit, an added or removed dependency input, a stale scan and a dependency input
+  the gate scope does not read all still fail closed, an existing record without
+  the normalized projection still verifies, and both verification entry points
+  must reach the same decision.
+
 Every case drives the real modules; nothing is stubbed except the docker probe
 in the scripts/local suite. Run with ``python3`` (no third-party imports).
 """
@@ -1240,6 +1251,359 @@ class LogDigestAuthorityTests(unittest.TestCase):
         self.assertIn("consumers cannot check it", combined(verified))
 
 
+# --- DEP-TRANSFORM: a release-version bump is not a dependency change ---------
+
+SCAN_VERSION = "7.7.0"
+SCAN_NEXT_VERSION = "7.8.0-rc"
+
+
+class DependencyScanReleaseTransformTests(unittest.TestCase):
+    """A dependency scan survives a release pull request, and only that.
+
+    PR #1398 at ``c5948109d`` bumped AppTheory from ``7.7.0`` to ``7.8.0-rc``. Its
+    ``security-refresh`` record had a matching gate-scope digest, a matching
+    release-normalized digest and a scan inside the 24-hour bound, and it was
+    still refused, because the raw dependency digest is computed over the version
+    literal too. The allowance that fixes that is only safe if every near miss
+    still fails, so each scenario row below is a control, and each one is paired
+    with the passing case it must not be confused with.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="evidence-dependency-transform."))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)], check=False)
+        self.root = self.tmp / "repo"
+        init_repo(self.root)
+        (self.root / "evidence").mkdir(parents=True, exist_ok=True)
+        write(self.root, "evidence/.gitkeep")
+        write(self.root, "VERSION", SCAN_VERSION + "\n")
+        # A dependency input with no release projection: its bytes are its
+        # identity, which is what keeps a real Go dependency edit failing closed.
+        write(self.root, "go.mod", "module example.invalid/fixture\n\ngo 1.24.0\n")
+        # A release-only dependency input: the release lane rewrites its version
+        # literal and nothing else.
+        write(self.root, "ts/package.json", self.package_json(SCAN_VERSION))
+        write(self.root, "examples/cdk/sample/package-lock.json", self.lock_json(SCAN_VERSION))
+        # Out-of-scope product prose, the shape PR #1398 carried from earlier
+        # commits: it moves the source projection without touching this scope.
+        write(self.root, "docs/note.md", "out-of-scope product prose\n")
+        self.registry = self.build_registry()
+        commit_all(self.root, "fix: seed the dependency-transformation fixture")
+
+    # -- fixture -------------------------------------------------------------
+
+    @staticmethod
+    def package_json(version: str, extra: dict[str, Any] | None = None) -> str:
+        document: dict[str, Any] = {"name": "@theory-cloud/fixture", "version": version}
+        if extra:
+            document.update(extra)
+        return json.dumps(document, indent=2) + "\n"
+
+    @staticmethod
+    def lock_json(version: str, extra: dict[str, Any] | None = None) -> str:
+        document: dict[str, Any] = {"name": "sample", "version": version, "lockfileVersion": 3}
+        if extra:
+            document.update(extra)
+        return json.dumps(document, indent=2) + "\n"
+
+    def build_registry(self, security_exact: list[str] | None = None, gate_paths: list[str] | None = None) -> Path:
+        registry = base_registry()
+        registry["nonProductPaths"] = ["docs/"]
+        registry["releaseOnly"] = {
+            "exact": ["VERSION", "ts/package.json"],
+            "prefixes": [],
+            "patterns": ["examples/cdk/*/package-lock.json"],
+        }
+        registry["securityInputs"] = {
+            "exact": list(security_exact if security_exact is not None else ["go.mod", "ts/package.json"]),
+            "patterns": ["examples/cdk/*/package-lock.json"],
+        }
+        registry["proofProfiles"] = {"default": {"environment": live_profile_environment()}}
+        registry["gates"] = {
+            "scan": {
+                "kind": "dependency-scan",
+                "environment": "toolchain",
+                "resource": "network",
+                "maxAgeSeconds": 86400,
+                "paths": list(
+                    gate_paths
+                    if gate_paths is not None
+                    else ["go.mod", "ts/package.json", "examples/cdk/*/package-lock.json"]
+                ),
+                "commands": [{"id": "scan", "argv": ["true"]}],
+            }
+        }
+        return write_registry(self.tmp / "registry.json", registry)
+
+    # -- driving the real entry points ---------------------------------------
+
+    @property
+    def record_path(self) -> Path:
+        return self.root / "evidence" / "scan" / "default.json"
+
+    def read_record(self) -> dict[str, Any]:
+        return json.loads(self.record_path.read_text(encoding="utf-8"))
+
+    def write_record(self, record: dict[str, Any]) -> None:
+        self.record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    def collect(self) -> subprocess.CompletedProcess:
+        return run_evidence(self.registry, "collect", "--gate", "scan", root=self.root)
+
+    def verify(self) -> subprocess.CompletedProcess:
+        return run_evidence(self.registry, "verify", "--gate", "scan", "--profile", "default", root=self.root)
+
+    def collect_record(self) -> dict[str, Any]:
+        collected = self.collect()
+        self.assertEqual(collected.returncode, 0, combined(collected))
+        return self.read_record()
+
+    def bump_release_version(self) -> None:
+        """Exactly what the release lane does: the version literal, nothing else."""
+        write(self.root, "VERSION", SCAN_NEXT_VERSION + "\n")
+        write(self.root, "ts/package.json", self.package_json(SCAN_NEXT_VERSION))
+        write(self.root, "examples/cdk/sample/package-lock.json", self.lock_json(SCAN_NEXT_VERSION))
+
+    def decisions(self, record: dict[str, Any]) -> tuple[Any, tuple[bool, str], tuple[bool, str]]:
+        """The three ways this record's applicability is asked, from one tree."""
+        registry = evidence.load_registry(self.registry)
+        snapshot = evidence.load_snapshot(self.root, registry)
+        gate = registry.gates["scan"]
+        scope, _ = evidence.scope_digest(snapshot, [str(item) for item in gate["paths"]])
+        environment = evidence.profile_environment(registry, "default")
+        dimensions = evidence.environment_dimensions(gate, "scan")
+        digests = {
+            command["id"]: evidence.command_inputs_digest(command, gate, scope, environment, dimensions)
+            for command in evidence.gate_commands(gate)
+        }
+        return (
+            evidence.dependency_binding_state(record, gate, snapshot, scope, registry),
+            evidence.dependency_scan_state(record, gate, snapshot, scope, registry),
+            evidence.record_applicable(
+                record, "scan", gate, "default", scope, digests, environment, snapshot, registry
+            ),
+        )
+
+    # -- row 1: the pure release transformation passes ------------------------
+
+    def test_pure_release_version_bump_verifies_as_a_release_transformation(self) -> None:
+        record = self.collect_record()
+        # A newly collected record binds the release-normalized projection, so a
+        # later release-version comparison has a fact to compare.
+        self.assertIn("normalizedDigest", record["dependency"])
+
+        exact = self.verify()
+        self.assertEqual(exact.returncode, 0, combined(exact))
+        self.assertIn("mode=dependency-scan-verified", combined(exact))
+
+        self.bump_release_version()
+        # Out-of-scope drift from earlier commits, exactly as PR #1398 carried it:
+        # the source projection moved, the gate scope did not.
+        write(self.root, "docs/note.md", "later out-of-scope product prose\n")
+
+        transformed = self.verify()
+        self.assertEqual(transformed.returncode, 0, combined(transformed))
+        self.assertIn(
+            "mode=dependency-scan-release-transformation-verified",
+            combined(transformed),
+            "a pure release-version bump must not stale the dependency scan",
+        )
+
+    # -- R2: the record already committed must keep verifying -----------------
+
+    def test_an_existing_record_without_the_normalized_projection_still_verifies(self) -> None:
+        record = self.collect_record()
+        # The v1 shape every committed record already has: no
+        # dependency.normalizedDigest, and a source digest left behind by
+        # out-of-scope commits that do not re-collect a dependency scan.
+        del record["dependency"]["normalizedDigest"]
+        record["source"] = {
+            "digest": "sha256:" + "f2683679" * 8,
+            "fileCount": record["source"]["fileCount"] + 17,
+        }
+        self.write_record(record)
+
+        self.bump_release_version()
+        verified = self.verify()
+        self.assertEqual(
+            verified.returncode,
+            0,
+            "an existing record with no normalized dependency digest must still verify: "
+            + combined(verified),
+        )
+        self.assertIn("mode=dependency-scan-release-transformation-verified", combined(verified))
+        # The record itself was not rewritten to make this pass.
+        self.assertNotIn("normalizedDigest", self.read_record()["dependency"])
+
+    # -- row 2: a third-party dependency change still fails -------------------
+
+    def test_a_third_party_dependency_edit_beside_the_version_bump_is_refused(self) -> None:
+        self.collect_record()
+        self.bump_release_version()
+        # The release lane does not add dependencies; a release pull request that
+        # does is a dependency change wearing a release version.
+        write(
+            self.root,
+            "ts/package.json",
+            self.package_json(SCAN_NEXT_VERSION, {"dependencies": {"left-pad": "^1.3.0"}}),
+        )
+        refused = self.verify()
+        self.assertNotEqual(refused.returncode, 0, combined(refused))
+        self.assertIn("gate-scope-inputs-changed", combined(refused))
+
+    def test_a_third_party_dependency_edit_in_a_lockfile_is_refused(self) -> None:
+        self.collect_record()
+        self.bump_release_version()
+        write(
+            self.root,
+            "examples/cdk/sample/package-lock.json",
+            self.lock_json(SCAN_NEXT_VERSION, {"packages": {"node_modules/left-pad": {"version": "1.3.0"}}}),
+        )
+        refused = self.verify()
+        self.assertNotEqual(refused.returncode, 0, combined(refused))
+        self.assertIn("gate-scope-inputs-changed", combined(refused))
+
+    def test_a_record_claiming_a_different_normalized_projection_is_refused(self) -> None:
+        record = self.collect_record()
+        # A present normalized projection is a claim, so a record whose claim does
+        # not match this tree fails closed even when every other condition holds.
+        record["dependency"]["normalizedDigest"] = "sha256:" + "0" * 64
+        self.write_record(record)
+        self.bump_release_version()
+        refused = self.verify()
+        self.assertNotEqual(refused.returncode, 0, combined(refused))
+        self.assertIn("dependency-inputs-changed", combined(refused))
+        self.assertIn("more than the release version literal", combined(refused))
+
+    # -- row 3: a non-release-only security input still fails ------------------
+
+    def test_a_non_release_only_security_input_edit_is_refused(self) -> None:
+        self.collect_record()
+        self.bump_release_version()
+        write(self.root, "go.mod", "module example.invalid/fixture\n\ngo 1.24.0\n\nrequire example.invalid/dep v1.0.0\n")
+        refused = self.verify()
+        self.assertNotEqual(refused.returncode, 0, combined(refused))
+        self.assertIn("gate-scope-inputs-changed", combined(refused))
+
+    # -- row 4: an added or removed dependency input still fails --------------
+
+    def test_an_added_dependency_input_is_refused(self) -> None:
+        self.collect_record()
+        self.bump_release_version()
+        write(self.root, "examples/cdk/other/package-lock.json", self.lock_json(SCAN_NEXT_VERSION))
+        refused = self.verify()
+        self.assertNotEqual(refused.returncode, 0, combined(refused))
+        self.assertIn("gate-scope-inputs-changed", combined(refused))
+
+    def test_a_removed_dependency_input_is_refused(self) -> None:
+        self.collect_record()
+        self.bump_release_version()
+        (self.root / "examples/cdk/sample/package-lock.json").unlink()
+        refused = self.verify()
+        self.assertNotEqual(refused.returncode, 0, combined(refused))
+        # Refused before any digest is compared: a tracked dependency input that
+        # is gone from the tree cannot be read, so the input surface itself is
+        # incomplete and no claim is made about it.
+        self.assertIn("relevant input is missing from the working tree", combined(refused))
+        self.assertIn("examples/cdk/sample/package-lock.json", combined(refused))
+
+    def test_a_record_claiming_a_different_input_count_is_refused(self) -> None:
+        record = self.collect_record()
+        record["dependency"]["fileCount"] = int(record["dependency"]["fileCount"]) + 1
+        self.write_record(record)
+        self.bump_release_version()
+        refused = self.verify()
+        self.assertNotEqual(refused.returncode, 0, combined(refused))
+        self.assertIn("dependency-inputs-changed", combined(refused))
+        self.assertIn("changed size", combined(refused))
+
+    # -- row 5: the 24-hour bound still governs the allowance ------------------
+
+    def test_a_stale_scan_is_refused_even_for_a_pure_release_transformation(self) -> None:
+        record = self.collect_record()
+        record["scan"]["scannedAt"] = "2020-01-01T00:00:00Z"
+        self.write_record(record)
+        self.bump_release_version()
+        refused = self.verify()
+        self.assertNotEqual(refused.returncode, 0, combined(refused))
+        # The shape check owns the freshness bound, so the refusal is reported
+        # there; the shared decision enforces the same bound on the reuse path.
+        self.assertIn("dependency scan is stale", combined(refused))
+
+    # -- row 6: a dependency input the gate never reads fails closed -----------
+
+    def test_a_dependency_input_outside_the_gate_scope_fails_closed(self) -> None:
+        self.collect_record()
+        self.bump_release_version()
+        # A registry that names a dependency input the gate's paths do not read.
+        # The scope digest cannot prove anything about that file, so the
+        # allowance must not be extended over it.
+        write(self.root, "extra.lock", "{}" + "\n")
+        self.registry = self.build_registry(
+            security_exact=["go.mod", "ts/package.json", "extra.lock"],
+            gate_paths=["go.mod", "ts/package.json", "examples/cdk/*/package-lock.json"],
+        )
+        refused = self.verify()
+        self.assertNotEqual(refused.returncode, 0, combined(refused))
+        self.assertIn("dependency-inputs-changed", combined(refused))
+        self.assertIn("does not read every dependency input", combined(refused))
+        self.assertIn("extra.lock", combined(refused))
+
+    # -- row 7: the ordinary exact-byte path is unchanged ---------------------
+
+    def test_an_exact_byte_match_still_reports_the_plain_verified_mode(self) -> None:
+        self.collect_record()
+        exact = self.verify()
+        self.assertEqual(exact.returncode, 0, combined(exact))
+        self.assertIn("mode=dependency-scan-verified", combined(exact))
+        self.assertNotIn("release-transformation-verified", combined(exact))
+
+    # -- the decision cannot drift between call sites -------------------------
+
+    def test_both_verification_entry_points_reach_the_same_decision(self) -> None:
+        record = self.collect_record()
+
+        binding, scan_state, applicable = self.decisions(record)
+        self.assertTrue(binding.ok)
+        self.assertEqual(binding.mode, "dependency-scan-verified")
+        self.assertEqual((scan_state[0], scan_state[1]), (True, ""))
+        self.assertEqual(applicable, (True, ""))
+
+        self.bump_release_version()
+        binding, scan_state, applicable = self.decisions(record)
+        self.assertTrue(binding.ok)
+        self.assertEqual(binding.mode, "dependency-scan-release-transformation-verified")
+        self.assertEqual((scan_state[0], scan_state[1]), (True, ""))
+        self.assertEqual(applicable, (True, ""))
+
+        # A third-party edit on top of the version bump: the gate scope moves, so
+        # every entry point must refuse the record for an input reason rather
+        # than quietly accepting a narrower proof.
+        write(self.root, "examples/cdk/sample/package-lock.json", self.lock_json(SCAN_NEXT_VERSION, {"extra": 1}))
+        binding, scan_state, applicable = self.decisions(record)
+        self.assertFalse(binding.ok)
+        self.assertTrue(binding.inputs_changed)
+        self.assertEqual((scan_state[0], scan_state[1]), (False, binding.reason))
+        self.assertFalse(applicable[0])
+        # The composed path short-circuits on the scope digest it checks first,
+        # so it names a different (equally final) reason for the same refusal.
+        self.assertIn("gate scope inputs changed", applicable[1])
+
+        # A stale scan is a freshness refusal on both paths, not an input one.
+        # The third-party edit is reverted first, so the only thing wrong with the
+        # tree is the age of the scan.
+        write(self.root, "examples/cdk/sample/package-lock.json", self.lock_json(SCAN_NEXT_VERSION))
+        record["scan"]["scannedAt"] = "2020-01-01T00:00:00Z"
+        self.write_record(record)
+        binding, scan_state, applicable = self.decisions(record)
+        self.assertFalse(binding.ok)
+        self.assertFalse(binding.inputs_changed)
+        self.assertEqual(binding.reason, "dependency scan is stale")
+        self.assertEqual((scan_state[0], scan_state[1]), (False, binding.reason))
+        self.assertFalse(applicable[0])
+        self.assertIn(binding.reason, applicable[1])
+
+
 def main() -> int:
     loader = unittest.TestLoader()
     suite = unittest.TestSuite()
@@ -1251,6 +1615,7 @@ def main() -> int:
         ConsumedProfileIdentityTests,
         InputFingerprintReproducibilityTests,
         LogDigestAuthorityTests,
+        DependencyScanReleaseTransformTests,
     ):
         suite.addTests(loader.loadTestsFromTestCase(case))
     result = unittest.TextTestRunner(verbosity=2).run(suite)
