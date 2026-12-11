@@ -101,10 +101,14 @@ concurrency:
   group: pages
   cancel-in-progress: false
 
+# The same ten-minute ceiling the CI checks declare. The site builds in well
+# under a minute and the build job is deliberately guarded off pull requests, so
+# the cap is a bound on a wedged build, not a budget for one.
 jobs:
   build:
     name: Build Jekyll site
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     env:
@@ -290,6 +294,7 @@ jobs:
   deploy:
     name: Deploy to GitHub Pages
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: build
     permissions:
       contents: read
