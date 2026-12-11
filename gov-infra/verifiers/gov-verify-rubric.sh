@@ -503,6 +503,35 @@ ensure_cdk_dist_go_bindings_generated() {
     return 1
   fi
 
+  # jsii-pacmak emits the consumer floor and nothing else, so this generated
+  # module would select whatever Go the scanner happens to run under. SEC-2
+  # reports a standard-library advisory against the toolchain it resolves for
+  # each module, so an unpinned generated module is scanned as the previous
+  # release while the repository is pinned to the current one. Carry the
+  # repository's own pin, exactly as scripts/update-cdk-generated.sh does for
+  # the tracked copy: read from the root go.mod so the pin has one home.
+  local generated_toolchain
+  generated_toolchain="$(awk '/^toolchain[[:space:]]+/{print $2; exit}' go.mod)"
+  if [[ -z "${generated_toolchain}" ]]; then
+    echo "FAIL: the root go.mod declares no toolchain pin to carry into cdk/dist/go/apptheorycdk" >&2
+    return 1
+  fi
+  if ! grep -qx "toolchain ${generated_toolchain}" "cdk/dist/go/apptheorycdk/go.mod"; then
+    python3 - "cdk/dist/go/apptheorycdk/go.mod" "${generated_toolchain}" <<'PY'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+directive = "toolchain " + sys.argv[2]
+lines = path.read_text(encoding="utf-8").split(chr(10))
+index = next((i for i, line in enumerate(lines) if line.startswith("go ")), None)
+if index is None:
+    raise SystemExit("FAIL: cdk/dist/go/apptheorycdk/go.mod declares no go directive")
+lines[index + 1:index + 1] = ["", directive]
+path.write_text(chr(10).join(lines), encoding="utf-8")
+PY
+  fi
+
   # Pacmak output can require a tidy pass to ensure the module graph is complete.
   if ! run_with_retry 3 5 "tidy generated cdk Go module" -- \
     bash -c 'cd cdk/dist/go/apptheorycdk && go mod tidy >/dev/null'; then
