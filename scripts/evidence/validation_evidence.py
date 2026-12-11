@@ -1722,13 +1722,13 @@ def security_inputs_outside_scope(snapshot: Snapshot, gate: dict[str, Any], regi
 
     The release-transformation allowance below leans on one thing that is already
     proven equal to the candidate tree: the gate's own scope digest. That
-    reasoning only holds when the scope reads *every* dependency input. A secret
-    input outside the gate's paths would be a file whose bytes nothing binds, so
-    the allowance would silently extend proof over content no record ever looked
-    at. It is therefore a hard precondition, and one that is re-derived from this
-    tree rather than trusted from the registry: adding a ``securityInputs`` entry
-    without adding it to the gate's paths fails closed here instead of passing on
-    a stale assumption.
+    reasoning only holds when the scope reads *every* dependency input. A
+    dependency input outside the gate's paths would be a file whose bytes nothing
+    binds, so the allowance would silently extend proof over content no record
+    ever looked at. It is therefore a hard precondition, and one that is
+    re-derived from this tree rather than trusted from the registry: adding a
+    ``securityInputs`` entry without adding it to the gate's paths fails closed
+    here instead of passing on a stale assumption.
     """
     patterns = [str(item) for item in gate.get("paths", [])]
     return sorted(
