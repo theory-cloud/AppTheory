@@ -257,7 +257,7 @@
       "id": "backmerge-main-staging",
       "leg": "main -> staging back-merge pull request",
       "old": "full rubric, builds, examples and matrix re-execute",
-      "new": "the committed staging records verify the back-merge pull request unchanged for every gate except security-refresh: a pure release back-merge changes release-only paths, release history and the two release-derived jsii artifacts only, each projected to what it contributes, and release-only JSON documents are compared after canonical projection; security-refresh is always recollected because its dependency digest binds the raw security-input bytes and its scan expires after 24 hours; a product delta still stales its scope and needs the affected gates recollected"
+      "new": "the committed staging records verify the back-merge pull request unchanged: a pure release back-merge changes release-only paths, release history and the two release-derived jsii artifacts only, each projected to what it contributes, and release-only JSON documents are compared after canonical projection; security-refresh verifies on the same release-transformation rule, because a release lane that moves only the tracked version literal in release-only dependency inputs has not changed a dependency: its scan record is accepted when the raw dependency digest moved but the release-normalized dependency projection, the dependency input count and the gate scope all still match, every dependency input is inside the gate scope, and the scan is inside the tracked 24-hour max age; a third-party dependency edit inside a release-only manifest or lockfile, any non-release-only dependency input change, an added or removed dependency input, a stale scan or a dependency input outside the gate scope still fails closed; a product delta still stales its scope and needs the affected gates recollected"
     }
   ],
   "gates": {
@@ -628,7 +628,7 @@
       "kind": "dependency-scan",
       "environment": ["go", "node", "python"],
       "profiles": ["default"],
-      "description": "Dependency vulnerability refresh bounded by the tracked max age, verified on the promotion pull request so a stale scan record fails there",
+      "description": "Dependency vulnerability refresh bounded by the tracked max age, verified on the promotion pull request so a stale scan record fails there; a pure release-version transformation of release-only dependency inputs is verified from the record's release-normalized dependency projection instead of requiring a re-scan, and every other dependency delta still fails closed",
       "maxAgeSeconds": 86400,
       "resource": "network",
       "paths": [

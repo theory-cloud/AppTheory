@@ -152,6 +152,19 @@ RELEASE_HEADER = b"apptheory-validation-release-v1\n"
 NORMALIZED_HEADER = b"apptheory-validation-release-normalized-v1\n"
 RELEASE_DERIVED_HEADER = b"apptheory-validation-release-derived-v1\n"
 SCOPE_HEADER = b"apptheory-validation-scope-v1\n"
+# The dependency projection has two spellings of the same file set. The raw one
+# is the historical identity every committed record already carries, so its
+# header and its exact bytes may never move; the release-normalized one is the
+# same set with only the tracked release version projected out, which is what
+# lets a release-version bump stay verifiable without re-running the scan.
+DEPENDENCY_NORMALIZED_HEADER = b"apptheory-validation-dependency-normalized-v1\n"
+
+# How a dependency-scan record was accepted. The distinct spellings exist so a
+# reader can tell "the security inputs are byte-identical" from "the security
+# inputs differ only by the release version literal"; collapsing them would make
+# the weaker claim indistinguishable from the stronger one.
+DEPENDENCY_MODE_EXACT = "dependency-scan-verified"
+DEPENDENCY_MODE_RELEASE_TRANSFORMATION = "dependency-scan-release-transformation-verified"
 
 DEFAULT_RUNNER = {
     "maxWorkers": 2,
@@ -189,6 +202,12 @@ RECORD_KEYS = {
     "consumed",
     "reviews",
     "producer",
+}
+
+DEPENDENCY_KEYS = {
+    "digest",
+    "normalizedDigest",
+    "fileCount",
 }
 
 COMMAND_KEYS = {
@@ -1119,6 +1138,7 @@ class Snapshot:
     release_count: int
     release_version: str
     dependency_digest: str
+    dependency_normalized_digest: str
     dependency_count: int
 
     def global_identity(self) -> tuple[str, str, str]:
@@ -1133,6 +1153,7 @@ def load_snapshot(root: Path, registry: Registry) -> Snapshot:
     release_lines: list[bytes] = []
     normalized_lines: list[bytes] = []
     dependency_lines: list[bytes] = []
+    dependency_normalized_lines: list[bytes] = []
     packed_members: dict[str, tuple[tuple[str, str], ...]] = {}
     source_count = release_count = dependency_count = 0
 
@@ -1143,6 +1164,7 @@ def load_snapshot(root: Path, registry: Registry) -> Snapshot:
         release_only = matches_release_only(relative, registry)
         release_notes = release_only and matches_release_notes(relative, registry)
         derived = matches_release_derived(relative, registry) if release_only else None
+        security_input = matches_security_input(relative, registry)
         files[relative] = FileEntry(
             mode=mode,
             data=data,
@@ -1152,7 +1174,7 @@ def load_snapshot(root: Path, registry: Registry) -> Snapshot:
             release_derived_entry=derived[0] if derived else "",
         )
         content_digest = sha256_bytes(data)
-        if matches_security_input(relative, registry):
+        if security_input:
             dependency_count += 1
             dependency_lines.append(b"%d\t%s\t%s\n" % (mode, relative.encode("utf-8"), content_digest.encode("ascii")))
         if release_only:
@@ -1181,9 +1203,24 @@ def load_snapshot(root: Path, registry: Registry) -> Snapshot:
                 b"%d\t%s\t%s\n"
                 % (mode, normalized_path.encode("utf-8"), sha256_bytes(normalized).encode("ascii"))
             )
+            if security_input:
+                # The same projection the release-only identity uses, so the two
+                # can never disagree about what "the release version changed"
+                # means for a dependency input.
+                dependency_normalized_lines.append(
+                    b"%d\t%s\t%s\n"
+                    % (mode, normalized_path.encode("utf-8"), sha256_bytes(normalized).encode("ascii"))
+                )
         else:
             source_count += 1
             source_lines.append(b"%d\t%s\t%s\n" % (mode, relative.encode("utf-8"), content_digest.encode("ascii")))
+            if security_input:
+                # A non-release-only dependency input has no version projection:
+                # its bytes are its identity, exactly as they are in the raw
+                # dependency digest.
+                dependency_normalized_lines.append(
+                    b"%d\t%s\t%s\n" % (mode, relative.encode("utf-8"), content_digest.encode("ascii"))
+                )
 
     require_single_release_derived_artifacts(files, registry)
     for relative, members in sorted(packed_members.items()):
@@ -1198,6 +1235,9 @@ def load_snapshot(root: Path, registry: Registry) -> Snapshot:
         release_count=release_count,
         release_version=version,
         dependency_digest=sha256_bytes(SOURCE_HEADER + b"".join(sorted(dependency_lines))),
+        dependency_normalized_digest=sha256_bytes(
+            DEPENDENCY_NORMALIZED_HEADER + b"".join(sorted(dependency_normalized_lines))
+        ),
         dependency_count=dependency_count,
     )
 
@@ -1677,23 +1717,172 @@ def record_tainted(record: dict[str, Any]) -> bool:
     return "changed during the run" in reason
 
 
-def dependency_scan_state(record: dict[str, Any], gate: dict[str, Any], snapshot: Snapshot) -> tuple[bool, str]:
+def security_inputs_outside_scope(snapshot: Snapshot, gate: dict[str, Any], registry: Registry) -> list[str]:
+    """Dependency inputs the gate's declared scope does not read.
+
+    The release-transformation allowance below leans on one thing that is already
+    proven equal to the candidate tree: the gate's own scope digest. That
+    reasoning only holds when the scope reads *every* dependency input. A secret
+    input outside the gate's paths would be a file whose bytes nothing binds, so
+    the allowance would silently extend proof over content no record ever looked
+    at. It is therefore a hard precondition, and one that is re-derived from this
+    tree rather than trusted from the registry: adding a ``securityInputs`` entry
+    without adding it to the gate's paths fails closed here instead of passing on
+    a stale assumption.
+    """
+    patterns = [str(item) for item in gate.get("paths", [])]
+    return sorted(
+        relative
+        for relative in snapshot.files
+        if matches_security_input(relative, registry) and not matches_any(relative, patterns)
+    )
+
+
+@dataclass(frozen=True)
+class DependencyBinding:
+    """The single decision about whether a dependency-scan record binds this tree.
+
+    ``reason`` is a bare human reason, so both call sites can present the same
+    text without re-deriving the rule. ``inputs_changed`` distinguishes "the
+    security inputs are not the ones this record scanned" from "the scan is no
+    longer fresh", because the two have different remedies.
+    """
+
+    ok: bool
+    reason: str
+    mode: str
+    inputs_changed: bool
+
+
+def release_transformation_detail(
+    record: dict[str, Any],
+    gate: dict[str, Any],
+    snapshot: Snapshot,
+    scope: str,
+    registry: Registry,
+) -> str:
+    """Why this record's dependency delta is *not* a pure release transformation.
+
+    Returns an empty string exactly when a release-version implementation may be
+    trusted for a dependency question it never re-scanned, which requires all of:
+
+    * the record's scope digest binds this tree's gate scope, so the files the
+      gate reads were proven equal by ``scope_digest`` -- for a release-only file
+      that means equal after the release version is projected out, and for every
+      other file that means byte-identical;
+    * the gate scope reads every dependency input, so that proof covers 100% of
+      them;
+    * the release-only inputs actually moved and moved *only* by the release
+      version literal, compared on the release-normalized projection;
+    * the dependency input set is the same size, so no input was added or
+      removed;
+    * when the record carries its own release-normalized dependency digest, that
+      digest matches too. Older records do not carry it; requiring it would
+      invalidate proof that is still true, so its absence falls back to the
+      conditions above rather than being read as a match.
+    """
+    recorded_scope = record.get("scope")
+    if not isinstance(recorded_scope, dict) or recorded_scope.get("digest") != scope:
+        return "the record's scope digest does not bind this tree's gate scope"
+    outside = security_inputs_outside_scope(snapshot, gate, registry)
+    if outside:
+        return (
+            "the gate scope does not read every dependency input, so this proof cannot cover it: "
+            + ", ".join(outside[:5])
+        )
+    release = record.get("releaseOnly")
+    if not isinstance(release, dict):
+        return "the record carries no release-only projection"
+    if release.get("digest") == snapshot.release_digest:
+        return (
+            "the release-only inputs did not move, so a dependency delta is a real dependency change"
+        )
+    if release.get("normalizedDigest") != snapshot.release_normalized_digest:
+        return "the release-only inputs differ by more than the release version literal"
+    dependency = record.get("dependency")
+    if not isinstance(dependency, dict):
+        return "the record carries no dependency projection"
+    if dependency.get("fileCount") != snapshot.dependency_count:
+        return (
+            "the dependency input set changed size: recorded "
+            f"{dependency.get('fileCount')} candidate {snapshot.dependency_count}"
+        )
+    recorded_normalized = dependency.get("normalizedDigest")
+    if recorded_normalized is not None and recorded_normalized != snapshot.dependency_normalized_digest:
+        return "the dependency inputs differ by more than the release version literal"
+    return ""
+
+
+def dependency_binding_state(
+    record: dict[str, Any],
+    gate: dict[str, Any],
+    snapshot: Snapshot,
+    scope: str,
+    registry: Registry,
+) -> DependencyBinding:
+    """Decide once whether a dependency-scan record applies to this tree.
+
+    Both the record's own gate (``verify_gate``) and every gate that consumes it
+    (``dependency_scan_state`` for a composed dependency) ask this question, and
+    they must answer it identically: a record that one path accepts is one the
+    other must accept, or a composed proof would be weaker than the leaf it
+    claims. The decision lives here, once.
+
+    Two ways a record can bind this tree:
+
+    * exact -- the raw dependency digest matches, so every security input is
+      byte-identical to what the scan actually ran against;
+    * release transformation -- the raw digest moved, but only because the
+      release version literal moved inside release-only dependency inputs. See
+      ``release_transformation_detail`` for the conditions, all of which fail
+      closed.
+
+    The scan-age bound is enforced on both paths. A verified transformation is
+    still a claim about a scan that has to exist and be recent; letting the
+    allowance outlive the 24-hour bound would make the freshness rule optional
+    for exactly the releases it exists for.
+    """
     dependency = record.get("dependency")
     scan = record.get("scan")
-    if not isinstance(dependency, dict) or dependency.get("digest") != snapshot.dependency_digest:
-        return False, "dependency inputs changed"
+    if not isinstance(dependency, dict) or not DIGEST_RE.fullmatch(str(dependency.get("digest", ""))):
+        return DependencyBinding(
+            False, "the record carries no usable dependency digest", "", inputs_changed=True
+        )
     if not isinstance(scan, dict):
-        return False, "scan freshness missing"
+        return DependencyBinding(False, "scan freshness missing", "", inputs_changed=False)
     max_age = int(gate.get("maxAgeSeconds", -1))
     if max_age <= 0:
-        return False, "tracked maxAgeSeconds missing"
+        return DependencyBinding(False, "tracked maxAgeSeconds missing", "", inputs_changed=False)
     try:
         scanned_at = parse_timestamp(scan.get("scannedAt"), "scan.scannedAt")
     except EvidenceError as exc:
-        return False, str(exc)
+        return DependencyBinding(False, str(exc), "", inputs_changed=False)
+
+    exact = dependency.get("digest") == snapshot.dependency_digest
+    if exact:
+        mode = DEPENDENCY_MODE_EXACT
+    else:
+        detail = release_transformation_detail(record, gate, snapshot, scope, registry)
+        if detail:
+            return DependencyBinding(
+                False, f"dependency inputs changed: {detail}", "", inputs_changed=True
+            )
+        mode = DEPENDENCY_MODE_RELEASE_TRANSFORMATION
+
     if utc_now() - scanned_at > timedelta(seconds=max_age):
-        return False, "dependency scan is stale"
-    return True, ""
+        return DependencyBinding(False, "dependency scan is stale", "", inputs_changed=False)
+    return DependencyBinding(True, "", mode, inputs_changed=False)
+
+
+def dependency_scan_state(
+    record: dict[str, Any],
+    gate: dict[str, Any],
+    snapshot: Snapshot,
+    scope: str,
+    registry: Registry,
+) -> tuple[bool, str]:
+    binding = dependency_binding_state(record, gate, snapshot, scope, registry)
+    return binding.ok, binding.reason
 
 
 def consumed_dependency_identity(
@@ -1753,6 +1942,7 @@ def record_applicable(
     command_digests: dict[str, str],
     declared_environment: dict[str, Any],
     snapshot: Snapshot,
+    registry: Registry,
 ) -> tuple[bool, str]:
     if record is None:
         return False, "no record"
@@ -1781,7 +1971,7 @@ def record_applicable(
     if mismatch:
         return False, f"environment-mismatch: {mismatch}"
     if gate["kind"] == "dependency-scan":
-        fresh, reason = dependency_scan_state(record, gate, snapshot)
+        fresh, reason = dependency_scan_state(record, gate, snapshot, scope, registry)
         if not fresh:
             return False, reason
     entries = record.get("commands")
@@ -1803,9 +1993,11 @@ def reusable_command_results(
     gate_id: str,
     gate: dict[str, Any],
     profile_id: str,
+    scope: str,
     command_digests: dict[str, str],
     declared_environment: dict[str, Any],
     snapshot: Snapshot,
+    registry: Registry,
 ) -> dict[str, dict[str, Any]]:
     if record is None or record.get("kind") != gate["kind"]:
         return {}
@@ -1819,7 +2011,7 @@ def reusable_command_results(
     if mismatch:
         return {}
     if gate["kind"] == "dependency-scan":
-        fresh, _ = dependency_scan_state(record, gate, snapshot)
+        fresh, _ = dependency_scan_state(record, gate, snapshot, scope, registry)
         if not fresh:
             return {}
     reusable: dict[str, dict[str, Any]] = {}
@@ -1893,6 +2085,7 @@ def build_plans(
             command_digests,
             declared_environment,
             snapshot,
+            registry,
         )
         if unknown and gate.get("kind") == "source":
             applicable = False
@@ -1940,9 +2133,11 @@ def build_plans(
                 gate_id,
                 gate,
                 profile_id,
+                scope,
                 command_digests,
                 declared_environment,
                 snapshot,
+                registry,
             )
         )
         resources: set[str] = set()
@@ -2209,6 +2404,14 @@ def build_record(
     if gate["kind"] == "dependency-scan":
         record["dependency"] = {
             "digest": snapshot.dependency_digest,
+            # The raw digest cannot survive a release-version bump, and asking a
+            # release lane to re-run a vulnerability scan for its own version
+            # literal is what made every generated release pull request fail its
+            # promotion gate. The normalized digest is the same input set with
+            # only the tracked release version projected out, so it is the fact a
+            # later release-version comparison needs. It is optional on read: the
+            # records already committed do not carry it and they are still true.
+            "normalizedDigest": snapshot.dependency_normalized_digest,
             "fileCount": snapshot.dependency_count,
         }
         record["scan"] = {
@@ -2336,6 +2539,7 @@ def produced_record_problem(
         digests,
         profile_environment(registry, plan.profile_id),
         snapshot,
+        registry,
     )
     return "" if applicable else reason
 
@@ -2928,6 +3132,19 @@ def validate_record_shape(
         scan = record.get("scan")
         if not isinstance(dependency, dict) or not DIGEST_RE.fullmatch(str(dependency.get("digest", ""))):
             raise EvidenceError("dependency-scan record lacks a valid dependency digest")
+        unknown_dependency = set(dependency) - DEPENDENCY_KEYS
+        if unknown_dependency:
+            raise EvidenceError(
+                "dependency-scan record has unknown dependency keys: "
+                + ", ".join(sorted(unknown_dependency))
+            )
+        # ``normalizedDigest`` is optional so that a record produced before it
+        # existed verifies on the same rule it always did; a present one is a
+        # claim, so it must be a well-formed digest.
+        if "normalizedDigest" in dependency and not DIGEST_RE.fullmatch(
+            str(dependency.get("normalizedDigest", ""))
+        ):
+            raise EvidenceError("dependency-scan record has a malformed normalized dependency digest")
         if not isinstance(scan, dict):
             raise EvidenceError("dependency-scan record lacks scan freshness")
         scanned_at = parse_timestamp(scan.get("scannedAt"), "scan.scannedAt")
@@ -3076,6 +3293,7 @@ def verify(args: argparse.Namespace) -> int:
             dependency_digests,
             profile_environment(registry, dependency_profile),
             snapshot,
+            registry,
         )
         if not dependency_ok:
             raise EvidenceError(
@@ -3084,16 +3302,16 @@ def verify(args: argparse.Namespace) -> int:
 
     mode = "evidence-verified"
     if gate["kind"] == "dependency-scan":
-        dependency = record["dependency"]
-        if dependency["digest"] != snapshot.dependency_digest:
-            raise EvidenceError(
-                "dependency-inputs-changed: recorded "
-                f"{dependency['digest']} candidate {snapshot.dependency_digest}"
-            )
-        fresh, reason = dependency_scan_state(record, gate, snapshot)
-        if not fresh:
-            raise EvidenceError(f"dependency-scan-not-reusable: {reason}")
-        mode = "dependency-scan-verified"
+        binding = dependency_binding_state(record, gate, snapshot, scope, registry)
+        if not binding.ok:
+            if binding.inputs_changed:
+                raise EvidenceError(
+                    "dependency-inputs-changed: recorded "
+                    f"{(record.get('dependency') or {}).get('digest')} "
+                    f"candidate {snapshot.dependency_digest} ({binding.reason})"
+                )
+            raise EvidenceError(f"dependency-scan-not-reusable: {binding.reason}")
+        mode = binding.mode
     else:
         source_changed = record["source"]["digest"] != snapshot.source_digest
         release = record["releaseOnly"]
