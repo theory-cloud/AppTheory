@@ -464,8 +464,15 @@ jobs:
       - name: Verify the recorded API snapshot and contract run
         run: bash scripts/evidence/verify-gate.sh --gate contract-tests --profile default
 
+  # An evidence check is named for the evidence it verifies, and this job
+  # verifies the recorded rubric record. The job id stays `rubric`, so nothing
+  # that reads the job by id moves; the check context a required status check
+  # binds to is the display name, so the `staging` ruleset's required context
+  # moves from `Rubric (full gate set)` to `Rubric evidence` when this lands.
+  # Factory coordinates that ruleset change at merge time; this repository
+  # changes no ruleset itself.
   rubric:
-    name: Rubric (full gate set)
+    name: Rubric evidence
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
     steps:
