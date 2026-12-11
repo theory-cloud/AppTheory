@@ -1346,22 +1346,6 @@ var stagingFastCheckJobs = []string{
 	"version-alignment",
 }
 
-// stagingExecutionLaneJobs may run on a pull request into staging without
-// verifying a recorded gate result because they execute the evidence lane
-// itself rather than claim a gate verdict. They are deliberately not
-// merge-authoritative: a pull request that introduces the lane cannot make its
-// own verifier trusted (contract invariant 6), so the lane attests in the
-// review-only class and reports BLOCKED until the trust policy is merged. A
-// job is added here only with the reason it must execute; turning one into a
-// merge condition is an operator-owned ruleset action, not a workflow edit.
-var stagingExecutionLaneJobs = []releaseHygieneJob{
-	{
-		job: "attestation-lane",
-		reason: "executes the reference isolated plan and attests the real run; review-only until its " +
-			"trust policy is merged, so it authorizes no merge",
-	},
-}
-
 // checkStagingLaneShape pins the staging pull-request job set: every job that can
 // run there must either verify a tracked evidence record or be one of the
 // recorded fast checks. A job that starts executing a gate on the staging pull
@@ -1377,13 +1361,6 @@ func checkStagingLaneShape(wf *workflowFile, jobs []classifiedJob) []string {
 		fast[job] = true
 	}
 	var failures []string
-	for _, lane := range stagingExecutionLaneJobs {
-		if lane.reason == "" {
-			failures = append(failures, fmt.Sprintf("execution lane job %q must record why it executes", lane.job))
-			continue
-		}
-		fast[lane.job] = true
-	}
 	for _, job := range jobs {
 		if !runsOnBase(job.class, stagingBranch) {
 			continue
