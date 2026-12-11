@@ -5,46 +5,57 @@
         "bash",
         "scripts/verify-ts-dist-drift.sh"
       ],
-      "durationSeconds": 0.546,
-      "executed": false,
+      "durationSeconds": 0.627,
+      "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-09T02:50:36Z",
+      "finishedAt": "2026-12-11T10:59:10Z",
       "id": "ts-dist-drift",
-      "inputsDigest": "sha256:7067a9861be20af2a759995cb88700c5739a861a19076eeb5835901977791212",
+      "inputsDigest": "sha256:22370a12d57afbdd506b741afe3ff6053e590d05e7d8037e396f59fd82897c4b",
       "logAuthority": "host-local",
-      "logDigest": "sha256:c2172a01af6cfb8de233bb611f51f8a5a6c474cfa1c6cf6ed4ab996bc64bb86a",
-      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-dist-drift-20261209T025036Z-24610.log",
-      "reused": true,
-      "startedAt": "2026-12-09T02:50:36Z"
+      "logDigest": "sha256:7eeb3b024f88d989e992f1ca3bb2cca8f46b9819b701cdffbed4225340c739d7",
+      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-dist-drift-20261211T105909Z-24026.log",
+      "reused": false,
+      "startedAt": "2026-12-11T10:59:09Z"
     },
     {
       "argv": [
         "bash",
         "scripts/verify-ts-pack.sh"
       ],
-      "durationSeconds": 0.546,
-      "executed": false,
+      "durationSeconds": 0.635,
+      "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-09T02:50:37Z",
+      "finishedAt": "2026-12-11T10:59:10Z",
       "id": "ts-pack",
-      "inputsDigest": "sha256:9f25e9aad5e644bceca6d97b502b3934ccd5ec0580faf0236d10a0a87179a11a",
+      "inputsDigest": "sha256:585614602785e54f893f0c03e984589c318208111bd1c27b7e2e45ddf1debe58",
       "logAuthority": "host-local",
-      "logDigest": "sha256:c2172a01af6cfb8de233bb611f51f8a5a6c474cfa1c6cf6ed4ab996bc64bb86a",
-      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-pack-20261209T025036Z-24610.log",
-      "reused": true,
-      "startedAt": "2026-12-09T02:50:36Z"
+      "logDigest": "sha256:7eeb3b024f88d989e992f1ca3bb2cca8f46b9819b701cdffbed4225340c739d7",
+      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-pack-20261211T105910Z-24026.log",
+      "reused": false,
+      "startedAt": "2026-12-11T10:59:10Z"
     }
   ],
-  "consumed": [],
+  "consumed": [
+    {
+      "digest": "sha256:594372fcdbb3ba97588ce9b8ffa5c52c4e77b2932fa258d6f03ea775d3a5a5af",
+      "gate": "deterministic-builds",
+      "recordedAt": "2026-12-11T10:59:08Z"
+    },
+    {
+      "digest": "sha256:594372fcdbb3ba97588ce9b8ffa5c52c4e77b2932fa258d6f03ea775d3a5a5af",
+      "gate": "deterministic-builds",
+      "recordedAt": "2026-12-11T10:59:08Z"
+    }
+  ],
   "description": "TypeScript checked-in dist drift and npm pack",
   "environment": {
-    "go": "go1.27.4",
+    "go": "go1.27.5",
     "node": "v24.21.0",
     "platform": {
       "arch": "arm64",
       "os": "darwin"
     },
-    "python": "3.15.2"
+    "python": "3.14.7"
   },
   "gate": "ts",
   "kind": "source",
@@ -54,17 +65,17 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-09T15:29:43Z",
+  "recordedAt": "2026-12-11T10:59:10Z",
   "releaseOnly": {
-    "digest": "sha256:373b553076542dae1ad95bf7449fdc31f75a9f43925aff8fbcaec44a126a3294",
-    "fileCount": 565,
-    "normalizedDigest": "sha256:6448df10fe32817f3856e6432cccd2fd3d20ff5e452748cfa5447dfd34078e80",
+    "digest": "sha256:329278ced4faa165a740235d95287912c8b4201ce050665c25709cd2e289aa17",
+    "fileCount": 566,
+    "normalizedDigest": "sha256:148d1e1d408b2bb5c5f09dadd0284074987e242a9a0d65ebdf7977e246a3cfaa",
     "version": "7.7.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:ae8e6679e720fa116f7f3c52ef85545f84cfebd7971ecd45d1d55a610c8e9aa2",
+    "digest": "sha256:90007e687af87b98634c6b81e312ca2a69559fe05c631c52b46ddb263b632dcb",
     "fileCount": 473,
     "paths": [
       "ts/",
@@ -79,8 +90,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:204d9630e4cfdd52e8332e9f1622aa8e377625cb44c81bf8dcb2cd61993aa934",
-    "fileCount": 2971
+    "digest": "sha256:d6dedfcb49536287b502ae926feaa3ff89c6f7a7beba2952b13d3647e3643317",
+    "fileCount": 2956
   },
   "verdict": "PASS"
 }
