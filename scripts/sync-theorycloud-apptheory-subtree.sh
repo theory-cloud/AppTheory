@@ -13,7 +13,11 @@ Usage:
 Environment:
   THEORYCLOUD_STAGE                          Optional explicit stage override
   THEORYCLOUD_BRANCH_NAME                    Optional branch-name override for premain/main mapping
-  THEORYCLOUD_APPTHEORY_SUBTREE_OUTPUT_DIR   Staging root directory. Default: /tmp/apptheory-theorycloud
+  THEORYCLOUD_APPTHEORY_SUBTREE_OUTPUT_DIR   Staging output directory.
+                                             Default: <temp root>/apptheory-theorycloud/subtree, where
+                                             <temp root> is $RUNNER_TEMP, else $TMPDIR, else /tmp.
+                                             <temp root>/apptheory-theorycloud is created by this script
+                                             and proved as the staging output's owned root.
   THEORYCLOUD_APPTHEORY_SOURCE_S3_URI        Optional override for the subtree destination S3 URI
   KT_SOURCE_S3_URI                           Alternate override for the subtree destination S3 URI
   THEORYCLOUD_S3_SYNC_DELETE                 Default: true. When true, prune objects under theorycloud/apptheory/
@@ -37,9 +41,32 @@ require_s3_uri() {
   fi
 }
 
+# subtree_temp_root: the temp directory this run may create its staging root
+# inside. The runner's own temp directory comes first, then the process TMPDIR,
+# then /tmp; the trailing separator is dropped so the paths below never double
+# it. This is a resolution, not an operator setting: no variable has to be set
+# for the publish path to reach the default.
+subtree_temp_root() {
+  local root="${RUNNER_TEMP:-}"
+  if [[ -z "${root}" ]]; then
+    root="${TMPDIR:-}"
+  fi
+  if [[ -z "${root}" ]]; then
+    root="/tmp"
+  fi
+  printf '%s\n' "${root%/}"
+}
+
 STAGE="${THEORYCLOUD_STAGE:-}"
 BRANCH_NAME="${THEORYCLOUD_BRANCH_NAME:-}"
-OUTPUT_DIR="${THEORYCLOUD_APPTHEORY_SUBTREE_OUTPUT_DIR:-/tmp/apptheory-theorycloud}"
+# The staging output sits one level inside a directory this run creates under
+# the temp root, never directly in the shared temp directory itself. The stage
+# script proves the output's parent as an owned root, and the cleanup guard
+# refuses a root it cannot prove free of a git checkout: on a GitHub-hosted
+# runner /tmp holds entries the runner user cannot enter, so that scan cannot
+# finish and the refusal is correct (run 48800088663, 2026-12-11). Naming our
+# own fresh directory as the parent asks the guard for a proof it can give.
+OUTPUT_DIR="${THEORYCLOUD_APPTHEORY_SUBTREE_OUTPUT_DIR:-$(subtree_temp_root)/apptheory-theorycloud/subtree}"
 SOURCE_S3_URI="${THEORYCLOUD_APPTHEORY_SOURCE_S3_URI:-${KT_SOURCE_S3_URI:-}}"
 SYNC_DELETE="${THEORYCLOUD_S3_SYNC_DELETE:-true}"
 SYNC_DRY_RUN="${THEORYCLOUD_S3_SYNC_DRY_RUN:-false}"
