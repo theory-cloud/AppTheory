@@ -18,6 +18,8 @@ apptheory-local invoke --app <cdk-app-dir> --function <id> [flags]
 apptheory-local invoke --handler-dir <dir> --runtime <runtime> --handler <name> [flags]
 apptheory-local session --app <cdk-app-dir> [flags]   run every target with a JSON command channel
 apptheory-local down   --app <cdk-app-dir> [flags]   remove this app's leftover containers and networks
+apptheory-local docker-profile [--arch arm64|amd64] [--docker-host ENDPOINT] [--format json|env]
+                                                       print the container daemon every docker command uses
 ```
 
 `run` is the default when no subcommand is given. TypeScript, Python and Go
@@ -70,6 +72,7 @@ function the CDK definition targets and reads one JSON command per line.
 | `--peer-host HOST` | none | `run`/`session` with `--tls`: map a co-resident run's public `*.localhost` name into this run's function containers. Repeatable. |
 | `--mail` | off | `run`/`session`: start the local mail surface: the profile's digest-pinned Mailpit sink, an SMTP ingress that runs the app's SES receipt rules, and the sink's HTTPS read API. |
 | `--mail-host HOST` | `mail.localhost` | `run`/`session` with `--mail`: the mail surface's public `*.localhost` name. |
+| `--docker-host ENDPOINT` | discovered | Select this container daemon endpoint explicitly. It is verified against the architecture the command needs like any other selection (an explicit choice names a daemon; it does not relax the architecture), and it is applied to the environment of every Docker command the command runs. Empty discovers the one daemon of the required architecture. See [The container daemon](#the-container-daemon). |
 
 Exit codes: `0` success, `1` a run/plan failure, `2` a usage error.
 
@@ -176,6 +179,86 @@ function is listed as `unresolved (<intrinsic>)`, for example `unresolved
 (Ref)`, and the JSON keeps `unresolvedMemorySize`/`unresolvedTimeout` and
 `memorySizeExpression`/`timeoutExpression`. A served function with an
 unresolved limit fails closed and the error names the parameter or intrinsic.
+
+## The container daemon
+
+Every invocation selects its own container daemon. It never runs on whichever
+Docker context the last session left active on the host, and it never fixes that
+by changing the host's setting: it chooses a daemon for each command it starts.
+
+1. **Discover.** The registered `docker` contexts, an ambient `DOCKER_HOST`, and
+   the running `colima` profiles -- which a host often leaves unregistered as
+   contexts, so reading only the contexts misses the daemon an operator runs.
+2. **Ask, never trust a name.** Each daemon's architecture is read from that
+   daemon (`docker version --format '{{.Server.Arch}}'` against its endpoint). A
+   context called `colima-amd64` is only known to be amd64 because its daemon
+   said so.
+3. **Select exactly one** daemon of the architecture the proof needs: this host's
+   native architecture, or the architecture a handler was built for when
+   `invoke --handler-dir --architecture` declares one. The command refuses,
+   printing the table of every daemon it looked at, when none serves that
+   architecture or when several do and none was named. An explicit selection
+   wins and is verified the same way: `--docker-host ENDPOINT`, or an ambient
+   `DOCKER_HOST` or `DOCKER_CONTEXT` (an environment variable a caller set for
+   this process, never the host's stored current context).
+4. **Apply per command.** The selection reaches only the processes the command
+   starts: the selected endpoint as `DOCKER_HOST`, with `DOCKER_CONTEXT`,
+   `DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH` removed. Every Docker CLI call the
+   runner makes -- containers, networks, images, log followers -- is built by one
+   function that applies that environment, so no call can escape to another
+   daemon. The runner never runs `docker context use`, `colima start` or
+   `colima stop`, and writes no file outside the run scratch.
+5. **Say what it used.** The run's log names the selection before any container
+   starts:
+
+   ```
+   local-run: docker daemon endpoint=unix:///Users/me/.colima/default/docker.sock serverArch=arm64 mode=discovered source=context requiredArch=arm64
+   ```
+
+A refusal exits non-zero with the table on stderr, for example:
+
+```
+apptheory-local: refuse to select a container daemon: no reachable daemon serves arm64, the architecture this proof needs; the harness will not run it under emulation
+  source           name                               endpoint                                             server architecture
+  context          colima-ck-amd64-evidence           unix:///Users/me/.colima/ck-amd64-evidence/docker.sock amd64
+  context          default                            unix:///var/run/docker.sock                          unusable (failed to connect to the docker API at unix:///var/run/docker.sock)
+```
+
+### `docker-profile`
+
+The same selection is a subcommand, so a harness written in any language asks
+the runner instead of re-implementing the model:
+
+```
+apptheory-local docker-profile [--arch arm64|amd64] [--docker-host ENDPOINT] [--format json|env]
+```
+
+`--arch` is the architecture the proof needs (default: this host's native one),
+`--docker-host` is an explicit selection, and `--format json` (the default)
+prints one JSON object; `--format env` prints one shell-safe
+`DOCKER_HOST=<endpoint>` line. Success exits 0. A refusal exits 1 with the table
+on stderr and nothing on stdout.
+
+```json
+{"schema":"apptheory_local_docker_profile.v1","hostArch":"arm64","requiredArch":"arm64","mode":"discovered","source":"context","endpoint":"unix:///Users/me/.colima/default/docker.sock","serverArch":"arm64","considered":[{"source":"context","name":"colima","endpoint":"unix:///Users/me/.colima/default/docker.sock","serverArch":"arm64"},{"source":"context","name":"colima-ck-amd64-evidence","endpoint":"unix:///Users/me/.colima/ck-amd64-evidence/docker.sock","serverArch":"amd64"}]}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `schema` | `apptheory_local_docker_profile.v1`. |
+| `hostArch` | This host's architecture (`arm64` or `amd64`). |
+| `requiredArch` | The architecture the proof needs: `hostArch` unless the caller declared another. |
+| `mode` | `discovered` (exactly one daemon serves `requiredArch`) or `explicit` (the caller named it). |
+| `source` | What named the daemon: a `docker` context, a `colima` profile, an ambient `DOCKER_HOST`, an ambient `DOCKER_CONTEXT`, or the `--docker-host` flag. |
+| `endpoint` | The selected daemon's endpoint; `DOCKER_HOST` for the children that reach it. |
+| `serverArch` | The architecture that endpoint reported. |
+| `considered` | One entry per daemon looked at: its `source`, `name`, `endpoint`, and the `serverArch` it reported or the `error` that made it unusable. |
+
+A consumer harness runs this once per invocation, sets `DOCKER_HOST` from
+`endpoint` in the environment of every child process that runs `docker` -- the
+runner included -- and removes `DOCKER_CONTEXT`, `DOCKER_TLS_VERIFY` and
+`DOCKER_CERT_PATH` so nothing disagrees with the endpoint. `--format env` exists
+for a shell caller that only needs the one line.
 
 ## Dev loop
 
