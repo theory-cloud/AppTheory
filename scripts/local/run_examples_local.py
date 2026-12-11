@@ -1539,9 +1539,11 @@ def select_container_daemon(harnesses: list[Harness]) -> dict:
     touched, and it prints what the runner saw.
     """
     try:
-        if not LOCAL_RUNNER_BIN.exists():
-            docker_daemon.ensure_local_runner(ROOT)
-        profile = docker_daemon.select(LOCAL_RUNNER_BIN)
+        # The binary that answers has to be this checkout's: a cached runner
+        # from an older tree would answer with an older model. `go build` is a
+        # no-op when nothing changed.
+        binary = docker_daemon.ensure_local_runner(ROOT)
+        profile = docker_daemon.select(binary)
     except docker_daemon.DockerDaemonUnavailable as refusal:
         raise HarnessFailure(f"no container daemon could be selected: {refusal}") from refusal
     docker_daemon.pin(profile)
@@ -10746,10 +10748,10 @@ def main(argv: list[str] | None = None) -> int:
     print()
     print("preflight")
     try:
-        # The runner is built first because the runner is what selects the
-        # daemon; the selection then reaches preflight, every row and every
-        # container, so nothing in this run can reach another daemon.
-        prepare_local_runner(harness)
+        # The selection comes first, because it is what decides which daemon
+        # every later docker command reaches. It is the runner's own answer, so
+        # the runner is built (or refreshed) before it is asked, and the result
+        # then reaches preflight, every row and every container.
         select_container_daemon(harnesses)
         preflight(harness, profile, compose_file)
         prepare(harness)
