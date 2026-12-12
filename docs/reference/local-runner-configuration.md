@@ -20,7 +20,23 @@ apptheory-local session --app <cdk-app-dir> [flags]   run every target with a JS
 apptheory-local down   --app <cdk-app-dir> [flags]   remove this app's leftover containers and networks
 apptheory-local docker-profile [--arch arm64|amd64] [--docker-host ENDPOINT] [--format json|env]
                                                        print the container daemon every docker command uses
+apptheory-local input resolve --repository OWNER/NAME --into DIR [--base-branch BRANCH | --tag VERSION]
+                                                       resolve a repository at its derived revision and materialize it
+apptheory-local lane up   --lane-id ID --role ROLE [--role ROLE...] [flags]
+apptheory-local lane admit --lane-id ID [--reserve-bytes N] [--wait DURATION] [flags]
+apptheory-local lane check --lane-id ID [flags]
+apptheory-local lane hosts --lane-id ID [--json]
+apptheory-local lane role publish --lane-id ID --role ROLE --port N --commit SHA --tree SHA
+apptheory-local lane role resolve --lane-id ID --role ROLE [--json]
+apptheory-local lane role list    --lane-id ID [--json]
+apptheory-local lane arbiter [--json] [flags]
+apptheory-local lane down --lane-id ID
 ```
+
+`input` and `lane` are the harness-facing operations: a caller states a
+repository to resolve and a lane to run in, and the runner names no application.
+See [Harness inputs at a derived revision](#harness-inputs-at-a-derived-revision)
+and [Lanes, role addresses and admission](#lanes-role-addresses-and-admission).
 
 `run` is the default when no subcommand is given. TypeScript, Python and Go
 apps use the same command; the handler runtime comes from the CDK stack.
@@ -61,6 +77,8 @@ function the CDK definition targets and reads one JSON command per line.
 | `--memory MB` | 128 | `invoke --handler-dir`: function memory. |
 | `--timeout SECONDS` | 3 | `invoke --handler-dir`: function timeout. |
 | `--watch` | off | `run`/`session`: follow `cdk.json`'s `watch` include/exclude (or the app directory), re-synthesize on a change and apply the new surface without restarting the listeners. See [Dev loop](#dev-loop). |
+| `--lane ID` | none | `run`/`session`: join this admitted lane — take its name prefix, state directory, host mappings and ownership marker, after comparing the daemon's identity with the lane's. The lane must hold a live reservation (`lane admit`). Without `--lane` the run is a lane of its own and reserves the runner's default reserve before it starts. |
+| `--lane-root DIR` | `<user cache>/apptheory-local/lanes` | `run`/`session`: the directory lanes live under. The reservation registry is one level above it, at `<cache root>/arbiter/<engine identifier>/`. |
 | `--data-dir DIR` | none (ephemeral) | `run`/`session`/`invoke`: keep DynamoDB Local, s3proxy and ElasticMQ state under `DIR`, plus the runner's KMS key material, S3 SSE-S3 records and the versioned buckets' version log; the declared SQS queues are created by ElasticMQ's restore and their attributes and redrive policy are reconciled on the next start; moto stays in memory. See [Dev loop](#dev-loop). |
 | `--seed COMMAND` | none | `run`/`session`: run `sh -c COMMAND` after provisioning and before `local-run: ready`. See [Dev loop](#dev-loop). |
 | `--port LOGICALID=PORT` | none | `run`/`session`/`plan`: pin a served public surface (API, Function URL, WebSocket API or CloudFront distribution) to a declared port. Repeatable; needs `--port-base`. Pinned ports are reserved first and the counter skips them; a collision, an out-of-range port, a repeated surface or an unknown id fails closed. |
@@ -2046,3 +2064,155 @@ every remaining difference between the two modes.
   does not delete the stale run scratch directory, `<scratch>/runs/<app>-<run>`
   (`--scratch` defaults to `<user cache>/apptheory-local`); it is safe to delete
   by hand.
+
+## Harness inputs at a derived revision
+
+`input resolve` derives one repository's revision when a harness collects, so no
+hand-maintained commit, tag or archive digest is ever needed:
+
+```
+apptheory-local input resolve --repository OWNER/NAME --into DIR [--json]
+```
+
+It resolves, fetches and materializes exactly one commit and reports the commit,
+the tree, the address actually used and the channel the head was observed
+through. Two rules shape it.
+
+**The address actually used.** Before a checkout is read, the runner resolves the
+address `origin` will really be used as after every configured rewrite
+(`url.<base>.insteadOf` and its kind; `pushInsteadOf` cannot divert a fetch and is
+not consulted), using git itself (`git ls-remote --get-url`). Anything that is not
+one of the repository's two canonical spellings —
+`https://github.com/<owner>/<name>.git` or `git@github.com:<owner>/<name>` — is
+refused, naming the configured and the effective address. A fork and a mirror are
+both refused this way.
+
+**One channel for the head.** The head is observed through the GitHub API
+(`gh api /repos/<owner>/<name>/git/ref/heads/<branch>`), with an environment built
+for that one command from `PATH`, `HOME` and the locale. That answer passes
+through no git configuration, no URL rewrite, no redirect and no proxy a
+repository or a user can set. When the API cannot answer the input is refused:
+there is no second channel, and no flag, environment variable, file or harness
+argument supplies a head. A named release tag (`--tag`) resolves the same way, to
+the commit it names.
+
+The fetched objects must be the commit the API named: after the fetch, the
+remote-tracking ref must equal it, so a peer one commit behind, or a remote that
+has moved on, is refused naming both identifiers. Every object read — fetch,
+commit and tree inspection, archive — runs with replace refs disabled and every
+object-database redirection variable removed, so a `refs/replace/*` ref planted in
+the deriving checkout cannot pass substituted bytes off as a genuine commit
+identifier.
+
+Materialization writes into a fresh directory of the caller's own and refuses a
+`.git` entry, a link, a device, a setuid or setgid mode and an escaping or
+absolute path. It executes nothing. The deriving checkout is read only: nothing
+switches, resets or modifies it, and a tag lands in the operation's own ref
+namespace rather than in the checkout's tags.
+
+## Lanes, role addresses and admission
+
+A **lane** is one harness run. Everything two lanes could otherwise share belongs
+to the lane, and a lane is admitted only if the container engine can hold it
+beside the lanes already running. The runner implements the mechanism and names
+no application: a harness states which roles it needs, what its stack reserves
+and how it is started.
+
+### Allocate a lane
+
+```
+apptheory-local lane up --lane-id ID --role ROLE [--role ROLE...] [flags]
+```
+
+A lane owns:
+
+- one contiguous port block, whose first port is not above its last;
+- host names of the form `<role>.<lane>.localhost` — the lane is the parent
+  domain of its applications' names, so two lanes never share a parent and a
+  cookie set by a process in one lane is never read by a browser session in
+  another;
+- container and network names carrying its own prefix;
+- its own state directory, which is the shared directory a run is given (it holds
+  the CA and the IAM plane);
+- its own owner: the pid, the start instant the operating system reports, and a
+  marker of the lane's own.
+
+`lane up` prints the lane record. `lane hosts` prints the lane's host names with
+the mapping a process needs and the `--peer-host` flag a run takes to give the
+same mapping to the containers it starts.
+
+### Publish and resolve role addresses
+
+```
+apptheory-local lane role publish --lane-id ID --role ROLE --port N --commit SHA --tree SHA
+apptheory-local lane role resolve --lane-id ID --role ROLE
+apptheory-local lane role list    --lane-id ID
+```
+
+A role is published in the lane that declared it, on a port inside the lane's
+block, and carries the commit and tree of what serves it — so the lane shows what
+runs in it. A process resolves only a role of its own lane; a role of another lane
+is refused.
+
+### Admit the lane against the engine's memory
+
+```
+apptheory-local lane admit --lane-id ID [--reserve-bytes N] [--wait DURATION]
+```
+
+The engine identity is the `Id` the daemon reports for itself (`docker info`),
+read from the daemon and never from the spelling of an endpoint: one engine
+reachable through several spellings is still one book. The registry is one
+directory per engine under the runner's cache root,
+`<cache root>/arbiter/<engine identifier>/`, and a lane writes exactly one record
+there — its own — creating it in one step and removing only that record.
+
+A lane is admitted only if
+
+```
+usage + reserved by live other lanes + own reserve  <=  floor(0.75 x engine memory limit)
+```
+
+The lane reserves first and then re-reads every live record, giving up its own
+record when the total would pass the fraction, so a race can only under-admit.
+The decision is printed as a record carrying every number: the engine, its limit,
+the usage, the reservations counted, the lane's own reserve, the fraction, the
+decision and the wait. A lane that has to wait is reported while it waits, and is
+refused when the wait expires.
+
+| Behaviour | Rule |
+| --- | --- |
+| A record whose owner no longer matches pid and start instant | Ignored, and left in place. A live pid with a different start instant is a reused pid, so that record is dead. |
+| A record that cannot be read | Counts as the runner's default reserve, is reported, and is never deleted. The runner prints one manual remedy for one named record. |
+| A record made against another engine | Not counted. |
+| A declared reserve of zero | Not a declaration: refused. Omit `--reserve-bytes` to take the runner's default. |
+
+Current usage is read through the Docker API alone, as the sum of each
+container's own memory usage as the engine reports it. The wait is bounded at five
+minutes, polled every two seconds. A port block is 64 ports by default, scanned
+from an offset derived from the lane's identifier, and every port is verified
+bindable before it is claimed.
+
+**The default reserve is 512 MiB.** It describes no application: it is what a
+process that declares nothing is assumed to need, measured on this repository's
+own examples harness (one row's own containers peak at 186 MiB, two overlapping
+row stacks at 359 MiB, on an 11.66 GiB engine) and set one power of two above that
+peak. It is the only memory figure in AppTheory.
+
+### Check, inspect and tear down
+
+```
+apptheory-local lane check   --lane-id ID
+apptheory-local lane arbiter [--json]
+apptheory-local lane down    --lane-id ID
+```
+
+`lane check` reads the daemon's identity and refuses the command when it differs
+from the lane's: selecting a daemon per command means the engine could change
+under a running lane. `lane arbiter` reports the registry, counts what a live
+record counts, and prints one remedy for one named record; it deletes nothing.
+
+`lane down` removes exactly what the lane started — the containers and networks
+carrying its marker, its published role addresses, its reservation record and its
+own directories — and nothing else. A sibling lane's resources, record and
+addresses are untouched.
