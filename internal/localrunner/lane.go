@@ -1,0 +1,712 @@
+package localrunner
+
+// Lanes, role addresses and teardown.
+//
+// This file is the mechanism behind `local-harness-lane` v0.1 rules L1, L2 and
+// L8, and it names no application: a harness states which roles it needs, and the
+// runner allocates the namespaces two lanes could otherwise share, publishes and
+// resolves role addresses inside one lane, and removes exactly what the lane
+// started.
+//
+//   - **L1 (a lane owns what two lanes could share).** One contiguous port block,
+//     host names of the form `<role>.<lane>.localhost`, container and network
+//     names carrying the lane's own prefix, its own state directory (the shared
+//     directory a run is given, holding the CA and the IAM plane), and its own
+//     owner.
+//   - **L2 (a role address belongs to one lane).** A role is published in its
+//     lane and resolved only in its lane, and the address carries the commit and
+//     tree of what serves it.
+//   - **L8 (teardown removes exactly what the lane started).** Ownership is the
+//     lane's marker: containers and networks the lane's runs created are labeled
+//     with it, and nothing else is stopped, removed or rewritten.
+//
+// Every record here is the contract's shape, written where the contract says it
+// lives, so a harness in any language reads the same documents.
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	// LaneRecordVersion is the record version every record here carries.
+	LaneRecordVersion = "0.1"
+
+	// LaneKind, RoleAddressKind and ReservationKind are the record kinds.
+	LaneKind        = "lane"
+	RoleAddressKind = "role_address"
+	// ReservationKind is the reservation record kind.
+	ReservationKind = "reservation"
+	// AdmissionDecisionKind is the admission decision record kind.
+	AdmissionDecisionKind = "admission_decision"
+
+	// LaneAdmissionFraction is the fraction of the engine's memory limit a lane
+	// may bring the total to. It is the contract's constant, not a policy knob.
+	LaneAdmissionFraction = 0.75
+
+	// DefaultLanePortBlock is how many ports a lane's block holds when the caller
+	// does not ask for another size. A stack's public listeners, its backends and
+	// its auxiliary surfaces each take one, and a block that is too small is
+	// reported at allocation instead of at bind.
+	DefaultLanePortBlock = 64
+
+	laneRecordFileName  = "lane.json"
+	laneRolesDirName    = "roles"
+	laneSharedDirName   = "shared"
+	lanePortScanLimit   = 512
+	laneMarkerPattern   = 16
+	laneInstantLayout   = "2006-01-02T15:04:05Z"
+	laneStartTimeLayout = "Mon Jan _2 15:04:05 2006"
+)
+
+// LaneOwner is who a record belongs to: the process, the instant the operating
+// system reports it started, and the marker that names this lane's own records.
+type LaneOwner struct {
+	PID       int    `json:"pid"`
+	StartedAt string `json:"started_at"`
+	Marker    string `json:"marker"`
+}
+
+// LaneEngine is the daemon identity a lane is accounted against: the identifier
+// the daemon reports for itself, never an address.
+type LaneEngine struct {
+	ID           string `json:"id"`
+	Architecture string `json:"architecture"`
+}
+
+// LanePorts is one contiguous port block.
+type LanePorts struct {
+	First int `json:"first"`
+	Last  int `json:"last"`
+}
+
+// LaneRecord is one lane: everything two lanes could otherwise share.
+type LaneRecord struct {
+	Version    string     `json:"version"`
+	Kind       string     `json:"kind"`
+	LaneID     string     `json:"lane_id"`
+	Engine     LaneEngine `json:"engine"`
+	NamePrefix string     `json:"name_prefix"`
+	Hostnames  []string   `json:"hostnames"`
+	Ports      LanePorts  `json:"ports"`
+	StateDir   string     `json:"state_dir"`
+	Owner      LaneOwner  `json:"owner"`
+	CreatedAt  string     `json:"created_at"`
+}
+
+// JSON renders the record a harness reads.
+func (record *LaneRecord) JSON() ([]byte, error) {
+	return json.MarshalIndent(record, "", "  ")
+}
+
+// RoleAddress is one role's address inside one lane, with the commit and tree of
+// what serves it.
+type RoleAddress struct {
+	Version     string    `json:"version"`
+	Kind        string    `json:"kind"`
+	LaneID      string    `json:"lane_id"`
+	Role        string    `json:"role"`
+	Address     string    `json:"address"`
+	Commit      string    `json:"commit"`
+	Tree        string    `json:"tree"`
+	Owner       LaneOwner `json:"owner"`
+	PublishedAt string    `json:"published_at"`
+}
+
+// JSON renders the record a harness reads.
+func (address *RoleAddress) JSON() ([]byte, error) {
+	return json.MarshalIndent(address, "", "  ")
+}
+
+// LaneRoot is the fixed host cache root lanes live under. It is one root for the
+// whole host, so two lanes cannot each keep their own book.
+func LaneRoot() (string, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("read the user cache directory: %w", err)
+	}
+	return filepath.Join(cache, "apptheory-local", "lanes"), nil
+}
+
+// laneDirectory is the directory one lane owns under the root.
+func laneDirectory(root, laneID string) string {
+	return filepath.Join(root, laneID)
+}
+
+// LaneIDPattern reports whether an identifier is one the contract names.
+func LaneIDValid(laneID string) bool {
+	if len(laneID) < 6 || len(laneID) > 41 {
+		return false
+	}
+	for index, char := range laneID {
+		switch {
+		case char >= 'a' && char <= 'z', char >= '0' && char <= '9':
+		case char == '-' && index > 0:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// LaneRoleValid reports whether a role name is one the contract names.
+func LaneRoleValid(role string) bool {
+	if len(role) < 2 || len(role) > 41 {
+		return false
+	}
+	for index, char := range role {
+		switch {
+		case char >= 'a' && char <= 'z':
+		case char >= '0' && char <= '9', char == '-':
+			if index == 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// LaneUpRequest states one lane a harness needs.
+type LaneUpRequest struct {
+	LaneID     string
+	Roles      []string
+	NamePrefix string
+	PortBlock  int
+	PortBase   int
+	Root       string
+	DockerHost string
+	Arch       string
+	// OwnerPID is the process whose lifetime is the lane's. Zero reads the
+	// invoking process's parent, which is the harness that started the runner.
+	OwnerPID int
+	// OwnerStartedAt is the instant the owner started. Empty reads it from the
+	// operating system.
+	OwnerStartedAt string
+	Stdout         io.Writer
+
+	// engine is the test seam for the daemon's identity, so this package's tests
+	// need no daemon. No flag or argument reaches it.
+	engine func(ctx context.Context) (LaneEngine, error)
+}
+
+// syntheticAddressSeed keeps the port scan deterministic per lane.
+func lanePortSeed(laneID string) uint64 {
+	hasher := fnv.New64a()
+	_, _ = hasher.Write([]byte(laneID)) //nolint:errcheck // a hash write cannot fail
+	return hasher.Sum64()
+}
+
+// AllocateLane claims a lane's namespaces and writes its record.
+func AllocateLane(ctx context.Context, req LaneUpRequest) (*LaneRecord, error) {
+	laneID := strings.TrimSpace(req.LaneID)
+	if !LaneIDValid(laneID) {
+		return nil, fmt.Errorf("lane id %q is not a lane identifier: use 6 to 41 characters of a-z, 0-9 and -, starting with a letter or digit", laneID)
+	}
+	roles, roleErr := normalizeLaneRoles(req.Roles)
+	if roleErr != nil {
+		return nil, roleErr
+	}
+	root := req.Root
+	if strings.TrimSpace(root) == "" {
+		defaultRoot, rootErr := LaneRoot()
+		if rootErr != nil {
+			return nil, rootErr
+		}
+		root = defaultRoot
+	}
+	if err := os.MkdirAll(root, 0o750); err != nil {
+		return nil, fmt.Errorf("create the lane root %s: %w", root, err)
+	}
+	directory := laneDirectory(root, laneID)
+	if _, statErr := os.Stat(filepath.Join(directory, laneRecordFileName)); statErr == nil {
+		return nil, fmt.Errorf("lane %s already exists at %s; take it down or choose another id", laneID, directory)
+	}
+	engine, err := laneEngineFor(ctx, &req)
+	if err != nil {
+		return nil, err
+	}
+	owner, err := laneOwner(req.OwnerPID, req.OwnerStartedAt, laneID)
+	if err != nil {
+		return nil, err
+	}
+	block := req.PortBlock
+	if block <= 0 {
+		block = DefaultLanePortBlock
+	}
+	if block < len(roles) {
+		return nil, fmt.Errorf("a port block of %d cannot hold %d role(s)", block, len(roles))
+	}
+	ports, portsErr := allocateLanePorts(ctx, root, laneID, req.PortBase, block)
+	if portsErr != nil {
+		return nil, portsErr
+	}
+	record := &LaneRecord{
+		Version:    LaneRecordVersion,
+		Kind:       LaneKind,
+		LaneID:     laneID,
+		Engine:     engine,
+		NamePrefix: firstNonEmpty(strings.TrimSpace(req.NamePrefix), laneID),
+		Hostnames:  laneHostnames(laneID, roles),
+		Ports:      ports,
+		StateDir:   filepath.Join(directory, laneSharedDirName),
+		Owner:      owner,
+		CreatedAt:  time.Now().UTC().Format(laneInstantLayout),
+	}
+	for _, sub := range []string{laneRolesDirName, laneSharedDirName, filepath.Join(laneSharedDirName, "ca"), filepath.Join(laneSharedDirName, "iam")} {
+		if mkdirErr := os.MkdirAll(filepath.Join(directory, sub), 0o750); mkdirErr != nil {
+			return nil, fmt.Errorf("create the lane directory %s: %w", filepath.Join(directory, sub), mkdirErr)
+		}
+	}
+	// The record is written last: a lane exists only when its record does.
+	if err := writeJSONAtomic(filepath.Join(directory, laneRecordFileName), record); err != nil {
+		return nil, err
+	}
+	return record, nil
+}
+
+// normalizeLaneRoles validates the roles a lane declares, refusing a duplicate and
+// an unusable name.
+func normalizeLaneRoles(roles []string) ([]string, error) {
+	if len(roles) == 0 {
+		return nil, errors.New("a lane declares at least one role; pass --role for each role it serves")
+	}
+	seen := make(map[string]bool, len(roles))
+	out := make([]string, 0, len(roles))
+	for _, role := range roles {
+		role = strings.TrimSpace(role)
+		if !LaneRoleValid(role) {
+			return nil, fmt.Errorf("role %q is not a role name: use a lowercase letter followed by a-z, 0-9 and -", role)
+		}
+		if seen[role] {
+			return nil, fmt.Errorf("role %q is declared twice in one lane", role)
+		}
+		seen[role] = true
+		out = append(out, role)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// laneHostnames is the host names a lane owns: the lane is the parent domain of
+// its applications' names, and no two lanes share a parent.
+func laneHostnames(laneID string, roles []string) []string {
+	hostnames := make([]string, 0, len(roles))
+	for _, role := range roles {
+		hostnames = append(hostnames, role+"."+laneID+".localhost")
+	}
+	return hostnames
+}
+
+// LaneHostName is one role's host name in one lane.
+func LaneHostName(laneID, role string) string {
+	return role + "." + laneID + ".localhost"
+}
+
+// LoadLane reads one lane's record.
+func LoadLane(root, laneID string) (*LaneRecord, error) {
+	root, err := laneRootOr(root)
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(laneDirectory(root, laneID), laneRecordFileName)
+	encoded, err := os.ReadFile(path) //nolint:gosec // a lane id validated by the caller resolves to one record
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("lane %s does not exist under %s", laneID, root)
+		}
+		return nil, fmt.Errorf("read lane %s: %w", laneID, err)
+	}
+	record := &LaneRecord{}
+	if err := json.Unmarshal(encoded, record); err != nil {
+		return nil, fmt.Errorf("read lane %s: %w", laneID, err)
+	}
+	if record.LaneID != laneID {
+		return nil, fmt.Errorf("the record at %s names lane %q, not %q", path, record.LaneID, laneID)
+	}
+	return record, nil
+}
+
+// laneRootOr fills in the default root.
+func laneRootOr(root string) (string, error) {
+	if strings.TrimSpace(root) != "" {
+		return strings.TrimSpace(root), nil
+	}
+	return LaneRoot()
+}
+
+// PublishRoleAddress publishes one role's address in one lane, carrying the commit
+// and tree of what serves it.
+func PublishRoleAddress(root string, laneID, role string, port int, commit, tree string) (*RoleAddress, error) {
+	lane, err := LoadLane(root, laneID)
+	if err != nil {
+		return nil, err
+	}
+	role = strings.TrimSpace(role)
+	if !LaneRoleValid(role) {
+		return nil, fmt.Errorf("role %q is not a role name", role)
+	}
+	if !laneDeclaresRole(lane, laneID, role) {
+		return nil, fmt.Errorf("lane %s does not declare role %q: a role is published in a lane that declared it, and the lane record's host names are the roles it serves", laneID, role)
+	}
+	if port < lane.Ports.First || port > lane.Ports.Last {
+		return nil, fmt.Errorf("port %d is outside lane %s's block %d-%d", port, laneID, lane.Ports.First, lane.Ports.Last)
+	}
+	if !harnessInputCommitPattern.MatchString(strings.TrimSpace(commit)) || !harnessInputCommitPattern.MatchString(strings.TrimSpace(tree)) {
+		return nil, errors.New("a role address carries the full 40-hex commit and tree of what serves it")
+	}
+	taken, err := roleForPort(root, laneID, port)
+	if err != nil {
+		return nil, err
+	}
+	if taken != "" && taken != role {
+		return nil, fmt.Errorf("port %d in lane %s already serves role %q", port, laneID, taken)
+	}
+	address := &RoleAddress{
+		Version:     LaneRecordVersion,
+		Kind:        RoleAddressKind,
+		LaneID:      laneID,
+		Role:        role,
+		Address:     fmt.Sprintf("https://%s:%d", LaneHostName(laneID, role), port),
+		Commit:      strings.TrimSpace(commit),
+		Tree:        strings.TrimSpace(tree),
+		Owner:       lane.Owner,
+		PublishedAt: time.Now().UTC().Format(laneInstantLayout),
+	}
+	if err := writeJSONAtomic(filepath.Join(laneDirectory(root, laneID), laneRolesDirName, role+".json"), address); err != nil {
+		return nil, err
+	}
+	return address, nil
+}
+
+// laneDeclaresRole reports whether a lane's record names the role's host name.
+func laneDeclaresRole(lane *LaneRecord, laneID, role string) bool {
+	want := LaneHostName(laneID, role)
+	for _, hostname := range lane.Hostnames {
+		if hostname == want {
+			return true
+		}
+	}
+	return false
+}
+
+// roleForPort reports which role in a lane already serves a port.
+func roleForPort(root, laneID string, port int) (string, error) {
+	addresses, err := listRoleAddresses(root, laneID)
+	if err != nil {
+		return "", err
+	}
+	for _, address := range addresses {
+		if strings.HasSuffix(address.Address, ":"+strconv.Itoa(port)) {
+			return address.Role, nil
+		}
+	}
+	return "", nil
+}
+
+// ResolveRoleAddress resolves a role inside its own lane. A role of another lane is
+// refused: a process resolves only a role of its own lane.
+func ResolveRoleAddress(root, laneID, role string) (*RoleAddress, error) {
+	root, err := laneRootOr(root)
+	if err != nil {
+		return nil, err
+	}
+	if !LaneIDValid(laneID) {
+		return nil, fmt.Errorf("lane id %q is not a lane identifier", laneID)
+	}
+	address := &RoleAddress{}
+	path := filepath.Join(laneDirectory(root, laneID), laneRolesDirName, role+".json")
+	encoded, err := os.ReadFile(path) //nolint:gosec // a validated lane id and role resolve to one record
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("role %q is not published in lane %s", role, laneID)
+		}
+		return nil, fmt.Errorf("resolve role %q in lane %s: %w", role, laneID, err)
+	}
+	if err := json.Unmarshal(encoded, address); err != nil {
+		return nil, fmt.Errorf("read the role address %s: %w", path, err)
+	}
+	if address.LaneID != laneID {
+		return nil, fmt.Errorf("the address for role %q names lane %q but lane %s was asked: a role address belongs to one lane", role, address.LaneID, laneID)
+	}
+	if !strings.Contains(address.Address, "."+laneID+".localhost") {
+		return nil, fmt.Errorf("the address %q for role %q carries no lane label for lane %s", address.Address, role, laneID)
+	}
+	return address, nil
+}
+
+// ListRoleAddresses lists every role published in one lane.
+func ListRoleAddresses(root, laneID string) ([]*RoleAddress, error) {
+	root, err := laneRootOr(root)
+	if err != nil {
+		return nil, err
+	}
+	return listRoleAddresses(root, laneID)
+}
+
+// listRoleAddresses reads one lane's published addresses, sorted by role.
+func listRoleAddresses(root, laneID string) ([]*RoleAddress, error) {
+	entries, err := os.ReadDir(filepath.Join(laneDirectory(root, laneID), laneRolesDirName))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("list the roles of lane %s: %w", laneID, err)
+	}
+	addresses := make([]*RoleAddress, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		encoded, readErr := os.ReadFile(filepath.Join(laneDirectory(root, laneID), laneRolesDirName, entry.Name())) //nolint:gosec // a directory this package wrote
+		if readErr != nil {
+			return nil, fmt.Errorf("read the role address %s: %w", entry.Name(), readErr)
+		}
+		address := &RoleAddress{}
+		if decodeErr := json.Unmarshal(encoded, address); decodeErr != nil {
+			return nil, fmt.Errorf("read the role address %s: %w", entry.Name(), decodeErr)
+		}
+		addresses = append(addresses, address)
+	}
+	sort.Slice(addresses, func(i, j int) bool { return addresses[i].Role < addresses[j].Role })
+	return addresses, nil
+}
+
+// laneResourceRemover is the daemon surface teardown needs: the containers and
+// networks carrying one lane's marker, and their removal.
+type laneResourceRemover interface {
+	ListContainers(ctx context.Context, label string) ([]string, error)
+	RemoveContainerByID(ctx context.Context, id string) error
+	ListNetworks(ctx context.Context, label string) ([]string, error)
+	RemoveNetworkByID(ctx context.Context, id string) error
+}
+
+// RemoveLane takes one lane down: everything the lane started, and nothing else.
+func RemoveLane(ctx context.Context, root, laneID, dockerHost, arch string, stdout io.Writer) (int, error) {
+	return removeLaneWith(ctx, root, laneID, NewDocker(DockerSelection{FlagHost: dockerHost, RequiredArch: arch, Log: stdout}))
+}
+
+// removeLaneWith is RemoveLane with the daemon surface supplied, which is what this
+// package's tests use.
+func removeLaneWith(ctx context.Context, root, laneID string, docker laneResourceRemover) (int, error) {
+	root, err := laneRootOr(root)
+	if err != nil {
+		return 0, err
+	}
+	lane, err := LoadLane(root, laneID)
+	if err != nil {
+		return 0, err
+	}
+	removed := 0
+	// Containers and networks are the lane's only when they carry its marker.
+	containers, err := docker.ListContainers(ctx, laneContainerLabel(lane.Owner.Marker))
+	if err != nil {
+		return removed, err
+	}
+	for _, container := range containers {
+		if removeErr := docker.RemoveContainerByID(ctx, container); removeErr != nil {
+			return removed, removeErr
+		}
+		removed++
+	}
+	networks, err := docker.ListNetworks(ctx, laneContainerLabel(lane.Owner.Marker))
+	if err != nil {
+		return removed, err
+	}
+	for _, network := range networks {
+		if removeErr := docker.RemoveNetworkByID(ctx, network); removeErr != nil {
+			return removed, removeErr
+		}
+		removed++
+	}
+	// The lane's own files, confined to the lane directory this package owns.
+	directory := laneDirectory(root, laneID)
+	if err := removeOwnedTree(root, directory); err != nil {
+		return removed, err
+	}
+	return removed, nil
+}
+
+// laneContainerLabel is the label that marks a resource as one lane's.
+func laneContainerLabel(marker string) string {
+	return labelLane + "=" + marker
+}
+
+// laneEngineFor resolves the daemon identity, through the test seam when one is
+// set.
+func laneEngineFor(ctx context.Context, req *LaneUpRequest) (LaneEngine, error) {
+	if req.engine != nil {
+		return req.engine(ctx)
+	}
+	return laneEngine(ctx, req.DockerHost, req.Arch, req.Stdout)
+}
+
+// laneEngine reads the daemon's own identity: the identifier it reports for
+// itself, and the architecture it reports. It is read from the daemon, never from
+// the spelling of an endpoint.
+func laneEngine(ctx context.Context, dockerHost, arch string, _ io.Writer) (LaneEngine, error) {
+	info, err := EngineIdentity(ctx, dockerHost, arch)
+	if err != nil {
+		return LaneEngine{}, err
+	}
+	return LaneEngine{ID: info.ID, Architecture: info.Architecture}, nil
+}
+
+// laneOwner resolves the process a lane belongs to, and the instant the operating
+// system reports that process started.
+func laneOwner(pid int, startedAt, laneID string) (LaneOwner, error) {
+	if pid == 0 {
+		pid = os.Getppid()
+	}
+	if pid <= 0 {
+		return LaneOwner{}, errors.New("a lane is owned by a process, and no owner pid could be resolved")
+	}
+	instant := strings.TrimSpace(startedAt)
+	if instant == "" {
+		resolved, err := processStartInstant(pid)
+		if err != nil {
+			return LaneOwner{}, err
+		}
+		instant = resolved
+	}
+	marker, err := laneMarker(laneID)
+	if err != nil {
+		return LaneOwner{}, err
+	}
+	return LaneOwner{PID: pid, StartedAt: instant, Marker: marker}, nil
+}
+
+// laneMarker mints this lane's ownership marker.
+func laneMarker(laneID string) (string, error) {
+	raw := make([]byte, laneMarkerPattern/2)
+	if _, err := rand.Read(raw); err != nil {
+		return "", fmt.Errorf("mint the lane marker: %w", err)
+	}
+	return "lane:" + laneID + ":" + hex.EncodeToString(raw), nil
+}
+
+// processStartInstant reads the instant the operating system reports a process
+// started, in UTC at the resolution the operating system keeps. It is the one
+// comparison L5 makes: a live pid whose start instant differs is a reused pid.
+func processStartInstant(pid int) (string, error) {
+	command := exec.CommandContext(context.Background(), "ps", "-o", "lstart=", "-p", strconv.Itoa(pid)) //nolint:gosec // a pid this process resolved
+	command.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
+	stdout, stderr, err := runAndCollect(command)
+	if err != nil {
+		return "", fmt.Errorf("read the start time of process %d: %s", pid, firstNonEmpty(dockerFirstLine(stderr), dockerFirstLine(stdout), err.Error()))
+	}
+	parsed, err := time.ParseInLocation(laneStartTimeLayout, strings.TrimSpace(stdout), time.Local)
+	if err != nil {
+		return "", fmt.Errorf("read the start time of process %d: %w", pid, err)
+	}
+	return parsed.UTC().Format(laneInstantLayout), nil
+}
+
+// lanePortIsFree reports whether a loopback listener can bind a port. The probe is
+// the only honest answer to "is this port taken": a record alone misses the process
+// that is not a lane.
+func lanePortIsFree(ctx context.Context, port int) bool {
+	var config net.ListenConfig
+	listener, err := config.Listen(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		return false
+	}
+	_ = listener.Close() //nolint:errcheck // the probe is over
+	return true
+}
+
+// allocateLanePorts claims one contiguous block that no other live lane declares
+// and no process on this host is listening on. The block a lane gets is derived
+// from its own identifier, so two lanes started at the same moment do not scan the
+// same range first.
+func allocateLanePorts(ctx context.Context, root, laneID string, requestedBase, block int) (LanePorts, error) {
+	taken, err := liveLanePorts(root, laneID)
+	if err != nil {
+		return LanePorts{}, err
+	}
+	start := requestedBase
+	if start == 0 {
+		start = lanePortScanStart(laneID, block)
+	}
+	if start < 1024 || start+block-1 > 65535 {
+		return LanePorts{}, fmt.Errorf("a port block of %d cannot start at %d", block, start)
+	}
+	for attempt := 0; attempt < lanePortScanLimit; attempt++ {
+		candidate := start + attempt*block
+		if candidate+block-1 > 65535 {
+			candidate = 1024 + (attempt*block)%(65535-block-1024)
+		}
+		if laneBlockAvailable(ctx, candidate, block, taken) {
+			return LanePorts{First: candidate, Last: candidate + block - 1}, nil
+		}
+	}
+	return LanePorts{}, fmt.Errorf("no free port block of %d ports was found for lane %s after %d attempts", block, laneID, lanePortScanLimit)
+}
+
+// lanePortScanStart derives a scan start from the lane identifier.
+func lanePortScanStart(laneID string, block int) int {
+	span := (60000 - 1024) / block
+	if span <= 1 {
+		return 1024
+	}
+	return 1024 + int(lanePortSeed(laneID)%uint64(span))*block //nolint:gosec // the modulus bounds the value to the span
+}
+
+// laneBlockAvailable reports whether a whole block is free.
+func laneBlockAvailable(ctx context.Context, start, block int, taken map[int]string) bool {
+	for port := start; port < start+block; port++ {
+		if owner, used := taken[port]; used && owner != "" {
+			return false
+		}
+		if !lanePortIsFree(ctx, port) {
+			return false
+		}
+	}
+	return true
+}
+
+// liveLanePorts collects the ports every other lane's record declares. A record
+// whose owner is gone still holds its block: a lane that died left its namespaces
+// behind, and reusing them would collide with what it left running.
+func liveLanePorts(root, exceptLaneID string) (map[int]string, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return map[int]string{}, nil
+		}
+		return nil, fmt.Errorf("list the lanes under %s: %w", root, err)
+	}
+	taken := map[int]string{}
+	for _, entry := range entries {
+		if !entry.IsDir() || entry.Name() == exceptLaneID {
+			continue
+		}
+		encoded, readErr := os.ReadFile(filepath.Join(root, entry.Name(), laneRecordFileName)) //nolint:gosec // a directory this package wrote
+		if readErr != nil {
+			continue
+		}
+		record := &LaneRecord{}
+		if decodeErr := json.Unmarshal(encoded, record); decodeErr != nil {
+			continue
+		}
+		for port := record.Ports.First; port <= record.Ports.Last; port++ {
+			taken[port] = record.LaneID
+		}
+	}
+	return taken, nil
+}

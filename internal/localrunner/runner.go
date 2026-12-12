@@ -29,12 +29,15 @@ const (
 	defaultMaxConcurrent = maxConcurrency
 	// cleanupTimeout bounds the run-wide container listing. Each removal has its
 	// own cleanupStepTimeout so one slow Docker call cannot starve the rest.
-	cleanupTimeout      = 10 * time.Second
-	cleanupStepTimeout  = 5 * time.Second
-	labelRun            = "apptheory.local.run"
-	labelApp            = "apptheory.local.app"
-	labelManaged        = "apptheory.local.managed"
-	labelSharedNetwork  = "apptheory.local.shared"
+	cleanupTimeout     = 10 * time.Second
+	cleanupStepTimeout = 5 * time.Second
+	labelRun           = "apptheory.local.run"
+	labelApp           = "apptheory.local.app"
+	labelManaged       = "apptheory.local.managed"
+	labelSharedNetwork = "apptheory.local.shared"
+	// labelLane marks every container and network one lane's runs created, so a
+	// lane removes exactly what it started and nothing else.
+	labelLane           = "apptheory.local.lane"
 	backendDynamoDB     = "dynamodb"
 	backendDynamoDBName = "dynamodb-local"
 )
@@ -175,6 +178,15 @@ type Options struct {
 	// selection: an explicit choice names a daemon, it does not relax the
 	// architecture. Empty lets the run discover exactly one daemon.
 	DockerHost string
+
+	// Lane is the lane this run belongs to. Empty means the run is a lane of its
+	// own: it still reserves the runner's default reserve before it starts, and
+	// its containers carry no lane marker.
+	Lane string
+	// LaneMarker is the ownership marker the lane's record carries. Every
+	// container and network this run creates carries it, so the lane removes
+	// exactly what it started and nothing else.
+	LaneMarker string
 }
 
 // Runner owns one local run: the derived surface, the Docker network, the
@@ -1876,11 +1888,15 @@ func (r *Runner) RuntimeMode() string {
 }
 
 func (r *Runner) labels() map[string]string {
-	return map[string]string{
+	labels := map[string]string{
 		labelRun:     r.runID,
 		labelApp:     r.appHash,
 		labelManaged: "true",
 	}
+	if r.options.LaneMarker != "" {
+		labels[labelLane] = r.options.LaneMarker
+	}
+	return labels
 }
 
 func (r *Runner) containerName(logicalID string) string {

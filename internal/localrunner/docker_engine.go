@@ -1,0 +1,169 @@
+package localrunner
+
+// The daemon's own identity and the engine's current usage.
+//
+// `local-harness-lane` v0.1 keys every reservation on the identifier the daemon
+// reports for itself, never on the spelling of an endpoint: one engine is
+// reachable through several spellings, and two lanes keying two spellings would
+// each keep their own book. Both reads below go through the selected daemon, so a
+// lane states nothing about the engine that the engine did not say.
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// EngineIDPattern is the shape of the identifier a daemon reports for itself. A
+// Docker engine reports a hyphenated form such as
+// 9d3c2a60-2f5e-4c8b-9a71-3f6d1e8b0c24; an address, a context name and a socket
+// path are not identifiers.
+var EngineIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{11,63}$`)
+
+// EngineInfo is what one daemon reported about itself.
+type EngineInfo struct {
+	// ID is the identifier the daemon reports for itself: the key every
+	// reservation is written under.
+	ID string
+	// MemoryLimitBytes is the memory the engine says it has.
+	MemoryLimitBytes int64
+	// Architecture is the architecture the daemon reported.
+	Architecture string
+	// Endpoint is the endpoint this invocation reached the daemon through. It is
+	// recorded beside the identifier for the log and is never a key.
+	Endpoint string
+}
+
+// MemoryLimitSummary renders the limit for a log line.
+func (info EngineInfo) MemoryLimitSummary() string {
+	return fmt.Sprintf("engine=%s architecture=%s memoryLimit=%d bytes endpoint=%s",
+		info.ID, info.Architecture, info.MemoryLimitBytes, info.Endpoint)
+}
+
+// EngineInfo asks the selected daemon for the identity it reports for itself, the
+// memory it has and the architecture it serves.
+func (d *Docker) EngineInfo(ctx context.Context) (EngineInfo, error) {
+	stdout, stderr, err := d.exec(ctx, []string{"docker", "info", "--format", "{{.ID}}|{{.MemTotal}}|{{.Architecture}}"})
+	if err != nil {
+		return EngineInfo{}, fmt.Errorf("read the daemon's identity: %s", firstNonEmpty(dockerFirstLine(stderr), dockerFirstLine(stdout), err.Error()))
+	}
+	fields := strings.Split(strings.TrimSpace(stdout), "|")
+	if len(fields) != 3 {
+		return EngineInfo{}, fmt.Errorf("the daemon reported %q, which is not an identity, a memory limit and an architecture", dockerFirstLine(stdout))
+	}
+	id := strings.TrimSpace(fields[0])
+	if !EngineIDPattern.MatchString(id) {
+		return EngineInfo{}, fmt.Errorf("the daemon reported the identity %q, which is not the identifier it reports for itself: an endpoint, a context name or a socket path is never a key", id)
+	}
+	limit, parseErr := strconv.ParseInt(strings.TrimSpace(fields[1]), 10, 64)
+	if parseErr != nil || limit <= 0 {
+		return EngineInfo{}, fmt.Errorf("the daemon reported the memory limit %q, which is not a positive number of bytes", strings.TrimSpace(fields[1]))
+	}
+	architecture, ok := canonicalDockerArchitecture(strings.TrimSpace(fields[2]))
+	if !ok {
+		return EngineInfo{}, fmt.Errorf("the daemon reported the architecture %q, which this harness does not name", strings.TrimSpace(fields[2]))
+	}
+	endpoint := ""
+	if environment, envErr := d.environment(ctx); envErr == nil {
+		for _, entry := range environment {
+			if name, value, found := strings.Cut(entry, "="); found && name == "DOCKER_HOST" {
+				endpoint = value
+			}
+		}
+	}
+	return EngineInfo{ID: id, MemoryLimitBytes: limit, Architecture: architecture, Endpoint: endpoint}, nil
+}
+
+// EngineIdentity asks the selected daemon for its own identity. It is the one read
+// a lane makes to key its book and to compare before each command it runs.
+func EngineIdentity(ctx context.Context, dockerHost, arch string) (EngineInfo, error) {
+	return NewDocker(DockerSelection{FlagHost: dockerHost, RequiredArch: arch}).EngineInfo(ctx)
+}
+
+// ContainerMemoryUsage reads the memory the engine's running containers are using
+// now, through the Docker API alone.
+//
+// The figure is the sum of each container's own memory usage as the engine reports
+// it, with the page cache the engine counts as reclaimable left out of the sum
+// where the engine breaks it out. This is the candidate the lane contract names,
+// and it is the honest one: a process that never went through the runner is
+// counted by current usage only when it is already running.
+func (d *Docker) ContainerMemoryUsage(ctx context.Context) (int64, error) {
+	stdout, stderr, err := d.exec(ctx, []string{
+		"docker", "stats", "--no-stream", "--format", "{{.ID}}|{{.MemUsage}}",
+	})
+	if err != nil {
+		return 0, fmt.Errorf("read the engine's current memory usage: %s", firstNonEmpty(dockerFirstLine(stderr), dockerFirstLine(stdout), err.Error()))
+	}
+	total := int64(0)
+	for _, line := range splitLines(stdout) {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		_, usage, found := strings.Cut(line, "|")
+		if !found {
+			return 0, fmt.Errorf("the engine reported the usage line %q, which carries no separated usage field", line)
+		}
+		// "12.34MiB / 7.65GiB" - the first value is the container's own usage.
+		used, _, _ := strings.Cut(strings.TrimSpace(usage), "/")
+		bytes, parseErr := parseDockerMemory(strings.TrimSpace(used))
+		if parseErr != nil {
+			return 0, fmt.Errorf("read the engine's reported usage %q: %w", strings.TrimSpace(used), parseErr)
+		}
+		total += bytes
+	}
+	return total, nil
+}
+
+// parseDockerMemory converts one Docker memory rendering ("0B", "512KiB",
+// "12.34MiB", "1.5GiB") into bytes.
+func parseDockerMemory(value string) (int64, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0, fmt.Errorf("no value")
+	}
+	units := []struct {
+		suffix string
+		scale  float64
+	}{
+		{"GiB", 1024 * 1024 * 1024},
+		{"MiB", 1024 * 1024},
+		{"KiB", 1024},
+		{"TiB", 1024 * 1024 * 1024 * 1024},
+		{"GB", 1000 * 1000 * 1000},
+		{"MB", 1000 * 1000},
+		{"kB", 1000},
+		{"B", 1},
+	}
+	for _, unit := range units {
+		if !strings.HasSuffix(value, unit.suffix) {
+			continue
+		}
+		number := strings.TrimSpace(strings.TrimSuffix(value, unit.suffix))
+		parsed, err := strconv.ParseFloat(number, 64)
+		if err != nil {
+			return 0, fmt.Errorf("%q is not a number", number)
+		}
+		return int64(parsed * unit.scale), nil
+	}
+	return 0, fmt.Errorf("%q carries no unit this harness names", value)
+}
+
+// RemoveContainerByID removes one container by identifier, without force.
+func (d *Docker) RemoveContainerByID(ctx context.Context, id string) error {
+	if _, stderr, err := d.exec(ctx, []string{"docker", "rm", "-f", id}); err != nil {
+		return fmt.Errorf("remove container %s: %s", id, firstNonEmpty(dockerFirstLine(stderr), err.Error()))
+	}
+	return nil
+}
+
+// RemoveNetworkByID removes one network by identifier.
+func (d *Docker) RemoveNetworkByID(ctx context.Context, id string) error {
+	if _, stderr, err := d.exec(ctx, []string{"docker", "network", "rm", id}); err != nil {
+		return fmt.Errorf("remove network %s: %s", id, firstNonEmpty(dockerFirstLine(stderr), err.Error()))
+	}
+	return nil
+}

@@ -43,7 +43,7 @@ func runInputCommand(args []string) int {
 	switch action {
 	case "resolve":
 		return runInputResolve(args[1:])
-	case "help", "-h", "--help":
+	case commandHelpWord, "-h", commandHelp:
 		fmt.Print(inputUsageText)
 		return 0
 	default:

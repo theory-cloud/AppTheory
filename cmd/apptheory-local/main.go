@@ -54,6 +54,7 @@ Usage:
                                                        print the container daemon every docker command uses
   apptheory-local input resolve --repository <owner/name> --into <dir> [flags]
                                                        resolve a repository at its derived revision and materialize it
+  apptheory-local lane up|down|hosts|role ...          allocate a lane's namespaces and publish its role addresses
 
 Invoke sends a Lambda event to one warm function container and prints one JSON
 result per event. Use --stdio to read newline-delimited events from stdin, which
@@ -75,8 +76,8 @@ func run(args []string) int {
 		args = args[1:]
 	}
 	switch command {
-	case commandRun, "plan", commandInvoke, commandSession, "down", "tls", commandDockerProfile, "input":
-	case "help", "-h", "--help":
+	case commandRun, "plan", commandInvoke, commandSession, commandDown, "tls", commandDockerProfile, "input", "lane":
+	case commandHelpWord, "-h", commandHelp:
 		fmt.Print(usageText)
 		return 0
 	default:
@@ -91,6 +92,9 @@ func run(args []string) int {
 	}
 	if command == "input" {
 		return runInputCommand(args)
+	}
+	if command == "lane" {
+		return runLaneCommand(args)
 	}
 
 	config := &commandConfig{}
@@ -110,6 +114,10 @@ func run(args []string) int {
 	}
 	if config.seed != "" && command != commandRun && command != commandSession {
 		fmt.Fprintln(os.Stderr, "apptheory-local: --seed is only valid on run and session")
+		return 2
+	}
+	if (config.lane != "" || config.laneRoot != "") && command != commandRun && command != commandSession {
+		fmt.Fprintln(os.Stderr, "apptheory-local: --lane and --lane-root are only valid on run and session")
 		return 2
 	}
 	if config.dataDir != "" && command != commandRun && command != commandSession && command != commandInvoke {
@@ -139,6 +147,9 @@ func run(args []string) int {
 }
 
 const (
+	commandDown          = "down"
+	commandHelp          = "--help"
+	commandHelpWord      = "help"
 	commandRun           = "run"
 	commandInvoke        = "invoke"
 	commandSession       = "session"
@@ -208,6 +219,8 @@ type commandConfig struct {
 	mail                bool
 	mailHost            string
 	dockerHost          string
+	lane                string
+	laneRoot            string
 }
 
 func (c *commandConfig) register(flags *flag.FlagSet) {
@@ -256,6 +269,8 @@ func (c *commandConfig) register(flags *flag.FlagSet) {
 	flags.BoolVar(&c.mail, "mail", false, "run/session: start the local mail surface: the profile's digest-pinned SMTP sink, an SMTP ingress that runs the app's SES receipt rules, and the sink's HTTPS read API (default off)")
 	flags.StringVar(&c.mailHost, "mail-host", "", "run/session with --mail: the public host of the mail surface (a *.localhost name; default mail.localhost)")
 	flags.StringVar(&c.dockerHost, "docker-host", "", "select this container daemon endpoint explicitly (verified against the architecture the run needs; the default discovers the one native daemon)")
+	flags.StringVar(&c.lane, "lane", "", "run inside this admitted lane: take its name prefix, state directory, host mappings and ownership marker (default: the run is a lane of its own)")
+	flags.StringVar(&c.laneRoot, "lane-root", "", "the directory lanes live under (default: the user cache directory)")
 }
 
 func (c *commandConfig) execute(command string) int {
@@ -263,6 +278,12 @@ func (c *commandConfig) execute(command string) int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "apptheory-local: %v\n", err)
 		return 2
+	}
+	if c.lane != "" {
+		if laneErr := c.applyLane(&options); laneErr != nil {
+			fmt.Fprintf(os.Stderr, "apptheory-local: %v\n", laneErr)
+			return 1
+		}
 	}
 	if c.jsonOutput || command == commandInvoke || command == commandSession {
 		// Machine output owns stdout; progress goes to stderr.
@@ -283,7 +304,7 @@ func (c *commandConfig) execute(command string) int {
 		return c.invoke(ctx, runner)
 	case commandSession:
 		return c.session(ctx, runner)
-	case "down":
+	case commandDown:
 		return c.down(ctx, runner)
 	default:
 		return c.serve(ctx, runner)
@@ -690,6 +711,7 @@ func (c *commandConfig) options() (localrunner.Options, error) {
 		Mail:                c.mail,
 		MailHost:            c.mailHost,
 		DockerHost:          c.dockerHost,
+		Lane:                c.lane,
 		Stdout:              os.Stdout,
 	}, nil
 }
