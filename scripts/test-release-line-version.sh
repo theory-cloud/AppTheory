@@ -37,8 +37,16 @@ fixture="${scratch}/fixture"
 mkdir -p "${fixture}/.github" "${fixture}/scripts"
 
 # The script under test and the committed declaration it reads are the tracked
-# ones; the fixture supplies only release state and history.
-cp scripts/compute-release-line-version.sh "${fixture}/scripts/compute-release-line-version.sh"
+# ones; the fixture supplies only release state and history. `line_source` is a
+# single seam: a review copy can point it at an earlier revision to show every
+# control below failing first against the script that shipped then.
+line_source="scripts/compute-release-line-version.sh"
+install_line_script() {
+  mkdir -p "$1/scripts"
+  cp "${line_source}" "$1/scripts/compute-release-line-version.sh"
+}
+
+install_line_script "${fixture}"
 cp .github/release-lane.json "${fixture}/.github/release-lane.json"
 
 write_configs() {
@@ -243,6 +251,172 @@ if git -C "${fixture}" log --format=%B | grep -Fq "Release-As"; then
 else
   echo "release-line-version: PASS (the modelled history carries no Release-As trailer)"
 fi
+
+expect_blocked_in() {
+  local label="$1"
+  local script="$2"
+  local channel="$3"
+  local expected_message="$4"
+
+  local status=0
+  "${script}" --channel "${channel}" >/dev/null 2>"${scratch}/stderr.txt" || status=$?
+  if [[ "${status}" -ne 2 ]]; then
+    fail "${label}: expected exit 2 (BLOCKED), got ${status}"
+    return 0
+  fi
+  if ! grep -Fq "${expected_message}" "${scratch}/stderr.txt"; then
+    fail "${label}: expected the diagnostic to name '${expected_message}', got: $(cat "${scratch}/stderr.txt")"
+    return 0
+  fi
+  echo "release-line-version: PASS (${label}: blocked with a named reason)"
+}
+
+expect_version_naming() {
+  local label="$1"
+  local script="$2"
+  local channel="$3"
+  local expected="$4"
+  shift 4
+
+  local actual
+  if ! actual="$("${script}" --channel "${channel}" 2>"${scratch}/stderr.txt")"; then
+    fail "${label}: expected ${expected}, but the computation failed: $(cat "${scratch}/stderr.txt")"
+    return 0
+  fi
+  if [[ "${actual}" != "${expected}" ]]; then
+    fail "${label}: expected ${expected}, got ${actual} ($(cat "${scratch}/stderr.txt"))"
+    return 0
+  fi
+
+  local needle
+  for needle in "$@"; do
+    if ! grep -Fq "${needle}" "${scratch}/stderr.txt"; then
+      fail "${label}: expected the diagnostic to name '${needle}', got: $(cat "${scratch}/stderr.txt")"
+      return 0
+    fi
+  done
+  echo "release-line-version: PASS (${label}: ${channel} -> ${actual}, naming $*)"
+}
+
+# --- An untagged prerelease manifest (a publish that failed before its tag) ----
+# Run 48895436217 advanced .release-please-manifest.premain.json to 7.8.0-rc and
+# failed preflight before creating refs/tags/v7.8.0-rc, so PR #1398's merge
+# landed one RC version the lane could not see a tag for. These controls pin the
+# recovery: the boundary is read from first-parent history and anchored on the
+# last published tag, and nothing about that reading may guess.
+make_release_fixture() {
+  local dir="$1"
+  local branch="$2"
+
+  mkdir -p "${dir}/.github"
+  install_line_script "${dir}"
+  cp .github/release-lane.json "${dir}/.github/release-lane.json"
+  cp "${fixture}/release-please-config.premain.json" "${dir}/release-please-config.premain.json"
+  cp "${fixture}/release-please-config.json" "${dir}/release-please-config.json"
+  git -C "${dir}" init --quiet --initial-branch="${branch}"
+  git -C "${dir}" config user.email "apptheory-release-line@example.invalid"
+  git -C "${dir}" config user.name "AppTheory Release Line Self Test"
+}
+
+fixture_manifests() {
+  local dir="$1"
+  local stable="$2"
+  local premain="$3"
+
+  printf '{\n  ".": "%s"\n}\n' "${stable}" >"${dir}/.release-please-manifest.json"
+  printf '{\n  ".": "%s"\n}\n' "${premain}" >"${dir}/.release-please-manifest.premain.json"
+}
+
+fixture_commit() {
+  local dir="$1"
+  local subject="$2"
+
+  git -C "${dir}" add -A
+  git -C "${dir}" commit --quiet --allow-empty -m "${subject}"
+  git -C "${dir}" rev-parse HEAD
+}
+
+untagged="${scratch}/untagged"
+make_release_fixture "${untagged}" premain
+untagged_script="${untagged}/scripts/compute-release-line-version.sh"
+
+fixture_manifests "${untagged}" 7.7.0 7.7.0
+fixture_commit "${untagged}" "fix(premain): release 7.7.0" >/dev/null
+git -C "${untagged}" tag v7.7.0
+
+# The generated RC pull request records 7.8.0-rc and carries its own artifact
+# sync inside the pull request, exactly as PR #1398 did; the publish then failed
+# before the tag existed, so no v7.8.0-rc tag is created here either.
+git -C "${untagged}" switch --quiet -c release-please--branches--premain
+fixture_manifests "${untagged}" 7.7.0 7.8.0-rc
+fixture_commit "${untagged}" "fix(premain): release 7.8.0-rc" >/dev/null
+printf '7.8.0-rc # x-release-please-version\n' >"${untagged}/VERSION"
+fixture_commit "${untagged}" "fix(release): sync generated release artifacts" >/dev/null
+git -C "${untagged}" switch --quiet premain
+git -C "${untagged}" merge --quiet --no-ff "release-please--branches--premain" \
+  -m "Merge pull request #1398 from theory-cloud/release-please--branches--premain"
+rc_merge="$(git -C "${untagged}" rev-parse HEAD)"
+
+expect_blocked_in "the RC merge's own artifact sync does not bump the line" \
+  "${untagged_script}" premain "no release-driving commit"
+
+fixture_commit "${untagged}" "docs(release): record the failed prerelease publish" >/dev/null
+expect_blocked_in "a docs-only range after the RC merge does not bump the line" \
+  "${untagged_script}" premain "no release-driving commit"
+
+fixture_commit "${untagged}" "fix(runtime): ship the prerelease verifier fix" >/dev/null
+expect_version_naming "an untagged RC anchors on the last published tag" \
+  "${untagged_script}" premain 7.8.0-rc.1 "${rc_merge}" "v7.7.0"
+
+# The recovery is premain-only: main never computes from an untagged boundary.
+fixture_manifests "${untagged}" 9.9.9-rc 7.8.0-rc
+expect_blocked_in "the untagged recovery is premain-only" \
+  "${untagged_script}" main "no v9.9.9-rc tag records"
+fixture_manifests "${untagged}" 7.7.0 7.8.0-rc
+
+# A second failed publication: the chain now holds two untagged RC versions and
+# still anchors on the same published tag.
+fixture_manifests "${untagged}" 7.7.0 7.8.0-rc.1
+second_rc="$(fixture_commit "${untagged}" "fix(premain): release 7.8.0-rc.1")"
+fixture_commit "${untagged}" "fix(runtime): follow up the second failed publication" >/dev/null
+expect_version_naming "a second failed RC anchors on the same published tag" \
+  "${untagged_script}" premain 7.8.0-rc.2 "${second_rc}" "v7.7.0"
+
+# A hand-edited manifest that no commit records has no boundary to anchor.
+fixture_manifests "${untagged}" 7.7.0 9.9.9-rc
+expect_blocked_in "an uncommitted RC manifest fails closed" \
+  "${untagged_script}" premain "no v9.9.9-rc tag records"
+fixture_manifests "${untagged}" 7.7.0 7.8.0-rc.1
+
+# A committed RC manifest whose history never reaches a published tag.
+noanchor="${scratch}/noanchor"
+make_release_fixture "${noanchor}" premain
+noanchor_script="${noanchor}/scripts/compute-release-line-version.sh"
+fixture_manifests "${noanchor}" 7.7.0 7.7.0
+fixture_commit "${noanchor}" "fix(premain): release 7.7.0" >/dev/null
+fixture_manifests "${noanchor}" 7.7.0 7.8.0-rc
+fixture_commit "${noanchor}" "fix(premain): release 7.8.0-rc" >/dev/null
+fixture_commit "${noanchor}" "fix(runtime): follow up an unanchored publication" >/dev/null
+expect_blocked_in "an unanchored RC history fails closed" \
+  "${noanchor_script}" premain "no v7.8.0-rc tag records"
+
+# A committed RC manifest that moves back below its published tag.
+backwards="${scratch}/backwards"
+make_release_fixture "${backwards}" premain
+backwards_script="${backwards}/scripts/compute-release-line-version.sh"
+fixture_manifests "${backwards}" 7.7.0 7.7.0
+fixture_commit "${backwards}" "fix(premain): release 7.7.0" >/dev/null
+git -C "${backwards}" tag v7.7.0
+fixture_manifests "${backwards}" 7.7.0 7.6.0-rc
+fixture_commit "${backwards}" "fix(premain): release 7.6.0-rc" >/dev/null
+fixture_commit "${backwards}" "fix(runtime): follow up a backwards publication" >/dev/null
+expect_blocked_in "a manifest below its published tag fails closed" \
+  "${backwards_script}" premain "no v7.6.0-rc tag records"
+
+# Fail closed: a missing non-prerelease tag is still refused on premain.
+fixture_manifests "${untagged}" 7.7.0 9.9.9
+expect_blocked_in "a missing non-prerelease tag stays refused on premain" \
+  "${untagged_script}" premain "no v9.9.9 tag records"
 
 if [[ "${failures}" -ne 0 ]]; then
   echo "release-line-version: FAIL (${failures} scenario(s))" >&2
