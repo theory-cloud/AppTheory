@@ -52,6 +52,8 @@ Usage:
                                                        issue an auxiliary service's certificate from that CA
   apptheory-local docker-profile [--arch arch] [--docker-host endpoint] [--format json|env]
                                                        print the container daemon every docker command uses
+  apptheory-local input resolve --repository <owner/name> --into <dir> [flags]
+                                                       resolve a repository at its derived revision and materialize it
 
 Invoke sends a Lambda event to one warm function container and prints one JSON
 result per event. Use --stdio to read newline-delimited events from stdin, which
@@ -73,7 +75,7 @@ func run(args []string) int {
 		args = args[1:]
 	}
 	switch command {
-	case commandRun, "plan", commandInvoke, commandSession, "down", "tls", commandDockerProfile:
+	case commandRun, "plan", commandInvoke, commandSession, "down", "tls", commandDockerProfile, "input":
 	case "help", "-h", "--help":
 		fmt.Print(usageText)
 		return 0
@@ -86,6 +88,9 @@ func run(args []string) int {
 	}
 	if command == commandDockerProfile {
 		return runDockerProfileCommand(args)
+	}
+	if command == "input" {
+		return runInputCommand(args)
 	}
 
 	config := &commandConfig{}
