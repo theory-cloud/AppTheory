@@ -47,7 +47,7 @@ const default_event_bus_1 = require("./private/default-event-bus");
  * For schedule-only back-compat, see `AppTheoryEventBridgeHandler`.
  */
 class AppTheoryEventBridgeRuleTarget extends constructs_1.Construct {
-    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryEventBridgeRuleTarget", version: "7.8.0-rc" };
+    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryEventBridgeRuleTarget", version: "7.8.0-rc.1" };
     rule;
     constructor(scope, id, props) {
         super(scope, id);
