@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -9,6 +11,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/theory-cloud/apptheory/v7/internal/localrunner"
 )
@@ -558,6 +561,23 @@ func (c *commandConfig) admitRun(ctx context.Context, command string) (func(), e
 	}, nil
 }
 
+// unlanedRunLaneID mints the lane identifier a run outside a lane reserves under.
+// It carries the pid so the log names the process, and a random suffix so a record
+// a killed run left behind can never collide with this invocation's.
+func unlanedRunLaneID(pid int) string {
+	return fmt.Sprintf("run-%08x-%s", pid, randomSuffix())
+}
+
+// randomSuffix mints the four random bytes that keep one invocation's lane
+// identifier apart from a killed invocation's leftover record.
+func randomSuffix() string {
+	var raw [4]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return fmt.Sprintf("%08x", time.Now().UnixNano()&0xffffffff)
+	}
+	return hex.EncodeToString(raw[:])
+}
+
 // laneAdmittedDecision is the decision the contract names for a lane the engine can
 // hold.
 const laneAdmittedDecision = "admitted"
@@ -572,7 +592,9 @@ func (c *commandConfig) admitUnlanedRun(ctx context.Context) (*localrunner.Admis
 	if err != nil {
 		return nil, err
 	}
-	marker, err := localrunner.LaneMarker(fmt.Sprintf("run-%08x", pid))
+
+	laneID := unlanedRunLaneID(pid)
+	marker, err := localrunner.LaneMarker(laneID)
 	if err != nil {
 		return nil, err
 	}
@@ -581,7 +603,11 @@ func (c *commandConfig) admitUnlanedRun(ctx context.Context) (*localrunner.Admis
 		return nil, err
 	}
 	return localrunner.AdmitLane(ctx, localrunner.AdmissionRequest{
-		LaneID: fmt.Sprintf("run-%08x", pid),
+		// A run outside a lane is a lane of its own. Its identifier carries a random
+		// suffix as well as the pid, because a record left by a killed run stays in
+		// the registry (the contract says a dead owner's record is ignored, never
+		// deleted), and a reused pid must not collide with it.
+		LaneID: laneID,
 		Root:   cacheRoot,
 		Owner:  &localrunner.LaneOwner{PID: pid, StartedAt: started, Marker: marker},
 		// The run's daemon selection is the runner's own, so the claim is made
