@@ -5,17 +5,17 @@
         "bash",
         "scripts/verify-go.sh"
       ],
-      "durationSeconds": 28.595,
+      "durationSeconds": 27.126,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-12T21:49:53Z",
+      "finishedAt": "2026-12-12T22:54:26Z",
       "id": "go-test-vet",
-      "inputsDigest": "sha256:4b4688860dc1ddaabd4b70cfdfa4092a7abfadb1d5225aec3e2e8492fa2a226b",
+      "inputsDigest": "sha256:4fa05264759a378c7613cc576cf85b158ca455907ccdd7a7323e8e5653fc1477",
       "logAuthority": "host-local",
-      "logDigest": "sha256:4af0425939f5e7acc671a6c05636fec8595f05e9cb7b5bcaefa6212dd3b81c82",
-      "logRef": "gov-infra/evidence/proportionate/local/go-go-test-vet-20261212T214924Z-61823.log",
+      "logDigest": "sha256:e7ac41a130e40b0fc38ce511b0d009a753975b0a219e73d3edb4fa64271343cf",
+      "logRef": "gov-infra/evidence/proportionate/local/go-go-test-vet-20261212T225359Z-24128.log",
       "reused": false,
-      "startedAt": "2026-12-12T21:49:24Z"
+      "startedAt": "2026-12-12T22:53:59Z"
     }
   ],
   "consumed": [],
@@ -37,7 +37,7 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-12T21:49:53Z",
+  "recordedAt": "2026-12-12T22:54:26Z",
   "releaseOnly": {
     "digest": "sha256:04b2cd15936b260a0c2ef24c89fc58c7822d0353d23874e0811073ea4286d11d",
     "fileCount": 566,
@@ -47,8 +47,8 @@
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:e7b3238217bce5dbf11fc2e14f510d4b6eea6bb023ce2863829036ef9ea9f4c7",
-    "fileCount": 1735,
+    "digest": "sha256:254c72643f18a2e0b9aca8af072d6341574492ff59747bc55dbc78728e93ab94",
+    "fileCount": 1736,
     "paths": [
       "go.mod",
       "go.sum",
@@ -65,8 +65,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:5739a00df59eaec39001390b1422fe93833cad26d6762243f226d128ffe9a3b9",
-    "fileCount": 2968
+    "digest": "sha256:848fd7793ac7e1dd1b14a2c597ca8f8b52e3c50d9d041d1f23e7fb2c951ba863",
+    "fileCount": 2969
   },
   "verdict": "PASS"
 }
