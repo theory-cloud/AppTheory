@@ -69,6 +69,32 @@
 # ahead of main (the existing release-train rule), and only then applies the
 # capped commit bump.
 #
+# Untagged prerelease (premain only)
+# ----------------------------------
+# A prerelease publish can fail after its RC merge landed and before it created
+# `refs/tags/v<manifest version>` (run 48895436217 did exactly that for
+# 7.8.0-rc). The premain manifest then records a prerelease no tag records, and
+# the lane used to deadlock there: the next RC could never be generated. The
+# boundary is not guessed in that case, it is read from history and checked:
+#
+#   * the first-parent commit B whose manifest records the manifest version while
+#     its first parent records a different version. `--first-parent` keeps a
+#     merged release PR's own artifact-sync commit inside the merge commit, so the
+#     boundary is never a commit that landed inside B;
+#   * HEAD's committed manifest is the one in the working tree, so a hand-edited
+#     manifest that no commit records has no boundary;
+#   * walking further back, the first manifest version whose tag exists and is an
+#     ancestor of B anchors the chain, and every untagged step below B must be an
+#     unpublished prerelease on the same or a lower (major, minor, patch) line.
+#     A chain of failed RC publications therefore anchors to the last published
+#     tag (`7.7.0` -> `7.8.0-rc` -> `7.8.0-rc.1` anchors on `v7.7.0`), while an
+#     unanchored, fabricated or backwards manifest is refused.
+#
+# The range is then `B..HEAD`, so the release-driving commits after the failed
+# publication decide the bump (none after B fails closed) and the cycle counter
+# still moves `7.8.0-rc` -> `7.8.0-rc.1`. The main channel never takes this path:
+# a stable version with no tag is still refused outright.
+#
 # Output: the version on stdout. Diagnostics on stderr. Exit codes: 0 computed,
 # 2 BLOCKED (misconfiguration, an unreadable release state, or a missing base
 # tag -- computing from a guessed boundary is the drift this removes).
@@ -242,6 +268,160 @@ def promote_prerelease_baseline():
     return None
 
 
+manifest_rel = str(lane["manifest"]).removeprefix("./")
+
+
+def refuse_unpublished_base(detail=""):
+    """The one refusal every unproven prerelease boundary ends in."""
+    message = (
+        f"no v{base} tag records the released {channel} version {base}; the "
+        "lane refuses to compute a bump from a guessed history boundary "
+        "(pass --range to name one explicitly)"
+    )
+    if detail:
+        message = f"{message}; {detail}"
+    blocked(message)
+
+
+def committed_manifest_version(rev):
+    """The manifest version a commit records, or None when it records none."""
+    shown = git("show", f"{rev}:{manifest_rel}")
+    if shown.returncode != 0:
+        return None
+    try:
+        document = json.loads(shown.stdout)
+    except json.JSONDecodeError:
+        return None
+    return str((document or {}).get(".", "")).strip() or None
+
+
+def tag_records(version):
+    return (
+        git("rev-parse", "--verify", "--quiet", f"refs/tags/v{version}").returncode
+        == 0
+    )
+
+
+def tag_anchors(version, rev):
+    return (
+        git("merge-base", "--is-ancestor", f"refs/tags/v{version}", rev).returncode == 0
+    )
+
+
+def untagged_prerelease_boundary():
+    """Return the boundary commit of an untagged prerelease manifest version.
+
+    Every condition below is a refusal when it does not hold: the lane reads the
+    boundary its first-parent history proves, and fails closed otherwise.
+    """
+    committed_head = committed_manifest_version("HEAD")
+    if committed_head is None:
+        refuse_unpublished_base(f"HEAD does not carry a readable {manifest_rel}")
+    if committed_head != base:
+        refuse_unpublished_base(
+            f"the working tree records {base} in {manifest_rel} but HEAD records "
+            f"{committed_head}, so no commit records {base}"
+        )
+
+    # First-parent change points of the manifest, newest first. `--first-parent`
+    # keeps a merged release PR's own artifact-sync commit inside the merge that
+    # recorded the manifest change, so the boundary is the merge and never a
+    # commit that landed inside it.
+    chain = []
+    history = git("log", "--first-parent", "--format=%H", "--", manifest_rel)
+    if history.returncode != 0:
+        refuse_unpublished_base(f"could not read the first-parent history of {manifest_rel}")
+    for rev in history.stdout.split():
+        version_at = committed_manifest_version(rev)
+        if version_at is None or (chain and chain[-1][1] == version_at):
+            continue
+        chain.append((rev, version_at))
+
+    boundary = None
+    for index, (rev, version_at) in enumerate(chain):
+        if version_at != base:
+            continue
+        parent_rev = git("rev-parse", "--verify", "--quiet", f"{rev}^1")
+        previous = (
+            committed_manifest_version(parent_rev.stdout.strip())
+            if parent_rev.returncode == 0
+            else None
+        )
+        if previous != base:
+            boundary = (index, rev, previous)
+            break
+    if boundary is None:
+        refuse_unpublished_base(
+            f"no first-parent commit of HEAD records {base} in {manifest_rel} over a "
+            "different version"
+        )
+
+    index, boundary_rev, previous_version = boundary
+    if previous_version is None:
+        refuse_unpublished_base(
+            f"{boundary_rev} records {base} with no first parent in {manifest_rel}, "
+            "so the version it replaced cannot be named"
+        )
+    boundary_subject = git("log", "-1", "--format=%s", boundary_rev).stdout.strip()
+
+    # Walk back from the boundary: the first version whose tag exists and is an
+    # ancestor of the boundary anchors the chain. Every untagged step in between
+    # must be an unpublished prerelease on the same or a lower line.
+    steps = [(f"{boundary_rev}^1", previous_version)]
+    for rev, version_at in chain[index + 1 :]:
+        if version_at != steps[-1][1]:
+            steps.append((rev, version_at))
+
+    anchored = None
+    anchored_rev = ""
+    newest_line = (base_major, base_minor, base_patch)
+    for rev, version_at in steps:
+        major, minor, patch, pre = parse_version(
+            version_at, f"{manifest_rel} version at {rev}"
+        )
+        if tag_records(version_at):
+            if not tag_anchors(version_at, boundary_rev):
+                refuse_unpublished_base(
+                    f"refs/tags/v{version_at} exists but is not an ancestor of "
+                    f"{boundary_rev}, so it cannot anchor the {base} boundary"
+                )
+            if (major, minor, patch) > (base_major, base_minor, base_patch):
+                refuse_unpublished_base(
+                    f"the published v{version_at} below {boundary_rev} is ahead of "
+                    f"{base}, so the manifest moved backwards"
+                )
+            anchored = version_at
+            anchored_rev = git(
+                "rev-parse", "--verify", f"refs/tags/v{version_at}^{{commit}}"
+            ).stdout.strip()
+            break
+        if not pre:
+            refuse_unpublished_base(
+                f"the first-parent history below {boundary_rev} reaches "
+                f"{version_at}, which no v{version_at} tag records"
+            )
+        if (major, minor, patch) > newest_line:
+            refuse_unpublished_base(
+                f"the untagged prerelease {version_at} below {boundary_rev} is ahead "
+                f"of the {base} line, so the publication order is not monotonic"
+            )
+        newest_line = (major, minor, patch)
+    if anchored is None:
+        refuse_unpublished_base(
+            f"no published tag anchors the {base} boundary below {boundary_rev}; the "
+            "first-parent history never reaches a version a tag records"
+        )
+
+    print(
+        f"release-line: {channel} records the unpublished prerelease {base} with no "
+        f"v{base} tag; boundary is first-parent commit {boundary_rev} "
+        f"({boundary_subject}) recording it over {previous_version}, anchored on the "
+        f"published tag v{anchored} at {anchored_rev}",
+        file=sys.stderr,
+    )
+    return boundary_rev
+
+
 if channel == "main":
     promoted = promote_prerelease_baseline()
     if promoted is not None:
@@ -258,13 +438,12 @@ if not version:
         commit_range = range_override
     else:
         has_tag = git("rev-parse", "--verify", "--quiet", f"refs/tags/{tag}")
-        if has_tag.returncode != 0:
-            blocked(
-                f"no {tag} tag records the released {channel} version {base}; the "
-                "lane refuses to compute a bump from a guessed history boundary "
-                "(pass --range to name one explicitly)"
-            )
-        commit_range = f"refs/tags/{tag}..HEAD"
+        if has_tag.returncode == 0:
+            commit_range = f"refs/tags/{tag}..HEAD"
+        elif channel == "premain" and base_pre:
+            commit_range = f"{untagged_prerelease_boundary()}..HEAD"
+        else:
+            refuse_unpublished_base()
 
     log = git("log", "--no-merges", "--format=%s%x1f%b%x1e", commit_range)
     if log.returncode != 0:
