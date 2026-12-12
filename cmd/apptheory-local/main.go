@@ -289,13 +289,19 @@ func (c *commandConfig) execute(command string) int {
 		// Machine output owns stdout; progress goes to stderr.
 		options.Stdout = os.Stderr
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	release, admitErr := c.admitRun(ctx, command)
+	if admitErr != nil {
+		fmt.Fprintf(os.Stderr, "apptheory-local: %v\n", admitErr)
+		return 1
+	}
+	defer release()
 	runner, err := localrunner.NewRunner(options)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "apptheory-local: %v\n", err)
 		return 1
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	switch command {
 	case "plan":

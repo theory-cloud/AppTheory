@@ -28,7 +28,18 @@ Usage:
   apptheory-local lane role publish --lane-id <id> --role <role> --port <n> --commit <sha> --tree <sha>
   apptheory-local lane role resolve --lane-id <id> --role <role> [--json]
   apptheory-local lane role list    --lane-id <id> [--json]
+  apptheory-local lane admit --lane-id <id> [--reserve-bytes <n>] [--wait <duration>] [flags]
+  apptheory-local lane check --lane-id <id> [flags]
+  apptheory-local lane arbiter [--json] [flags]
   apptheory-local lane down --lane-id <id>
+
+"admit" reserves the stack's claim on the engine, re-reads every live record and
+admits the lane only if usage + reservations + its own reserve fits
+floor(0.75 x the engine's memory limit); otherwise it waits a bounded time and is
+refused. Every decision is printed as the contract's record, with every number.
+"check" compares the daemon's identity with the lane's and refuses the command
+when the engine changed under the lane. "arbiter" reports the registry and prints
+one manual remedy for one named record it could not read; it deletes nothing.
 
 "up" prints the lane record. "down" removes exactly what the lane started: the
 containers and networks carrying its marker, its published role addresses and its
@@ -54,6 +65,12 @@ func runLaneCommand(args []string) int {
 		return runLaneHosts(args[1:])
 	case "role":
 		return runLaneRole(args[1:])
+	case "admit":
+		return runLaneAdmit(args[1:])
+	case "check":
+		return runLaneCheck(args[1:])
+	case "arbiter":
+		return runLaneArbiter(args[1:])
 	case commandHelpWord, "-h", commandHelp:
 		fmt.Print(laneUsageText)
 		return 0
@@ -149,6 +166,191 @@ func runLaneUp(args []string) int {
 	}
 	fmt.Printf("run with:    --lane %s\n", record.LaneID)
 	return 0
+}
+
+func runLaneAdmit(args []string) int {
+	flags := flag.NewFlagSet("apptheory-local lane admit", flag.ContinueOnError)
+	flags.SetOutput(os.Stderr)
+	flags.Usage = func() {
+		fmt.Print(laneUsageText)
+		flags.PrintDefaults()
+	}
+	lane := &laneFlags{}
+	registerLaneFlags(flags, lane, true)
+	reserveBytes := flags.Int64("reserve-bytes", 0, "what this stack reserves, in bytes (omit for the runner's default; a declared zero is refused)")
+	wait := flags.Duration("wait", 0, "how long a claim that does not fit waits before it is refused (default 5m)")
+	cacheRoot := flags.String("cache-root", "", "the runner's cache root, where the registry lives (default: one level above the lanes root)")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if lane.laneID == "" {
+		fmt.Fprintln(os.Stderr, "apptheory-local lane admit: --lane-id is required")
+		return 2
+	}
+	// A declared reserve is passed through even when it is zero, so the runner can
+	// refuse it: zero is not a declaration. An omitted flag takes the default.
+	var reserve *int64
+	explicitReserve := false
+	flags.Visit(func(visited *flag.Flag) {
+		if visited.Name == "reserve-bytes" {
+			explicitReserve = true
+		}
+	})
+	if explicitReserve {
+		reserve = reserveBytes
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	root := *cacheRoot
+	if root == "" {
+		derived, deriveErr := localrunner.CacheRoot(lane.root)
+		if deriveErr != nil {
+			fmt.Fprintf(os.Stderr, "apptheory-local lane admit: %v\n", deriveErr)
+			return 1
+		}
+		root = derived
+	}
+	// A claim belongs to a lane, so it is written under that lane's own owner.
+	record, err := localrunner.LoadLane(lane.root, lane.laneID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "apptheory-local lane admit: %v\n", err)
+		return 1
+	}
+	admission, err := localrunner.AdmitLane(ctx, localrunner.AdmissionRequest{
+		LaneID:     lane.laneID,
+		Reserve:    reserve,
+		Root:       root,
+		DockerHost: lane.docker,
+		Arch:       lane.arch,
+		Owner:      &record.Owner,
+		Wait:       *wait,
+		Stdout:     os.Stderr,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "apptheory-local lane admit: %v\n", err)
+		return 1
+	}
+	if admission.Decision == nil {
+		fmt.Fprintln(os.Stderr, "apptheory-local lane admit: no decision was reached")
+		return 1
+	}
+	printAdmissionDecision(lane.json, admission.Decision)
+	if admission.Decision.Decision != "admitted" {
+		return 1
+	}
+	return 0
+}
+
+func runLaneCheck(args []string) int {
+	flags := flag.NewFlagSet("apptheory-local lane check", flag.ContinueOnError)
+	flags.SetOutput(os.Stderr)
+	flags.Usage = func() {
+		fmt.Print(laneUsageText)
+		flags.PrintDefaults()
+	}
+	lane := &laneFlags{}
+	registerLaneFlags(flags, lane, true)
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if lane.laneID == "" {
+		fmt.Fprintln(os.Stderr, "apptheory-local lane check: --lane-id is required")
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	engine, err := localrunner.CheckLaneEngine(ctx, lane.root, lane.laneID, lane.docker, lane.arch)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "apptheory-local lane check: %v\n", err)
+		return 1
+	}
+	if lane.json {
+		document, jsonErr := json.MarshalIndent(engine, "", "  ")
+		if jsonErr != nil {
+			fmt.Fprintf(os.Stderr, "apptheory-local lane check: %v\n", jsonErr)
+			return 1
+		}
+		fmt.Println(string(document))
+		return 0
+	}
+	fmt.Printf("lane %s: engine %s (%s)\n", lane.laneID, engine.ID, engine.Architecture)
+	return 0
+}
+
+func runLaneArbiter(args []string) int {
+	flags := flag.NewFlagSet("apptheory-local lane arbiter", flag.ContinueOnError)
+	flags.SetOutput(os.Stderr)
+	flags.Usage = func() {
+		fmt.Print(laneUsageText)
+		flags.PrintDefaults()
+	}
+	lane := &laneFlags{}
+	registerLaneFlags(flags, lane, true)
+	cacheRoot := flags.String("cache-root", "", "the runner's cache root, where the registry lives (default: the user cache directory)")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	root := *cacheRoot
+	if root == "" {
+		derived, deriveErr := localrunner.CacheRoot(lane.root)
+		if deriveErr != nil {
+			fmt.Fprintf(os.Stderr, "apptheory-local lane arbiter: %v\n", deriveErr)
+			return 1
+		}
+		root = derived
+	}
+	report, err := localrunner.ReportArbiter(ctx, root, lane.docker, lane.arch)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "apptheory-local lane arbiter: %v\n", err)
+		return 1
+	}
+	if lane.json {
+		document, jsonErr := json.MarshalIndent(report, "", "  ")
+		if jsonErr != nil {
+			fmt.Fprintf(os.Stderr, "apptheory-local lane arbiter: %v\n", jsonErr)
+			return 1
+		}
+		fmt.Println(string(document))
+		return 0
+	}
+	fmt.Printf("engine:  %s (%s)\n", report.Engine.ID, report.Engine.Architecture)
+	fmt.Printf("registry: %s\n", report.Registry)
+	fmt.Printf("default reserve: %d bytes\n", report.DefaultBytes)
+	for _, record := range report.Records {
+		state := "dead"
+		if record.Unreadable {
+			state = "unreadable"
+		} else if record.Live {
+			state = "live"
+		}
+		laneID := ""
+		if record.Record != nil {
+			laneID = record.Record.LaneID
+		}
+		fmt.Printf("  %-11s %-28s counted=%d bytes %s\n", state, laneID, record.Counted, record.Path)
+		if record.Remedy != "" {
+			fmt.Printf("    remedy: %s\n", record.Remedy)
+		}
+	}
+	return 0
+}
+
+func printAdmissionDecision(asJSON bool, decision *localrunner.AdmissionDecision) {
+	if asJSON {
+		document, err := decision.JSON()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "apptheory-local lane admit: %v\n", err)
+			return
+		}
+		fmt.Println(string(document))
+		return
+	}
+	fmt.Println(decision.Summary())
+	for _, note := range decision.Notes {
+		fmt.Printf("  %s\n", note)
+	}
 }
 
 func runLaneDown(args []string) int {
@@ -327,6 +529,68 @@ func printRoleAddress(asJSON bool, address *localrunner.RoleAddress) {
 	fmt.Printf("%-16s %-52s commit=%s tree=%s\n", address.Role, address.Address, address.Commit, address.Tree)
 }
 
+// admitRun applies admission to a run or a session. A run inside a lane holds the
+// claim its harness was admitted on; a run outside one reserves the runner's own
+// default, because admission holds for every process that goes through the runner.
+// The returned function releases the claim.
+func (c *commandConfig) admitRun(ctx context.Context, command string) (func(), error) {
+	if command != commandRun && command != commandSession {
+		return func() {}, nil
+	}
+	if c.lane != "" {
+		// The lane's claim is the harness's; the run holds nothing of its own.
+		return func() {}, nil
+	}
+	admission, err := c.admitUnlanedRun(ctx)
+	if err != nil {
+		return func() {}, err
+	}
+	if admission.Decision != nil && admission.Decision.Decision != laneAdmittedDecision {
+		for _, note := range admission.Decision.Notes {
+			fmt.Fprintf(os.Stderr, "apptheory-local: %s\n", note)
+		}
+		return func() {}, fmt.Errorf("the run is not admitted: %s", admission.Decision.Summary())
+	}
+	return func() {
+		if releaseErr := admission.Release(); releaseErr != nil {
+			fmt.Fprintf(os.Stderr, "apptheory-local: %v\n", releaseErr)
+		}
+	}, nil
+}
+
+// laneAdmittedDecision is the decision the contract names for a lane the engine can
+// hold.
+const laneAdmittedDecision = "admitted"
+
+// admitUnlanedRun reserves the runner's default before a run that is not part of an
+// admitted lane starts, because admission holds for every process that goes through
+// the runner. The claim belongs to this process, so it lasts exactly as long as the
+// run does.
+func (c *commandConfig) admitUnlanedRun(ctx context.Context) (*localrunner.Admission, error) {
+	pid := os.Getpid()
+	started, err := localrunner.ProcessStartInstant(pid)
+	if err != nil {
+		return nil, err
+	}
+	marker, err := localrunner.LaneMarker(fmt.Sprintf("run-%08x", pid))
+	if err != nil {
+		return nil, err
+	}
+	cacheRoot, err := localrunner.CacheRoot(c.laneRoot)
+	if err != nil {
+		return nil, err
+	}
+	return localrunner.AdmitLane(ctx, localrunner.AdmissionRequest{
+		LaneID: fmt.Sprintf("run-%08x", pid),
+		Root:   cacheRoot,
+		Owner:  &localrunner.LaneOwner{PID: pid, StartedAt: started, Marker: marker},
+		// The run's daemon selection is the runner's own, so the claim is made
+		// against the same daemon the run will use.
+		DockerHost: c.dockerHost,
+		Stdout:     os.Stderr,
+	})
+}
+
 // applyLane makes a run part of a lane: the lane's name prefix, state directory,
 // host mappings and ownership marker, after comparing the daemon's identity with the
 // lane's. The comparison happens before the run's first command, which is what L7
@@ -350,6 +614,14 @@ func (c *commandConfig) applyLane(options *localrunner.Options) error {
 	}
 	if strings.TrimSpace(c.sharedDir) == "" {
 		options.SharedDir = lane.StateDir
+	}
+	held, err := localrunner.AdmissionHeld(context.Background(), c.laneRoot, lane.LaneID, options.DockerHost, lane.Engine.Architecture)
+	if err != nil {
+		return err
+	}
+	if !held {
+		return fmt.Errorf("lane %s holds no live reservation on this engine: admit it first with `apptheory-local lane admit --lane-id %s` (a run outside a lane reserves the runner's default itself)",
+			lane.LaneID, lane.LaneID)
 	}
 	options.Lane = lane.LaneID
 	options.LaneMarker = lane.Owner.Marker

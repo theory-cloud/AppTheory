@@ -534,12 +534,30 @@ func removeLaneWith(ctx context.Context, root, laneID string, docker laneResourc
 		}
 		removed++
 	}
+	// The lane's own reservation record, and only when it is still the one this
+	// lane wrote.
+	removeLaneReservation(root, lane)
 	// The lane's own files, confined to the lane directory this package owns.
 	directory := laneDirectory(root, laneID)
 	if err := removeOwnedTree(root, directory); err != nil {
 		return removed, err
 	}
 	return removed, nil
+}
+
+// removeLaneReservation removes a lane's own reservation record from the engine's
+// registry, and only when the record still carries the lane's own marker.
+func removeLaneReservation(root string, lane *LaneRecord) {
+	cacheRoot := filepath.Dir(root)
+	path := filepath.Join(arbiterDirectory(cacheRoot, lane.Engine.ID), lane.LaneID+laneRecordSuffix)
+	record, err := readReservation(path)
+	if err != nil {
+		return
+	}
+	if record.Owner.Marker != lane.Owner.Marker {
+		return
+	}
+	_ = os.Remove(path) //nolint:errcheck // the lane's own record, best effort at teardown
 }
 
 // laneContainerLabel is the label that marks a resource as one lane's.
@@ -591,6 +609,11 @@ func laneOwner(pid int, startedAt, laneID string) (LaneOwner, error) {
 	return LaneOwner{PID: pid, StartedAt: instant, Marker: marker}, nil
 }
 
+// LaneMarker mints one lane's ownership marker. A claim and a lane share theirs.
+func LaneMarker(laneID string) (string, error) {
+	return laneMarker(laneID)
+}
+
 // laneMarker mints this lane's ownership marker.
 func laneMarker(laneID string) (string, error) {
 	raw := make([]byte, laneMarkerPattern/2)
@@ -598,6 +621,12 @@ func laneMarker(laneID string) (string, error) {
 		return "", fmt.Errorf("mint the lane marker: %w", err)
 	}
 	return "lane:" + laneID + ":" + hex.EncodeToString(raw), nil
+}
+
+// ProcessStartInstant is the instant the operating system reports a process started,
+// in UTC. It is what an owner record carries and what liveness compares.
+func ProcessStartInstant(pid int) (string, error) {
+	return processStartInstant(pid)
 }
 
 // processStartInstant reads the instant the operating system reports a process
