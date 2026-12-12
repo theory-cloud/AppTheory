@@ -43,7 +43,7 @@ const metric_insights_1 = require("./internal/metric-insights");
  * Dashboard and alarms for AppTheory's first-party runtime metrics.
  */
 class AppTheoryObservability extends constructs_1.Construct {
-    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryObservability", version: "7.8.0-rc" };
+    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryObservability", version: "7.8.0" };
     dashboard;
     requestCount;
     requestDuration;
