@@ -5,24 +5,24 @@
         "bash",
         "scripts/verify-unit.sh"
       ],
-      "durationSeconds": 57.389,
+      "durationSeconds": 58.723,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-11T18:46:19Z",
+      "finishedAt": "2026-12-12T21:54:50Z",
       "id": "unit",
-      "inputsDigest": "sha256:4c8aa3956bcc17c916a8ad0d5d5ddd9e6778262c3e1438f6b95cca7e44f2bea3",
+      "inputsDigest": "sha256:d07cb05072f83d16420af73a7b4d4f16783a26f3ce4d99b4ee4285b677aea04c",
       "logAuthority": "host-local",
-      "logDigest": "sha256:ea7e36c8088c86709cee6417df183e8d4b943be94dd7f1fe3bc8ef3a4a7d8118",
-      "logRef": "gov-infra/evidence/proportionate/local/unit-unit-20261211T184521Z-71873.log",
+      "logDigest": "sha256:fdd9f3a3439136d4f26ef306e1f3698bf5d7b5c01f4a2bc5e95efea82b781841",
+      "logRef": "gov-infra/evidence/proportionate/local/unit-unit-20261212T215351Z-61823.log",
       "reused": false,
-      "startedAt": "2026-12-11T18:45:21Z"
+      "startedAt": "2026-12-12T21:53:51Z"
     }
   ],
   "consumed": [
     {
-      "digest": "sha256:6d2e8e3c916d728d5cfdabe2694541f51ab5e606885761f298a1751380b3bf77",
+      "digest": "sha256:e7b3238217bce5dbf11fc2e14f510d4b6eea6bb023ce2863829036ef9ea9f4c7",
       "gate": "go",
-      "recordedAt": "2026-12-11T18:45:16Z"
+      "recordedAt": "2026-12-12T21:49:53Z"
     }
   ],
   "description": "Cross-language unit tests (Go unit selection, TypeScript tests, Python tests) composed with the Go gate",
@@ -43,18 +43,18 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-11T18:46:19Z",
+  "recordedAt": "2026-12-12T21:54:50Z",
   "releaseOnly": {
-    "digest": "sha256:449c275fbda8a8eb6c0217fb2e49ae775cd25612c6301f1e0b0f232d3ba87277",
+    "digest": "sha256:04b2cd15936b260a0c2ef24c89fc58c7822d0353d23874e0811073ea4286d11d",
     "fileCount": 566,
     "normalizedDigest": "sha256:cf3a41f3b395c8e1803502395877ee7c807029bed9b6aa1eb0b8606b1e0e75ce",
-    "version": "7.7.0"
+    "version": "7.8.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:ad7d7f2f9a253c8ed647e4c4c903ad3dda3e5fe5b7ff255505dac43b23a065d7",
-    "fileCount": 1915,
+    "digest": "sha256:13146a1a1a74e908f0bdbf53c1fe0ecf06d01b13b0c8a4078067b649fa170807",
+    "fileCount": 1924,
     "paths": [
       "go.mod",
       "go.sum",
@@ -76,8 +76,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:3ffd5ad90a6c4713ab3fef86057210dd047d993e9e9e14735fd630faea0ac381",
-    "fileCount": 2959
+    "digest": "sha256:5739a00df59eaec39001390b1422fe93833cad26d6762243f226d128ffe9a3b9",
+    "fileCount": 2968
   },
   "verdict": "PASS"
 }
