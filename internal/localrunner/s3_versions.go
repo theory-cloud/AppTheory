@@ -41,6 +41,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -245,7 +246,9 @@ func (s *s3VersionStore) removeBucket(name string) error {
 	}
 	delete(s.buckets, name)
 	if s.blobDir != "" && safeVersionPathComponent(name) {
-		_ = os.RemoveAll(filepath.Join(s.blobDir, name)) //nolint:errcheck // the bucket is being deleted
+		// The bucket's archived bytes are removed from the store's own directory,
+		// and the delete is proved to sit inside it first (docs/162).
+		_ = removeOwnedTree(filepath.Dir(s.blobDir), filepath.Join(s.blobDir, name)) //nolint:errcheck // the bucket is being deleted
 	}
 	return s.saveLocked()
 }
@@ -446,6 +449,17 @@ func (f *s3Front) versionedRequest(writer http.ResponseWriter, request *http.Req
 		return false
 	}
 	query := request.URL.Query()
+	// Every branch below answers the request in this process, so s3proxy never
+	// sees it and never verifies the caller. The front therefore verifies the
+	// caller's own signature first, on exactly the requests it is about to answer
+	// (scan row 20).
+	if f.answersVersionedRequest(bucket, key, query, request.Method) {
+		if err := f.verifyVersionedCaller(request); err != nil {
+			f.logf("local S3 front: versioned request refused: %v", err)
+			writeS3FrontError(writer, http.StatusForbidden, "SignatureDoesNotMatch", err.Error())
+			return true
+		}
+	}
 	if key == "" && query.Has("versioning") {
 		switch request.Method {
 		case http.MethodGet:
@@ -470,7 +484,7 @@ func (f *s3Front) versionedRequest(writer http.ResponseWriter, request *http.Req
 				return true
 			}
 			switch configuration.Status {
-			case "Enabled":
+			case statusEnabled:
 				if err := f.versions.setEnabled(bucket, true); err != nil {
 					writeS3VersionError(writer, http.StatusInternalServerError, "InternalError", err.Error())
 					return true
@@ -994,4 +1008,90 @@ func (f *s3Front) upstreamObjectRequest(ctx context.Context, method, bucket, key
 		return nil, err
 	}
 	return request, nil
+}
+
+// answersVersionedRequest reports whether versionedRequest, given this bucket,
+// key, query and method, is going to answer the request itself instead of
+// forwarding it to the store. It mirrors the branch conditions below, so the
+// signature check covers exactly the requests the store never sees.
+func (f *s3Front) answersVersionedRequest(bucket, key string, query url.Values, method string) bool {
+	if f.versions == nil {
+		return false
+	}
+	if key == "" && query.Has("versioning") && (method == http.MethodGet || method == http.MethodPut) {
+		return f.versions.enabled(bucket)
+	}
+	if !f.versions.enabled(bucket) {
+		return false
+	}
+	if key == "" && query.Has("versions") && method == http.MethodGet {
+		return true
+	}
+	if key == "" {
+		return false
+	}
+	if query.Get("versionId") == "" {
+		return false
+	}
+	return method == http.MethodGet || method == http.MethodHead || method == http.MethodDelete
+}
+
+// verifyVersionedCaller verifies the SigV4 signature of a request the front
+// answers itself.
+//
+// The version log, the version listing, a read or delete by version id and the
+// versioning configuration are all answered here, so the store's own
+// authentication never ran. A request signed with a credential this run issued is
+// verified against that credential — the same check the SSE path adopts a request
+// with — and any other signed request is verified against the front's static
+// identity, which is the pair s3proxy itself would have verified.
+//
+// A request the front cannot verify is refused rather than served: an unsigned
+// request has no identity to attribute the answer to, and a presigned request
+// carries its signature in the query on a path where this front implements no
+// presigned verification (docs/125 true limits). Both refusals are fail-closed,
+// and both name the working form: sign with the run's issued credentials.
+func (f *s3Front) verifyVersionedCaller(request *http.Request) error {
+	if request.URL.Query().Get("X-Amz-Signature") != "" {
+		return errors.New(
+			"a presigned request is not verifiable on the locally answered versioned paths; " +
+				"sign the request with the run's issued credentials")
+	}
+	authorization := request.Header.Get("Authorization")
+	if authorization == "" {
+		return errors.New(
+			"the locally answered versioned paths require a SigV4-signed request; " +
+				"sign with the run's issued credentials")
+	}
+	fields, _, err := s3AuthorizationFields(authorization)
+	if err != nil {
+		return err
+	}
+	scope := strings.Split(fields["Credential"], "/")
+	if len(scope) == 5 {
+		if record, ok := f.issuedRecordOf(scope[0]); ok {
+			checker := &signatureChecker{
+				now:     time.Now(),
+				service: "s3",
+				records: func(accessKey string) (iamCredentialRecord, bool) {
+					if accessKey != scope[0] {
+						return iamCredentialRecord{}, false
+					}
+					return record, true
+				},
+			}
+			_, verifyErr := checker.verify(request, bodyForSignature(request))
+			return verifyErr
+		}
+	}
+	return f.verifySigV4(request)
+}
+
+// issuedRecordOf reports the run's issued credential for accessKeyID, or false
+// when the front was built without an issued-credential resolver.
+func (f *s3Front) issuedRecordOf(accessKeyID string) (iamCredentialRecord, bool) {
+	if f.issuedRecord == nil {
+		return iamCredentialRecord{}, false
+	}
+	return f.issuedRecord(accessKeyID)
 }

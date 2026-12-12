@@ -1388,6 +1388,9 @@ func TestJWKSValidatorKeyCacheEvictsTheEarliestInsertedKey(t *testing.T) {
 
 func newTestJWKSValidatorState(t *testing.T, options JWKSValidatorOptions) *jwksValidator {
 	t.Helper()
+	if options.RequiredAudience == nil {
+		options.AllowAnyAudience = true
+	}
 	state, err := newJWKSValidatorState(options)
 	require.NoError(t, err)
 	return state
@@ -1660,6 +1663,12 @@ func fixedRequiredScopes(scopes ...string) func(*apptheory.Context) ([]string, e
 
 func newTestJWKSValidator(t *testing.T, options JWKSValidatorOptions) BearerTokenClaimsValidator {
 	t.Helper()
+	// Most cases exercise key handling, not the audience binding, so the helper
+	// declares audience-free validation explicitly; the dedicated controls below
+	// cover the required-audience behavior.
+	if options.RequiredAudience == nil {
+		options.AllowAnyAudience = true
+	}
 	validator, err := NewJWKSValidator(options)
 	require.NoError(t, err)
 	return validator

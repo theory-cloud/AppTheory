@@ -785,10 +785,15 @@
    "class": "L1",
    "description": "REST v1 router GraphQL handler: POST query handling and GET falling through to the catch-all route."
   },
+  "examples/cdk/restv1-router/handlers/inventory.test.mjs": {
+   "coveredBy": "examples/cdk/restv1-router/handlers/inventory.mjs",
+   "class": "L1",
+   "description": "The inventory handler's own node --test journey, executed inside the restv1-inventory row: the stored identity is the path's, a body naming another record is refused with 400, malformed and non-object JSON are 400 rather than a thrown 502, a refused write changes nothing, and a missing path identity is a client error."
+  },
   "examples/cdk/restv1-router/handlers/inventory.mjs": {
    "run": "restv1-inventory",
    "class": "L1",
-   "description": "REST v1 router inventory handler: GET/PUT/DELETE with path parameters, 404 refusals and the declared CORS preflight."
+   "description": "REST v1 router inventory handler: GET/PUT/DELETE with path parameters, 404 refusals, the declared CORS preflight, and the handler's own node --test journey for path-derived identity and 4xx JSON refusals."
   },
   "examples/cdk/restv1-router/handlers/sse.mjs": {
    "run": "restv1-sse",
@@ -915,11 +920,17 @@
    "gap": "The edge network and IAM policy evaluation are docs/125 true limits (real network properties; IAM policy evaluation in general).",
    "description": "SSR site asset uploader: the real AWS CLI syncs the assets and copies the generated manifest to the local s3proxy endpoint with dummy credentials; the gateway serves both with the script's cache-control and the uploaded manifest. The site's bucket declares no event notification; the notification destinations are proven by the sqs-queue row. s3proxy serves the objects without bucket policies or IAM."
   },
+  "examples/cdk/web-function/app/server.test.mjs": {
+   "coveredBy": "examples/cdk/web-function/app/server.mjs",
+   "class": "L2",
+   "gap": "The journey drives a host process on a loopback port, not a Lambda Web Function service: the service's edge, its 10-second startup bound and its request-id correlation header are not reproduced.",
+   "description": "The Web Function example's own node --test crash journey, executed inside the web-function row: a raw `//` target is a deliberate 4xx instead of an uncaught ERR_INVALID_URL, the other malformed separators answer 4xx, and the same process still serves its page, health route and 404 afterwards."
+  },
   "examples/cdk/web-function/app/server.mjs": {
    "run": "web-function",
    "class": "L2",
    "gap": "The application runs as a host process on the lane's port with AWS_LAMBDA_HTTP_ENDPOINT set, not under the Lambda Web Function service: endpoint TLS termination on 443, the lambda-web-request-id correlation header, the 10-second startup bound, the 2 GB environment memory, and the service's enforcement of maxConcurrencyPerEnvironment are not reproduced. Isolation is exercised by two overlapping streams inside one process, which is the unit the runtime contract is written against, not by the service's full fan-out.",
-   "description": "AppTheory Web Function application: the real Node HTTP server starts exactly as a Web Function environment starts it (it reads the address from AWS_LAMBDA_HTTP_ENDPOINT), serves the page with text/html and a no-store cache header, answers health 200 and an unknown route 404, streams a response chunk by chunk with no content-length (the row observes the first event 0.24s before the last), and answers two overlapping streams in one environment where each stream carries only its own tag and its own 1..4 tick sequence."
+   "description": "AppTheory Web Function application: the real Node HTTP server starts exactly as a Web Function environment starts it (it reads the address from AWS_LAMBDA_HTTP_ENDPOINT), serves the page with text/html and a no-store cache header, answers health 200 and an unknown route 404, streams a response chunk by chunk with no content-length (the row observes the first event 0.24s before the last), answers two overlapping streams in one environment where each stream carries only its own tag and its own 1..4 tick sequence, refuses the malformed request targets a well-behaved client never builds (`//`, `//health`, `///`, `/a//b`) with a deliberate 4xx from the same still-running process, and executes the example's own node --test crash journey."
   },
   "examples/cdk/web-function/bin/app.ts": {
    "coveredBy": "examples/cdk/hello-world/bin/apptheory-hello-world.ts",
@@ -1009,7 +1020,7 @@
    "class": "L2",
    "coveredBy": "examples/cdk/local-mcp-auth-facade/scripts/rotation-chain.py",
    "gap": "The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); TMS proves the Autheory path. Each row runs one container on this host, not a deployment.",
-   "description": "The Go facade app the refresh rows run: the framework MCP auth facade with its brokered route refresh, a runtime-bearer MCP tool surface, and a real local authorization server as the upstream."
+   "description": "The Go facade app the refresh rows run: the framework MCP auth facade with its brokered route refresh, a runtime-bearer MCP tool surface, and a real local authorization server as the upstream. Its /_state* inspection surface is a test seam: not mounted unless the run asks for it, and never reachable without the run's admin credential (see scripts/seam-refusals.py)."
   },
   "examples/cdk/local-mcp-auth-facade/scripts/replay_lib.py": {
    "class": "L2",
@@ -1021,6 +1032,12 @@
    "class": "L2",
    "gap": "The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); TMS proves the Autheory path. Each row runs one container on this host, not a deployment.",
    "description": "rotation chain: four generations of one family over real HTTP with one upstream rotation per refresh."
+  },
+  "examples/cdk/local-mcp-auth-facade/scripts/seam-refusals.py": {
+   "run": "mcp-facade-seam-refusals",
+   "class": "L2",
+   "gap": "The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); TMS proves the Autheory path. Each row runs one container on this host, not a deployment.",
+   "description": "the example-only /_state* test seam is gated: four anonymous calls and one wrong-credential call over real HTTP are refused with 401 and disclose no state document or credential, the admin read returns the document, and the same client then completes the authorization-code + PKCE exchange and one refresh."
   },
   "examples/cdk/local-mcp-auth-facade/scripts/stale-predecessor.py": {
    "run": "mcp-facade-stale-predecessor",

@@ -211,6 +211,10 @@ function snakePreview(preview) {
 
 function snakeManifest(manifest) {
   return {
+    // Row 10: the published manifest carries the tenant attribution.
+    namespace: manifest.namespace,
+    app: manifest.app,
+    stage: manifest.stage,
     rule_version: manifest.ruleVersion,
     matched_now: manifest.matchedNow,
     future: { include: manifest.future.include ?? [], exclude: manifest.future.exclude ?? [] },
@@ -750,6 +754,10 @@ test("legacy profiles synthesize byte-identically: AppTheoryRemoteMcpServer", ()
       new apptheory.AppTheoryRemoteMcpServer(stack, "Mcp", {
         handler: handler(stack),
         namingContext: context,
+        // The transport's authorizer posture is a separate construct decision
+        // (residual row 48); this test is about names, so it takes the explicit
+        // public choice rather than inventing an authorizer.
+        publicTransport: true,
         ...(context ? {} : { apiName: "autheory-live-mcp" }),
       });
     },
@@ -1080,7 +1088,10 @@ test("AppTheoryKeeperVisibility compiles the policy, role and manifest", () => {
   assert.ok(reader, "expected the keeper reader role");
   // r3 (contract section 6): the principal is the reader account, and the
   // role ARN is an `aws:PrincipalArn` condition so the trust survives Keeper
-  // deleting and recreating its role.
+  // deleting and recreating its role. THE-3780 row 01: the statement also
+  // requires the external id encoded for this stage, so the trust is a grant to
+  // Keeper rather than to any role in the reader account that satisfies the
+  // condition.
   assert.deepEqual(JSON.parse(JSON.stringify(reader.Properties.AssumeRolePolicyDocument)), {
     Version: "2012-10-17",
     Statement: [
@@ -1088,7 +1099,10 @@ test("AppTheoryKeeperVisibility compiles the policy, role and manifest", () => {
         Effect: "Allow",
         Principal: { AWS: "arn:aws:iam::191637461429:root" },
         Action: "sts:AssumeRole",
-        Condition: { ArnEquals: { "aws:PrincipalArn": "arn:aws:iam::191637461429:role/cloud-keeper-lab-runtime" } },
+        Condition: {
+          ArnEquals: { "aws:PrincipalArn": "arn:aws:iam::191637461429:role/cloud-keeper-lab-runtime" },
+          StringEquals: { "sts:ExternalId": "apptheory-keeper-reader-lab-v1" },
+        },
       },
     ],
   });

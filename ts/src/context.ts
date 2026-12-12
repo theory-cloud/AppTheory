@@ -176,6 +176,14 @@ export class Context {
    */
   tenantBindingRequired: boolean;
 
+  /**
+   * The verified principal's claims, as resolved by the app's principal-aware
+   * resolver. Empty when the app has no principal-aware resolver or the request
+   * was not authenticated. Surfaces that bind identity to a claim read it from
+   * here, never from a caller-supplied header, body field or query value.
+   */
+  principalClaims: Record<string, unknown>;
+
   private readonly _clock: Clock;
   private readonly _ids: IdGenerator;
   private readonly _webSocket: WebSocketContext | null;
@@ -197,6 +205,7 @@ export class Context {
     clientRequestId?: string;
     tenantBound?: boolean;
     tenantBindingRequired?: boolean;
+    principalClaims?: Record<string, unknown>;
     remainingMs?: number;
     middlewareTrace?: string[];
     webSocket?: WebSocketContext | null;
@@ -215,6 +224,7 @@ export class Context {
     this.clientRequestId = options.clientRequestId ?? "";
     this.tenantBound = options.tenantBound === true;
     this.tenantBindingRequired = options.tenantBindingRequired === true;
+    this.principalClaims = { ...(options.principalClaims ?? {}) };
     this.remainingMs = Number(options.remainingMs ?? 0);
     this.middlewareTrace = Array.isArray(options.middlewareTrace)
       ? options.middlewareTrace

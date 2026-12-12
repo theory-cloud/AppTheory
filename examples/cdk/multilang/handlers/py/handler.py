@@ -1,4 +1,5 @@
 import datetime
+import hashlib
 import json as jsonlib
 import os
 
@@ -168,13 +169,46 @@ def build_app():
     app.dynamodb(table_name, dynamodb_handler)
     app.get("/stream-records", stream_records_handler)
     app.get("/eventbridge-records", eventbridge_records_handler)
+    # examples-lint: allow unauthenticated-route the row publishes one EventBridge event through the handler; the demo exposes no caller data, and the row drives it over loopback
     app.post("/event-time/{seconds}/{nanos}", event_time_handler)
 
     sns_topic_name = os.getenv("APPTHEORY_DEMO_SNS_NAME", "")
     sns_state = {"record": None}
 
-    def record_sns_event(record):
+    # The notification content this demo never republishes. Residual row 38: the
+    # public route that exposes the last notification exposed the whole record —
+    # the payload, its attributes' values, the subject and the unsubscribe token
+    # — on an unauthenticated GET.
+    sns_redacted_fields = ["message", "messageAttributes.*.Value", "subject", "unsubscribeUrl"]
+
+    def digest_bytes(value):
+        """The byte length and the SHA-256 of a notification string.
+
+        A digest is what lets a caller prove which bytes arrived without the demo
+        handing them the bytes.
+        """
+        raw = value.encode("utf-8") if isinstance(value, str) else b""
+        return len(raw), hashlib.sha256(raw).hexdigest()
+
+    def sns_receipt(record):
+        """Verify the documented Lambda SNS record and project it into a receipt.
+
+        The handler still handles the notification — that is what `shapeOk`
+        reports — but the receipt carries the metadata a caller can safely read
+        plus a digest of each piece of content, never the content.
+        """
         sns = record.get("Sns") or {}
+        attributes = {}
+        for name, raw in (sns.get("MessageAttributes") or {}).items():
+            attribute = raw if isinstance(raw, dict) else {}
+            value_bytes, value_digest = digest_bytes(attribute.get("Value", ""))
+            attributes[name] = {
+                "Type": attribute.get("Type", ""),
+                "valueBytes": value_bytes,
+                "valueSha256": value_digest,
+            }
+        message_bytes, message_digest = digest_bytes(sns.get("Message", ""))
+        subject_bytes, subject_digest = digest_bytes(sns.get("Subject", ""))
         entry = {
             "lang": lang,
             "eventSource": record.get("EventSource", ""),
@@ -183,12 +217,14 @@ def build_app():
             "type": sns.get("Type", ""),
             "messageId": sns.get("MessageId", ""),
             "topicArn": sns.get("TopicArn", ""),
-            "subject": sns.get("Subject", ""),
-            "message": sns.get("Message", ""),
             "timestamp": sns.get("Timestamp", ""),
             "signatureVersion": sns.get("SignatureVersion", ""),
-            "unsubscribeUrl": sns.get("UnsubscribeUrl", ""),
-            "messageAttributes": sns.get("MessageAttributes") or {},
+            "messageBytes": message_bytes,
+            "messageSha256": message_digest,
+            "subjectBytes": subject_bytes,
+            "subjectSha256": subject_digest,
+            "messageAttributes": attributes,
+            "redacted": list(sns_redacted_fields),
         }
         entry["shapeOk"] = (
             entry["type"] == "Notification"
@@ -196,12 +232,12 @@ def build_app():
             and bool(entry["topicArn"])
             and bool(entry["timestamp"])
             and bool(entry["signatureVersion"])
-            and bool(entry["unsubscribeUrl"])
+            and bool(sns.get("UnsubscribeUrl", ""))
         )
         return entry
 
     def sns_handler(_ctx, record):
-        sns_state["record"] = record_sns_event(record)
+        sns_state["record"] = sns_receipt(record)
         return sns_state["record"]
 
     def sns_record(_ctx):

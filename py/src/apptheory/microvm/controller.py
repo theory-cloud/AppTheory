@@ -6,7 +6,7 @@ import os
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Any, Literal, cast
+from typing import Any, Literal, NamedTuple, cast
 
 from .contracts import *  # noqa: F403
 
@@ -26,6 +26,7 @@ class MicroVMController:
         controller_id: str = "apptheory-microvm-controller",
         clock: Callable[[], float] | None = None,
         id_generator: Callable[[], str] | None = None,
+        namespace_claim: str = "",
     ) -> None:
         if client is None:
             raise _safe_error(
@@ -37,6 +38,7 @@ class MicroVMController:
         self._controller_id = str(controller_id or "").strip() or "apptheory-microvm-controller"
         self._clock = clock or (lambda: 1.0)
         self._ids = id_generator or _random_microvm_session_id
+        self._namespace_claim = str(namespace_claim or "").strip()
 
     def handle(self, request: MicroVMControllerRequest | dict[str, Any]) -> MicroVMControllerResponse:
         normalized = _normalize_controller_request(request)
@@ -164,6 +166,7 @@ class MicroVMRealController:
         execution_role_arn: str | None = None,
         logging: MicroVMProviderLogging | dict[str, Any] | None = None,
         deployment_defaults: MicroVMControllerDeploymentDefaults | dict[str, Any] | None = None,
+        namespace_claim: str = "",
     ) -> None:
         if provider is None:
             raise _safe_error(
@@ -179,6 +182,7 @@ class MicroVMRealController:
             )
         self._provider = provider
         self._registry = registry
+        self._namespace_claim = str(namespace_claim or "").strip()
         self._controller_id = str(controller_id or "").strip() or "apptheory-microvm-controller"
         self._provider_id = str(provider_id or "").strip() or MICROVM_AWS_LAMBDA_PROVIDER_ID
         raw_execution_role_arn = (
@@ -975,11 +979,103 @@ def _response_from_provider_token(
     )
 
 
+_CONTROLLER_TENANT_NOT_VERIFIED = "apptheory: microvm controller route tenant is not derived from the verified claim"
+_CONTROLLER_TENANT_BINDING_MISMATCH = "apptheory: microvm controller route tenant binding mismatch"
+_CONTROLLER_NAMESPACE_NOT_VERIFIED = (
+    "apptheory: microvm controller route namespace is not derived from the verified claim"
+)
+_CONTROLLER_NAMESPACE_BINDING_MISMATCH = "apptheory: microvm controller route namespace binding mismatch"
+
+
+class _MicroVMControllerBinding(NamedTuple):
+    """The authorized identity a controller route request is keyed and authorized under.
+
+    Both values come from the verified principal's claims; neither is read from the
+    request body, headers or query.
+    """
+
+    tenant_id: str
+    namespace: str
+    subject: str
+
+
+def _microvm_controller_verified_binding(ctx: Any, controller: Any) -> _MicroVMControllerBinding | MicroVMSafeError:
+    """Resolve the tenant and namespace a controller route is authorized under.
+
+    The tenant is the verified-principal claim the app binds (tenant_claim) and the
+    namespace is the verified-principal claim the controller names (namespace_claim).
+    There is no compatibility path: an app with no principal-aware resolver binds no
+    verified tenant, and a controller that names no namespace claim binds no verified
+    namespace, so both refuse the request rather than trust the caller.
+    """
+    request_id = str(getattr(ctx, "request_id", "") or "").strip()
+    if ctx is None or not getattr(ctx, "tenant_binding_required", False) or not getattr(ctx, "tenant_bound", False):
+        return _safe_error(MICROVM_ERROR_TENANT_BINDING_VIOLATION, _CONTROLLER_TENANT_NOT_VERIFIED, request_id)
+    tenant_id = str(getattr(ctx, "tenant_id", "") or "").strip()
+    if not tenant_id:
+        return _safe_error(MICROVM_ERROR_TENANT_BINDING_VIOLATION, _CONTROLLER_TENANT_NOT_VERIFIED, request_id)
+    claim = str(getattr(controller, "_namespace_claim", "") or "").strip()
+    if not claim:
+        return _safe_error(MICROVM_ERROR_TENANT_BINDING_VIOLATION, _CONTROLLER_NAMESPACE_NOT_VERIFIED, request_id)
+    namespace = _microvm_controller_verified_claim_string(ctx, claim)
+    if not namespace:
+        return _safe_error(MICROVM_ERROR_TENANT_BINDING_VIOLATION, _CONTROLLER_NAMESPACE_NOT_VERIFIED, request_id)
+    return _MicroVMControllerBinding(
+        tenant_id=tenant_id,
+        namespace=namespace,
+        subject=str(getattr(ctx, "auth_identity", "") or "").strip(),
+    )
+
+
+def _microvm_controller_verified_claim_string(ctx: Any, claim: str) -> str:
+    """Read a non-empty string claim from the verified principal."""
+    claims = getattr(ctx, "principal_claims", None)
+    if not isinstance(claims, dict) or not claim:
+        return ""
+    value = claims.get(claim)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _microvm_controller_caller_binding_mismatch(
+    ctx: Any,
+    binding: _MicroVMControllerBinding,
+    body_tenant_id: str,
+    body_namespace: str,
+) -> MicroVMSafeError | None:
+    """Reject every caller-supplied tenant or namespace that disagrees with the binding.
+
+    Caller values are only ever cross-checked; they never become the value the request
+    is authorized or keyed under.
+    """
+    request_id = str(getattr(ctx, "request_id", "") or "").strip()
+    headers = getattr(getattr(ctx, "request", None), "headers", {}) or {}
+    query = getattr(getattr(ctx, "request", None), "query", {}) or {}
+    for candidate in (
+        _first_header_value(headers, "x-tenant-id"),
+        body_tenant_id,
+        _first_query_value(query, "tenant_id"),
+    ):
+        value = str(candidate or "").strip()
+        if value and value != binding.tenant_id:
+            return _safe_error(MICROVM_ERROR_TENANT_BINDING_VIOLATION, _CONTROLLER_TENANT_BINDING_MISMATCH, request_id)
+    for candidate in (
+        _first_header_value(headers, "x-namespace-id"),
+        body_namespace,
+        _first_query_value(query, "namespace"),
+    ):
+        value = str(candidate or "").strip()
+        if value and value != binding.namespace:
+            return _safe_error(
+                MICROVM_ERROR_TENANT_BINDING_VIOLATION, _CONTROLLER_NAMESPACE_BINDING_MISMATCH, request_id
+            )
+    return None
+
+
 def _microvm_controller_route_handler(controller: Any, command: str) -> Callable[[Any], Any]:
     def handler(ctx: Any) -> Any:
         from apptheory.response import json as response_json
 
-        request_or_error = _controller_request_from_http(ctx, command)
+        request_or_error = _controller_request_from_http(ctx, controller, command)
         if isinstance(request_or_error, MicroVMSafeError):
             request = MicroVMControllerRequest(
                 command=_normalize_command(command),
@@ -1003,7 +1099,7 @@ def _microvm_controller_invoke_route_handler(controller: Any) -> Callable[[Any],
     def handler(ctx: Any) -> Any:
         from apptheory.response import json as response_json
 
-        request_or_error = _controller_invoke_request_from_http(ctx)
+        request_or_error = _controller_invoke_request_from_http(ctx, controller)
         if isinstance(request_or_error, MicroVMSafeError):
             request = MicroVMControllerRequest(
                 command=COMMAND_INVOKE,
@@ -1040,7 +1136,9 @@ def _microvm_controller_invoke_route_handler(controller: Any) -> Callable[[Any],
     return handler
 
 
-def _controller_request_from_http(ctx: Any, command: str) -> MicroVMControllerRequest | MicroVMSafeError:
+def _controller_request_from_http(
+    ctx: Any, controller: Any, command: str
+) -> MicroVMControllerRequest | MicroVMSafeError:
     if ctx is None:
         return _safe_error(
             MICROVM_ERROR_INVALID_CONTROLLER_REQUEST,
@@ -1060,63 +1158,34 @@ def _controller_request_from_http(ctx: Any, command: str) -> MicroVMControllerRe
             "apptheory: microvm controller route session binding mismatch",
             request_id,
         )
-    ctx_tenant = str(getattr(ctx, "tenant_id", "") or "").strip()
-    body_tenant = str(payload.get("tenant_id", "") or "").strip()
     query = getattr(getattr(ctx, "request", None), "query", {}) or {}
-    headers = getattr(getattr(ctx, "request", None), "headers", {}) or {}
-    query_tenant = _first_query_value(query, "tenant_id")
-    # Tenant binding on the MicroVM controller surface.
+    body_tenant = str(payload.get("tenant_id", "") or "").strip()
+    body_namespace = str(payload.get("namespace", "") or "").strip()
+    # Tenant and namespace binding on the MicroVM controller surface.
     #
-    # When the app is configured with a principal-aware resolver, the tenant MUST be
-    # derived from the verified principal claim (tenant_claim). A caller-supplied
-    # tenant that disagrees with the verified claim — the x-tenant-id header, the
-    # tenant_id body field, or the tenant_id query parameter — is rejected with
-    # m16.microvm.tenant_binding_violation.
+    # Both are derived from the verified principal — the tenant from the claim named by
+    # the app's tenant_claim, the namespace from the claim named by the controller's
+    # namespace_claim — and never from the request body, headers or query. A
+    # caller-supplied tenant or namespace is only cross-checked, and a disagreement is
+    # rejected with m16.microvm.tenant_binding_violation.
     #
-    # LEGACY MODE (no principal-aware resolver configured): there is no verified
-    # tenant, and the caller-supplied x-tenant-id header / tenant query parameter
-    # remains the only tenant source. That path is UNAUTHENTICATED by design and is
-    # retained only for backward compatibility.
-    if getattr(ctx, "tenant_binding_required", False):
-        if not getattr(ctx, "tenant_bound", False):
-            return _safe_error(
-                MICROVM_ERROR_TENANT_BINDING_VIOLATION,
-                "apptheory: microvm controller route tenant is not derived from the verified claim",
-                request_id,
-            )
-        header_tenant = _first_header_value(headers, "x-tenant-id")
-        if header_tenant and header_tenant != ctx_tenant:
-            return _safe_error(
-                MICROVM_ERROR_TENANT_BINDING_VIOLATION,
-                "apptheory: microvm controller route tenant binding mismatch",
-                request_id,
-            )
-    if ctx_tenant and body_tenant and body_tenant != ctx_tenant:
-        return _safe_error(
-            MICROVM_ERROR_TENANT_BINDING_VIOLATION,
-            "apptheory: microvm controller route tenant binding mismatch",
-            request_id,
-        )
-    if ctx_tenant and query_tenant and query_tenant != ctx_tenant:
-        return _safe_error(
-            MICROVM_ERROR_TENANT_BINDING_VIOLATION,
-            "apptheory: microvm controller route tenant binding mismatch",
-            request_id,
-        )
-    namespace = (
-        str(payload.get("namespace", "") or "").strip()
-        or _first_header_value(headers, "x-namespace-id")
-        or _first_query_value(query, "namespace")
-    )
+    # There is no compatibility path: an app that binds no verified tenant, and a
+    # controller that names no namespace claim, refuse the request.
+    binding = _microvm_controller_verified_binding(ctx, controller)
+    if isinstance(binding, MicroVMSafeError):
+        return binding
+    mismatch = _microvm_controller_caller_binding_mismatch(ctx, binding, body_tenant, body_namespace)
+    if mismatch is not None:
+        return mismatch
     request = MicroVMControllerRequest(
         command=_normalize_command(command),
         request_id=request_id,
-        tenant_id=ctx_tenant or body_tenant or query_tenant,
-        namespace=namespace,
+        tenant_id=binding.tenant_id,
+        namespace=binding.namespace,
         auth_context=MicroVMAuthContext(
-            subject=str(getattr(ctx, "auth_identity", "") or "").strip(),
-            tenant_id=ctx_tenant,
-            namespace=namespace,
+            subject=binding.subject,
+            tenant_id=binding.tenant_id,
+            namespace=binding.namespace,
         ),
         session_id=path_session_id or body_session_id,
         image_ref=str(payload.get("image_ref", "") or "").strip(),
@@ -1136,7 +1205,9 @@ def _controller_request_from_http(ctx: Any, command: str) -> MicroVMControllerRe
     return _normalize_controller_request(request)
 
 
-def _controller_invoke_request_from_http(ctx: Any) -> MicroVMControllerInvokeRequest | MicroVMSafeError:
+def _controller_invoke_request_from_http(
+    ctx: Any, controller: Any
+) -> MicroVMControllerInvokeRequest | MicroVMSafeError:
     if ctx is None:
         return _safe_error(
             MICROVM_ERROR_INVALID_CONTROLLER_REQUEST,
@@ -1147,53 +1218,26 @@ def _controller_invoke_request_from_http(ctx: Any) -> MicroVMControllerInvokeReq
     request_obj = getattr(ctx, "request", None)
     query = getattr(request_obj, "query", {}) or {}
     headers = getattr(request_obj, "headers", {}) or {}
-    ctx_tenant = str(getattr(ctx, "tenant_id", "") or "").strip()
-    query_tenant = _first_query_value(query, "tenant_id")
-    # Tenant binding on the MicroVM controller surface.
-    #
-    # When the app is configured with a principal-aware resolver, the tenant MUST be
-    # derived from the verified principal claim (tenant_claim). A caller-supplied
-    # tenant that disagrees with the verified claim — the x-tenant-id header or the
-    # tenant_id query parameter — is rejected with
-    # m16.microvm.tenant_binding_violation.
-    #
-    # LEGACY MODE (no principal-aware resolver configured): there is no verified
-    # tenant, and the caller-supplied x-tenant-id header / tenant query parameter
-    # remains the only tenant source. That path is UNAUTHENTICATED by design and is
-    # retained only for backward compatibility.
-    if getattr(ctx, "tenant_binding_required", False):
-        if not getattr(ctx, "tenant_bound", False):
-            return _safe_error(
-                MICROVM_ERROR_TENANT_BINDING_VIOLATION,
-                "apptheory: microvm controller route tenant is not derived from the verified claim",
-                request_id,
-            )
-        header_tenant = _first_header_value(headers, "x-tenant-id")
-        if header_tenant and header_tenant != ctx_tenant:
-            return _safe_error(
-                MICROVM_ERROR_TENANT_BINDING_VIOLATION,
-                "apptheory: microvm controller route tenant binding mismatch",
-                request_id,
-            )
-    if ctx_tenant and query_tenant and query_tenant != ctx_tenant:
-        return _safe_error(
-            MICROVM_ERROR_TENANT_BINDING_VIOLATION,
-            "apptheory: microvm controller route tenant binding mismatch",
-            request_id,
-        )
+    # Tenant and namespace binding on the MicroVM controller surface; see
+    # _controller_request_from_http.
+    binding = _microvm_controller_verified_binding(ctx, controller)
+    if isinstance(binding, MicroVMSafeError):
+        return binding
+    mismatch = _microvm_controller_caller_binding_mismatch(ctx, binding, "", "")
+    if mismatch is not None:
+        return mismatch
     session_id = str(ctx.param("session_id") if callable(getattr(ctx, "param", None)) else "").strip()
     proxy_path = str(ctx.param("proxy") if callable(getattr(ctx, "param", None)) else "").strip()
     if not proxy_path:
         proxy_path = "/"
-    namespace = _first_header_value(headers, "x-namespace-id") or _first_query_value(query, "namespace")
     request = MicroVMControllerInvokeRequest(
         request_id=request_id,
-        tenant_id=ctx_tenant,
-        namespace=namespace,
+        tenant_id=binding.tenant_id,
+        namespace=binding.namespace,
         auth_context=MicroVMAuthContext(
-            subject=str(getattr(ctx, "auth_identity", "") or "").strip(),
-            tenant_id=ctx_tenant,
-            namespace=namespace,
+            subject=binding.subject,
+            tenant_id=binding.tenant_id,
+            namespace=binding.namespace,
         ),
         session_id=session_id,
         method=str(getattr(request_obj, "method", "") or "").strip().upper(),

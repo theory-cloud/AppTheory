@@ -774,11 +774,17 @@ func appendCallbackRegistrations(
 	if inventory.CallbackPattern == "" {
 		return registrations
 	}
+	// The callback route is wrapped like every other facade route: its refusals
+	// are the ones a real client hits most often (a replayed state, a mismatched
+	// iss, a revoked handle), so leaving it unwrapped was the one 4xx on the
+	// facade surface with no telemetry at all. The wrapper carries the status and
+	// a closed reason slug only -- never the authorization code, the state, or a
+	// token from the query string.
 	if config.callbackHandler != nil {
 		return append(registrations, routeRegistration{
 			method:  "GET",
 			pattern: inventory.CallbackPattern,
-			handler: config.callbackHandler,
+			handler: observeFacadeRefusal(config.refusalHook, config.callbackHandler),
 			posture: posture,
 		})
 	}
@@ -786,7 +792,7 @@ func appendCallbackRegistrations(
 		return append(registrations, routeRegistration{
 			method:  "GET",
 			pattern: inventory.CallbackPattern,
-			handler: config.callbackHandlerFor(),
+			handler: observeFacadeRefusal(config.refusalHook, config.callbackHandlerFor()),
 			posture: posture,
 		})
 	}

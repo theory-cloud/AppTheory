@@ -18,6 +18,8 @@ apptheory-local invoke --app <cdk-app-dir> --function <id> [flags]
 apptheory-local invoke --handler-dir <dir> --runtime <runtime> --handler <name> [flags]
 apptheory-local session --app <cdk-app-dir> [flags]   run every target with a JSON command channel
 apptheory-local down   --app <cdk-app-dir> [flags]   remove this app's leftover containers and networks
+apptheory-local docker-profile [--arch arm64|amd64] [--docker-host ENDPOINT] [--format json|env]
+                                                       print the container daemon every docker command uses
 ```
 
 `run` is the default when no subcommand is given. TypeScript, Python and Go
@@ -65,11 +67,12 @@ function the CDK definition targets and reads one JSON command per line.
 | `--tls` | off | `run`/`session`: serve every public listener over HTTPS from a certificate the run's local CA signs. |
 | `--tls-host HOST` | `app.localhost` | `run`/`session` with `--tls`: the public `*.localhost` host name. |
 | `--tls-aux HOST` | none | `run`/`session` with `--tls`: an auxiliary `*.localhost` name a function container must reach (for example a local test IdP). Repeatable. |
-| `--shared-dir DIR` | none | `run`/`session`/`invoke`: the directory co-resident runs share: the IAM plane at `<DIR>/iam` and the CA at `<DIR>/ca`. |
+| `--shared-dir DIR` | none | `run`/`session`/`invoke`: the directory co-resident runs share: the IAM plane at `<DIR>/iam` and the CA at `<DIR>/ca`. `tls ca` and `tls leaf` accept it too, so an auxiliary-service certificate is signed by the CA the run actually loads. |
 | `--shared-network NAME` | none | `run`/`session`: join every co-resident run's containers to one Docker bridge, so a run reaches a sibling's listener at the host address this run also binds. Backend aliases and the endpoints injected into functions carry the run's name prefix (`<prefix>-moto`), so two runs never resolve one Docker DNS name and the preflight resolves the same name a function sees. A run's cleanup leaves the network; remove it with `down --shared-network`. |
 | `--peer-host HOST` | none | `run`/`session` with `--tls`: map a co-resident run's public `*.localhost` name into this run's function containers. Repeatable. |
 | `--mail` | off | `run`/`session`: start the local mail surface: the profile's digest-pinned Mailpit sink, an SMTP ingress that runs the app's SES receipt rules, and the sink's HTTPS read API. |
 | `--mail-host HOST` | `mail.localhost` | `run`/`session` with `--mail`: the mail surface's public `*.localhost` name. |
+| `--docker-host ENDPOINT` | discovered | Select this container daemon endpoint explicitly. It is verified against the architecture the command needs like any other selection (an explicit choice names a daemon; it does not relax the architecture), and it is applied to the environment of every Docker command the command runs. Empty discovers the one daemon of the required architecture. See [The container daemon](#the-container-daemon). |
 
 Exit codes: `0` success, `1` a run/plan failure, `2` a usage error.
 
@@ -177,6 +180,96 @@ function is listed as `unresolved (<intrinsic>)`, for example `unresolved
 `memorySizeExpression`/`timeoutExpression`. A served function with an
 unresolved limit fails closed and the error names the parameter or intrinsic.
 
+## The container daemon
+
+Every invocation selects its own container daemon. It never runs on whichever
+Docker context the last session left active on the host, and it never fixes that
+by changing the host's setting: it chooses a daemon for each command it starts.
+
+1. **Discover.** The registered `docker` contexts, an ambient `DOCKER_HOST`, and
+   the running `colima` profiles -- which a host often leaves unregistered as
+   contexts, so reading only the contexts misses the daemon an operator runs.
+2. **Ask, never trust a name.** Each daemon's architecture is read from that
+   daemon (`docker version --format '{{.Server.Arch}}'` against its endpoint). A
+   context called `colima-amd64` is only known to be amd64 because its daemon
+   said so.
+3. **Select exactly one** daemon of the architecture the proof needs: this host's
+   native architecture, or the architecture a handler was built for when
+   `invoke --handler-dir --architecture` declares one. The command refuses,
+   printing the table of every daemon it looked at, when none serves that
+   architecture or when several do and none was named. An explicit selection
+   wins and is verified the same way: `--docker-host ENDPOINT`, or an ambient
+   `DOCKER_HOST` or `DOCKER_CONTEXT` (an environment variable a caller set for
+   this process, never the host's stored current context).
+4. **Apply per command.** The selection reaches only the processes the command
+   starts: the selected endpoint as `DOCKER_HOST`, with `DOCKER_CONTEXT`,
+   `DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH` removed. Every Docker CLI call the
+   runner makes -- containers, networks, images, log followers -- is built by one
+   function that applies that environment, so no call can escape to another
+   daemon. The runner never runs `docker context use`, `colima start` or
+   `colima stop`, and writes no file outside the run scratch.
+5. **Say what it used.** The run's log names the selection before any container
+   starts:
+
+   ```
+   local-run: docker daemon endpoint=unix:///Users/me/.colima/default/docker.sock serverArch=arm64 mode=discovered source=context requiredArch=arm64
+   ```
+
+A refusal exits non-zero with the table on stderr, for example:
+
+```
+apptheory-local: refuse to select a container daemon: no reachable daemon serves arm64, the architecture this proof needs; the harness will not run it under emulation
+  source           name                               endpoint                                             server architecture
+  context          colima-ck-amd64-evidence           unix:///Users/me/.colima/ck-amd64-evidence/docker.sock amd64
+  context          default                            unix:///var/run/docker.sock                          unusable (failed to connect to the docker API at unix:///var/run/docker.sock)
+```
+
+### `docker-profile`
+
+The same selection is a subcommand, so a harness written in any language asks
+the runner instead of re-implementing the model:
+
+```
+apptheory-local docker-profile [--arch arm64|amd64] [--docker-host ENDPOINT] [--format json|env]
+```
+
+`--arch` is the architecture the proof needs (default: this host's native one),
+`--docker-host` is an explicit selection, and `--format json` (the default)
+prints one JSON object. `--format env` prints the two shell lines that pin the
+selection, for `eval "$(apptheory-local docker-profile --format env)"`:
+
+```
+export DOCKER_HOST=<endpoint>
+unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+```
+
+Success exits 0. A refusal exits 1 with the table on stderr and nothing on
+stdout, so a caller never acts on a partial answer.
+
+```json
+{"schema":"apptheory_local_docker_profile.v1","hostArch":"arm64","requiredArch":"arm64","mode":"discovered","source":"context","endpoint":"unix:///Users/me/.colima/default/docker.sock","serverArch":"arm64","considered":[{"source":"context","name":"colima","endpoint":"unix:///Users/me/.colima/default/docker.sock","serverArch":"arm64"},{"source":"context","name":"colima-ck-amd64-evidence","endpoint":"unix:///Users/me/.colima/ck-amd64-evidence/docker.sock","serverArch":"amd64"}]}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `schema` | `apptheory_local_docker_profile.v1`. |
+| `hostArch` | This host's architecture (`arm64` or `amd64`). |
+| `requiredArch` | The architecture the proof needs: `hostArch` unless the caller declared another. |
+| `mode` | `discovered` (exactly one daemon serves `requiredArch`) or `explicit` (the caller named it). |
+| `source` | What named the daemon: a `docker` context, a `colima` profile, an ambient `DOCKER_HOST`, an ambient `DOCKER_CONTEXT`, or the `--docker-host` flag. |
+| `endpoint` | The selected daemon's endpoint; `DOCKER_HOST` for the children that reach it. |
+| `serverArch` | The architecture that endpoint reported. |
+| `considered` | One entry per daemon looked at: its `source`, `name`, `endpoint`, and the `serverArch` it reported or the `error` that made it unusable. |
+
+A consumer harness runs this once per invocation, sets `DOCKER_HOST` from
+`endpoint` in the environment of every child process that runs `docker` -- the
+runner included -- and removes `DOCKER_CONTEXT`, `DOCKER_TLS_VERIFY` and
+`DOCKER_CERT_PATH` so nothing disagrees with the endpoint. `--format env` is the
+same decision for a shell caller: it prints `export DOCKER_HOST=<endpoint>` and
+`unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH`, because a bare
+assignment is a shell variable no child `docker` process inherits and an
+exported stale selector keeps steering the client.
+
 ## Dev loop
 
 ### Watch and rebuild
@@ -265,6 +358,15 @@ and
 [S3 objects and server-side encryption](/examples/local-runner/#s3-objects-and-server-side-encryption)
 and
 [object versioning](/examples/local-runner/#object-versioning).
+A certificate authority lives in exactly one place, decided once for the run and
+for the commands that sign beside it: an explicit `--shared-dir` wins
+(`<shared-dir>/ca`); a `--data-dir` that already carries a run's shared CA is
+treated as that shared directory and its CA is reopened, never replaced, so a
+command cannot mint a second trust root beside an existing one; otherwise the CA
+is `<data-dir>/tls`. `tls ca`, `tls leaf` and `run --tls` all resolve through the
+same rule, so an auxiliary service's certificate always chains to the CA a
+function container trusts.
+
 The data directory must be under `$HOME` or the working directory so Docker can
 bind-mount it. The pinned emulator images run as their own non-root users
 (DynamoDB Local as `dynamodblocal`, ElasticMQ as `elasticmq`). Colima maps a
@@ -614,6 +716,12 @@ is armed on the runner's own bus; a CloudWatch Logs subscription filter polls it
 group; an SNS subscription is armed on its topic hub and delivers every observed
 publish; an S3 notification watcher lists its bucket and delivers each observed
 object change to the destination. Every derived kind has a deliverer.
+
+Each S3 notification destination receives the `s3:TestEvent` Lambda sends on
+configuration, exactly once: the watcher's first listing covers the destinations
+that exist when the baseline is recorded, and a destination that attaches later
+is sent its own event when it registers. A destination never receives two, and no
+second poll goroutine is started to cover a late registration.
 
 The state vocabulary follows the Lambda event source mapping API, which reports
 a mapping's lifecycle in `State` and its processing outcome in
@@ -1574,10 +1682,30 @@ the row rather than mocking a build.
 Each function container is started with:
 
 ```
+docker network create --driver bridge <prefix>-net
 docker run -d --name <prefix>-<logicalId> --network <prefix>-net --dns 127.0.0.2 \
   --add-host <service>:<address> -p 127.0.0.1::8080 --memory <MemorySize>m \
   -v <code>:/var/task:ro -e KEY=VALUE … <image> <handler>
 ```
+
+The run network is a plain bridge, and the sandbox's egress denial is the **DNS
+sinkhole** at `127.0.0.2`: name resolution fails before a connection is
+attempted. A literal address, or a name already in a resolver cache, can still
+leave the container. That is a measured limit, not an accident of configuration:
+network-level denial (`docker network create --internal`) was measured against
+this harness and cannot be used. A container on an internal network keeps only
+its on-link subnet route, so it cannot reach `host.docker.internal`, where the
+runner publishes the control fronts its function containers call; and Docker
+publishes no port on an internal network, which is where the emulator profile's
+loopback ports come from. Disabling the bridge driver's masquerade instead keeps
+the default route but blocks `host.docker.internal` too, because reaching the
+VM's host-gateway address needs that NAT. Network-layer egress denial is
+therefore open work for a host-daemon deployment, whose run network gateway is
+host-owned and where both paths stay reachable.
+
+The run network is the only network a function container joins — a
+`--network host`, `bridge` or `none` container is never produced — and its
+containers reach each other by alias.
 
 Environment, in order (later wins):
 

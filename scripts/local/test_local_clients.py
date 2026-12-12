@@ -11,6 +11,7 @@ touched.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -18,6 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 import local_clients as suite
+import private_files
 
 
 class TtlTests(unittest.TestCase):
@@ -152,8 +154,38 @@ class ScratchCleanupTests(unittest.TestCase):
             plugin.mkdir(parents=True)
             (plugin / "SKILL.md").write_text("x", encoding="utf-8")
             plugin.chmod(0o500)
-            suite.remove_scratch(root)
+            suite.remove_scratch(root, Path(scratch))
             self.assertFalse(root.exists())
+
+    def test_remove_scratch_refuses_a_target_outside_the_owned_root(self) -> None:
+        """A sibling of the scratch root is not the scratch root's to delete."""
+        with tempfile.TemporaryDirectory() as scratch:
+            owned = Path(scratch) / "owned"
+            sibling = Path(scratch) / "sibling"
+            owned.mkdir()
+            sibling.mkdir()
+            (sibling / "keep.txt").write_text("survives\n", encoding="utf-8")
+
+            with self.assertRaises(suite.UnsafeCleanup):
+                suite.remove_scratch(sibling, owned)
+
+            self.assertTrue((sibling / "keep.txt").is_file())
+
+    def test_remove_scratch_refuses_the_owned_root_itself(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            owned = Path(scratch) / "owned"
+            owned.mkdir()
+            (owned / "keep.txt").write_text("survives\n", encoding="utf-8")
+
+            with self.assertRaises(suite.UnsafeCleanup):
+                suite.remove_scratch(owned, owned)
+
+            self.assertTrue((owned / "keep.txt").is_file())
+
+    def test_remove_scratch_refuses_a_relative_target(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            with self.assertRaises(suite.UnsafeCleanup):
+                suite.remove_scratch(Path("relative-scratch"), Path(scratch))
 
 
 class PromptCommandTests(unittest.TestCase):
@@ -167,6 +199,81 @@ class PromptCommandTests(unittest.TestCase):
         self.assertEqual("-p", suite.client_prompt_command("kimi_code", "example", "p")[1])
         with self.assertRaises(ValueError):
             suite.client_prompt_command("not-a-client", "example", "p")
+
+
+class PrivateCredentialFileTests(unittest.TestCase):
+    """THE-3780 row 05 (F4): a credential file is private from its first byte.
+
+    A copy written with `write_bytes` and then `chmod` is readable at the umask
+    default for the whole write. These controls pin the replacement: the file is
+    created with its final mode, filled, and renamed into place, so the
+    destination never exists with any other mode.
+    """
+
+    def test_control_a_private_write_lands_at_0600_with_its_content(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            target = Path(scratch) / "credential.json"
+            private_files.write_private_text(target, '{"token": "synthetic"}\n')
+            self.assertEqual(private_files.mode_of(target), 0o600)
+            self.assertEqual(target.read_text(encoding="utf-8"), '{"token": "synthetic"}\n')
+
+    def test_control_a_copy_never_widens_the_source_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            source = Path(scratch) / "source.json"
+            source.write_text("{}", encoding="utf-8")
+            source.chmod(0o644)
+            target = Path(scratch) / "nested" / "copy.json"
+            private_files.copy_private_file(source, target)
+            self.assertEqual(private_files.mode_of(target), 0o600)
+            self.assertEqual(private_files.mode_of(source), 0o644)
+
+    def test_repro_the_destination_never_exists_at_another_mode(self) -> None:
+        observed: list[tuple[bool, int]] = []
+        real_replace = os.replace
+
+        def recording_replace(source: str, destination: str) -> None:
+            observed.append((Path(str(destination)).exists(), private_files.mode_of(source)))
+            real_replace(source, destination)
+
+        with tempfile.TemporaryDirectory() as scratch:
+            target = Path(scratch) / "credential.json"
+            with mock.patch.object(private_files.os, "replace", recording_replace):
+                private_files.write_private_text(target, "{}")
+        self.assertEqual(observed, [(False, 0o600)])
+
+    def test_repro_an_existing_credential_is_replaced_atomically_not_rewritten(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            target = Path(scratch) / "credential.json"
+            target.write_text("first", encoding="utf-8")
+            target.chmod(0o600)
+            private_files.write_private_text(target, "second")
+            self.assertEqual(target.read_text(encoding="utf-8"), "second")
+            self.assertEqual(private_files.mode_of(target), 0o600)
+            leftovers = [name for name in os.listdir(scratch) if name != "credential.json"]
+            self.assertEqual(leftovers, [])
+
+    def test_repro_a_failed_write_leaves_no_private_temporary_behind(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            target = Path(scratch) / "credential.json"
+
+            def refuse(source: str, destination: str) -> None:
+                raise OSError("synthetic rename failure")
+
+            with mock.patch.object(private_files.os, "replace", refuse):
+                with self.assertRaises(OSError):
+                    private_files.write_private_text(target, "{}")
+            self.assertEqual(os.listdir(scratch), [])
+
+    def test_repro_the_client_module_no_longer_writes_then_chmods(self) -> None:
+        client_source = (Path(__file__).resolve().parent / "local_clients.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn(".chmod(0o600)", client_source)
+        harness_source = (Path(__file__).resolve().parent / "run_examples_local.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("fle_private_key.write_bytes", harness_source)
+
 
 
 if __name__ == "__main__":

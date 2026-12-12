@@ -58,6 +58,53 @@ function rateLimitModel(tableName) {
         ],
     });
 }
+/**
+ * The closed set of storage failure codes a limiter may tolerate when `failOpen`
+ * is enabled. Every one says "not now" -- a throttled or unavailable table --
+ * and none says "you may proceed", which is why nothing outside this list may
+ * admit.
+ */
+const AVAILABILITY_FAILURE_CODES = new Set([
+    "ProvisionedThroughputExceededException",
+    "ThrottlingException",
+    "Throttling",
+    "RequestLimitExceeded",
+    "SlowDown",
+    "InternalServerError",
+    "InternalServerErrorException",
+    "ServiceUnavailable",
+    "ServiceUnavailableException",
+    "RequestTimeout",
+    "RequestTimeoutException",
+]);
+/** Reads the structural error code a storage failure carries, if any. */
+function storageErrorCode(err) {
+    if (err === null || typeof err !== "object")
+        return "";
+    const record = err;
+    for (const candidate of [record.code, record.ErrorCode, record.name]) {
+        if (typeof candidate === "string" && candidate.trim() !== "") {
+            return candidate.trim();
+        }
+    }
+    return "";
+}
+/**
+ * Reports whether `err` is a recognized storage availability failure.
+ *
+ * The classification is deliberately narrow: a credential error, a validation
+ * error, a cancellation, a programming error and anything unclassified all
+ * answer false. An unrecognized failure is a configuration signal, and admitting
+ * on it turns a misconfiguration into an open door.
+ */
+export function isAvailabilityFailure(err) {
+    // TableTheory's own throttled classification is authoritative: its adapter
+    // reads the cancellation reason list, which this layer must not re-derive.
+    const code = storageErrorCode(err);
+    if (code === "ErrThrottled")
+        return true;
+    return AVAILABILITY_FAILURE_CODES.has(code);
+}
 export function defaultConfig() {
     return {
         defaultRequestsPerHour: 1000,
@@ -65,7 +112,7 @@ export function defaultConfig() {
         defaultBurstCapacity: 10,
         enableBurstCapacity: false,
         enableSoftLimits: false,
-        failOpen: true,
+        failOpen: false,
         tableName: "rate-limits",
         consistentRead: false,
         ttlHours: 1,
@@ -243,7 +290,7 @@ export class DynamoRateLimiter {
             items = resp.items;
         }
         catch (err) {
-            if (cfg.failOpen) {
+            if (cfg.failOpen && isAvailabilityFailure(err)) {
                 return {
                     allowed: true,
                     currentCount: 0,
@@ -435,7 +482,7 @@ export class DynamoRateLimiter {
             if (isConditionalCheckFailed(err)) {
                 return await this._handleSingleWindowConditionFailed(key, now, window, limit, entry);
             }
-            if (cfg.failOpen) {
+            if (cfg.failOpen && isAvailabilityFailure(err)) {
                 return { allowed: true, currentCount: 0, limit, resetsAt: window.end };
             }
             throw wrapError(err, "internal_error", "failed to check and increment rate limit");
@@ -452,7 +499,7 @@ export class DynamoRateLimiter {
             items = resp.items;
         }
         catch (err) {
-            if (cfg.failOpen) {
+            if (cfg.failOpen && isAvailabilityFailure(err)) {
                 return { allowed: true, currentCount: 0, limit, resetsAt: window.end };
             }
             throw wrapError(err, "internal_error", "failed to load rate limit entry");
@@ -517,7 +564,7 @@ export class DynamoRateLimiter {
             if (isConditionalCheckFailed(err)) {
                 return await this.checkAndIncrement(key);
             }
-            if (cfg.failOpen) {
+            if (cfg.failOpen && isAvailabilityFailure(err)) {
                 return { allowed: true, currentCount: 0, limit, resetsAt: window.end };
             }
             throw wrapError(err, "internal_error", "failed to create rate limit entry");
@@ -606,7 +653,7 @@ export class DynamoRateLimiter {
             currentCount = resp.items.length > 0 ? getCount(resp.items[0]) : 0;
         }
         catch (err) {
-            if (cfg.failOpen) {
+            if (cfg.failOpen && isAvailabilityFailure(err)) {
                 return {
                     allowed: true,
                     currentCount: 0,
@@ -634,7 +681,7 @@ export class DynamoRateLimiter {
             }
             return out;
         }
-        if (this._config.failOpen) {
+        if (this._config.failOpen && isAvailabilityFailure(err)) {
             return {
                 allowed: true,
                 currentCount: 0,

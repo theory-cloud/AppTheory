@@ -220,15 +220,15 @@ async function failingCaseIds(build, cases) {
   return failed;
 }
 
-test("store conformance fixture carries 66 cases", () => {
-  assert.equal(CASES.length, 66);
-  assert.equal(new Set(CASES.map((c) => c.id)).size, 66);
+test("store conformance fixture carries 67 cases", () => {
+  assert.equal(CASES.length, 67);
+  assert.equal(new Set(CASES.map((c) => c.id)).size, 67);
 });
 
 test("the in-memory reference stores satisfy the store conformance table", async () => {
   const clock = new ManualClock(EPOCH);
   const result = await runStoreConformance(newStores(clock), CASES, clock);
-  assert.equal(result.ran, 66);
+  assert.equal(result.ran, 67);
   console.log(
     `store conformance: ${result.ran}/${CASES.length} cases passed (in-memory reference stores)`,
   );

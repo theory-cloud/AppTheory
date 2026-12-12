@@ -13,7 +13,14 @@ Usage (the app must already be running, for example under ``apptheory-local``):
 
     python3 scripts/replay_lib.py rotation-chain \
         --base-url https://mcp.localhost:8240 \
-        --ca "$HOME/.cache/apptheory-local/runs/<run>/tls/ca.pem"
+        --ca "$HOME/.cache/apptheory-local/runs/<run>/tls/ca.pem" \
+        --admin-token <the run's MCP_EXAMPLE_ADMIN_TOKEN>
+
+The app's ``/_state*`` inspection surface is a test seam: it is mounted only when
+the run sets ``MCP_EXAMPLE_TEST_SEAMS=1`` and it answers 401 to every request
+that does not carry the run's ``MCP_EXAMPLE_ADMIN_TOKEN``. A replay therefore
+needs that credential, and one that omits it is refused rather than served — the
+credential is what keeps an anonymous caller out of the broker's state.
 
 The seven sequences are the ones the LOCAL-W3-X5 rows run in CI. They are kept
 here, next to the example, so a developer can replay one against a running app
@@ -26,6 +33,7 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import ssl
 import sys
 import threading
@@ -73,14 +81,26 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class FacadeClient:
     """One client of the example facade, over real HTTP with a verified CA."""
 
-    def __init__(self, base_url: str, ca_file: str | None) -> None:
+    def __init__(self, base_url: str, ca_file: str | None, admin_token: str | None = None) -> None:
         self.base = base_url.rstrip("/")
+        self.admin_token = (admin_token or "").strip()
         self.context = ssl.create_default_context(cafile=ca_file)
         self.opener = urllib.request.build_opener(
             urllib.request.HTTPSHandler(context=self.context), NoRedirect()
         )
         self.client_id: str | None = None
         self.redirect_uri = REDIRECT_URI
+
+    def seam_headers(self, headers: dict | None = None) -> dict:
+        """The seam credential, so an unauthenticated call cannot be sent by accident."""
+        if not self.admin_token:
+            raise ReplayError(
+                "this replay needs the run's admin credential: pass --admin-token or set "
+                "MCP_EXAMPLE_ADMIN_TOKEN"
+            )
+        merged = dict(headers or {})
+        merged["authorization"] = "Bearer " + self.admin_token
+        return merged
 
     def call(
         self,
@@ -105,11 +125,21 @@ class FacadeClient:
                 key.lower(): value for key, value in exc.headers.items()
             }
 
-    def json_call(self, method: str, target: str, payload: dict | None = None) -> tuple[int, dict]:
+    def json_call(
+        self,
+        method: str,
+        target: str,
+        payload: dict | None = None,
+        *,
+        seam: bool = False,
+    ) -> tuple[int, dict]:
+        headers = {"content-type": "application/json"}
+        if seam:
+            headers = self.seam_headers(headers)
         status, document, _ = self.call(
             method,
             target,
-            headers={"content-type": "application/json"},
+            headers=headers,
             body=None if payload is None else json.dumps(payload).encode(),
         )
         try:
@@ -214,17 +244,19 @@ class FacadeClient:
             return status, {"raw": document}
 
     def state(self) -> dict:
-        status, document = self.json_call("GET", "/_state")
+        status, document = self.json_call("GET", "/_state", seam=True)
         require(status == 200, f"the state route answered {status}: {document}")
         return document
 
     def seed_legacy(self) -> str:
-        status, document = self.json_call("POST", "/_state/legacy", {"client_id": self.client_id})
+        status, document = self.json_call(
+            "POST", "/_state/legacy", {"client_id": self.client_id}, seam=True
+        )
         require(status == 200, f"the legacy record was not seeded: {status} {document}")
         return str(document["refresh_token"])
 
     def revoke_upstream(self) -> None:
-        status, document = self.json_call("POST", "/_state/revoke-upstream-grant", {})
+        status, document = self.json_call("POST", "/_state/revoke-upstream-grant", {}, seam=True)
         require(status == 200, f"the upstream revocation answered {status}: {document}")
 
     def initialize(self, access_token: str) -> tuple[int, str]:
@@ -483,6 +515,49 @@ def legacy_continuity(client: FacadeClient) -> str:
     )
 
 
+def seam_refusals(client: FacadeClient) -> str:
+    """The seam is gated, and gating it did not touch the real journey.
+
+    Every ``/_state*`` route is a test seam. An anonymous caller must not read the
+    broker's state, must not seed a record carrying live upstream material, and
+    must not revoke the families; a wrong credential must be refused exactly like
+    no credential. The same client then runs the real authorization-code + PKCE
+    chain and refreshes it, so the gate is proven to close only the seam.
+    """
+    anonymous = [
+        ("GET", "/_state", None),
+        ("POST", "/_state/legacy", {"client_id": "anonymous-client"}),
+        ("POST", "/_state/revoke-family", {}),
+        ("POST", "/_state/revoke-upstream-grant", {}),
+    ]
+    for method, path, payload in anonymous:
+        status, document = client.json_call(method, path, payload)
+        require(status == 401, f"anonymous {method} {path} answered {status}: {document}")
+        require(
+            "families" not in document and "refresh_token" not in document,
+            f"anonymous {method} {path} leaked or minted: {document}",
+        )
+
+    wrong = client.call(
+        "GET", "/_state", headers={"authorization": "Bearer not-the-seam-admin-credential"}
+    )
+    require(wrong[0] == 401, f"a wrong seam credential answered {wrong[0]}: {wrong[1]}")
+
+    state = client.state()
+    require(isinstance(state.get("families"), list), f"the admin state read is not the document: {state}")
+
+    tokens = client.login()
+    require(bool(tokens.get("refresh_token")), f"the code exchange returned no route handle: {tokens}")
+    status, rotated = client.refresh(tokens["refresh_token"])
+    require(status == 200, f"the refresh was refused: {status} {rotated}")
+    require(bool(rotated.get("refresh_token")), f"the refresh returned no route handle: {rotated}")
+    return (
+        "seam-refusals: four anonymous seam calls and one wrong-credential call were refused with 401 "
+        "and no state document or credential, the admin read returned the document, and the same client "
+        "then completed the authorization-code + PKCE exchange and one refresh"
+    )
+
+
 SEQUENCES = {
     "rotation-chain": rotation_chain,
     "stale-predecessor": stale_predecessor,
@@ -491,19 +566,35 @@ SEQUENCES = {
     "retry-storm": retry_storm,
     "genuine-replay": genuine_replay,
     "legacy-continuity": legacy_continuity,
+    "seam-refusals": seam_refusals,
 }
 
 
-def main(argv: list[str] | None = None, sequence: str | None = None) -> int:
+def build_parser(sequence: str | None = None) -> argparse.ArgumentParser:
+    """The parser one replay script reads its invocation with.
+
+    Exposed so a caller can prove a credential it hands to a script is read back
+    unchanged, instead of discovering at run time that argparse took a value for
+    an option.
+    """
     parser = argparse.ArgumentParser(description="Replay one MCP auth-facade refresh sequence")
     if sequence is None:
         parser.add_argument("sequence", choices=sorted(SEQUENCES))
     parser.add_argument("--base-url", required=True, help="the running app's HTTPS origin")
     parser.add_argument("--ca", default=None, help="the run's CA bundle (the local runner's ca.pem)")
-    args = parser.parse_args(argv)
+    parser.add_argument(
+        "--admin-token",
+        default=os.environ.get("MCP_EXAMPLE_ADMIN_TOKEN", ""),
+        help="the run's MCP_EXAMPLE_ADMIN_TOKEN, required by the /_state seam",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None, sequence: str | None = None) -> int:
+    args = build_parser(sequence).parse_args(argv)
     chosen = sequence or args.sequence
     try:
-        client = FacadeClient(args.base_url, args.ca)
+        client = FacadeClient(args.base_url, args.ca, args.admin_token)
         summary = SEQUENCES[chosen](client)
     except ReplayError as failure:
         print(f"replay {chosen}: FAIL ({failure})", file=sys.stderr)

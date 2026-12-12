@@ -40,7 +40,7 @@ export class LocalTlsStack extends Stack {
       handler: "index.handler",
       description: "Local OIDC issuer and CloudFront page; the issuer is the URL it was reached at",
       timeout: Duration.seconds(10),
-      code: lambda.Code.fromInline(issuerCode),
+      code: lambda.Code.fromInline(ISSUER_CODE),
     });
     const issuerUrl = issuer.addFunctionUrl({ authType: lambda.FunctionUrlAuthType.NONE });
 
@@ -249,7 +249,15 @@ export class LocalTlsStack extends Stack {
   }
 }
 
-const issuerCode = `
+/**
+ * The inline code the Issuer function ships.
+ *
+ * Exported so a test can evaluate the bytes that deploy. The handler is one
+ * Node.js module with no bundling, and the redirect decision it makes is a
+ * security control, so it is held against the shipped string rather than
+ * against a copy.
+ */
+export const ISSUER_CODE = `
 "use strict";
 const crypto = require("node:crypto");
 let keys;
@@ -270,6 +278,30 @@ function baseUrl(event) {
 }
 function json(statusCode, value) {
   return { statusCode, headers: { "content-type": "application/json" }, body: JSON.stringify(value) };
+}
+// The identity providers this deployment is allowed to hand the browser to. The
+// authorize URL arrives in a form field, so it is caller input: an unvalidated
+// value is an open redirect out of an SSO hand-off.
+const IDP_HOSTS = ["idp.localhost"];
+function allowedAuthorizeUrl(value) {
+  if (typeof value !== "string" || value === "") return undefined;
+  // No control characters anywhere: a CR or LF in the value would be header
+  // injection into the Location this handler sets.
+  if (/[\\u0000-\\u001f\\u007f]/.test(value)) return undefined;
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return undefined;
+  }
+  // Absolute https only: no scheme-relative target, no script or data scheme,
+  // and no plain http. Credentials in the URL are refused, because
+  // https://idp.localhost@attacker.example/ parses to the attacker's host while
+  // reading as the IdP's.
+  if (parsed.protocol !== "https:") return undefined;
+  if (parsed.username !== "" || parsed.password !== "") return undefined;
+  if (!IDP_HOSTS.includes(parsed.hostname)) return undefined;
+  return value;
 }
 exports.handler = async (event) => {
   const path = event.rawPath || event.path || "/";
@@ -328,8 +360,14 @@ exports.handler = async (event) => {
       body = Buffer.from(body, "base64").toString("utf8");
     }
     const form = new URLSearchParams(body);
-    const target = String(form.get("idp_authorize") || "");
     const state = String(form.get("state") || "");
+    const target = allowedAuthorizeUrl(String(form.get("idp_authorize") || ""));
+    if (target === undefined) {
+      // Fail closed: no Location at all, so a refused hand-off cannot redirect.
+      return json(400, {
+        error: "idp_authorize must be an absolute https URL on an allow-listed identity provider host",
+      });
+    }
     const separator = target.includes("?") ? "&" : "?";
     return {
       statusCode: 303,

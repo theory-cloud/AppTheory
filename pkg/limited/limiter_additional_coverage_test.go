@@ -2,7 +2,6 @@ package limited
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -12,6 +11,17 @@ import (
 	tableerrors "github.com/theory-cloud/tabletheory/v7/pkg/errors"
 	tablemocks "github.com/theory-cloud/tabletheory/v7/pkg/mocks"
 )
+
+// throttledStorageError is a recognized storage availability failure: the shape
+// the AWS SDK returns when a table is throttled. FailOpen may tolerate only
+// errors of this shape, so the FailOpen controls use it rather than a bare
+// errors.New, which the limiter now (correctly) refuses to admit on.
+type throttledStorageError struct{}
+
+func (throttledStorageError) Error() string {
+	return "ProvisionedThroughputExceededException: throttled"
+}
+func (throttledStorageError) ErrorCode() string { return "ProvisionedThroughputExceededException" }
 
 func TestValidateKey_CoversMissingFields(t *testing.T) {
 	t.Parallel()
@@ -73,7 +83,7 @@ func TestCheckAndIncrementSingleWindow_DBError_FailOpenAndFailClosed(t *testing.
 	ub.On("Add", "Count", int64(1)).Return(ub)
 	ub.On("Set", "UpdatedAt", now).Return(ub)
 	ub.On("Condition", "Count", "<", 10).Return()
-	ub.On("ExecuteWithResult", mock.Anything).Return(errors.New("db down"))
+	ub.On("ExecuteWithResult", mock.Anything).Return(throttledStorageError{})
 
 	cfg := DefaultConfig()
 	cfg.FailOpen = true
@@ -112,7 +122,7 @@ func TestCreateSingleWindowEntry_CreateError_FailOpenAndFailClosed(t *testing.T)
 	db.On("Model", mock.Anything).Return(q)
 	q.On("WithContext", mock.Anything).Return(q)
 	q.On("IfNotExists").Return(q)
-	q.On("Create").Return(errors.New("create failed"))
+	q.On("Create").Return(throttledStorageError{})
 
 	cfg := DefaultConfig()
 	cfg.FailOpen = true

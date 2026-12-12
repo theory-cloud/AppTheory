@@ -48,7 +48,6 @@ import os
 import pty
 import re
 import select
-import shutil
 import ssl
 import struct
 import subprocess
@@ -58,6 +57,13 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+from cleanup_safety import UnsafeCleanup, remove_tree  # noqa: E402  (a script sibling next to this file)
+from private_files import (  # noqa: E402  (a script sibling next to this file)
+    copy_private_file,
+    private_directory,
+    write_private_text,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 LOCAL_RUNNER = Path.home() / ".cache" / "apptheory-examples-local" / "bin" / "apptheory-local"
@@ -279,18 +285,16 @@ def run_prompt_pty(
     return subprocess.CompletedProcess(command, process.returncode, text, "")
 
 
-def remove_scratch(path: Path) -> None:
-    """Delete a scratch tree even when a client left read-only directories.
+def remove_scratch(path: Path, root: Path) -> None:
+    """Delete one run's scratch tree, which must sit inside `root`.
 
-    Vibe's plugin cache unpacks package directories mode 0555; unlinking their
-    contents then needs the directory writable again.
+    Vibe's plugin cache unpacks package directories mode 0555; the guard widens
+    them before unlinking, because unlinking their contents needs the directory
+    writable again. The target is proved to be a strict descendant of the
+    scratch root the harness owns before anything is removed, and a refusal is
+    raised rather than swallowed (Factory docs/162).
     """
-    for root, _dirs, _files in os.walk(path):
-        try:
-            os.chmod(root, 0o700)
-        except OSError:
-            pass
-    shutil.rmtree(path, ignore_errors=True)
+    remove_tree(path, root, label="local-clients scratch")
 
 
 def _seconds_from_ttl(value: str) -> int:
@@ -547,9 +551,7 @@ def copy_codex_model_auth(home: Path) -> None:
     source = Path.home() / ".codex" / "auth.json"
     if not source.is_file():
         raise Blocked("no ~/.codex/auth.json model credential to carry into the isolated home")
-    target = home / "auth.json"
-    target.write_bytes(source.read_bytes())
-    target.chmod(0o600)
+    copy_private_file(source, home / "auth.json")
 
 
 def copy_claude_model_auth(home: Path) -> str:
@@ -568,9 +570,7 @@ def copy_claude_model_auth(home: Path) -> str:
     if not isinstance(oauth, dict) or not oauth.get("accessToken"):
         raise Blocked("the Claude Code credential carries no model OAuth token")
     # mcpOAuth is deliberately not copied: it is the operator's MCP state.
-    target = home / ".credentials.json"
-    target.write_text(json.dumps({"claudeAiOauth": oauth}))
-    target.chmod(0o600)
+    write_private_text(home / ".credentials.json", json.dumps({"claudeAiOauth": oauth}))
     return str(oauth["accessToken"])
 
 
@@ -578,11 +578,8 @@ def copy_kimi_model_auth(home: Path) -> None:
     sources = sorted((Path.home() / ".kimi-code" / "credentials").glob("kimi-code-env-*.json"))
     if not sources:
         raise Blocked("no Kimi Code model credential file to carry into the isolated home")
-    credentials = home / "credentials"
-    credentials.mkdir(parents=True, exist_ok=True)
-    target = credentials / sources[0].name
-    target.write_bytes(sources[0].read_bytes())
-    target.chmod(0o600)
+    credentials = private_directory(home / "credentials")
+    copy_private_file(sources[0], credentials / sources[0].name)
 
 
 def _toml_key(key: str) -> str:
@@ -659,16 +656,12 @@ def write_kimi_home(home: Path, mcp_name: str, mcp_url: str) -> None:
     Kimi keeps MCP servers in its own mcp.json, not in config.toml; the entry
     is OAuth-authenticated, which is the flow the local client exercises.
     """
-    home.mkdir(parents=True, exist_ok=True)
-    config = home / "config.toml"
-    config.write_text(kimi_model_config(), encoding="utf-8")
-    config.chmod(0o600)
-    mcp = home / "mcp.json"
-    mcp.write_text(
+    private_directory(home)
+    write_private_text(home / "config.toml", kimi_model_config())
+    write_private_text(
+        home / "mcp.json",
         json.dumps({"mcpServers": {mcp_name: {"url": mcp_url, "auth": "oauth"}}}, indent=2) + "\n",
-        encoding="utf-8",
     )
-    mcp.chmod(0o600)
 
 
 def vibe_model_key() -> str | None:
@@ -1473,7 +1466,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.keep:
             log(f"scratch kept at {scratch}")
         else:
-            remove_scratch(scratch)
+            remove_scratch(scratch, SCRATCH)
 
     log("")
     log("local MCP client profiles")

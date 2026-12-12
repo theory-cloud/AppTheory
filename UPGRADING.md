@@ -17,10 +17,40 @@ or deprecation posture must add or update a section here before the release is p
 
 ### Unreleased
 
+- **MicroVM controller routes bind the tenant and the namespace to the verified principal, and the caller-tenant
+  compatibility path is gone.** The fixed `/microvms` controller surface used to take the tenant from the caller's
+  `x-tenant-id` header (or `tenant_id` body/query value) whenever the app configured no principal-aware resolver, and it
+  took the namespace from the `namespace` body field, the `x-namespace-id` header or the `namespace` query on every
+  request — then copied that same namespace into `auth_context`, so the namespace authorization check compared the
+  caller's value with itself. Both are now derived from the verified principal only:
+
+  - the tenant is the claim named by `apptheory.WithTenantClaim` (Go), `tenantClaim` (TypeScript) or `tenant_claim`
+    (Python);
+  - the namespace is the claim named by the new `microvm.WithControllerNamespaceClaim(claim)` (Go), the `namespace_claim`
+    controller option (TypeScript) or the `namespace_claim` controller keyword (Python).
+
+  `tenant_id` and `namespace` are still accepted in the request body, in the `x-tenant-id` / `x-namespace-id` headers and
+  in the `tenant_id` / `namespace` query values, but they are cross-checked restatements: a value that disagrees with the
+  verified claim is refused with `403 m16.microvm.tenant_binding_violation`, and a caller that names neither is
+  authorized under its claims. Two deployment shapes that used to work now fail closed:
+
+  | Shape | Old behaviour | New behaviour |
+  | --- | --- | --- |
+  | App with an identity-only hook (`WithAuthHook` / `authHook` / `auth_hook`) | the caller's `x-tenant-id` was the tenant | `403 m16.microvm.tenant_binding_violation`: "tenant is not derived from the verified claim" |
+  | Controller with no namespace claim configured | the caller's namespace was trusted | `403 m16.microvm.tenant_binding_violation`: "namespace is not derived from the verified claim" |
+
+  **Action:** configure a principal-aware resolver with a tenant claim, set the controller's namespace claim, and issue
+  the tenant and namespace as verified claims. There is no opt-out, no configuration flag that restores the caller-derived
+  behaviour, and no second registration path. The 10 M16 `microvm_controller_route` contract fixtures carry
+  `tenant_claim` / `principal_tenant_id` and `namespace_claim` / `principal_namespace_id` in `setup`, and the Go,
+  TypeScript and Python runners keep every route, status and body assertion unchanged. `runtime/microvm`'s public Go
+  surface gains exactly one symbol, `WithControllerNamespaceClaim`.
+
 - **TableTheory v7: the Go module path moves to `/v7`, and managed lifecycle timestamps become opt-in.** AppTheory
-  now builds on `github.com/theory-cloud/tabletheory/v7 v7.0.1` in Go, `theory-cloud-tabletheory-ts-7.0.1.tgz` in
-  TypeScript and `tabletheory_py-7.0.1-py3-none-any.whl` in Python. Nothing about routing, the error envelope, event
-  normalization, middleware order or any contract fixture changes: the 328 contract fixtures and 83 resource-naming
+  now builds on `github.com/theory-cloud/tabletheory/v7 v7.1.0` in Go, `theory-cloud-tabletheory-ts-7.1.0.tgz` in
+  TypeScript and `tabletheory_py-7.1.0-py3-none-any.whl` in Python (the v7 line has since taken the `7.1.0` minor).
+  Nothing about routing, the error envelope, event normalization, middleware order or any contract fixture
+  changes: the 328 contract fixtures and 83 resource-naming
   fixtures pass unchanged in all three runtimes, and no CDK construct, template, resource name or synthesized
   property moves.
 
@@ -40,7 +70,7 @@ or deprecation posture must add or update a section here before the release is p
   | `NewTableTheorySessionRegistry(db tablecore.DB) (*TableTheorySessionRegistry, error)` | `runtime/microvm` |
 
   Their names and shapes are unchanged; only the TableTheory major behind their `core.DB` parameter moves. Before
-  upgrading, `go get github.com/theory-cloud/tabletheory/v7@v7.0.1`, then rewrite every TableTheory `/v6` import to
+  upgrading, `go get github.com/theory-cloud/tabletheory/v7@v7.1.0`, then rewrite every TableTheory `/v6` import to
   `/v7` and pass a v7 handle. Do not keep both TableTheory majors in one application — their otherwise similar
   interfaces are distinct types, and mixing them fails at compile time.
 
@@ -78,7 +108,7 @@ or deprecation posture must add or update a section here before the release is p
   the conditional create (`Create()` in Go, `ifNotExists` in TypeScript) when you need write-once to be enforced
   rather than observed.
 
-  **The pinned patch, TableTheory 7.0.1, fixes what v7.0.0 wrote and read.** Managed `created_at` and `updated_at` are
+  **TableTheory 7.0.1, retained through the 7.1.0 minor this line now pins, fixes what v7.0.0 wrote and read.** Managed `created_at` and `updated_at` are
   now always written in UTC, so a clock that returns a local-zone instant can no longer put an offset in a stored
   timestamp. A transaction's creation-time pre-reads are now one `BatchGetItem` per 100 keys inside the execute
   context (the Go `ctx`, the TypeScript abort signal), matched by canonical key value with duplicate keys asked once,

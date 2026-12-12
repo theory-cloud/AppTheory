@@ -1,0 +1,324 @@
+{"line": 94, "mechanisms": ["shell"], "path": "CONTRIBUTING.md", "text": "docker run --rm -p 4000:4000 --volume=\"$PWD/docs:/srv/jekyll\" \\"}
+{"line": 271, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 313, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 379, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 445, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 484, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 515, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 567, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 717, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 1016, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 1157, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 1227, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 1241, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(path.join(vendored, \"vendor\", \"x\", \"lib\", \"node_modules\"), { recursive: true, force: true });"}
+{"line": 1272, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 1416, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 1482, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 1495, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(path.join(subtree, \"vendor\", \"x\", \"lib\", \"node_modules\"), { recursive: true, force: true });"}
+{"line": 1509, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(path.join(own, \"vendor\", \"y\", \"node_modules\"), { recursive: true, force: true });"}
+{"line": 1529, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 1677, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 1742, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 1835, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 2033, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 2099, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 2132, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 2161, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(outputDir, { recursive: true, force: true });"}
+{"line": 2190, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 2225, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(path.join(root, \"node_modules\", \"@aws-sdk\", \"client-dynamodb\"), {"}
+{"line": 2234, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 2253, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 2270, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 2405, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 2417, "mechanisms": ["node"], "path": "cdk/test/scaffold-bundle.test.cjs", "text": "fs.rmSync(workspace, { recursive: true, force: true });"}
+{"line": 227, "mechanisms": ["node"], "path": "cdk/test/scaffold-template-exec.test.cjs", "text": "fs.rmSync(markerPath, { force: true });"}
+{"line": 229, "mechanisms": ["node"], "path": "cdk/test/scaffold-template-exec.test.cjs", "text": "fs.rmSync(metaRoot, { recursive: true, force: true });"}
+{"line": 231, "mechanisms": ["node"], "path": "cdk/test/scaffold-template-exec.test.cjs", "text": "fs.rmSync(result.toolDir, { recursive: true, force: true });"}
+{"line": 250, "mechanisms": ["node"], "path": "cdk/test/scaffold-template-exec.test.cjs", "text": "fs.rmSync(rootDir, { recursive: true, force: true });"}
+{"line": 252, "mechanisms": ["node"], "path": "cdk/test/scaffold-template-exec.test.cjs", "text": "fs.rmSync(result.toolDir, { recursive: true, force: true });"}
+{"line": 173, "mechanisms": ["go"], "path": "cmd/lift-migrate/main.go", "text": "if err := os.Remove(tmpName); err != nil {"}
+{"line": 266, "mechanisms": ["go"], "path": "cmd/lift-migrate/main.go", "text": "if err := os.Remove(tmpName); err != nil {"}
+{"line": 89, "mechanisms": ["node"], "path": "examples/cdk/_shared/python-package-asset.mjs", "text": "rmSync,"}
+{"line": 613, "mechanisms": ["node"], "path": "examples/cdk/_shared/python-package-asset.mjs", "text": "rmSync(stageDir, { force: true, recursive: true });"}
+{"line": 3, "mechanisms": ["node"], "path": "examples/cdk/hello-world/handlers/ts/staged-asset.test.mjs", "text": "import { cpSync, existsSync, mkdtempSync, mkdirSync, rmSync } from \"node:fs\";"}
+{"line": 67, "mechanisms": ["node"], "path": "examples/cdk/hello-world/handlers/ts/staged-asset.test.mjs", "text": "rmSync(stage, { force: true, recursive: true });"}
+{"line": 3, "mechanisms": ["node"], "path": "examples/cdk/hello-world/lib/hello-world-stack.ts", "text": "import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from \"node:fs\";"}
+{"line": 79, "mechanisms": ["node"], "path": "examples/cdk/hello-world/lib/hello-world-stack.ts", "text": "rmSync(outputDir, { force: true, recursive: true });"}
+{"line": 2, "mechanisms": ["node"], "path": "examples/cdk/lambda-role/lib/lambda-role-stack.ts", "text": "import { mkdirSync, rmSync } from \"node:fs\";"}
+{"line": 41, "mechanisms": ["node"], "path": "examples/cdk/lambda-role/lib/lambda-role-stack.ts", "text": "rmSync(stageDir, { force: true, recursive: true });"}
+{"line": 2, "mechanisms": ["node"], "path": "examples/cdk/multilang/handlers/ts/handler.test.mjs", "text": "import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from \"node:fs\";"}
+{"line": 122, "mechanisms": ["node"], "path": "examples/cdk/multilang/handlers/ts/handler.test.mjs", "text": "rmSync(stage, { force: true, recursive: true });"}
+{"line": 2, "mechanisms": ["node"], "path": "examples/cdk/multilang/lib/multilang-stack.ts", "text": "import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from \"node:fs\";"}
+{"line": 91, "mechanisms": ["node"], "path": "examples/cdk/multilang/lib/multilang-stack.ts", "text": "rmSync(stageDir, { force: true, recursive: true });"}
+{"line": 132, "mechanisms": ["node"], "path": "examples/cdk/multilang/lib/multilang-stack.ts", "text": "rmSync(outputDir, { force: true, recursive: true });"}
+{"line": 3, "mechanisms": ["node"], "path": "examples/cdk/s3-vectors-semantic-search/lib/semantic-search-stack.ts", "text": "import { mkdirSync, readFileSync, readdirSync, rmSync } from \"node:fs\";"}
+{"line": 28, "mechanisms": ["node"], "path": "examples/cdk/s3-vectors-semantic-search/lib/semantic-search-stack.ts", "text": "rmSync(outputDir, { force: true, recursive: true });"}
+{"line": 287, "mechanisms": ["shell"], "path": "gov-infra/verifiers/gov-verify-rubric.sh", "text": "rm -f \\"}
+{"line": 459, "mechanisms": ["shell"], "path": "gov-infra/verifiers/gov-verify-rubric.sh", "text": "rm -rf \"${GOV_TOOLS_PY_DIR}\""}
+{"line": 606, "mechanisms": ["shell"], "path": "gov-infra/verifiers/gov-verify-rubric.sh", "text": "rm -rf \"${GOV_TOOLS_PY_RUNTIME_DIR}\""}
+{"line": 734, "mechanisms": ["shell"], "path": "gov-infra/verifiers/gov-verify-rubric.sh", "text": "rm -f \"${tmp_report}\" \"${tmp_marker}\""}
+{"line": 1072, "mechanisms": ["shell"], "path": "gov-infra/verifiers/gov-verify-rubric.sh", "text": "rm -f \"${cover_out}\" \"${summary}\""}
+{"line": 1130, "mechanisms": ["shell"], "path": "gov-infra/verifiers/gov-verify-rubric.sh", "text": "rm -rf \"${GOV_TOOLS_PY_COV_DIR}\""}
+{"line": 1160, "mechanisms": ["shell"], "path": "gov-infra/verifiers/gov-verify-rubric.sh", "text": "rm -f \"${summary}\""}
+{"line": 1193, "mechanisms": ["shell"], "path": "gov-infra/verifiers/gov-verify-rubric.sh", "text": "rm -f \"${tmp}\""}
+{"line": 1199, "mechanisms": ["shell"], "path": "gov-infra/verifiers/gov-verify-rubric.sh", "text": "rm -f \"${tmp}\""}
+{"line": 1214, "mechanisms": ["shell"], "path": "gov-infra/verifiers/gov-verify-rubric.sh", "text": "rm -f \"${summary}\" \"${data}\""}
+{"line": 1563, "mechanisms": ["shell"], "path": "gov-infra/verifiers/gov-verify-rubric.sh", "text": "trap 'rm -f \"${tmp}\"' RETURN"}
+{"line": 1779, "mechanisms": ["shell"], "path": "gov-infra/verifiers/gov-verify-rubric.sh", "text": "rm -f \"${pkg_json_list}\""}
+{"line": 2019, "mechanisms": ["shell"], "path": "gov-infra/verifiers/gov-verify-rubric.sh", "text": "rm -f \"${pkg_json_list}\""}
+{"line": 2436, "mechanisms": ["shell"], "path": "gov-infra/verifiers/gov-verify-rubric.sh", "text": "rm -rf \"${tmp_dir}\""}
+{"line": 2476, "mechanisms": ["shell"], "path": "gov-infra/verifiers/gov-verify-rubric.sh", "text": "rm -rf \"${proj_dir}/node_modules\" >/dev/null 2>&1 || true"}
+{"line": 2479, "mechanisms": ["shell"], "path": "gov-infra/verifiers/gov-verify-rubric.sh", "text": "rm -rf \"${tmp_dir}\""}
+{"line": 40, "mechanisms": ["shell"], "path": "gov-infra/verifiers/test-gov-retry.sh", "text": "trap 'rm -rf \"${work_dir}\"' EXIT"}
+{"line": 53, "mechanisms": ["shell"], "path": "gov-infra/verifiers/test-gov-rubric-timestamp.sh", "text": "trap 'rm -rf \"${tmpdir}\"' EXIT"}
+{"line": 346, "mechanisms": ["shell"], "path": "internal/localrunner/codebuild_fake_test.go", "text": "// id, tag points a tag at an id, and an unforced image rm is refused while a"}
+{"line": 545, "mechanisms": ["shell"], "path": "internal/localrunner/codebuild_fake_test.go", "text": "// docker rm -f <container>: the container stops referencing the image."}
+{"line": 319, "mechanisms": ["go"], "path": "internal/localrunner/dev_loop_test.go", "text": "t.Cleanup(func() { _ = os.RemoveAll(dir) }) //nolint:errcheck // test cleanup"}
+{"line": 198, "mechanisms": ["go"], "path": "internal/localrunner/fronts_coverage_test.go", "text": "if err := os.Remove(path); err != nil {"}
+{"line": 227, "mechanisms": ["go"], "path": "internal/localrunner/iam_plane.go", "text": "if err := os.Remove(path); err != nil && !os.IsNotExist(err) {"}
+{"line": 272, "mechanisms": ["go"], "path": "internal/localrunner/iam_plane.go", "text": "if err := os.Remove(path); err != nil && !os.IsNotExist(err) {"}
+{"line": 381, "mechanisms": ["go"], "path": "internal/localrunner/iam_plane.go", "text": "defer func() { _ = os.Remove(name) }() //nolint:errcheck // best effort after a failed rename"}
+{"line": 245, "mechanisms": ["go"], "path": "internal/localrunner/kms_front.go", "text": "defer func() { _ = os.Remove(tempName) }() //nolint:errcheck // the rename removes it on success"}
+{"line": 276, "mechanisms": ["go"], "path": "internal/localrunner/packaging_test.go", "text": "if removeErr := os.RemoveAll(assetDir); removeErr != nil {"}
+{"line": 19, "mechanisms": ["shell"], "path": "internal/localrunner/process_test.go", "text": "\"docker network rm net-a\":                                                     \"\","}
+{"line": 21, "mechanisms": ["shell"], "path": "internal/localrunner/process_test.go", "text": "\"docker run --rm --name probe image\":                                          \"{\\\"ok\\\":true}\\n\","}
+{"line": 22, "mechanisms": ["shell"], "path": "internal/localrunner/process_test.go", "text": "\"docker rm -f fn\":                                                             \"\","}
+{"line": 744, "mechanisms": ["go"], "path": "internal/localrunner/runner.go", "text": "_ = os.RemoveAll(r.scratch) //nolint:errcheck // scratch cleanup is best effort"}
+{"line": 1099, "mechanisms": ["go"], "path": "internal/localrunner/runner.go", "text": "_ = os.RemoveAll(r.scratch) //nolint:errcheck // scratch cleanup is best effort"}
+{"line": 1279, "mechanisms": ["go"], "path": "internal/localrunner/runner.go", "text": "if err := os.RemoveAll(optDir); err != nil {"}
+{"line": 1359, "mechanisms": ["go"], "path": "internal/localrunner/runner.go", "text": "if err := os.Remove(destination); err != nil && !os.IsNotExist(err) {"}
+{"line": 50, "mechanisms": ["go"], "path": "internal/localrunner/runner_test.go", "text": "if err := os.RemoveAll(base); err != nil {"}
+{"line": 238, "mechanisms": ["shell"], "path": "internal/localrunner/runner_test.go", "text": "for _, command := range []string{\"docker network create\", \"docker rm -f test-run-dynamodb\", \"docker network rm test-run-net\"} {"}
+{"line": 313, "mechanisms": ["shell"], "path": "internal/localrunner/runner_test.go", "text": "for _, command := range []string{\"docker rm -f container-1\", \"docker network rm network-1\"} {"}
+{"line": 205, "mechanisms": ["go"], "path": "internal/localrunner/s3_front.go", "text": "defer func() { _ = os.Remove(tempName) }() //nolint:errcheck // the rename removes it on success"}
+{"line": 248, "mechanisms": ["go"], "path": "internal/localrunner/s3_versions.go", "text": "_ = os.RemoveAll(filepath.Join(s.blobDir, name)) //nolint:errcheck // the bucket is being deleted"}
+{"line": 330, "mechanisms": ["go"], "path": "internal/localrunner/s3_versions.go", "text": "defer func() { _ = os.Remove(tempName) }() //nolint:errcheck // the rename removes it on success"}
+{"line": 359, "mechanisms": ["go"], "path": "internal/localrunner/s3_versions.go", "text": "_ = os.Remove(filepath.Join(s.blobDir, bucket, version.Blob)) //nolint:errcheck,gosec // best effort; both components are validated"}
+{"line": 393, "mechanisms": ["go"], "path": "internal/localrunner/s3_versions.go", "text": "_ = os.Remove(name) //nolint:errcheck // the copy failed"}
+{"line": 397, "mechanisms": ["go"], "path": "internal/localrunner/s3_versions.go", "text": "_ = os.Remove(name) //nolint:errcheck // the close failed"}
+{"line": 401, "mechanisms": ["go"], "path": "internal/localrunner/s3_versions.go", "text": "_ = os.Remove(name) //nolint:errcheck // the object is too large"}
+{"line": 406, "mechanisms": ["go"], "path": "internal/localrunner/s3_versions.go", "text": "_ = os.Remove(name) //nolint:errcheck // the rename failed"}
+{"line": 90, "mechanisms": ["go"], "path": "internal/localrunner/s3_versions_branches_test.go", "text": "if err := os.Remove(blob); err != nil {"}
+{"line": 387, "mechanisms": ["shell"], "path": "internal/localrunner/stream_transport_test.go", "text": "case strings.HasPrefix(joined, \"docker rm -f\"):"}
+{"line": 525, "mechanisms": ["go"], "path": "internal/localrunner/tls.go", "text": "return func() { _ = os.Remove(path) }, nil //nolint:errcheck // best-effort unlock"}
+{"line": 531, "mechanisms": ["go"], "path": "internal/localrunner/tls.go", "text": "_ = os.Remove(path) //nolint:errcheck // a crashed run left the lock"}
+{"line": 702, "mechanisms": ["go"], "path": "internal/localrunner/tls.go", "text": "defer func() { _ = os.Remove(name) }() //nolint:errcheck // best effort after a failed rename"}
+{"line": 100, "mechanisms": ["go"], "path": "internal/localrunner/tls_shared_test.go", "text": "if removeErr := os.Remove(state.caKeyPath); removeErr != nil {"}
+{"line": 657, "mechanisms": ["go"], "path": "internal/localrunner/tls_test.go", "text": "if removeErr := os.Remove(certOnly.caKeyPath); removeErr != nil {"}
+{"line": 668, "mechanisms": ["go"], "path": "internal/localrunner/tls_test.go", "text": "if removeErr := os.Remove(keyOnly.caPath); removeErr != nil {"}
+{"line": 153, "mechanisms": ["go"], "path": "internal/localrunner/w3m1_validation_intrinsics_test.go", "text": "if err := os.Remove(first.caPath[:len(first.caPath)-len(tlsCACertFile)] + tlsCAKeyFile); err != nil {"}
+{"line": 348, "mechanisms": ["go"], "path": "internal/localrunner/watch.go", "text": "_ = os.RemoveAll(assemblyDir) //nolint:errcheck // the refused assembly is not served"}
+{"line": 354, "mechanisms": ["go"], "path": "internal/localrunner/watch.go", "text": "_ = os.RemoveAll(assemblyDir) //nolint:errcheck // a partially applied assembly is not served"}
+{"line": 774, "mechanisms": ["go"], "path": "internal/localrunner/watch.go", "text": "_ = os.RemoveAll(assemblyDir) //nolint:errcheck // no container mounts the assembly the apply never used"}
+{"line": 815, "mechanisms": ["go"], "path": "internal/localrunner/watch.go", "text": "_ = os.RemoveAll(assemblyDir) //nolint:errcheck // every replaced function is mounted from the previous assembly again"}
+{"line": 1220, "mechanisms": ["go"], "path": "internal/localrunner/watch.go", "text": "_ = os.RemoveAll(path) //nolint:errcheck // nothing mounts the assembly any more"}
+{"line": 863, "mechanisms": ["node"], "path": "scripts/check-cdk-engines-floor.mjs", "text": "fs.rmSync(directory, { recursive: true, force: true });"}
+{"line": 37, "mechanisms": ["shell"], "path": "scripts/classify-release-phase.sh", "text": "trap 'rm -rf \"${tmp}\"' RETURN"}
+{"line": 43, "mechanisms": ["shell"], "path": "scripts/evidence/reuse-if-recorded.sh", "text": "trap 'rm -f \"${stderr_file}\"' EXIT"}
+{"line": 1660, "mechanisms": ["python", "node"], "path": "scripts/evidence/validation_evidence.py", "text": "consume_log_path.unlink()"}
+{"line": 116, "mechanisms": ["shell"], "path": "scripts/evidence/verify-gate.sh", "text": "trap 'rm -f \"${verify_stderr}\"' EXIT"}
+{"line": 132, "mechanisms": ["shell"], "path": "scripts/evidence/verify-gate.sh", "text": "rm -f \"${fallback_stderr}\""}
+{"line": 138, "mechanisms": ["shell"], "path": "scripts/evidence/verify-gate.sh", "text": "rm -f \"${fallback_stderr}\""}
+{"line": 146, "mechanisms": ["shell"], "path": "scripts/evidence/verify-gate.sh", "text": "rm -f \"${dependency_stderr}\""}
+{"line": 152, "mechanisms": ["shell"], "path": "scripts/evidence/verify-gate.sh", "text": "rm -f \"${dependency_stderr}\""}
+{"line": 416, "mechanisms": ["node"], "path": "scripts/fixtures/consumer-install/cdk/bundling.cjs", "text": "fs.rmSync(workDir, { recursive: true, force: true });"}
+{"line": 121, "mechanisms": ["node"], "path": "scripts/fixtures/consumer-install/cdk/consumer.cjs", "text": "fs.rmSync(outdir, { recursive: true, force: true });"}
+{"line": 8, "mechanisms": ["shell"], "path": "scripts/fmt-check.sh", "text": "trap 'rm -f \"${tmp}\"' EXIT"}
+{"line": 26, "mechanisms": ["shell"], "path": "scripts/invoke-release-please-pr.sh", "text": "rm -rf -- \"${package_root}\""}
+{"line": 36, "mechanisms": ["shell"], "path": "scripts/lab/candidate-build-self-test.sh", "text": "trap 'rm -rf \"${tmp}\"' EXIT"}
+{"line": 146, "mechanisms": ["shell"], "path": "scripts/lab/candidate-build-self-test.sh", "text": "rm -rf \"${witness_dir}\""}
+{"line": 459, "mechanisms": ["shell"], "path": "scripts/lab/candidate-build-self-test.sh", "text": "rm -f \"${fixture}/scratch-dirty.txt\""}
+{"line": 617, "mechanisms": ["shell"], "path": "scripts/lab/candidate-build-self-test.sh", "text": "rm -rf \"${fixture}/dist\""}
+{"line": 898, "mechanisms": ["shell"], "path": "scripts/lab/candidate-build-self-test.sh", "text": "rm -f \"${fixture}/dist/apptheory_cdk-9.9.9-py3-none-any.whl\""}
+{"line": 1108, "mechanisms": ["shell"], "path": "scripts/lab/candidate-build-self-test.sh", "text": "rm -f \"${fixture}/.git/info/attributes\""}
+{"line": 1148, "mechanisms": ["shell"], "path": "scripts/lab/candidate-build-self-test.sh", "text": "rm -f \"${fixture}/.git/info/attributes\""}
+{"line": 1194, "mechanisms": ["shell"], "path": "scripts/lab/candidate-build-self-test.sh", "text": "rm -f \"${tmp}/real-go_runtime.tar\" \"${tmp}/out-real/go_runtime.tar\""}
+{"line": 155, "mechanisms": ["shell"], "path": "scripts/lab/candidate-build.sh", "text": "trap 'rm -rf \"${scratch}\"' EXIT"}
+{"line": 808, "mechanisms": ["shell"], "path": "scripts/lab/candidate-build.sh", "text": "rm -f \"${out}/${basename_tmp}\""}
+{"line": 820, "mechanisms": ["shell"], "path": "scripts/lab/candidate-build.sh", "text": "rm -f \"${out}/${basename_tmp}\""}
+{"line": 215, "mechanisms": ["shell"], "path": "scripts/lib/cdk-runtime-deps.sh", "text": "rm -rf \"${tmp_root}\""}
+{"line": 220, "mechanisms": ["shell"], "path": "scripts/lib/cdk-runtime-deps.sh", "text": "rm -rf \"${tmp_root}\""}
+{"line": 293, "mechanisms": ["python"], "path": "scripts/local/local_clients.py", "text": "shutil.rmtree(path, ignore_errors=True)"}
+{"line": 1308, "mechanisms": ["python", "node"], "path": "scripts/local/run_examples_local.py", "text": "os.unlink(log.name)"}
+{"line": 1447, "mechanisms": ["python", "node"], "path": "scripts/local/run_examples_local.py", "text": "os.unlink(log.name)"}
+{"line": 1844, "mechanisms": ["python", "node"], "path": "scripts/local/run_examples_local.py", "text": "os.unlink(log.name)"}
+{"line": 2071, "mechanisms": ["python", "node"], "path": "scripts/local/run_examples_local.py", "text": "os.unlink(log.name)"}
+{"line": 2388, "mechanisms": ["python"], "path": "scripts/local/run_examples_local.py", "text": "shutil.rmtree(path, ignore_errors=True)"}
+{"line": 5269, "mechanisms": ["python", "node"], "path": "scripts/local/run_examples_local.py", "text": "os.unlink(session.log_path)"}
+{"line": 5280, "mechanisms": ["python", "node"], "path": "scripts/local/run_examples_local.py", "text": "os.unlink(run.log_path)"}
+{"line": 7514, "mechanisms": ["python", "node"], "path": "scripts/local/run_examples_local.py", "text": "os.unlink(log.name)"}
+{"line": 7604, "mechanisms": ["python", "node"], "path": "scripts/local/run_examples_local.py", "text": "os.unlink(config_path)"}
+{"line": 8148, "mechanisms": ["python"], "path": "scripts/local/run_examples_local.py", "text": "shutil.rmtree(scratch, ignore_errors=True)"}
+{"line": 8458, "mechanisms": ["python"], "path": "scripts/local/run_examples_local.py", "text": "shutil.rmtree(scratch, ignore_errors=True)"}
+{"line": 8496, "mechanisms": ["python"], "path": "scripts/local/run_examples_local.py", "text": "shutil.rmtree(staging, ignore_errors=True)"}
+{"line": 8577, "mechanisms": ["python"], "path": "scripts/local/run_examples_local.py", "text": "shutil.rmtree(staging, ignore_errors=True)"}
+{"line": 10103, "mechanisms": ["python", "node"], "path": "scripts/local/run_examples_local.py", "text": "_lease_path(checkout).unlink(missing_ok=True)"}
+{"line": 10835, "mechanisms": ["python"], "path": "scripts/local/run_examples_local.py", "text": "shutil.rmtree(shared, ignore_errors=True)"}
+{"line": 11083, "mechanisms": ["python"], "path": "scripts/local/run_examples_local.py", "text": "shutil.rmtree(shared, ignore_errors=True)"}
+{"line": 11165, "mechanisms": ["python"], "path": "scripts/local/run_examples_local.py", "text": "shutil.rmtree(shared, ignore_errors=True)"}
+{"line": 461, "mechanisms": ["python"], "path": "scripts/local/runtime_api_conformance.py", "text": "shutil.rmtree(workdir, ignore_errors=True)"}
+{"line": 525, "mechanisms": ["python"], "path": "scripts/local/runtime_api_conformance.py", "text": "shutil.rmtree(workdir, ignore_errors=True)"}
+{"line": 527, "mechanisms": ["python"], "path": "scripts/local/runtime_api_conformance.py", "text": "shutil.rmtree(workdir, ignore_errors=True)"}
+{"line": 282, "mechanisms": ["python"], "path": "scripts/local/test_examples_local.py", "text": "self.addCleanup(shutil.rmtree, self.root, True)"}
+{"line": 324, "mechanisms": ["python"], "path": "scripts/local/test_examples_local.py", "text": "self.addCleanup(shutil.rmtree, self.root, True)"}
+{"line": 782, "mechanisms": ["python", "node"], "path": "scripts/local/test_examples_local.py", "text": "os.unlink(self._log.name)"}
+{"line": 1174, "mechanisms": ["python", "node"], "path": "scripts/local/test_examples_local.py", "text": "staged.unlink()"}
+{"line": 1177, "mechanisms": ["python", "node"], "path": "scripts/local/test_examples_local.py", "text": "directory.rmdir()"}
+{"line": 1203, "mechanisms": ["python", "node"], "path": "scripts/local/test_examples_local.py", "text": "link.unlink()"}
+{"line": 1587, "mechanisms": ["python", "node"], "path": "scripts/local/test_examples_local.py", "text": "undeclared.unlink()"}
+{"line": 2325, "mechanisms": ["python"], "path": "scripts/local/test_examples_local.py", "text": "shutil.rmtree(stage_parent, ignore_errors=True)"}
+{"line": 2328, "mechanisms": ["python"], "path": "scripts/local/test_examples_local.py", "text": "shutil.rmtree(staged, ignore_errors=True)"}
+{"line": 2435, "mechanisms": ["python"], "path": "scripts/local/test_examples_local.py", "text": "shutil.rmtree(directory, ignore_errors=True)"}
+{"line": 2562, "mechanisms": ["python"], "path": "scripts/local/test_examples_local.py", "text": "shutil.rmtree(scratch, ignore_errors=True)"}
+{"line": 238, "mechanisms": ["python"], "path": "scripts/local/verify-lambda-assets.py", "text": "shutil.rmtree(out_dir, ignore_errors=True)"}
+{"line": 395, "mechanisms": ["python"], "path": "scripts/local/verify-lambda-assets.py", "text": "shutil.rmtree(work_dir / case.name, ignore_errors=True)"}
+{"line": 446, "mechanisms": ["python", "node"], "path": "scripts/local/verify-lambda-assets.py", "text": "args.work_dir.rmdir()"}
+{"line": 239, "mechanisms": ["shell"], "path": "scripts/publish-go-module-tags.sh", "text": "rm -rf \"${temporary}\""}
+{"line": 243, "mechanisms": ["shell"], "path": "scripts/publish-go-module-tags.sh", "text": "rm -rf \"${temporary}\""}
+{"line": 218, "mechanisms": ["shell"], "path": "scripts/publish-release-assets.sh", "text": "rm -rf \"${download_dir}\""}
+{"line": 230, "mechanisms": ["shell"], "path": "scripts/publish-release-assets.sh", "text": "rm -f \"${download_dir}/${asset_name}\""}
+{"line": 301, "mechanisms": ["git"], "path": "scripts/publish-release-assets.sh", "text": "git reset --hard HEAD"}
+{"line": 302, "mechanisms": ["git"], "path": "scripts/publish-release-assets.sh", "text": "git clean -ffdx"}
+{"line": 23, "mechanisms": ["shell"], "path": "scripts/render-release-notes.sh", "text": "rm -rf \"${temporary}\""}
+{"line": 26, "mechanisms": ["shell"], "path": "scripts/render-release-notes.sh", "text": "rm -rf \"${temporary}\""}
+{"line": 191, "mechanisms": ["shell"], "path": "scripts/run-release-please-pr.sh", "text": "rm -f \"${detail_file}\""}
+{"line": 66, "mechanisms": ["shell"], "path": "scripts/stage-theorycloud-apptheory-subtree.sh", "text": "rm -rf \"${OUTPUT_DIR}\""}
+{"line": 195, "mechanisms": ["shell"], "path": "scripts/sync-release-pr-generated.sh", "text": "rm -rf \"${fixture_dir}\""}
+{"line": 231, "mechanisms": ["shell"], "path": "scripts/sync-release-pr-generated.sh", "text": "rm -f \"${stderr_file}\""}
+{"line": 530, "mechanisms": ["shell"], "path": "scripts/sync-release-pr-generated.sh", "text": "rm -f \"${payload_file}\" \"${summary_file}\""}
+{"line": 604, "mechanisms": ["shell"], "path": "scripts/sync-release-pr-generated.sh", "text": "rm -f \"${payload_file}\" \"${summary_file}\" \"${response_file}\""}
+{"line": 612, "mechanisms": ["shell"], "path": "scripts/sync-release-pr-generated.sh", "text": "rm -f \"${payload_file}\" \"${summary_file}\" \"${response_file}\""}
+{"line": 619, "mechanisms": ["shell"], "path": "scripts/sync-release-pr-generated.sh", "text": "rm -f \"${payload_file}\" \"${summary_file}\" \"${response_file}\""}
+{"line": 741, "mechanisms": ["shell"], "path": "scripts/sync-release-pr-generated.sh", "text": "rm -f \"${transient_calls_file}\" \"${transient_sleeps_file}\""}
+{"line": 769, "mechanisms": ["shell"], "path": "scripts/sync-release-pr-generated.sh", "text": "rm -f \"${auth_calls_file}\""}
+{"line": 841, "mechanisms": ["shell"], "path": "scripts/sync-release-pr-generated.sh", "text": "rm -f \"${stderr_file}\""}
+{"line": 37, "mechanisms": ["shell"], "path": "scripts/test-evidence-execution-capture.sh", "text": "trap 'rm -rf \"${tmp}\"' EXIT"}
+{"line": 32, "mechanisms": ["shell"], "path": "scripts/test-release-line-version.sh", "text": "rm -rf -- \"${scratch}\""}
+{"line": 41, "mechanisms": ["shell"], "path": "scripts/test-release-please-pr-lane.sh", "text": "rm -rf -- \"${root}\""}
+{"line": 480, "mechanisms": ["node"], "path": "scripts/test-release-please-transient-retry.mjs", "text": "fs.rmSync(reportPath, { force: true });"}
+{"line": 829, "mechanisms": ["node"], "path": "scripts/test-release-please-transient-retry.mjs", "text": "fs.rmSync(staged.root, { recursive: true, force: true });"}
+{"line": 12, "mechanisms": ["shell"], "path": "scripts/test-validation-evidence.sh", "text": "trap 'rm -rf \"${tmp}\"' EXIT"}
+{"line": 228, "mechanisms": ["shell"], "path": "scripts/test-validation-evidence.sh", "text": "rm -f \"${scratch}/packed/\"*.tgz"}
+{"line": 416, "mechanisms": ["shell"], "path": "scripts/test-validation-evidence.sh", "text": "rm -f \"${scratch}/evidence/mutator/default.json\""}
+{"line": 492, "mechanisms": ["shell"], "path": "scripts/test-validation-evidence.sh", "text": "rm -f \"${scratch}/dirty.txt\""}
+{"line": 632, "mechanisms": ["shell"], "path": "scripts/test-validation-evidence.sh", "text": "rm -f \"${scratch}/CHANGELOG.md.new\""}
+{"line": 697, "mechanisms": ["shell"], "path": "scripts/test-validation-evidence.sh", "text": "rm -f \"${scratch}/CHANGELOG.md.new\""}
+{"line": 756, "mechanisms": ["shell"], "path": "scripts/test-validation-evidence.sh", "text": "rm -f \"${scratch}/packed/sample-1.2.0.tgz\""}
+{"line": 761, "mechanisms": ["shell"], "path": "scripts/test-validation-evidence.sh", "text": "rm -f \"${scratch}/packed/sample-1.3.0.tgz\""}
+{"line": 1073, "mechanisms": ["python", "node"], "path": "scripts/test-validation-evidence.sh", "text": "os.rmdir(lock)"}
+{"line": 1279, "mechanisms": ["shell"], "path": "scripts/test-validation-evidence.sh", "text": "rm -f \"${sched}/unknown.bin\""}
+{"line": 1315, "mechanisms": ["shell"], "path": "scripts/test-validation-evidence.sh", "text": "rm -f \"${sched}/evidence/pkg/default.json\" \"${sched}/evidence/uses-a/default.json\" \"${sched}/evidence/uses-b/default.json\""}
+{"line": 1365, "mechanisms": ["shell"], "path": "scripts/test-validation-evidence.sh", "text": "rm -f \"${sched}/evidence/block-parent/default.json\" \"${sched}/evidence/block-child/default.json\" \"${sched}/evidence/block-independent/default.json\""}
+{"line": 1366, "mechanisms": ["shell"], "path": "scripts/test-validation-evidence.sh", "text": "rm -f \"${sched}/evidence/state/block-child.log\" \"${sched}/evidence/state/block-independent.log\""}
+{"line": 1439, "mechanisms": ["shell"], "path": "scripts/test-validation-evidence.sh", "text": "rm -f \"${sched}/evidence/a-fast/default.json\" \"${sched}/evidence/b-slow/default.json\" \"${sched}/evidence/state/slow.pid\""}
+{"line": 1474, "mechanisms": ["shell"], "path": "scripts/test-validation-evidence.sh", "text": "rm -f \"${sched}/evidence/prod-a/default.json\" \"${sched}/evidence/prod-b/default.json\" \"${sched}/evidence/rubric/default.json\""}
+{"line": 1495, "mechanisms": ["shell"], "path": "scripts/test-validation-evidence.sh", "text": "rm -f \"${sched}/evidence/prod-b/default.json\""}
+{"line": 1504, "mechanisms": ["shell"], "path": "scripts/test-validation-evidence.sh", "text": "rm -f \"${sched}/evidence/prod-a/default.json\" \"${sched}/evidence/rubric/default.json\""}
+{"line": 1658, "mechanisms": ["shell"], "path": "scripts/test-validation-evidence.sh", "text": "rm -f \"${sched}/evidence/ev-default/default.json\" \"${sched}/evidence/ev-floor/floor-sim.json\""}
+{"line": 21, "mechanisms": ["shell"], "path": "scripts/test-verify-cdk-packaging.sh", "text": "trap 'rm -rf \"${tmp}\"' EXIT"}
+{"line": 57, "mechanisms": ["shell"], "path": "scripts/test-verify-ci-trigger-parity.sh", "text": "trap 'rm -rf \"${workdir}\"' EXIT"}
+{"line": 64, "mechanisms": ["shell"], "path": "scripts/test-verify-ci-trigger-parity.sh", "text": "rm -f \"${root}/.github/workflows/\"*.yml"}
+{"line": 39, "mechanisms": ["shell"], "path": "scripts/test-verify-npm-install-hygiene.sh", "text": "trap 'rm -rf \"${workdir}\"' EXIT"}
+{"line": 85, "mechanisms": ["shell"], "path": "scripts/test-verify-npm-install-hygiene.sh", "text": "rm -rf \"${root}/app\""}
+{"line": 315, "mechanisms": ["shell"], "path": "scripts/test-verify-npm-install-hygiene.sh", "text": "rm -f \"${root}/ts/.npmrc\""}
+{"line": 323, "mechanisms": ["shell"], "path": "scripts/test-verify-npm-install-hygiene.sh", "text": "rm -f \"${root}/ts/.npmrc\""}
+{"line": 445, "mechanisms": ["go"], "path": "scripts/tools/invocation_scope/selftest.go", "text": "if err := os.RemoveAll(dir); err != nil {"}
+{"line": 147, "mechanisms": ["shell"], "path": "scripts/trigger-theorycloud-publish.sh", "text": "trap 'rm -f \"${response_file}\"' EXIT"}
+{"line": 174, "mechanisms": ["shell"], "path": "scripts/trigger-theorycloud-publish.sh", "text": "rm -f \"${response_file}\""}
+{"line": 50, "mechanisms": ["shell"], "path": "scripts/update-cdk-generated.sh", "text": "rm -rf \"${tmp_dir}\""}
+{"line": 186, "mechanisms": ["shell"], "path": "scripts/update-cdk-generated.sh", "text": "rm -f cdk-go/go.mod cdk-go/go.sum"}
+{"line": 30, "mechanisms": ["shell"], "path": "scripts/verify-api-snapshots.sh", "text": "trap 'rm -rf \"${tmp_dir}\"' EXIT"}
+{"line": 66, "mechanisms": ["shell"], "path": "scripts/verify-branch-version-sync.sh", "text": "rm -rf \"${tmp_dir}\""}
+{"line": 81, "mechanisms": ["shell"], "path": "scripts/verify-builds.sh", "text": "rm -rf \"${tmp_dir}\""}
+{"line": 86, "mechanisms": ["shell"], "path": "scripts/verify-builds.sh", "text": "trap 'rm -f \"${tmp_a}\" \"${tmp_b}\"' EXIT"}
+{"line": 23, "mechanisms": ["shell"], "path": "scripts/verify-cdk-audit.sh", "text": "rm -f \"${tmp_report}\" \"${tmp_marker}\""}
+{"line": 25, "mechanisms": ["shell"], "path": "scripts/verify-cdk-constructs.sh", "text": "cleanup() { rm -f \"${tmp_log}\"; }"}
+{"line": 27, "mechanisms": ["shell"], "path": "scripts/verify-cdk-deprecation-warnings.sh", "text": "cleanup() { rm -f \"${tmp_log}\"; }"}
+{"line": 18, "mechanisms": ["shell"], "path": "scripts/verify-cdk-go-major-version.sh", "text": "rm -rf \"${tmp_dir}\""}
+{"line": 41, "mechanisms": ["shell"], "path": "scripts/verify-cdk-python-bindings.sh", "text": "rm -rf \"${tmp_dir}\""}
+{"line": 53, "mechanisms": ["shell"], "path": "scripts/verify-cdk-python-build.sh", "text": "rm -rf \"${tmp_dir}\""}
+{"line": 54, "mechanisms": ["shell"], "path": "scripts/verify-cdk-python-build.sh", "text": "rm -f \"${tmp_log}\""}
+{"line": 166, "mechanisms": ["shell"], "path": "scripts/verify-cdk-python-build.sh", "text": "rm -f \"dist/apptheory_cdk-${expected_py_version}-\"*.whl"}
+{"line": 167, "mechanisms": ["shell"], "path": "scripts/verify-cdk-python-build.sh", "text": "rm -f \"dist/apptheory_cdk-${expected_py_version}.tar.gz\""}
+{"line": 168, "mechanisms": ["shell"], "path": "scripts/verify-cdk-python-build.sh", "text": "rm -f \"dist/apptheory-cdk-${expected_py_version}.tar.gz\""}
+{"line": 220, "mechanisms": ["python"], "path": "scripts/verify-cdk-python-build.sh", "text": "shutil.rmtree(extract_dir, ignore_errors=True)"}
+{"line": 270, "mechanisms": ["python"], "path": "scripts/verify-cdk-python-build.sh", "text": "shutil.rmtree(extract_dir, ignore_errors=True)"}
+{"line": 30, "mechanisms": ["shell"], "path": "scripts/verify-cdk-synth-location-independent.sh", "text": "rm -rf \"${scratch}\""}
+{"line": 71, "mechanisms": ["shell"], "path": "scripts/verify-cdk-synth-location-independent.sh", "text": "rm -rf \"${scratch}\""}
+{"line": 143, "mechanisms": ["shell"], "path": "scripts/verify-cdk-synth.sh", "text": "rm -rf \"${example_dir}/node_modules\" >/dev/null 2>&1 || true"}
+{"line": 144, "mechanisms": ["shell"], "path": "scripts/verify-cdk-synth.sh", "text": "rm -rf \"${tmp_out}\""}
+{"line": 145, "mechanisms": ["shell"], "path": "scripts/verify-cdk-synth.sh", "text": "rm -f \"${tmp_log}\""}
+{"line": 12, "mechanisms": ["shell"], "path": "scripts/verify-cdk-ts-pack.sh", "text": "rm -f \"dist/${expected_tgz}\""}
+{"line": 15, "mechanisms": ["shell"], "path": "scripts/verify-cdk-ts-pack.sh", "text": "trap 'rm -rf \"${tmp_dir}\"' EXIT"}
+{"line": 64, "mechanisms": ["shell"], "path": "scripts/verify-consumer-install.sh", "text": "cleanup() { rm -rf \"${work_dir}\"; }"}
+{"line": 160, "mechanisms": ["shell"], "path": "scripts/verify-consumer-install.sh", "text": "rm -rf \"${package_dir}/node_modules\" \"${package_dir}/dist\""}
+{"line": 273, "mechanisms": ["shell"], "path": "scripts/verify-consumer-install.sh", "text": "rm -rf \"${work_dir}/py\""}
+{"line": 275, "mechanisms": ["shell"], "path": "scripts/verify-consumer-install.sh", "text": "rm -rf \"${work_dir}/py/.venv\""}
+{"line": 366, "mechanisms": ["shell"], "path": "scripts/verify-consumer-install.sh", "text": "rm -rf \"${package_dir}/node_modules\" \"${package_dir}/dist\""}
+{"line": 21, "mechanisms": ["shell"], "path": "scripts/verify-doc-snippets.sh", "text": "trap 'rm -rf \"${tmp_root}\"' EXIT"}
+{"line": 152, "mechanisms": ["shell"], "path": "scripts/verify-go-module-tags.sh", "text": "rm -rf \"${temporary}\""}
+{"line": 163, "mechanisms": ["shell"], "path": "scripts/verify-go-module-tags.sh", "text": "rm -rf \"${temporary}\""}
+{"line": 167, "mechanisms": ["shell"], "path": "scripts/verify-go-module-tags.sh", "text": "rm -rf \"${temporary}\""}
+{"line": 252, "mechanisms": ["shell"], "path": "scripts/verify-go-module-tags.sh", "text": "rm -rf \"${temporary}\""}
+{"line": 257, "mechanisms": ["shell"], "path": "scripts/verify-go-module-tags.sh", "text": "rm -rf \"${temporary}\""}
+{"line": 8, "mechanisms": ["shell"], "path": "scripts/verify-microvm-conformance-harness.sh", "text": "trap 'rm -rf \"$tmpdir\"' EXIT"}
+{"line": 51, "mechanisms": ["shell"], "path": "scripts/verify-python-build.sh", "text": "trap 'rm -rf \"${tmp_dir}\"' EXIT"}
+{"line": 71, "mechanisms": ["shell"], "path": "scripts/verify-python-build.sh", "text": "rm -f \"dist/apptheory-${expected_py_version}-\"*.whl"}
+{"line": 72, "mechanisms": ["shell"], "path": "scripts/verify-python-build.sh", "text": "rm -f \"dist/apptheory-${expected_py_version}.tar.gz\""}
+{"line": 117, "mechanisms": ["python"], "path": "scripts/verify-python-build.sh", "text": "shutil.rmtree(extract_dir, ignore_errors=True)"}
+{"line": 181, "mechanisms": ["python"], "path": "scripts/verify-python-build.sh", "text": "shutil.rmtree(extract_dir, ignore_errors=True)"}
+{"line": 33, "mechanisms": ["shell"], "path": "scripts/verify-python-tests.sh", "text": "rm -f \"${tmp_log}\""}
+{"line": 56, "mechanisms": ["shell"], "path": "scripts/verify-release-branch-signatures.sh", "text": "rm -f \"${api_stderr_file}\""}
+{"line": 62, "mechanisms": ["shell"], "path": "scripts/verify-release-branch-signatures.sh", "text": "rm -f \"${api_stderr_file}\""}
+{"line": 134, "mechanisms": ["shell"], "path": "scripts/verify-release-branch-signatures.sh", "text": "rm -f \"${verification_stderr_file}\""}
+{"line": 574, "mechanisms": ["shell"], "path": "scripts/verify-release-branch-signatures.sh", "text": "rm -f \"${scanned_ranges_file}\" \"${review_payload_file}\""}
+{"line": 654, "mechanisms": ["shell"], "path": "scripts/verify-release-branch-signatures.sh", "text": "rm -f \"${dedupe_count_file}\""}
+{"line": 707, "mechanisms": ["shell"], "path": "scripts/verify-release-branch-signatures.sh", "text": "rm -f \"${auth_calls_file}\" \"${auth_sleeps_file}\""}
+{"line": 755, "mechanisms": ["shell"], "path": "scripts/verify-release-branch-signatures.sh", "text": "rm -f \"${http_4xx_calls_file}\" \"${http_4xx_sleeps_file}\""}
+{"line": 803, "mechanisms": ["shell"], "path": "scripts/verify-release-branch-signatures.sh", "text": "rm -f \"${http_5xx_calls_file}\" \"${http_5xx_sleeps_file}\""}
+{"line": 847, "mechanisms": ["shell"], "path": "scripts/verify-release-branch-signatures.sh", "text": "rm -f \"${budget_calls_file}\" \"${budget_sleeps_file}\""}
+{"line": 921, "mechanisms": ["shell"], "path": "scripts/verify-release-branch-signatures.sh", "text": "rm -f \"${verbose_calls_file}\" \"${verbose_sleeps_file}\" \"${quiet_calls_file}\" \"${quiet_sleeps_file}\""}
+{"line": 71, "mechanisms": ["python", "node"], "path": "scripts/verify-release-cycle.sh", "text": "path.unlink(missing_ok=True)"}
+{"line": 242, "mechanisms": ["shell"], "path": "scripts/verify-release-eligibility.sh", "text": "trap 'rm -rf \"${self_test_tmp}\"' EXIT"}
+{"line": 214, "mechanisms": ["shell"], "path": "scripts/verify-release-generated-messages.sh", "text": "trap 'rm -rf \"${tmp}\"' EXIT"}
+{"line": 121, "mechanisms": ["shell"], "path": "scripts/verify-release-pairing.sh", "text": "rm -rf \"${work_root}\""}
+{"line": 45, "mechanisms": ["shell"], "path": "scripts/verify-release-please-token-safety.sh", "text": "rm -rf -- \"${test_root}\""}
+{"line": 567, "mechanisms": ["shell"], "path": "scripts/verify-release-pr-check-lane.sh", "text": "trap \"rm -rf '${scratch}'\" EXIT"}
+{"line": 672, "mechanisms": ["shell"], "path": "scripts/verify-release-pr-check-lane.sh", "text": "rm -f \"${fixture}/.github/workflows/ci.yml.bak\""}
+{"line": 681, "mechanisms": ["shell"], "path": "scripts/verify-release-pr-check-lane.sh", "text": "rm -f \"${fixture}/.github/workflows/ci.yml.bak\""}
+{"line": 688, "mechanisms": ["shell"], "path": "scripts/verify-release-pr-check-lane.sh", "text": "rm -f \"${fixture}/.github/workflows/ci.yml.bak\""}
+{"line": 697, "mechanisms": ["shell"], "path": "scripts/verify-release-pr-check-lane.sh", "text": "rm -f \"${fixture}/.github/workflows/ci.yml.bak\""}
+{"line": 705, "mechanisms": ["shell"], "path": "scripts/verify-release-pr-check-lane.sh", "text": "rm -f \"${fixture}/.github/workflows/ci.yml.bak\""}
+{"line": 335, "mechanisms": ["shell"], "path": "scripts/verify-release-pr-postcondition.sh", "text": "rm -rf \"${tmp}\""}
+{"line": 448, "mechanisms": ["shell"], "path": "scripts/verify-release-publish-postcondition.sh", "text": "rm -rf \"${tmp}\""}
+{"line": 537, "mechanisms": ["shell"], "path": "scripts/verify-release-publish-postcondition.sh", "text": "rm -rf \"${tmp}\""}
+{"line": 584, "mechanisms": ["shell"], "path": "scripts/verify-release-publish-postcondition.sh", "text": "rm -rf \"${tmp}\""}
+{"line": 37, "mechanisms": ["shell"], "path": "scripts/verify-scaffold-examples.sh", "text": "rm -rf \"${work_root}\""}
+{"line": 41, "mechanisms": ["shell"], "path": "scripts/verify-scaffold-examples.sh", "text": "rm -rf \"${repo_root}/py/build\" \"${repo_root}/py/src/apptheory.egg-info\""}
+{"line": 25, "mechanisms": ["shell"], "path": "scripts/verify-security-refresh.sh", "text": "rm -rf \"${work_dir}\""}
+{"line": 58, "mechanisms": ["shell"], "path": "scripts/verify-ssr-only-provided-assets-site-smoke.sh", "text": "rm -f \"${outputs_file}\" \"${headers_file}\" \"${body_file}\""}
+{"line": 31, "mechanisms": ["shell"], "path": "scripts/verify-ssr-only-provided-assets-synth.sh", "text": "rm -rf \"${tmp_out}\" \"${example_dir}/node_modules\" >/dev/null 2>&1 || true"}
+{"line": 32, "mechanisms": ["shell"], "path": "scripts/verify-ssr-only-provided-assets-synth.sh", "text": "rm -f \"${tmp_log}\""}
+{"line": 57, "mechanisms": ["shell"], "path": "scripts/verify-ssr-site-smoke.sh", "text": "rm -f \"${outputs_file}\" \"${headers_file}\" \"${body_file}\""}
+{"line": 62, "mechanisms": ["shell"], "path": "scripts/verify-theorycloud-apptheory-publish-config.sh", "text": "trap 'rm -rf \"${TMP_DIR}\"' EXIT"}
+{"line": 9, "mechanisms": ["shell"], "path": "scripts/verify-theorycloud-apptheory-subtree.sh", "text": "trap 'rm -rf \"${TMP_DIR}\"' EXIT"}
+{"line": 62, "mechanisms": ["shell"], "path": "scripts/verify-ts-dist-drift.sh", "text": "rm -rf \"${self_test_tmp_root}\""}
+{"line": 65, "mechanisms": ["shell"], "path": "scripts/verify-ts-dist-drift.sh", "text": "rm -f \"${self_test_probe_file}\""}
+{"line": 84, "mechanisms": ["shell"], "path": "scripts/verify-ts-dist-drift.sh", "text": "rm -f \"${expected}\" \"${actual}\""}
+{"line": 88, "mechanisms": ["shell"], "path": "scripts/verify-ts-dist-drift.sh", "text": "rm -f \"${expected}\" \"${actual}\""}
+{"line": 101, "mechanisms": ["shell"], "path": "scripts/verify-ts-dist-drift.sh", "text": "rm -f \"${self_test_probe_file}\""}
+{"line": 116, "mechanisms": ["shell"], "path": "scripts/verify-ts-dist-drift.sh", "text": "rm -f \"${self_test_tmp_root}/dist/stale.js\""}
+{"line": 168, "mechanisms": ["shell"], "path": "scripts/verify-ts-dist-drift.sh", "text": "rm -rf \"${pristine_dist}\""}
+{"line": 27, "mechanisms": ["shell"], "path": "scripts/verify-ts-lint.sh", "text": "rm -rf \"${tmp_dir}\""}
+{"line": 28, "mechanisms": ["shell"], "path": "scripts/verify-ts-lint.sh", "text": "rm -f \"${tmp_log}\""}
+{"line": 38, "mechanisms": ["shell"], "path": "scripts/verify-ts-pack.sh", "text": "rm -f \"dist/${expected_tgz}\""}
+{"line": 41, "mechanisms": ["shell"], "path": "scripts/verify-ts-pack.sh", "text": "trap 'rm -rf \"${tmp_dir}\"' EXIT"}
+{"line": 48, "mechanisms": ["shell"], "path": "scripts/verify-ts-pack.sh", "text": "rm -rf \"${tmp_ts_dir}/node_modules\""}
+{"line": 49, "mechanisms": ["shell"], "path": "scripts/verify-ts-pack.sh", "text": "rm -rf \"${tmp_ts_dir}/dist\""}
+{"line": 31, "mechanisms": ["shell"], "path": "scripts/verify-ts-tests.sh", "text": "rm -rf \"${tmp_dir}\""}
+{"line": 32, "mechanisms": ["shell"], "path": "scripts/verify-ts-tests.sh", "text": "rm -f \"${tmp_log}\""}
+{"line": 10, "mechanisms": ["shell"], "path": "scripts/verify-version-alignment.sh", "text": "rm -rf \"${tmp_dir}\""}
+{"line": 110, "mechanisms": ["python", "node"], "path": "scripts/verify-version-alignment.sh", "text": "stale_path.unlink()"}
+{"line": 45, "mechanisms": ["node"], "path": "templates/apptheory-init/py/cdk/bundle.cjs", "text": "fs.rmSync(output, { recursive: true, force: true });"}
+{"line": 1288, "mechanisms": ["node"], "path": "templates/apptheory-init/ts/cdk/bundle.cjs", "text": "fs.rmSync(destination, { recursive: true, force: true });"}
+{"line": 1309, "mechanisms": ["node"], "path": "templates/apptheory-init/ts/cdk/bundle.cjs", "text": "fs.rmSync(output, { recursive: true, force: true });"}

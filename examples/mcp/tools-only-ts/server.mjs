@@ -31,6 +31,7 @@ export function createToolsOnlyMcpServer(options = {}) {
 export function createToolsOnlyApp(options = {}) {
   const app = createApp(options.appOptions ?? {});
   const handler = createToolsOnlyMcpServer(options.serverOptions ?? {}).handler();
+  // examples-lint: allow unauthenticated-route this example demonstrates the MCP tool surface over the transport; authorization is the auth-facade example's subject, and the row drives the transport over loopback
   app.post("/mcp", handler);
   app.get("/mcp", handler);
   app.delete("/mcp", handler);

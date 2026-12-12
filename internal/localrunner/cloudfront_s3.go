@@ -235,13 +235,17 @@ func parseHeadRange(raw string, total int64) (int64, int64, headRangeResult) {
 }
 
 // parseSuffixHeadRange parses the "-length" form: the last length bytes,
-// clamped to the object size.
+// clamped to the object size. A suffix length that is zero or negative cannot
+// describe any byte of the object, so it is unsatisfiable; taking it as a length
+// would put the first byte past the last one in Content-Range and a negative
+// number in Content-Length. The local S3 front's twin (parseS3Range) refuses the
+// same inputs.
 func parseSuffixHeadRange(last string, total int64) (int64, int64, headRangeResult) {
 	length, err := strconv.ParseInt(last, 10, 64)
 	if err != nil {
 		return 0, 0, headRangeFull
 	}
-	if length == 0 || total == 0 {
+	if length <= 0 || total <= 0 {
 		return 0, 0, headRangeUnsatisfiable
 	}
 	if length > total {

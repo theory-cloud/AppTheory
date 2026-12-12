@@ -7534,6 +7534,7 @@ test("AppTheoryRemoteMcpServer (basic) synthesizes expected template", () => {
 
   const remoteMcp = new apptheory.AppTheoryRemoteMcpServer(stack, "RemoteMcp", {
     handler: fn,
+    publicTransport: true,
     apiName: "apptheory-remote-mcp-test",
   });
 
@@ -7710,6 +7711,7 @@ test("AppTheoryRemoteMcpServer can suppress test-invoke-stage permissions", () =
 
   new apptheory.AppTheoryRemoteMcpServer(stack, "RemoteMcp", {
     handler: fn,
+    publicTransport: true,
     apiName: "apptheory-remote-mcp-test",
     allowTestInvoke: false,
   });
@@ -7737,6 +7739,7 @@ test("AppTheoryRemoteMcpServer can use API-scoped invoke permissions", () => {
 
   new apptheory.AppTheoryRemoteMcpServer(stack, "RemoteMcp", {
     handler: fn,
+    publicTransport: true,
     apiName: "apptheory-remote-mcp-test",
     scopePermissionToMethod: false,
   });
@@ -7764,6 +7767,7 @@ test("AppTheoryRemoteMcpServer (actor path) synthesizes expected template", () =
 
   const remoteMcp = new apptheory.AppTheoryRemoteMcpServer(stack, "RemoteMcp", {
     handler: fn,
+    publicTransport: true,
     apiName: "apptheory-remote-mcp-actor-test",
     actorPath: true,
   });
@@ -7870,6 +7874,7 @@ test("AppTheoryRemoteMcpServer can register /.well-known/mcp.json", () => {
 
   new apptheory.AppTheoryRemoteMcpServer(stack, "RemoteMcp", {
     handler: fn,
+    publicTransport: true,
     apiName: "apptheory-remote-mcp-discovery-test",
     actorPath: true,
     enableWellKnownMcpDiscovery: true,
@@ -7902,6 +7907,7 @@ test("AppTheoryRemoteMcpServer (with tables) synthesizes expected template", () 
 
   new apptheory.AppTheoryRemoteMcpServer(stack, "RemoteMcp", {
     handler: fn,
+    publicTransport: true,
     apiName: "apptheory-remote-mcp-tables-test",
     enableSessionTable: true,
     sessionTableName: "mcp-sessions",
@@ -8006,6 +8012,7 @@ test("AppTheoryRemoteMcpServer validates stream spill thresholds", () => {
     () =>
       new apptheory.AppTheoryRemoteMcpServer(stack, "RemoteMcpInlineTooLarge", {
         handler: fn,
+        publicTransport: true,
         enableStreamTable: true,
         streamSpillInlineMaxBytes: 350 * 1024 + 1,
       }),
@@ -8016,6 +8023,7 @@ test("AppTheoryRemoteMcpServer validates stream spill thresholds", () => {
     () =>
       new apptheory.AppTheoryRemoteMcpServer(stack, "RemoteMcpMaxBelowInline", {
         handler: fn,
+        publicTransport: true,
         enableStreamTable: true,
         streamSpillInlineMaxBytes: 4096,
         streamMaxEventBytes: 1024,
@@ -8042,6 +8050,7 @@ test("AppTheoryRemoteMcpServer (with custom domain) synthesizes expected templat
 
   new apptheory.AppTheoryRemoteMcpServer(stack, "RemoteMcp", {
     handler: fn,
+    publicTransport: true,
     apiName: "apptheory-remote-mcp-domain-test",
     domain: {
       domainName: "mcp.example.com",
@@ -8092,6 +8101,7 @@ test("AppTheoryRemoteMcpServer (with custom domain) synthesizes expected templat
   });
   const actorRemoteMcp = new apptheory.AppTheoryRemoteMcpServer(actorStack, "RemoteMcp", {
     handler: actorFn,
+    publicTransport: true,
     apiName: "apptheory-remote-mcp-domain-actor-test",
     actorPath: true,
     domain: {

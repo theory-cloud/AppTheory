@@ -224,14 +224,19 @@ func customResourceMicrovmRefusal(stack assemblyStack, resource templateResource
 		}
 	}
 	// A provider-framework construct that manages MicroVM images carries its
-	// image properties inline (for example `MicrovmImageProperties`) and its
-	// handler calls the MicroVM control plane. The image and its prune handler
-	// are built and run by the MicroVM managed provider, which has no local
-	// emulator, so the resource is refused before its handler is started.
-	var properties map[string]any
+	// image properties inline under one exact property name and its handler
+	// calls the MicroVM control plane. The image and its prune handler are built
+	// and run by the MicroVM managed provider, which has no local emulator, so
+	// the resource is refused before its handler is started.
+	//
+	// The match is the declared property name, not a substring of it: a custom
+	// resource is free to carry a property called `MicrovmImageNotes` or
+	// `TargetMicrovmCount`, and refusing those would refuse a resource that
+	// targets nothing the runner cannot serve.
+	var properties map[string]json.RawMessage
 	if len(resource.Properties) > 0 && json.Unmarshal(resource.Properties, &properties) == nil {
-		for key := range properties {
-			if strings.Contains(strings.ToLower(key), "microvm") {
+		for _, key := range microvmInlinePropertyNames {
+			if _, declared := properties[key]; declared {
 				return "the resource's properties target the MicroVM managed provider (" + key + "); " +
 					refusedMicrovmReason
 			}
@@ -239,6 +244,12 @@ func customResourceMicrovmRefusal(stack assemblyStack, resource templateResource
 	}
 	return ""
 }
+
+// microvmInlinePropertyNames are the exact property names that carry a MicroVM
+// image definition inline. `MicrovmImageProperties` is the one the construct
+// declares (cdk/lib/microvm-image.ts); the list is exact-name so an unrelated
+// property cannot be mistaken for it.
+var microvmInlinePropertyNames = []string{"MicrovmImageProperties"}
 
 // customResourceResponseServer is the run's response endpoint. A handler sends
 // its response document to the pre-signed URL CloudFormation would have given

@@ -13803,7 +13803,7 @@
       "initializer": {
         "locationInModule": {
           "filename": "lib/eventbridge-handler.ts",
-          "line": 22
+          "line": 41
         },
         "parameters": [
           {
@@ -13829,7 +13829,7 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/eventbridge-handler.ts",
-        "line": 19
+        "line": 38
       },
       "name": "AppTheoryEventBridgeHandler",
       "properties": [
@@ -13837,7 +13837,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/eventbridge-handler.ts",
-            "line": 20
+            "line": 39
           },
           "name": "rule",
           "type": {
@@ -13854,7 +13854,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/eventbridge-handler.ts",
-        "line": 6
+        "line": 9
       },
       "name": "AppTheoryEventBridgeHandlerProps",
       "properties": [
@@ -13863,7 +13863,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/eventbridge-handler.ts",
-            "line": 7
+            "line": 10
           },
           "name": "handler",
           "type": {
@@ -13875,7 +13875,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/eventbridge-handler.ts",
-            "line": 8
+            "line": 11
           },
           "name": "schedule",
           "type": {
@@ -13887,7 +13887,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/eventbridge-handler.ts",
-            "line": 11
+            "line": 14
           },
           "name": "description",
           "optional": true,
@@ -13900,9 +13900,27 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/eventbridge-handler.ts",
-            "line": 10
+            "line": 13
           },
           "name": "enabled",
+          "optional": true,
+          "type": {
+            "primitive": "boolean"
+          }
+        },
+        {
+          "abstract": true,
+          "docs": {
+            "default": "true",
+            "remarks": "A schedule-driven handler publishes back to that bus; without the grant the\npublish fails at run time with AccessDenied while synthesis says nothing.\nThe grant is exactly `events:PutEvents` on exactly the default bus ARN — the\nbus this construct's rule is attached to — never a wildcard and never\n`events:*`.\n\nSet false for a handler this construct cannot modify (an imported function\nwith no local role) or for one that genuinely never publishes.",
+            "summary": "Whether to grant the target `events:PutEvents` on the bus the rule runs on."
+          },
+          "immutable": true,
+          "locationInModule": {
+            "filename": "lib/eventbridge-handler.ts",
+            "line": 35
+          },
+          "name": "grantPutEvents",
           "optional": true,
           "type": {
             "primitive": "boolean"
@@ -13913,7 +13931,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/eventbridge-handler.ts",
-            "line": 9
+            "line": 12
           },
           "name": "ruleName",
           "optional": true,
@@ -13930,7 +13948,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/eventbridge-handler.ts",
-            "line": 16
+            "line": 19
           },
           "name": "targetProps",
           "optional": true,
@@ -13952,7 +13970,7 @@
       "initializer": {
         "locationInModule": {
           "filename": "lib/eventbridge-rule-target.ts",
-          "line": 65
+          "line": 84
         },
         "parameters": [
           {
@@ -13978,7 +13996,7 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/eventbridge-rule-target.ts",
-        "line": 62
+        "line": 81
       },
       "name": "AppTheoryEventBridgeRuleTarget",
       "properties": [
@@ -13986,7 +14004,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/eventbridge-rule-target.ts",
-            "line": 63
+            "line": 82
           },
           "name": "rule",
           "type": {
@@ -14003,7 +14021,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/eventbridge-rule-target.ts",
-        "line": 6
+        "line": 9
       },
       "name": "AppTheoryEventBridgeRuleTargetProps",
       "properties": [
@@ -14015,7 +14033,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/eventbridge-rule-target.ts",
-            "line": 10
+            "line": 13
           },
           "name": "handler",
           "type": {
@@ -14030,7 +14048,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/eventbridge-rule-target.ts",
-            "line": 47
+            "line": 50
           },
           "name": "description",
           "optional": true,
@@ -14047,7 +14065,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/eventbridge-rule-target.ts",
-            "line": 42
+            "line": 45
           },
           "name": "enabled",
           "optional": true,
@@ -14064,7 +14082,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/eventbridge-rule-target.ts",
-            "line": 30
+            "line": 33
           },
           "name": "eventBus",
           "optional": true,
@@ -14081,12 +14099,30 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/eventbridge-rule-target.ts",
-            "line": 17
+            "line": 20
           },
           "name": "eventPattern",
           "optional": true,
           "type": {
             "fqn": "aws-cdk-lib.aws_events.EventPattern"
+          }
+        },
+        {
+          "abstract": true,
+          "docs": {
+            "default": "true",
+            "remarks": "An event-pattern route publishes back to the bus its rule matched; without\nthe grant the publish fails at run time with AccessDenied while synthesis\nsays nothing. The grant is exactly `events:PutEvents` on exactly the rule's\nbus ARN — the explicit `eventBus` when one is passed, the account default\nbus otherwise — never a wildcard and never `events:*`.\n\nSet false for a handler this construct cannot modify (an imported function\nwith no local role) or for one that genuinely never publishes.",
+            "summary": "Whether to grant the target `events:PutEvents` on the bus the rule runs on."
+          },
+          "immutable": true,
+          "locationInModule": {
+            "filename": "lib/eventbridge-rule-target.ts",
+            "line": 72
+          },
+          "name": "grantPutEvents",
+          "optional": true,
+          "type": {
+            "primitive": "boolean"
           }
         },
         {
@@ -14098,7 +14134,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/eventbridge-rule-target.ts",
-            "line": 36
+            "line": 39
           },
           "name": "ruleName",
           "optional": true,
@@ -14115,7 +14151,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/eventbridge-rule-target.ts",
-            "line": 24
+            "line": 27
           },
           "name": "schedule",
           "optional": true,
@@ -14132,7 +14168,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/eventbridge-rule-target.ts",
-            "line": 53
+            "line": 56
           },
           "name": "targetProps",
           "optional": true,
@@ -17394,7 +17430,7 @@
       "initializer": {
         "locationInModule": {
           "filename": "lib/keeper-visibility.ts",
-          "line": 86
+          "line": 150
         },
         "parameters": [
           {
@@ -17420,7 +17456,7 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/keeper-visibility.ts",
-        "line": 73
+        "line": 137
       },
       "methods": [
         {
@@ -17429,7 +17465,7 @@
           },
           "locationInModule": {
             "filename": "lib/keeper-visibility.ts",
-            "line": 171
+            "line": 240
           },
           "name": "preview",
           "returns": {
@@ -17448,7 +17484,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/keeper-visibility.ts",
-            "line": 82
+            "line": 146
           },
           "name": "manifestParameter",
           "type": {
@@ -17462,7 +17498,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/keeper-visibility.ts",
-            "line": 77
+            "line": 141
           },
           "name": "readerRole",
           "type": {
@@ -17482,7 +17518,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/keeper-visibility.ts",
-        "line": 37
+        "line": 93
       },
       "name": "AppTheoryKeeperVisibilityProps",
       "properties": [
@@ -17495,7 +17531,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/keeper-visibility.ts",
-            "line": 41
+            "line": 97
           },
           "name": "namingContext",
           "type": {
@@ -17510,7 +17546,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/keeper-visibility.ts",
-            "line": 46
+            "line": 102
           },
           "name": "readerPrincipalArn",
           "type": {
@@ -17525,7 +17561,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/keeper-visibility.ts",
-            "line": 51
+            "line": 107
           },
           "name": "rules",
           "type": {
@@ -17541,12 +17577,30 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/keeper-visibility.ts",
-            "line": 64
+            "line": 120
           },
           "name": "manifestTier",
           "optional": true,
           "type": {
             "fqn": "@theory-cloud/apptheory-cdk.AppTheoryVisibilityManifestTier"
+          }
+        },
+        {
+          "abstract": true,
+          "docs": {
+            "default": "the encoded value for `namingContext.stage`",
+            "remarks": "Omit it to use the value encoded for this naming context's stage in\n`cdk/keeper-reader-trust.json`; a stage with no encoded value fails synthesis.",
+            "summary": "The `sts:ExternalId` Keeper's runtime must present when it assumes the reader role."
+          },
+          "immutable": true,
+          "locationInModule": {
+            "filename": "lib/keeper-visibility.ts",
+            "line": 128
+          },
+          "name": "readerExternalId",
+          "optional": true,
+          "type": {
+            "primitive": "string"
           }
         },
         {
@@ -17559,7 +17613,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/keeper-visibility.ts",
-            "line": 58
+            "line": 114
           },
           "name": "sources",
           "optional": true,
@@ -28913,7 +28967,7 @@
       "initializer": {
         "locationInModule": {
           "filename": "lib/remote-mcp-server.ts",
-          "line": 313
+          "line": 334
         },
         "parameters": [
           {
@@ -28939,7 +28993,7 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/remote-mcp-server.ts",
-        "line": 257
+        "line": 278
       },
       "name": "AppTheoryRemoteMcpServer",
       "properties": [
@@ -28950,7 +29004,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 266
+            "line": 287
           },
           "name": "endpoint",
           "type": {
@@ -28965,7 +29019,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 291
+            "line": 312
           },
           "name": "protectedResourceMetadataUrl",
           "type": {
@@ -28979,7 +29033,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 261
+            "line": 282
           },
           "name": "router",
           "type": {
@@ -28993,7 +29047,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 296
+            "line": 317
           },
           "name": "sessionTable",
           "optional": true,
@@ -29008,7 +29062,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 311
+            "line": 332
           },
           "name": "streamSpillBucket",
           "optional": true,
@@ -29023,7 +29077,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 301
+            "line": 322
           },
           "name": "streamTable",
           "optional": true,
@@ -29038,7 +29092,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 306
+            "line": 327
           },
           "name": "taskTable",
           "optional": true,
@@ -29060,7 +29114,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/remote-mcp-server.ts",
-        "line": 31
+        "line": 32
       },
       "name": "AppTheoryRemoteMcpServerProps",
       "properties": [
@@ -29072,7 +29126,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 52
+            "line": 53
           },
           "name": "handler",
           "type": {
@@ -29089,7 +29143,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 124
+            "line": 125
           },
           "name": "actorPath",
           "optional": true,
@@ -29107,7 +29161,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 97
+            "line": 98
           },
           "name": "allowTestInvoke",
           "optional": true,
@@ -29124,7 +29178,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 58
+            "line": 59
           },
           "name": "apiName",
           "optional": true,
@@ -29135,14 +29189,14 @@
         {
           "abstract": true,
           "docs": {
-            "default": "undefined (derived from `authorizer`, or `NONE` when no authorizer is set)",
+            "default": "undefined (derived from `authorizer`, or `NONE` when `publicTransport` is true)",
             "remarks": "Usually omitted: when `authorizer` is set, API Gateway derives the type\nfrom the authorizer itself. Set this explicitly to override that inference.",
             "summary": "Optional API Gateway authorization type for the MCP routes."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 245
+            "line": 266
           },
           "name": "authorizationType",
           "optional": true,
@@ -29153,14 +29207,14 @@
         {
           "abstract": true,
           "docs": {
-            "default": "undefined (no authorizer)",
-            "remarks": "This adds edge-level authorization in front of the Lambda handler. It does\nnot replace the app-level OAuth middleware, which still owns the RFC 9728\ndiscovery challenge and bearer-token validation.\n\nWhen omitted, the routes keep API Gateway's open default\n(`AuthorizationType.NONE`).",
+            "default": "undefined (requires `publicTransport: true`)",
+            "remarks": "This adds edge-level authorization in front of the Lambda handler. It does\nnot replace the app-level OAuth middleware, which still owns the RFC 9728\ndiscovery challenge and bearer-token validation.\n\nThe construct fails closed: pass this, or `publicTransport: true`. There is\nno silent default, because API Gateway's default is an open method, so an\nMCP transport behind no edge control would be a server anyone on the\ninternet can drive.",
             "summary": "Optional API Gateway authorizer applied to the MCP routes."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 235
+            "line": 238
           },
           "name": "authorizer",
           "optional": true,
@@ -29178,7 +29232,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 80
+            "line": 81
           },
           "name": "cors",
           "optional": true,
@@ -29204,7 +29258,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 64
+            "line": 65
           },
           "name": "description",
           "optional": true,
@@ -29221,7 +29275,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 86
+            "line": 87
           },
           "name": "domain",
           "optional": true,
@@ -29238,7 +29292,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 141
+            "line": 142
           },
           "name": "enableSessionTable",
           "optional": true,
@@ -29256,7 +29310,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 163
+            "line": 164
           },
           "name": "enableStreamTable",
           "optional": true,
@@ -29274,7 +29328,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 186
+            "line": 187
           },
           "name": "enableTaskTable",
           "optional": true,
@@ -29292,7 +29346,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 135
+            "line": 136
           },
           "name": "enableWellKnownMcpDiscovery",
           "optional": true,
@@ -29310,12 +29364,30 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 47
+            "line": 48
           },
           "name": "namingContext",
           "optional": true,
           "type": {
             "fqn": "@theory-cloud/apptheory-cdk.AppTheoryNamingContext"
+          }
+        },
+        {
+          "abstract": true,
+          "docs": {
+            "default": "false",
+            "remarks": "This is the named public choice the construct requires when no `authorizer`\nis passed. Set it to `true` only for a transport that is meant to be\nreachable without API Gateway authorization — a local harness, a public\ndemo, or an endpoint whose only control is the runtime's own bearer\nmiddleware. The methods then synthesize `AuthorizationType.NONE`, exactly\nas a public deployment needs, and the deployment says so in one place a\nreviewer can grep for.\n\nMutually exclusive with `authorizer`: a transport that carries an authorizer\nis not public, and passing both is a contradiction the construct refuses.",
+            "summary": "Whether the MCP transport is deliberately public."
+          },
+          "immutable": true,
+          "locationInModule": {
+            "filename": "lib/remote-mcp-server.ts",
+            "line": 256
+          },
+          "name": "publicTransport",
+          "optional": true,
+          "type": {
+            "primitive": "boolean"
           }
         },
         {
@@ -29328,7 +29400,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 108
+            "line": 109
           },
           "name": "scopePermissionToMethod",
           "optional": true,
@@ -29345,7 +29417,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 147
+            "line": 148
           },
           "name": "sessionTableName",
           "optional": true,
@@ -29362,7 +29434,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 153
+            "line": 154
           },
           "name": "sessionTtlMinutes",
           "optional": true,
@@ -29379,7 +29451,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 70
+            "line": 71
           },
           "name": "stage",
           "optional": true,
@@ -29397,7 +29469,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 221
+            "line": 222
           },
           "name": "streamMaxEventBytes",
           "optional": true,
@@ -29415,7 +29487,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 211
+            "line": 212
           },
           "name": "streamSpillInlineMaxBytes",
           "optional": true,
@@ -29432,7 +29504,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 169
+            "line": 170
           },
           "name": "streamTableName",
           "optional": true,
@@ -29449,7 +29521,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 175
+            "line": 176
           },
           "name": "streamTtlMinutes",
           "optional": true,
@@ -29466,7 +29538,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 192
+            "line": 193
           },
           "name": "taskTableName",
           "optional": true,
@@ -29483,7 +29555,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/remote-mcp-server.ts",
-            "line": 198
+            "line": 199
           },
           "name": "taskTtlMinutes",
           "optional": true,
@@ -29608,7 +29680,7 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/naming.ts",
-        "line": 614
+        "line": 636
       },
       "methods": [
         {
@@ -29618,7 +29690,7 @@
           },
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 1002
+            "line": 1024
           },
           "name": "compileVisibilityPolicyJson",
           "parameters": [
@@ -29648,7 +29720,7 @@
           },
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 931
+            "line": 953
           },
           "name": "derivedNamesJson",
           "parameters": [
@@ -29673,7 +29745,7 @@
           },
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 1084
+            "line": 1120
           },
           "name": "keeperDecision",
           "parameters": [
@@ -29710,7 +29782,7 @@
           },
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 694
+            "line": 716
           },
           "name": "logGroupName",
           "parameters": [
@@ -29740,7 +29812,7 @@
           },
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 683
+            "line": 705
           },
           "name": "logSourcePrefix",
           "parameters": [
@@ -29764,7 +29836,7 @@
           },
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 1072
+            "line": 1105
           },
           "name": "manifestJson",
           "parameters": [
@@ -29788,7 +29860,7 @@
           },
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 669
+            "line": 691
           },
           "name": "namespaced",
           "parameters": [
@@ -29812,7 +29884,7 @@
           },
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 799
+            "line": 821
           },
           "name": "namingScope",
           "parameters": [
@@ -29837,7 +29909,7 @@
           },
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 713
+            "line": 735
           },
           "name": "physicalName",
           "parameters": [
@@ -29873,7 +29945,7 @@
           },
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 993
+            "line": 1015
           },
           "name": "ruleVersion",
           "parameters": [
@@ -29897,7 +29969,7 @@
           },
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 676
+            "line": 698
           },
           "name": "s3AccountRegionalSuffix",
           "parameters": [
@@ -29922,7 +29994,7 @@
           },
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 976
+            "line": 998
           },
           "name": "selectorMatches",
           "parameters": [
@@ -29952,7 +30024,7 @@
           },
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 984
+            "line": 1006
           },
           "name": "sourceVisible",
           "parameters": [
@@ -29983,7 +30055,7 @@
           },
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 903
+            "line": 925
           },
           "name": "synthCheck",
           "parameters": [
@@ -30018,7 +30090,7 @@
           },
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 627
+            "line": 649
           },
           "name": "validateContext",
           "parameters": [
@@ -30038,7 +30110,7 @@
           },
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 660
+            "line": 682
           },
           "name": "validateHostedNamespace",
           "parameters": [
@@ -30058,7 +30130,7 @@
           },
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 828
+            "line": 850
           },
           "name": "validatePhysicalName",
           "parameters": [
@@ -30084,7 +30156,7 @@
           },
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 964
+            "line": 986
           },
           "name": "validateSelector",
           "parameters": [
@@ -30099,11 +30171,12 @@
         },
         {
           "docs": {
+            "remarks": "The tenant attribution comes from the naming context values, which are the\none source of truth for the namespace, app and stage every entry under it\nbelongs to.",
             "summary": "Assemble the published manifest (the preview minus `notMatchedNow`)."
           },
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 1060
+            "line": 1086
           },
           "name": "visibilityManifest",
           "parameters": [
@@ -30144,7 +30217,7 @@
           },
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 1040
+            "line": 1062
           },
           "name": "visibilityPreview",
           "parameters": [
@@ -34401,12 +34474,27 @@
         {
           "abstract": true,
           "docs": {
+            "summary": "The app instance id the manifest's entries belong to."
+          },
+          "immutable": true,
+          "locationInModule": {
+            "filename": "lib/naming.ts",
+            "line": 348
+          },
+          "name": "app",
+          "type": {
+            "primitive": "string"
+          }
+        },
+        {
+          "abstract": true,
+          "docs": {
             "summary": "The selectors, as the statement of what future sources will match."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 346
+            "line": 368
           },
           "name": "future",
           "type": {
@@ -34421,7 +34509,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 341
+            "line": 363
           },
           "name": "matchedNow",
           "type": {
@@ -34436,14 +34524,45 @@
         {
           "abstract": true,
           "docs": {
+            "remarks": "This is the tenant attribution. A hosted deployment (contract section 1,\nr5) is placed on a tenant's behalf under that tenant's namespace, in a\npooled account where another tenant may run the same app and stage; the\nparameter path carries only `{app}/{stage}`, so the namespace is what tells\na reader whose sources it was handed. The platform default is the reserved\nnamespace `theorycloud`.",
+            "summary": "The namespace the manifest's entries belong to."
+          },
+          "immutable": true,
+          "locationInModule": {
+            "filename": "lib/naming.ts",
+            "line": 343
+          },
+          "name": "namespace",
+          "type": {
+            "primitive": "string"
+          }
+        },
+        {
+          "abstract": true,
+          "docs": {
             "summary": "First 12 hex characters of the canonical rules hash."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/naming.ts",
-            "line": 336
+            "line": 358
           },
           "name": "ruleVersion",
+          "type": {
+            "primitive": "string"
+          }
+        },
+        {
+          "abstract": true,
+          "docs": {
+            "summary": "The stage id the manifest's entries belong to."
+          },
+          "immutable": true,
+          "locationInModule": {
+            "filename": "lib/naming.ts",
+            "line": 353
+          },
+          "name": "stage",
           "type": {
             "primitive": "string"
           }
@@ -34460,7 +34579,7 @@
       "kind": "enum",
       "locationInModule": {
         "filename": "lib/keeper-visibility.ts",
-        "line": 17
+        "line": 21
       },
       "members": [
         {
@@ -36232,6 +36351,6 @@
       "symbolId": "lib/path-routed-frontend:SpaOriginConfig"
     }
   },
-  "version": "7.7.0",
-  "fingerprint": "fEnwvvhHaC35r5mFC5S/GaOESFaTMw37qWyenLCoRdo="
+  "version": "7.8.0-rc.1",
+  "fingerprint": "NYDCvQqQIyT99b4z3L8WjPHxvBvrFwYUS2oAddpvLjs="
 }

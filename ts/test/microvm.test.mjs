@@ -2022,10 +2022,15 @@ test("microvm controller route adapter enforces auth and tenant binding", async 
     ids: { newID: () => "route-session" },
     clock: { now: () => new Date(1000) },
     logging: { disabled: true },
+    namespace_claim: "namespace_id",
   });
   const app = createApp({
     tier: "p1",
-    authHook: (ctx) => `identity:${ctx.tenantId}`,
+    authPrincipalHook: () => ({
+      identity: "identity:tenant-1",
+      claims: { tenant_id: "tenant-1", namespace_id: "namespace-1" },
+    }),
+    tenantClaim: "tenant_id",
   });
   registerMicroVMControllerRoutes(app, controller);
 
@@ -2100,10 +2105,15 @@ test("microvm controller route adapter returns 403 for a session owner mismatch"
     ids: { newID: () => "owner-session" },
     clock: { now: () => new Date(1000) },
     logging: { disabled: true },
+    namespace_claim: "namespace_id",
   });
   const owner = createApp({
     tier: "p1",
-    authHook: () => "identity:owner",
+    authPrincipalHook: () => ({
+      identity: "identity:owner",
+      claims: { tenant_id: "tenant-1", namespace_id: "namespace-1" },
+    }),
+    tenantClaim: "tenant_id",
   });
   registerMicroVMControllerRoutes(owner, controller);
 
@@ -2130,7 +2140,11 @@ test("microvm controller route adapter returns 403 for a session owner mismatch"
 
   const other = createApp({
     tier: "p1",
-    authHook: () => "identity:other",
+    authPrincipalHook: () => ({
+      identity: "identity:other",
+      claims: { tenant_id: "tenant-1", namespace_id: "namespace-1" },
+    }),
+    tenantClaim: "tenant_id",
   });
   registerMicroVMControllerRoutes(other, controller);
   const denied = await other.serve({
@@ -2156,6 +2170,7 @@ test("microvm controller route adapter binds tenant to the verified claim", asyn
     ids: { newID: () => "claim-session" },
     clock: { now: () => new Date(1000) },
     logging: { disabled: true },
+    namespace_claim: "namespace_id",
   });
 
   const claimApp = (claims) => {
@@ -2190,7 +2205,7 @@ test("microvm controller route adapter binds tenant to the verified claim", asyn
   };
 
   const headerMismatch = await serve(
-    claimApp({ tenant_id: "tenant-1" }),
+    claimApp({ tenant_id: "tenant-1", namespace_id: "namespace-1" }),
     "POST",
     "/microvms",
     runBody,
@@ -2203,7 +2218,7 @@ test("microvm controller route adapter binds tenant to the verified claim", asyn
   );
 
   const bodyMismatch = await serve(
-    claimApp({ tenant_id: "tenant-1" }),
+    claimApp({ tenant_id: "tenant-1", namespace_id: "namespace-1" }),
     "POST",
     "/microvms",
     runBody,
@@ -2224,7 +2239,10 @@ test("microvm controller route adapter binds tenant to the verified claim", asyn
     MICROVM_ERROR_TENANT_BINDING_VIOLATION,
   );
 
-  const invokeMismatch = await claimApp({ tenant_id: "tenant-1" }).serve({
+  const invokeMismatch = await claimApp({
+    tenant_id: "tenant-1",
+    namespace_id: "namespace-1",
+  }).serve({
     method: "GET",
     path: "/microvms/claim-session/invoke/hello",
     query: { tenant_id: ["tenant-2"] },
@@ -2239,7 +2257,11 @@ test("microvm controller route adapter binds tenant to the verified claim", asyn
     MICROVM_ERROR_TENANT_BINDING_VIOLATION,
   );
 
-  const bound = await serve(claimApp({ tenant_id: "tenant-1" }), "POST", "/microvms", {
+  const bound = await serve(
+    claimApp({ tenant_id: "tenant-1", namespace_id: "namespace-1" }),
+    "POST",
+    "/microvms",
+    {
     ...runBody,
     tenant_id: "tenant-1",
   });

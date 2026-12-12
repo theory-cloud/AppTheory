@@ -1593,6 +1593,7 @@ def compare_microvm_controller_route_fixture(
         clock=lambda: 1_700_000_000.0,
         deployment_defaults=setup["deployment_defaults"],
         logging={"disabled": True},
+        namespace_claim=setup["namespace_claim"],
     )
     if setup["seed_session"]:
         seeded = controller.handle(microvm_controller_route_run_request(runtime, setup))
@@ -1607,13 +1608,17 @@ def compare_microvm_controller_route_fixture(
 
     kwargs: dict[str, Any] = {"tier": "p1"}
     if setup["authenticated"]:
+        # The controller route surface binds every request to the verified principal, so
+        # an authenticated fixture carries the tenant and namespace claims that authorize
+        # it. A fixture that names no claim keeps the identity-only hook and is refused.
         if setup["tenant_claim"] and setup["principal_tenant_id"]:
-            claim = setup["tenant_claim"]
-            principal_tenant = setup["principal_tenant_id"]
-            kwargs["auth_principal_hook"] = lambda _ctx, _claim=claim, _tenant=principal_tenant: runtime.AuthPrincipal(
-                identity="subject-1", claims={_claim: _tenant}
+            claims = {setup["tenant_claim"]: setup["principal_tenant_id"]}
+            if setup["namespace_claim"] and setup["principal_namespace_id"]:
+                claims[setup["namespace_claim"]] = setup["principal_namespace_id"]
+            kwargs["auth_principal_hook"] = lambda _ctx, _claims=dict(claims): runtime.AuthPrincipal(
+                identity="subject-1", claims=dict(_claims)
             )
-            kwargs["tenant_claim"] = claim
+            kwargs["tenant_claim"] = setup["tenant_claim"]
         else:
             kwargs["auth_hook"] = lambda _ctx: "subject-1"
     route_app = runtime.create_app(**kwargs)
@@ -1923,6 +1928,8 @@ def normalize_microvm_controller_route_setup(setup: dict[str, Any]) -> dict[str,
         "session_id": session_id,
         "tenant_claim": str(setup.get("tenant_claim") or "").strip(),
         "principal_tenant_id": str(setup.get("principal_tenant_id") or "").strip(),
+        "namespace_claim": str(setup.get("namespace_claim") or "").strip(),
+        "principal_namespace_id": str(setup.get("principal_namespace_id") or "").strip(),
         "deployment_defaults": normalize_microvm_deployment_defaults(
             setup.get("deployment_defaults") or {}
         ),

@@ -66,6 +66,7 @@ asserted_stacks=(
   "SqsQueueExample"
   "AppTheoryWebFunctionExample"
   "AppTheoryWebFunctionPythonExample"
+  "AppTheoryLocalTls"
 )
 
 if ! command -v node >/dev/null 2>&1; then

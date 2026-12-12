@@ -160,7 +160,7 @@ function pythonEntryPoint(app) {
  * });
  */
 class AppTheoryWebFunction extends constructs_1.Construct {
-    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryWebFunction", version: "7.7.0" };
+    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryWebFunction", version: "7.8.0-rc.1" };
     /**
      * The Web Function, its revision, and the endpoint it creates.
      */

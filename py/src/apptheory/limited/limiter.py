@@ -13,6 +13,7 @@ from tabletheory_py import (
     UpdateAdd,
     UpdateSetIfNotExists,
 )
+from tabletheory_py.errors import ThrottledError
 
 from apptheory.clock import Clock, RealClock
 from apptheory.limited.errors import RateLimiterError, new_error, wrap_error
@@ -37,6 +38,51 @@ from apptheory.limited.types import (
     UsageWindow,
 )
 
+# The closed set of storage failure codes a limiter may tolerate when fail_open is
+# enabled. Every one says "not now" -- a throttled or unavailable table -- and
+# none says "you may proceed", which is why nothing outside this list may admit.
+AVAILABILITY_FAILURE_CODES = frozenset(
+    {
+        "ProvisionedThroughputExceededException",
+        "ThrottlingException",
+        "Throttling",
+        "RequestLimitExceeded",
+        "SlowDown",
+        "InternalServerError",
+        "InternalServerErrorException",
+        "ServiceUnavailable",
+        "ServiceUnavailableException",
+        "RequestTimeout",
+        "RequestTimeoutException",
+    }
+)
+
+
+def _storage_error_code(err: BaseException) -> str:
+    """Reads the structural error code a storage failure carries, if any."""
+    for attribute in ("code", "ErrorCode", "name"):
+        value = getattr(err, attribute, None)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def is_availability_failure(err: BaseException | None) -> bool:
+    """Reports whether err is a recognized storage availability failure.
+
+    The classification is deliberately narrow: TableTheory's own throttling error,
+    or a storage error carrying one of the documented throttling/service codes. A
+    credential error, a validation error, a cancellation, a programming error and
+    anything unclassified all answer False. An unrecognized failure is a
+    configuration signal, and admitting on it turns a misconfiguration into an
+    open door.
+    """
+    if err is None:
+        return False
+    if isinstance(err, ThrottledError):
+        return True
+    return _storage_error_code(err) in AVAILABILITY_FAILURE_CODES
+
 
 def default_config() -> Config:
     return Config(
@@ -45,7 +91,7 @@ def default_config() -> Config:
         default_burst_capacity=10,
         enable_burst_capacity=False,
         enable_soft_limits=False,
-        fail_open=True,
+        fail_open=False,
         table_name="rate-limits",
         consistent_read=False,
         ttl_hours=1,
@@ -209,7 +255,7 @@ class DynamoRateLimiter:
         try:
             items = self.table.batch_get(keys, consistent_read=bool(cfg.consistent_read))
         except Exception as exc:
-            if cfg.fail_open:
+            if cfg.fail_open and is_availability_failure(exc):
                 return LimitDecision(
                     allowed=True,
                     current_count=0,
@@ -389,7 +435,7 @@ class DynamoRateLimiter:
         except Exception as exc:
             if _is_condition_failed(exc):
                 return self._handle_single_window_condition_failed(key, now, window, limit, entry)
-            if cfg.fail_open:
+            if cfg.fail_open and is_availability_failure(exc):
                 return LimitDecision(allowed=True, current_count=0, limit=int(limit), resets_at=window.end)
             raise wrap_error(exc, "internal_error", "failed to check and increment rate limit") from exc
 
@@ -408,7 +454,7 @@ class DynamoRateLimiter:
         except NotFoundError:
             return self._create_single_window_entry(key, now, window, limit)
         except Exception as exc:
-            if cfg.fail_open:
+            if cfg.fail_open and is_availability_failure(exc):
                 return LimitDecision(allowed=True, current_count=0, limit=int(limit), resets_at=window.end)
             raise wrap_error(exc, "internal_error", "failed to load rate limit entry") from exc
 
@@ -463,7 +509,7 @@ class DynamoRateLimiter:
         except Exception as exc:
             if _is_condition_failed(exc):
                 return self.check_and_increment(key)
-            if cfg.fail_open:
+            if cfg.fail_open and is_availability_failure(exc):
                 return LimitDecision(allowed=True, current_count=0, limit=int(limit), resets_at=window.end)
             raise wrap_error(exc, "internal_error", "failed to create rate limit entry") from exc
 
@@ -546,7 +592,7 @@ class DynamoRateLimiter:
                     int((decision.resets_at - now).total_seconds() * 1000),
                 )
                 return decision
-            if cfg.fail_open:
+            if cfg.fail_open and is_availability_failure(exc):
                 return LimitDecision(allowed=True, current_count=0, limit=int(primary_limit), resets_at=windows[0].end)
             raise wrap_error(exc, "internal_error", "failed to check and increment rate limit") from exc
 
@@ -563,7 +609,7 @@ class DynamoRateLimiter:
             out = self.table.get(primary_entry.pk, primary_entry.sk, consistent_read=bool(cfg.consistent_read))
             count = int(out.count)
         except Exception as exc:
-            if cfg.fail_open:
+            if cfg.fail_open and is_availability_failure(exc):
                 return LimitDecision(allowed=True, current_count=0, limit=int(primary_limit), resets_at=primary.end)
             raise wrap_error(exc, "internal_error", "failed to load updated rate limit entry") from exc
 

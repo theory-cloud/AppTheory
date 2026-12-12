@@ -493,10 +493,21 @@ export function visibilityPreview(rules, sources) {
         future: futureRules(rules),
     };
 }
-/** Assemble the published manifest (no `not_matched_now`). */
-export function visibilityManifest(rules, sources) {
+/**
+ * Assemble the published manifest (no `not_matched_now`).
+ *
+ * The manifest carries the tenant attribution: a hosted deployment is placed on
+ * a tenant's behalf under that tenant's namespace, in a pooled account where
+ * another tenant may run the same app and stage, so the parameter path
+ * (`{app}/{stage}`) alone does not say whose sources a reader was handed.
+ */
+export function visibilityManifest(context, rules, sources) {
+    validateNamingContext(context);
     const preview = visibilityPreview(rules, sources);
     return {
+        namespace: context.namespace ?? LOG_SOURCE_PREFIX,
+        app: context.app,
+        stage: context.stage,
         rule_version: preview.rule_version,
         matched_now: preview.matched_now,
         future: preview.future,

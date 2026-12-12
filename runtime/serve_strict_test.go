@@ -175,3 +175,97 @@ func TestHandle_FailsClosedOnInvalidRegistrations(t *testing.T) {
 		})
 	}
 }
+
+// Row 27: docs/core-patterns.md overstated what registration guarantees. The
+// guarantee is narrower, and this test holds the corrected claim: a refused
+// registration reports the canonical AppTheoryError, registers nothing for that
+// entry, leaves every route that did register serving — so the table is partial,
+// the runtime publishes no completeness signal, and a request whose own route was
+// refused can still be answered by a less specific route that remains registered.
+func TestRepro_AT27RefusedRouteLeavesADocumentedPartialTable(t *testing.T) {
+	ok := func(*Context) (*Response, error) { return Text(200, "ok"), nil }
+
+	app := New(WithTier(TierP0))
+	app.Get("/before", ok)
+	app.Get("/{proxy+}", ok)
+
+	// The conditionally registered, authorization-bearing route is refused: its
+	// handler is missing, which registration cannot distinguish from a typo.
+	if _, err := app.GetStrict("/admin/secret", nil); err == nil {
+		t.Fatal("expected the registration to be refused")
+	} else {
+		appErr, isAppTheoryError := err.(*AppTheoryError)
+		if !isAppTheoryError {
+			t.Fatalf("expected *AppTheoryError, got %T (%v)", err, err)
+		}
+		if appErr.Code != errorCodeBadRequest || appErr.StatusCode != 400 {
+			t.Fatalf("expected the canonical registration error, got %#v", appErr)
+		}
+		if !strings.Contains(appErr.Message, "route handler is nil") {
+			t.Fatalf("expected the error to name the refused entry's reason, got %q", appErr.Message)
+		}
+	}
+
+	// The table is partial, not broken: registration still works afterwards and
+	// every route that did register keeps serving.
+	app.Get("/after", ok)
+	for _, path := range []string{"/before", "/after"} {
+		if resp := app.Serve(context.Background(), Request{Method: "GET", Path: path}); resp.Status != 200 {
+			t.Fatalf("expected %s to serve from the partial table, got %d body=%s", path, resp.Status, resp.Body)
+		}
+	}
+
+	// The documented hazard: the refused path is served by the less specific route
+	// that is still registered, so a registration that never happened does not make
+	// the path unreachable. This is what "log and continue" hides.
+	refusedPath := app.Serve(context.Background(), Request{Method: "GET", Path: "/admin/secret"})
+	if refusedPath.Status != 200 || string(refusedPath.Body) != "ok" {
+		t.Fatalf("expected the still-registered catch-all route to answer the refused path, got %d body=%s", refusedPath.Status, refusedPath.Body)
+	}
+
+	// With nothing less specific registered the refused path is simply absent, and
+	// a 404 is not a completeness signal: the runtime never reports that the
+	// intended table failed to install.
+	bare := New(WithTier(TierP0))
+	bare.Get("/before", ok)
+	if _, err := bare.GetStrict("/admin/secret", nil); err == nil {
+		t.Fatal("expected the registration to be refused")
+	}
+	if got := bare.Serve(context.Background(), Request{Method: "GET", Path: "/admin/secret"}).Status; got != 404 {
+		t.Fatalf("expected 404 for the path only the refused entry matched, got %d", got)
+	}
+	if got := bare.Serve(context.Background(), Request{Method: "GET", Path: "/before"}).Status; got != 200 {
+		t.Fatalf("expected the registered route to still serve, got %d", got)
+	}
+}
+
+// Control for row 27: an app whose registrations all succeeded serves its whole
+// route table, including its not-found and method-not-allowed decisions.
+func TestControl_AT27CompleteRouteTableStillServes(t *testing.T) {
+	handler := func(*Context) (*Response, error) { return Text(200, "ok"), nil }
+
+	app := New(WithTier(TierP1))
+	if _, err := app.GetStrict("/ping", handler); err != nil {
+		t.Fatalf("expected GetStrict to succeed, got err: %v", err)
+	}
+	if _, err := app.GetStrict("/badge/{id}", handler); err != nil {
+		t.Fatalf("expected GetStrict to succeed, got err: %v", err)
+	}
+
+	resp := app.Serve(context.Background(), Request{Method: "GET", Path: "/ping"})
+	if resp.Status != 200 {
+		t.Fatalf("expected 200 from a complete route table, got %d body=%s", resp.Status, resp.Body)
+	}
+	resp = app.Serve(context.Background(), Request{Method: "GET", Path: "/badge/7"})
+	if resp.Status != 200 {
+		t.Fatalf("expected 200 from a registered parameter route, got %d body=%s", resp.Status, resp.Body)
+	}
+	resp = app.Serve(context.Background(), Request{Method: "GET", Path: "/missing"})
+	if resp.Status != 404 {
+		t.Fatalf("expected 404 from a complete route table, got %d", resp.Status)
+	}
+	resp = app.Serve(context.Background(), Request{Method: "POST", Path: "/ping"})
+	if resp.Status != 405 {
+		t.Fatalf("expected 405 from a complete route table, got %d", resp.Status)
+	}
+}

@@ -25,11 +25,83 @@ Release automation is driven by Conventional Commits. `feat:` and `fix:` entries
 
 Upgrade policy is maintained separately from the generated changelog. When a minor line changes runtime behavior, deployment defaults, dependency floors, generated-artifact expectations, or deprecation posture, update `UPGRADING.md` in the same change or release-prep PR. The changelog lists commits; `UPGRADING.md` lists consumer action and per-line compatibility notes.
 
-### Release-note corrections
+### Release line versioning
+
+A release line declares its own version; a candidate is never remembered. `.github/release-lane.json` holds the
+declaration both generation lanes read:
+
+```json
+"releaseLines": {
+  "premain": {
+    "config": "release-please-config.premain.json",
+    "manifest": ".release-please-manifest.premain.json",
+    "maxBump": "minor"
+  },
+  "main": {
+    "config": "release-please-config.json",
+    "manifest": ".release-please-manifest.json",
+    "maxBump": "minor"
+  }
+}
+```
+
+`scripts/compute-release-line-version.sh` turns that declaration plus local history into the version the lane
+cuts, and both generated release PR producers hand it to pinned `release-please@17.11.2` as `--release-as`. The
+generated pull request, its notes and every version file are still rendered by release-please; only the version
+number is declared instead of recomputed.
+
+The computed bump is release-please's own bump, capped at the declared `maxBump`:
+
+| Commits since the recorded release | release-please bump | premain candidate with `maxBump: minor` |
+| --- | --- | --- |
+| a `!` marker or `BREAKING CHANGE:` footer | major | next minor (`7.7.0` → `7.8.0-rc`) |
+| `feat:` | minor | next minor (`7.7.0` → `7.8.0-rc`) |
+| anything else conventional | patch | next patch (`7.7.0` → `7.7.1-rc`) |
+
+A `!` marker stays breaking intent: the generated release notes still record it, and the fixture-level
+regression still proves a contract change. It just never moves the major by itself, because the operator judges
+"breaking" against real consumers and this repository's markers are permanent history — `7.5.0-rc.1`, `7.6.0`
+and `7.7.0` each needed a hand-added `Release-As:` footer, and the candidate that did not carry one was generated
+as `8.0.0-rc` (#1364) and re-broke the CDK artifact sync. No `Release-As:` footer is required any more, and none
+should be added to a release branch to steer a version.
+
+The declaration is not a `release-please-config*.json` key because pinned `17.11.2` has no key that demotes a
+breaking marker above 1.0: its config schema is `additionalProperties: false`; `bump-minor-pre-major` and
+`bump-patch-for-minor-pre-major` apply only below `1.0.0`; `always-bump-minor` ignores commits and preserves the
+existing prerelease, so a second RC in one cycle would re-bump the line instead of advancing the counter; and a
+repository-owned `versioning` name throws in `build/src/factories/versioning-strategy-factory.js`, which the
+publish workflows load too because they run `googleapis/release-please-action` over the same config file. The
+explicit version is the override that pinned release-please does support, and the stable lane already used it to
+promote the RC baseline.
+
+Cycle rule: once the prerelease line has cut `X.Y.Z-rc[.N]`, the line is declared for that cycle, so a further
+candidate only advances the counter (`7.8.0-rc` → `7.8.0-rc.1`). The stable lane first promotes the prerelease RC
+baseline when `premain` leads `main`, and only then applies the capped bump. Neither lane reads `VERSION` or a
+manifest to decide a version; both are written by the generated release PR.
+
+#### Cutting a deliberate major
+
+A major is a declared decision, and the declaration is the only way to leave the line:
+
+1. Change `releaseLines.premain.maxBump` and `releaseLines.main.maxBump` to `major` in `.github/release-lane.json`
+   on `staging`, in a `feat(`-typed commit so the change itself is release-visible, and state the reason, the
+   consumer-visible break and the migration path in `UPGRADING.md` in the same change.
+2. Cut the major on the next promotion. While `maxBump` is `major`, a `!` marker computes the major exactly as
+   pinned release-please would, which is the declared behavior for that cycle.
+3. Restore `maxBump` to `minor` after the major ships, so the line goes back to never computing a major from a
+   marker. Leaving `major` declared is the same standing accidental-major path this declaration removes.
+
+A Go module major also moves the module's semantic import version and the CDK/jsii major surface, so bundle
+those in the same major cycle. `scripts/verify-release-workflows.sh` verifies the declaration
+exists with a supported `maxBump` for both lanes, that both lanes pass the computed version to release-please, and
+runs `scripts/test-release-line-version.sh`, the offline regression over a recorded history containing released
+`!` commits, on every staging pull request.
+
+
 
 Release Please never regenerates a past release section, so a published release note is frozen at the shape it had when its tag was cut and a hand edit to it would be dropped or duplicated on the next generated release. Corrections to already-published release notes are therefore recorded in [`release-notes-corrections.md`](./release-notes-corrections.md), which names the incomplete note, the omitted or wrong entry with its commit and pull request, and the consumer action. The correcting change lands as a release-visible `fix:` or `feat:` commit so the next generated release section carries the correction; a `docs:`-typed commit alone is not rendered. Published tags and release assets are immutable, so an edit to a published GitHub Release body is an operator action, recorded as such on that page.
 
-The full rubric runs only for PRs targeting `staging`. Generated release PRs get their required release contexts from the code-owner review of the pull request, not from a dispatch. The standalone `Verify deterministic builds` CI job also runs only for PRs targeting `staging`; a generated release PR must not require or wait for that skipped context. The `Examples (local harness)` workflow also runs only for PRs targeting `staging`: `premain` and `main` derive from `staging`, so the harness has already run on the same tree before promotion and a second run there only repeats it. `premain` and `main` run release hygiene, branch version sync, release-branch provenance, package build, and publish postcondition checks; they must not run the full rubric or deterministic-build job on release publish paths.
+The full rubric runs only for PRs targeting `staging`. Generated release PRs get their required release contexts from the code-owner review of the pull request, not from a dispatch. The standalone `Verify deterministic builds` CI job also runs only for PRs targeting `staging`; a generated release PR must not require or wait for that skipped context. The `Examples harness evidence` workflow also runs only for PRs targeting `staging`: `premain` and `main` derive from `staging`, so the harness has already run on the same tree before promotion and a second run there only repeats it. `premain` and `main` run release hygiene, branch version sync, release-branch provenance, package build, and publish postcondition checks; they must not run the full rubric or deterministic-build job on release publish paths.
 
 Generated release PRs have one eligible CI event. Release Please version commits and generated-artifact sync
 commits carry `[skip ci]` in the commit body so their automation-originated `pull_request` `opened` and

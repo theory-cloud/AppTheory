@@ -367,6 +367,41 @@ fi
 pass_count=$((pass_count + 1))
 echo "test-validation-evidence: PASS fork PR fails closed without executing"
 
+# 0a. The CI entry point fails closed on a record that exists but does not apply
+#     to this tree. A product byte changed after collection is not the same case
+#     as a missing record: a verifier that only refuses absence would pass a
+#     pull request whose evidence describes a different tree. The refusal names
+#     the local collection command, and the committed record is left exactly as
+#     it was -- verification never re-produces evidence.
+printf 'tampered-after-collection\n' >>"${scratch}/src.txt"
+stale_status=0
+stale_output="$(
+  cd "${scratch}" &&
+    bash scripts/evidence/verify-gate.sh --gate unit --profile default 2>&1
+)" || stale_status=$?
+if [[ "${stale_status:-0}" -eq 0 ]]; then
+  echo "test-validation-evidence: FAIL (the CI entry point accepted a record that does not apply to this tree)" >&2
+  echo "${stale_output}" >&2
+  exit 1
+fi
+for needle in "no applicable evidence record" "produce evidence locally"; do
+  if [[ "${stale_output}" != *"${needle}"* ]]; then
+    echo "test-validation-evidence: FAIL (a stale record did not name ${needle})" >&2
+    echo "${stale_output}" >&2
+    exit 1
+  fi
+done
+if ! grep -Fq '"verdict": "PASS"' "${scratch}/evidence/unit/default.json"; then
+  echo "test-validation-evidence: FAIL (the CI entry point rewrote the record instead of refusing it)" >&2
+  exit 1
+fi
+(
+  cd "${scratch}"
+  git checkout -q -- src.txt
+)
+pass_count=$((pass_count + 1))
+echo "test-validation-evidence: PASS CI entry point refuses a record that does not apply to this tree"
+
 # 2. Same tree, different commit SHA.
 (
   cd "${scratch}"
@@ -1498,6 +1533,85 @@ cp "${tmp}/prod-b.good" "${sched}/evidence/prod-b/default.json"
 expect_ok "rubric verification recovers the consumed record" sched_verify rubric
 pass_count=$((pass_count + 1))
 echo "test-validation-evidence: PASS rubric coverage composition"
+
+# A single-gate collection over a composed record must resolve the consumed
+# gates from the registry, not from the selection. Looking them up in the
+# selection raised an uncaught KeyError (THE-3790), so the whole run crashed with a
+# traceback instead of verifying or reporting a stale record.
+python3 - "${sched}/evidence/rubric/default.json" <<'PYCOMPOSED'
+import json
+import sys
+
+record = json.load(open(sys.argv[1], encoding="utf-8"))
+consumed = sorted(item["gate"] for item in record.get("consumed", []))
+if consumed != ["prod-a", "prod-b"]:
+    raise SystemExit(f"precondition: the prior record must be composed, got {consumed}")
+PYCOMPOSED
+single_status=0
+sched_collect --gate rubric >"${tmp}/single-gate.log" 2>&1 || single_status=$?
+if grep -Fq "Traceback" "${tmp}/single-gate.log"; then
+  echo "test-validation-evidence: FAIL (a single-gate collection over a composed record crashed)" >&2
+  cat "${tmp}/single-gate.log" >&2
+  exit 1
+fi
+if [[ "${single_status}" -ne 0 ]]; then
+  echo "test-validation-evidence: FAIL (a single-gate collection over a composed record did not complete)" >&2
+  cat "${tmp}/single-gate.log" >&2
+  exit 1
+fi
+if ! grep -Fq "action=verified" "${tmp}/single-gate.log"; then
+  echo "test-validation-evidence: FAIL (an unchanged composed record was not verified by the single-gate collection)" >&2
+  cat "${tmp}/single-gate.log" >&2
+  exit 1
+fi
+
+# The same collection over a composed record whose consumed inputs moved must not
+# trust the recorded coverage: it reports inputs changed, re-execute, and runs the
+# gate instead of publishing the stale record as verified.
+mkdir -p "${sched}/src/prod-a"
+printf 'changed\n' >"${sched}/src/prod-a/extra.txt"
+sched_commit "fix: move a composed gate's inputs"
+# The plan says why, actionably, instead of crashing: the recorded coverage names
+# a consumed gate whose inputs moved, so this collection must re-execute.
+stale_status=0
+sched_collect --gate rubric --dry-run >"${tmp}/single-gate-stale.log" 2>&1 || stale_status=$?
+if grep -Fq "Traceback" "${tmp}/single-gate-stale.log"; then
+  echo "test-validation-evidence: FAIL (a stale composed record crashed the collection)" >&2
+  cat "${tmp}/single-gate-stale.log" >&2
+  exit 1
+fi
+if [[ "${stale_status}" -ne 0 ]]; then
+  echo "test-validation-evidence: FAIL (the stale composed plan did not complete)" >&2
+  cat "${tmp}/single-gate-stale.log" >&2
+  exit 1
+fi
+if ! grep -Fq "inputs changed, re-execute" "${tmp}/single-gate-stale.log"; then
+  echo "test-validation-evidence: FAIL (a stale composed record was not reported as inputs changed, re-execute)" >&2
+  cat "${tmp}/single-gate-stale.log" >&2
+  exit 1
+fi
+if ! grep -Fq "would-execute=1" "${tmp}/single-gate-stale.log"; then
+  echo "test-validation-evidence: FAIL (a stale composed record was planned as verified)" >&2
+  cat "${tmp}/single-gate-stale.log" >&2
+  exit 1
+fi
+
+# A real collection of that stale composed record fails closed rather than
+# publishing an unverifiable record: the composed command cannot reuse a moved
+# dependency, so the gate is FAIL and nothing claims otherwise.
+stale_run_status=0
+sched_collect --gate rubric >"${tmp}/single-gate-stale-run.log" 2>&1 || stale_run_status=$?
+if [[ "${stale_run_status}" -eq 0 ]]; then
+  echo "test-validation-evidence: FAIL (a stale composed record was published as verified)" >&2
+  cat "${tmp}/single-gate-stale-run.log" >&2
+  exit 1
+fi
+grep -Fq '"verdict": "FAIL"' "${sched}/evidence/rubric/default.json" || {
+  echo "test-validation-evidence: FAIL (the stale composed run did not retain an honest FAIL record)" >&2
+  exit 1
+}
+pass_count=$((pass_count + 1))
+echo "test-validation-evidence: PASS single-gate collection resolves composed coverage"
 
 # Composition cannot fabricate a pass: a missing product record makes the
 # composed rubric command fail.

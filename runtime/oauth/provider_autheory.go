@@ -589,6 +589,14 @@ func (p *AutheoryProvider) validatorFor(jwksURI string, expected TokenExpectatio
 		FetchTimeout:      p.fetchTimeout,
 		AllowPrivateHosts: p.allowPrivate,
 		AllowedAZP:        expectationAuthorizedParties(expected, p.defaultAZP),
+		// The adapter decides the audience per expectation set at request time,
+		// not per validator: two call sites can share one JWKS endpoint and
+		// require different resources. A non-empty expectation is enforced
+		// exactly; an empty one is an adapter call with no resource binding, which
+		// is the declared posture of a generic token adapter. A resource server
+		// (the MCP facade and everything built on it) always supplies an expected
+		// audience, and the CDK construct derives it from the route.
+		AllowAnyAudience: requiredAudience == "",
 		RequiredAudience: func(*apptheory.Context) (string, error) {
 			return requiredAudience, nil
 		},

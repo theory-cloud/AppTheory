@@ -43,6 +43,21 @@ export interface AppTheoryEventBridgeRuleTargetProps {
      * Passed through to `aws-events-targets.LambdaFunction`.
      */
     readonly targetProps?: targets.LambdaFunctionProps;
+    /**
+     * Whether to grant the target `events:PutEvents` on the bus the rule runs on.
+     *
+     * An event-pattern route publishes back to the bus its rule matched; without
+     * the grant the publish fails at run time with AccessDenied while synthesis
+     * says nothing. The grant is exactly `events:PutEvents` on exactly the rule's
+     * bus ARN — the explicit `eventBus` when one is passed, the account default
+     * bus otherwise — never a wildcard and never `events:*`.
+     *
+     * Set false for a handler this construct cannot modify (an imported function
+     * with no local role) or for one that genuinely never publishes.
+     *
+     * @default true
+     */
+    readonly grantPutEvents?: boolean;
 }
 /**
  * Opinionated wiring for an EventBridge rule with a Lambda target.

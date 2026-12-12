@@ -331,6 +331,28 @@ export interface AppTheoryVisibilityPreview {
  */
 export interface AppTheoryVisibilityManifest {
   /**
+   * The namespace the manifest's entries belong to.
+   *
+   * This is the tenant attribution. A hosted deployment (contract section 1,
+   * r5) is placed on a tenant's behalf under that tenant's namespace, in a
+   * pooled account where another tenant may run the same app and stage; the
+   * parameter path carries only `{app}/{stage}`, so the namespace is what tells
+   * a reader whose sources it was handed. The platform default is the reserved
+   * namespace `theorycloud`.
+   */
+  readonly namespace: string;
+
+  /**
+   * The app instance id the manifest's entries belong to.
+   */
+  readonly app: string;
+
+  /**
+   * The stage id the manifest's entries belong to.
+   */
+  readonly stage: string;
+
+  /**
    * First 12 hex characters of the canonical rules hash.
    */
   readonly ruleVersion: string;
@@ -1056,6 +1078,10 @@ export class AppTheoryResourceNaming {
 
   /**
    * Assemble the published manifest (the preview minus `notMatchedNow`).
+   *
+   * The tenant attribution comes from the naming context values, which are the
+   * one source of truth for the namespace, app and stage every entry under it
+   * belongs to.
    */
   public static visibilityManifest(
     values: AppTheoryNamingContextValues,
@@ -1063,7 +1089,14 @@ export class AppTheoryResourceNaming {
     sources: string[],
   ): AppTheoryVisibilityManifest {
     const preview = AppTheoryResourceNaming.visibilityPreview(values, rules, sources);
-    return { ruleVersion: preview.ruleVersion, matchedNow: preview.matchedNow, future: preview.future };
+    return {
+      namespace: namespaceOf(values),
+      app: values.app,
+      stage: values.stage,
+      ruleVersion: preview.ruleVersion,
+      matchedNow: preview.matchedNow,
+      future: preview.future,
+    };
   }
 
   /**
@@ -1071,6 +1104,9 @@ export class AppTheoryResourceNaming {
    */
   public static manifestJson(manifest: AppTheoryVisibilityManifest): string {
     return JSON.stringify({
+      namespace: manifest.namespace,
+      app: manifest.app,
+      stage: manifest.stage,
       rule_version: manifest.ruleVersion,
       matched_now: manifest.matchedNow,
       future: { include: manifest.future.include ?? [], exclude: manifest.future.exclude ?? [] },

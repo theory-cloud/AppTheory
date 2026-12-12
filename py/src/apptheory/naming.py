@@ -442,10 +442,22 @@ def visibility_preview(context: dict[str, Any], rules: dict[str, Any], sources: 
 
 
 def visibility_manifest(context: dict[str, Any], rules: dict[str, Any], sources: list[str]) -> dict[str, Any]:
-    """Assemble the published manifest (no `not_matched_now`)."""
+    """Assemble the published manifest (no `not_matched_now`).
+
+    The manifest carries the tenant attribution: a hosted deployment is placed on
+    a tenant's behalf under that tenant's namespace, in a pooled account where
+    another tenant may run the same app and stage, so the parameter path
+    (``{app}/{stage}``) alone does not say whose sources a reader was handed.
+    """
     preview = visibility_preview(context, rules, sources)
     del preview["not_matched_now"]
-    return preview
+    attributed = {
+        "namespace": str(context.get("namespace") or LOG_SOURCE_PREFIX),
+        "app": str(context.get("app") or ""),
+        "stage": str(context.get("stage") or ""),
+    }
+    attributed.update(preview)
+    return attributed
 
 
 def keeper_decision(rules: dict[str, Any] | None, logical: str, aws_result: str | None) -> str:

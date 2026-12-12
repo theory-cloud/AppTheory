@@ -703,6 +703,12 @@ func (f *kmsFront) resolveOwned(ctx context.Context, keyID string) (*kmsRunKey, 
 		return nil, false, nil
 	}
 	if run := f.store.runKey(kmsRawKeyID(trimmed)); run != nil {
+		// The front owns this key's material, so only the upstream knows whether
+		// the key may still be used. A Disabled or PendingDeletion key must be
+		// refused before its material produces or opens anything.
+		if err := f.ensureUsable(ctx, trimmed, run.arn); err != nil {
+			return nil, false, err
+		}
 		return run, true, nil
 	}
 	// A stable id is the id the front persists across runs; a caller that
@@ -713,7 +719,11 @@ func (f *kmsFront) resolveOwned(ctx context.Context, keyID string) (*kmsRunKey, 
 	// the current run's keys above keep that v7.0.0 behavior.
 	if raw, local := kmsLocalRawKeyID(trimmed); local {
 		if record := f.store.stable(raw); record != nil {
-			return &kmsRunKey{record: record, arn: stableARN(record)}, true, nil
+			run := &kmsRunKey{record: record, arn: stableARN(record)}
+			if err := f.ensureUsable(ctx, run.arn, run.arn); err != nil {
+				return nil, false, err
+			}
+			return run, true, nil
 		}
 	}
 	if strings.HasPrefix(trimmed, "alias/") || strings.Contains(trimmed, ":alias/") {
@@ -722,18 +732,90 @@ func (f *kmsFront) resolveOwned(ctx context.Context, keyID string) (*kmsRunKey, 
 			return nil, false, err
 		}
 		if run := f.store.runKey(metadata.KeyID); run != nil {
+			if err := f.ensureUsable(ctx, metadata.KeyID, run.arn); err != nil {
+				return nil, false, err
+			}
 			return run, true, nil
 		}
 		if record := f.store.stable(kmsRawKeyID(metadata.KeyID)); record != nil {
-			return &kmsRunKey{record: record, arn: stableARN(record)}, true, nil
+			run := &kmsRunKey{record: record, arn: stableARN(record)}
+			if err := f.ensureUsable(ctx, metadata.KeyID, run.arn); err != nil {
+				return nil, false, err
+			}
+			return run, true, nil
 		}
 	}
 	return nil, false, nil
 }
 
 type kmsKeyMetadata struct {
-	KeyID string
-	ARN   string
+	KeyID    string
+	ARN      string
+	KeyState string
+}
+
+// kmsKeyUsable reports whether a key in this state may produce or open
+// ciphertext. A Disabled key "cannot be used in cryptographic operations" and a
+// PendingDeletion key "can't be used in cryptographic operations" until its
+// waiting period ends; Encrypt, Decrypt, ReEncrypt and GenerateDataKey all
+// refuse with KMSInvalidStateException.
+// https://docs.aws.amazon.com/kms/latest/developerguide/key-state.html
+// https://docs.aws.amazon.com/kms/latest/APIReference/API_Encrypt.html
+func kmsKeyUsable(state string) bool {
+	switch strings.TrimSpace(state) {
+	case "", statusEnabled:
+		// An upstream that reports no state is the generic path: the operation
+		// is not the front's to refuse.
+		return true
+	default:
+		// Disabled, PendingDeletion, PendingImport, Unavailable and any state
+		// this front does not know fail closed.
+		return false
+	}
+}
+
+// ensureUsable refuses an operation on a key the upstream reports as not
+// usable. It is the front's only state decision: every owned cryptographic
+// operation reaches it through resolveOwned, and the ciphertext-addressed
+// Decrypt path reaches it through the record's run binding.
+func (f *kmsFront) ensureUsable(ctx context.Context, keyID string, fallbackARN string) error {
+	metadata, err := f.describeKey(ctx, keyID)
+	if err != nil {
+		// An upstream that cannot describe the key cannot vouch for its state.
+		return err
+	}
+	if kmsKeyUsable(metadata.KeyState) {
+		return nil
+	}
+	named := metadata.ARN
+	if named == "" {
+		named = fallbackARN
+	}
+	return &kmsServiceError{
+		status:  http.StatusBadRequest,
+		payload: kmsInvalidStatePayload(named, metadata.KeyState),
+	}
+}
+
+// kmsInvalidStatePayload builds the documented KMSInvalidStateException body.
+func kmsInvalidStatePayload(keyARN, state string) []byte {
+	reason := strings.TrimSpace(state)
+	switch reason {
+	case "PendingDeletion":
+		reason = "pending deletion"
+	case "Disabled":
+		reason = "disabled"
+	default:
+		reason = strings.ToLower(reason)
+	}
+	payload, err := json.Marshal(map[string]string{
+		"__type":  "KMSInvalidStateException",
+		"message": fmt.Sprintf("%s is %s.", keyARN, reason),
+	})
+	if err != nil {
+		return []byte(`{"__type":"KMSInvalidStateException"}`)
+	}
+	return payload
 }
 
 // describeKey asks moto to resolve alias, raw id and ARN forms, as KMS accepts
@@ -752,14 +834,19 @@ func (f *kmsFront) describeKey(ctx context.Context, keyID string) (kmsKeyMetadat
 	}
 	var response struct {
 		KeyMetadata struct {
-			KeyID string `json:"KeyId"`
-			ARN   string `json:"Arn"`
+			KeyID    string `json:"KeyId"`
+			ARN      string `json:"Arn"`
+			KeyState string `json:"KeyState"`
 		} `json:"KeyMetadata"`
 	}
 	if err := json.Unmarshal(payload, &response); err != nil {
 		return kmsKeyMetadata{}, fmt.Errorf("decode the DescribeKey response: %w", err)
 	}
-	return kmsKeyMetadata{KeyID: response.KeyMetadata.KeyID, ARN: response.KeyMetadata.ARN}, nil
+	return kmsKeyMetadata{
+		KeyID:    response.KeyMetadata.KeyID,
+		ARN:      response.KeyMetadata.ARN,
+		KeyState: response.KeyMetadata.KeyState,
+	}, nil
 }
 
 // kmsServiceError carries an upstream error body so the front can return it

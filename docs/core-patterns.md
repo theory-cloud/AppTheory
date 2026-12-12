@@ -105,22 +105,59 @@ app.Get("/users/{id}", handleUser)
 app.Get("/users/me", handleMe)
 ```
 
-## Pattern: use strict route registration when you register conditionally
+## Pattern: treat a refused registration as a startup failure, not a skipped route
 
-Fluent route registration fails closed: invalid patterns panic (Go) or throw/raise `AppTheoryError` (TypeScript,
-Python) during registration, so a bad route table cannot reach production as a dead route. When route construction is
-conditional — feature flags, tenant-specific tables, migration shims — use the `*Strict` helpers to receive that same
-error and decide whether to log and continue.
+The fluent and `*Strict` registrars share one implementation, and registration refuses:
 
-CORRECT:
+- a proxy segment that is not the final segment (`/files/{proxy+}/x`);
+- an empty or malformed dynamic segment (`/x/{}`);
+- a duplicate method and canonical pattern (`app.Get("/a/{id}")` then `app.Handle("get", "/a/:id")`);
+- a nil handler.
+
+The fluent path fails closed with a startup panic (Go) or a thrown/raised `AppTheoryError` (TypeScript, Python). The
+`*Strict` helpers report the same canonical `AppTheoryError` (code `app.bad_request`, status 400) as a value, so
+startup can decide on the error instead of recovering a panic.
+
+Registration does **not** validate the set of routes you meant to install. It cannot see a route that an earlier,
+equally or less specific route shadows (see "register more-specific routes first"), and it publishes no completeness
+signal: no runtime validates that a route table is whole. A refused registration registers nothing for that entry and
+leaves every route that did register serving, so a caller that logs the error and continues is serving a **partial**
+route table.
+
+That is an authorization risk, not just a routing typo. When the refused entry is the one carrying `RequireAuth()`,
+required scopes or guards, a less specific route that already matches the same path still answers those requests, under
+its own posture rather than the one you tried to attach. When nothing else matches, the path answers 404 or 405, which
+is indistinguishable from a path you never intended to serve.
+
+CORRECT — abort startup with the error:
 
 ```go
 if _, err := app.GetStrict("/users/{id}", handleUser); err != nil {
+	return fmt.Errorf("register GET /users/{id}: %w", err)
+}
+```
+
+CORRECT only when the refused entry's absence is provably not security-relevant — for example an additive optional
+endpoint that no already-registered route can answer:
+
+```go
+if _, err := app.GetStrict("/optional/report", handleReport); err != nil {
+	log.Printf("optional route not installed: %v", err)
+}
+```
+
+INCORRECT — logging the error and continuing while the refused entry carried the authorization for its path: the
+partial route table serves, and the route that answers the path is not the one you registered.
+
+```go
+// handleAdminUsers is nil when the admin flag is off, so this registration is
+// refused and GET /{proxy+} answers /admin/users under its own posture instead.
+if _, err := app.GetStrict("/admin/users", handleAdminUsers, RequireAuth()); err != nil {
 	log.Printf("skipping route: %v", err)
 }
 ```
 
-INCORRECT (a pattern the fluent path rejects can no longer produce a dead route):
+INCORRECT — a pattern registration refuses, so it can never become a live route:
 
 ```go
 app.Get("/{proxy+}/x", handleUser)

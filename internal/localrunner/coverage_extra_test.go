@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -287,8 +288,8 @@ func TestSmallHelpersAndDefaults(t *testing.T) {
 	if value, err := decodeString(json.RawMessage(`"x"`)); err != nil || value != "x" {
 		t.Fatalf("decodeString: %q %v", value, err)
 	}
-	if _, _, err := runCommand(context.Background(), []string{"true"}); err != nil {
-		t.Fatalf("runCommand: %v", err)
+	if _, _, err := runAndCollect(exec.CommandContext(context.Background(), "true")); err != nil {
+		t.Fatalf("runAndCollect: %v", err)
 	}
 	if eventSourceBatchSize(backendSQS, 0) != 10 || eventSourceBatchSize(backendKinesis, 0) != 100 {
 		t.Fatal("event source batch defaults are wrong")

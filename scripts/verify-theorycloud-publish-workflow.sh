@@ -120,13 +120,63 @@ assert_contains "${lab_source_uri}" '/theorycloud/apptheory/'
 assert_contains "${live_source_uri}" '/theorycloud/apptheory/'
 assert_file_contains "THEORYCLOUD_PUBLISH_REASON: \${{ format('github:{0}:{1}', github.repository, github.ref_name) }}"
 assert_file_contains "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
-# Pin follows the reviewed github-actions group landing (2026-09-20, wave-2
-# dependency consolidation, operator-ruled): configure-aws-credentials
-# v6.2.3 -> v6.3.0. Keep this assertion exact; update only with a reviewed bump.
-assert_file_contains "uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0"
+# Pin follows the reviewed github-actions group landings (2026-09-20, wave-2
+# dependency consolidation, operator-ruled: v6.2.3 -> v6.3.0; 2026-12-08,
+# TableTheory v7.0.2 dependency consolidation: v6.3.0 -> v6.3.2). Keep this
+# assertion exact; update only with a reviewed bump.
+assert_file_contains "uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2"
 assert_file_contains "bash scripts/verify-theorycloud-publish-workflow.sh"
 assert_file_contains "bash scripts/sync-theorycloud-apptheory-subtree.sh \\"
 assert_file_contains "bash scripts/trigger-theorycloud-publish.sh \\"
+
+# The staging output must name a parent the cleanup guard can prove on a
+# GitHub-hosted runner. The guard refuses a root it cannot prove free of a git
+# checkout, and /tmp on a hosted runner holds entries the runner user cannot
+# enter, so an output named directly in /tmp refused the publish that followed
+# the 2026-12-11 promotion (run 48800088663, step "Sync AppTheory subtree into
+# shared theorycloud source state"). The workflow's flag and the sync script's
+# own default must name the same location: a directory the run creates under the
+# runner's temp directory, never the temp directory itself.
+assert_file_contains '--output "${RUNNER_TEMP}/apptheory-theorycloud/subtree"'
+assert_file_not_contains '/tmp/apptheory-theorycloud'
+
+subtree_verify_tmp="$(mktemp -d)"
+trap 'rm -rf "${subtree_verify_tmp}"' EXIT
+subtree_verify_runner_temp="${subtree_verify_tmp}/runner-temp"
+subtree_verify_decoy_tmpdir="${subtree_verify_tmp}/decoy-tmpdir"
+
+# An empty THEORYCLOUD_APPTHEORY_SUBTREE_OUTPUT_DIR stands in for an operator who
+# set nothing, so this run reaches the script's own default. The dry run stops
+# before any AWS call: the staging half is the half the guard protects.
+subtree_dry_run_status=0
+subtree_dry_run="$(
+  RUNNER_TEMP="${subtree_verify_runner_temp}" \
+  TMPDIR="${subtree_verify_decoy_tmpdir}" \
+  THEORYCLOUD_APPTHEORY_SUBTREE_OUTPUT_DIR='' \
+  THEORYCLOUD_S3_SYNC_DRY_RUN=true \
+    bash "${REPO_ROOT}/scripts/sync-theorycloud-apptheory-subtree.sh" --stage lab 2>&1
+)" || subtree_dry_run_status=$?
+if [[ "${subtree_dry_run_status}" -ne 0 ]]; then
+  fail "the sync script's default staging run failed (${subtree_dry_run_status}): ${subtree_dry_run}"
+fi
+
+assert_contains "${subtree_dry_run}" "source=${subtree_verify_runner_temp}/apptheory-theorycloud/subtree/"
+
+subtree_staged_parent="${subtree_verify_runner_temp}/apptheory-theorycloud"
+subtree_staged_output="${subtree_staged_parent}/subtree"
+if [[ ! -d "${subtree_staged_parent}" ]]; then
+  fail "the default staging run did not create the staging parent ${subtree_staged_parent}"
+fi
+if [[ ! -f "${subtree_staged_output}/source-manifest.json" ]]; then
+  fail "the default staging run left no provenance manifest at ${subtree_staged_output}/source-manifest.json"
+fi
+if [[ "${subtree_staged_output}" != "${subtree_staged_parent}/"* || "${subtree_staged_output}" == "${subtree_staged_parent}/" ]]; then
+  fail "the default staging output ${subtree_staged_output} is not a strict descendant of ${subtree_staged_parent}"
+fi
+if [[ -e "${subtree_verify_decoy_tmpdir}" ]]; then
+  fail "the default staging run fell back to TMPDIR while RUNNER_TEMP was set"
+fi
+
 assert_file_not_contains "Install awscurl"
 assert_file_not_contains "pip install --user awscurl"
 assert_file_not_contains "vars.AWS_REGION"

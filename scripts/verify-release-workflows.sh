@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 python3 - <<'PY'
+import json
 import subprocess
 import re
 from pathlib import Path
@@ -217,6 +218,33 @@ for workflow in (".github/workflows/prerelease.yml", ".github/workflows/release.
         "concurrency:\n  group: release-publisher-${{ github.repository }}\n  cancel-in-progress: false",
         "release publisher workflows must share one non-cancelling concurrency group",
     )
+
+# THE-3780 rows 04 and 68: a publisher must not create a tag or an asset for a
+# tree whose reviewed records are absent or stale. The stable lane keeps its own
+# step name so the guard can pin it before release-please runs at all.
+require_order(
+    ".github/workflows/release.yml",
+    "Verify the release commit's recorded evidence (stable release preflight)",
+    "Release Please (Stable)",
+    "a stable release must verify the released tree's recorded evidence before release-please can tag it",
+)
+require_order(
+    ".github/workflows/prerelease.yml",
+    "Verify the release commit's recorded evidence (release preflight)",
+    "Release Please (Prerelease)",
+    "a prerelease must verify the released tree's recorded evidence before release-please can tag it",
+)
+for workflow, step in (
+    (".github/workflows/release.yml", "Verify the release commit's recorded evidence (stable release preflight)"),
+    (".github/workflows/prerelease.yml", "Verify the release commit's recorded evidence (release preflight)"),
+):
+    for gate in ("rubric", "deterministic-builds", "security-refresh"):
+        require_step_contains(
+            workflow,
+            step,
+            f"--gate {gate} --profile default",
+            f"{step} must verify the {gate} record for the released tree",
+        )
     require_not_contains(
         workflow,
         "cancel-in-progress: true",
@@ -269,10 +297,16 @@ for workflow, snippet in release_pr_concurrency.items():
         "jobs:",
         "generated release PR concurrency must be declared before jobs so PR sync is serialized",
     )
+# The review trigger carries no branch filter (pull_request_review supports none),
+# so each required context names the bases it reports on in its own if:. The
+# draft release-please guard keeps its exact clause; it is the leading base
+# predicate that keeps a staging review from reporting the context a second time.
 release_please_draft_guard = (
-    "if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || "
+    "if: (github.event_name == 'pull_request' || github.event.pull_request.base.ref == 'premain' || "
+    "github.event.pull_request.base.ref == 'main') && "
+    "(github.event_name != 'pull_request' || github.event.pull_request.draft == false || "
     "(github.event.pull_request.head.ref != 'release-please--branches--premain' && "
-    "github.event.pull_request.head.ref != 'release-please--branches--main')"
+    "github.event.pull_request.head.ref != 'release-please--branches--main'))"
 )
 product_guard = "if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'"
 require_job_contains(
@@ -540,6 +574,43 @@ require_not_contains(
     "scripts/publish-release-assets.sh",
     "make rubric",
     "release asset publisher must not run the full rubric",
+)
+# The publisher builds the immutable source in a hosted runner's disposable
+# workspace. It must never reset or clean a checkout, because a checkout that
+# survives the job is operator state (Factory docs/162): a registered clone would
+# lose uncommitted and untracked work to `git reset --hard` or `git clean`, which
+# is the incident class this guard exists to keep out.
+require_contains(
+    "scripts/publish-release-assets.sh",
+    "assert_disposable_build_workspace",
+    "release asset publisher must prove its workspace is disposable before building",
+)
+for destructive in (
+    "git reset --hard",
+    "git clean",
+    "git checkout --force",
+    "git checkout -f",
+    "git restore --worktree",
+    "git stash drop",
+    "git stash clear",
+    "submodule --force",
+):
+    require_not_contains(
+        "scripts/publish-release-assets.sh",
+        destructive,
+        "release asset publisher must never rewrite the checkout it builds in",
+    )
+require_contains(
+    "scripts/publish-release-assets.sh",
+    "cleanup_safety_clear_root",
+    "release asset publisher must clear build output through the owned-root guard",
+)
+# The workspace is a checkout, and an owned root is never one (Factory docs/162,
+# AT1384-CLN-ROOT-CLAIM): the only thing the publisher may clear is dist/.
+require_not_contains(
+    "scripts/publish-release-assets.sh",
+    'cleanup_safety_rm_rf "${build_root}"',
+    "release asset publisher must never name its workspace as an owned root",
 )
 require_order(
     "scripts/publish-release-assets.sh",
@@ -809,8 +880,14 @@ require_not_contains(
 )
 require_contains(
     ".github/workflows/ci.yml",
-    "  pull_request_review:\n    types: [submitted]\n    branches: [premain, main]",
+    "  pull_request_review:\n    types: [submitted]\n",
     "CI must report the release contexts on the code-owner review of premain and main pull requests",
+)
+require_not_contains(
+    ".github/workflows/ci.yml",
+    "  pull_request_review:\n    types: [submitted]\n    branches:",
+    "the review trigger must carry no branch filter: pull_request_review supports none, so the bases "
+    "each required context reports on belong in that job's if:",
 )
 require_contains(
     ".github/workflows/ci.yml",
@@ -872,11 +949,19 @@ require_contains(
     "ref: refs/heads/staging",
     "release train promotion verifier must run from trusted protected release gate code",
 )
-require_not_contains(
-    ".github/workflows/ci.yml",
-    "ref: ${{ github.event.pull_request.head.sha }}",
-    "release train promotion verifier must not execute verifier code from the untrusted PR head",
-)
+# The ban on checking out the pull request head is scoped to the jobs that run
+# protected verifier code: those must never execute candidate content. No job
+# carries the exception any more. The execution lane that used to need the head
+# checkout - it ran the candidate plan in an isolated workspace so the run could
+# be attested - is removed, and evidence for a pull request is produced by the
+# steward locally and verified here, never executed from the head.
+for protected_job in ("release-train-promotion", "release-security-gates", "version-alignment"):
+    require_job_not_contains(
+        ".github/workflows/ci.yml",
+        protected_job,
+        "ref: ${{ github.event.pull_request.head.sha }}",
+        f"{protected_job} must not execute verifier code from the untrusted PR head",
+    )
 require_not_contains(
     ".github/workflows/ci.yml",
     "refs/pull/${PR_NUMBER}/head:${pr_head_data_ref}",
@@ -1124,7 +1209,6 @@ require_contains(
 for workflow, step_name in (
     (".github/workflows/prerelease-pr.yml", "Release Please (PR only)"),
     (".github/workflows/release-pr.yml", "Release Please (PR only) (aligned)"),
-    (".github/workflows/release-pr.yml", "Release Please (PR only)"),
 ):
     require_step_contains(
         workflow,
@@ -1435,10 +1519,21 @@ require_order_after(
     "scripts/update-cdk-generated.sh",
     "stable premain manifest reset must happen before regenerating artifacts",
 )
-require_contains(
+require_not_contains(
     "scripts/sync-release-pr-generated.sh",
     "git add -A",
-    "stable release PR sync must commit the premain manifest reset with generated release artifacts",
+    "stable release PR sync must stage the enumerated artifact paths, never a directory: `git add -A` "
+    "over cdk/lib and cdk-go/apptheorycdk commits whatever the generation step left there",
+)
+require_contains(
+    "scripts/sync-release-pr-generated.sh",
+    'git add -- "${addition_paths[@]}"',
+    "stable release PR sync must stage exactly the paths the artifact plan enumerates",
+)
+require_contains(
+    "scripts/sync-release-pr-generated.sh",
+    "the staged set does not equal the enumerated artifact plan",
+    "stable release PR sync must fail closed when the staged set differs from the plan",
 )
 for generated_path in (
     ".release-please-manifest.premain.json",
@@ -1753,6 +1848,106 @@ require_not_contains(
     "git tag --list",
     "promotion eligibility must evaluate only its supplied range, not local tag names",
 )
+# The release line is a committed declaration, not a remembered pin.
+# Pinned release-please@17.11.2 takes the major from a `!` marker
+# (`build/src/versioning-strategies/prerelease.js` `determineReleaseType`, and
+# `.../default.js` for the stable lane), and this repository's markers are
+# permanent history: 7.5.0-rc.1, 7.6.0 and 7.7.0 each needed a hand-added
+# `Release-As:` trailer, and the lane that forgot it generated `8.0.0-rc`
+# (#1364) and re-broke the CDK artifact sync. No release-please config key can
+# demote that (the schema is additionalProperties: false, the pre-major flags
+# only apply below 1.0.0, `always-bump-minor` preserves the prerelease and would
+# re-bump the line on every RC, and an unknown `versioning` name throws in
+# build/src/factories/versioning-strategy-factory.js, which the publish lanes hit
+# too). The supported override is the explicit version the stable lane already
+# used, so both lanes now compute it from .github/release-lane.json.
+_lane_declaration = json.loads(Path(".github/release-lane.json").read_text(encoding="utf-8"))
+_release_lines = _lane_declaration.get("releaseLines") or {}
+for _channel, _config, _manifest in (
+    (
+        "premain",
+        "release-please-config.premain.json",
+        ".release-please-manifest.premain.json",
+    ),
+    ("main", "release-please-config.json", ".release-please-manifest.json"),
+):
+    _entry = _release_lines.get(_channel) or {}
+    if _entry.get("maxBump") not in ("patch", "minor", "major"):
+        raise SystemExit(
+            f"release-workflows: FAIL (releaseLines.{_channel} must declare maxBump patch|minor|major; "
+            "without it the generated release PR has no version contract)"
+        )
+    if _entry.get("config") != _config or _entry.get("manifest") != _manifest:
+        raise SystemExit(
+            f"release-workflows: FAIL (releaseLines.{_channel} must name {_config} and {_manifest}; "
+            "the declared line must read that lane's own release-please configuration)"
+        )
+require_contains(
+    "scripts/compute-release-line-version.sh",
+    'release_lines = lane_doc.get("releaseLines") or {}',
+    "the version computer must read the committed release line declaration",
+)
+require_contains(
+    "scripts/compute-release-line-version.sh",
+    'max_bump = lane.get("maxBump")',
+    "the version computer must cap its bump at the declared line",
+)
+require_step_contains(
+    ".github/workflows/prerelease-pr.yml",
+    "Compute the declared prerelease line version",
+    "scripts/compute-release-line-version.sh --channel premain",
+    "the prerelease lane must compute its candidate from the declared release line",
+)
+require_order(
+    ".github/workflows/prerelease-pr.yml",
+    "Compute the declared prerelease line version",
+    "Release Please (PR only)",
+    "the prerelease lane must declare the version before release-please renders the pull request",
+)
+require_step_contains(
+    ".github/workflows/prerelease-pr.yml",
+    "Release Please (PR only)",
+    '--release-as "${RELEASE_AS}"',
+    "the prerelease lane must hand release-please the declared version instead of recomputing a major",
+)
+require_contains(
+    ".github/workflows/prerelease-pr.yml",
+    "RELEASE_AS: ${{ steps.line_version.outputs.version }}",
+    "the prerelease lane must feed the declared version to the release-please wrapper",
+)
+require_step_contains(
+    ".github/workflows/release-pr.yml",
+    "Compute release-as (declared release line)",
+    "scripts/compute-release-line-version.sh --channel main",
+    "the stable lane must compute its version from the same declared release line",
+)
+require_order(
+    ".github/workflows/release-pr.yml",
+    "Compute release-as (declared release line)",
+    "Release Please (PR only) (aligned)",
+    "the stable lane must declare the version before release-please renders the pull request",
+)
+require_step_contains(
+    ".github/workflows/release-pr.yml",
+    "Release Please (PR only) (aligned)",
+    '--release-as "${RELEASE_AS}"',
+    "the stable lane must hand release-please the declared version",
+)
+require_not_contains(
+    ".github/workflows/release-pr.yml",
+    "Compute release-as (align to premain RC)",
+    "the stable lane must not carry an inline version computation beside the declared release line",
+)
+require_not_contains(
+    "scripts/compute-release-line-version.sh",
+    "gh ",
+    "the version computer must stay offline: local git and committed configuration only",
+)
+# The offline regression that proves it: a recorded prerelease history with
+# released `!` markers computes 7.x, keeps the patch line for fixes, advances
+# only the RC counter mid-cycle, and can only leave the line through a declared
+# maxBump change.
+subprocess.run(["bash", "scripts/test-release-line-version.sh"], check=True)
 subprocess.run(["bash", "scripts/verify-release-generated-messages.sh"], check=True)
 
 print("release-workflows: PASS")

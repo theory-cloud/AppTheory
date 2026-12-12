@@ -6,10 +6,12 @@
 # The predicate classifies commit subjects exactly as release-please does; it
 # does not special-case generated release messages. A human fix whose subject
 # happens to resemble a generated one still counts, so no genuine fix can
-# disappear. Eligibility evaluates exactly the range the caller supplies and
-# does not consult local tag names, so a tagged commit inside an explicitly
-# supplied promotion range is not silently removed by this verifier. A
-# `Release-As:` footer on a prohibited subject is not an eligibility bypass.
+# disappear. Eligibility evaluates exactly the range the caller supplies, minus
+# the history a release tag already reaches: a commit that shipped in an earlier
+# release is not fresh content and cannot be the driver that justifies shipping
+# again (THE-3780 row 54). A clone that cannot see the tags blocks rather than
+# counting published history as fresh. A `Release-As:` footer on a prohibited
+# subject is not an eligibility bypass.
 #
 # This single predicate is shared by the two CI surfaces that must agree:
 #   - "Prerelease readiness (staging → premain)" on the staging -> premain PR,
@@ -192,7 +194,33 @@ eligibility_verdict() {
   # A range that git cannot resolve is a broken invocation or missing history,
   # not a release-eligibility verdict: block rather than pass.
   local commit_subjects=""
-  if ! commit_subjects="$(git log --format=%s "${range}" 2>&1)"; then
+  # Published history is not fresh content. A commit already reachable from a
+  # release tag shipped in an earlier release, so counting it as a driver lets a
+  # promotion pass on a fix that is already out (THE-3780 row 54). Without any
+  # release tag the exclusion would silently cover nothing, so that state blocks
+  # instead of guessing.
+  local published_tags=""
+  if ! published_tags="$(git for-each-ref --format='%(refname)' 'refs/tags/v*' 2>&1)"; then
+    echo "release-eligibility: BLOCKED (cannot read the release tags)" >&2
+    printf '%s\n' "${published_tags}" >&2
+    return 2
+  fi
+  if [[ -z "${published_tags}" ]]; then
+    # No tag is a legitimate state for a project that has never released, and a
+    # dangerous one for a shallow clone that cannot see the tags: in the second
+    # case the exclusion below would silently cover nothing, so the verdict would
+    # count published history as fresh. Git can tell the two apart.
+    local shallow=""
+    shallow="$(git rev-parse --is-shallow-repository 2>/dev/null || echo unknown)"
+    if [[ "${shallow}" != "false" ]]; then
+      echo "release-eligibility: BLOCKED (this clone is not a full clone, so a release tag it cannot see cannot be excluded from ${range}; fetch the tags or the full history)" >&2
+      return 2
+    fi
+    echo "release-eligibility: note (no release tag exists, so this repository has published nothing to exclude)"
+  else
+    echo "release-eligibility: excluding $(printf '%s\n' "${published_tags}" | wc -l | tr -d ' ') release tag(s) as already published"
+  fi
+  if ! commit_subjects="$(git log --format=%s "${range}" --not --tags 2>&1)"; then
     echo "release-eligibility: BLOCKED (cannot resolve ${range})" >&2
     printf '%s\n' "${commit_subjects}" >&2
     return 2
@@ -410,11 +438,11 @@ run_self_test() {
   git switch -q --detach "${generated_sync_commit}"
   check_case "a generated artifact sync commit in the supplied range is release-intended" 0 "release-eligibility: PASS"
 
-  # The tag does not change the verdict: the verifier evaluates the range the
-  # caller supplies, so a tagged commit inside that range is not removed.
+  # A commit a release tag already reaches is published content, not fresh
+  # content: it cannot be the driver that justifies shipping again (row 54).
   git switch -q --detach "${tagged_fix}"
   range="origin/premain..HEAD"
-  check_case "a tagged commit inside the explicitly supplied range still counts" 0 "release-eligibility: PASS"
+  check_case "a published fix inside the supplied range is not a fresh driver" 1 "" "release-eligibility: PASS"
 
   git switch -q --detach "${lookalike_parser}"
   check_case "a human fix whose subject resembles a generated release message still counts" 0 "release-eligibility: PASS"
@@ -434,6 +462,21 @@ run_self_test() {
   git switch -q --detach "${recovery_bundle}"
   range="origin/premain..origin/staging"
   check_case "the real recovery fix is still accepted next to generated fix-typed automation" 0 "release-eligibility: PASS"
+
+  # A shallow clone cannot see the release tags, so the exclusion covers nothing
+  # and published history would read as fresh. Git can tell that state apart from
+  # a project that has never released, so it blocks instead of guessing.
+  git tag -d v5.0.1 >/dev/null
+  printf '%s\n' "$(git rev-parse HEAD)" >"${fixture}/.git/shallow"
+  range="origin/premain..HEAD"
+  check_case "a clone that cannot see the release tags is blocked" 2 "release-eligibility: BLOCKED" "release-eligibility: PASS"
+  rm -f "${fixture}/.git/shallow"
+
+  # The ordinary success path once the history is whole again: with every tag
+  # visible, a full clone with no tag at all is a project that has published
+  # nothing, so a fix above the range is still a fresh driver.
+  check_case "a full clone that has published nothing still accepts a fix" 0 "release-eligibility: PASS"
+  git update-ref refs/tags/v5.0.1 "${tagged_fix}"
 
   if (( failures > 0 )); then
     echo "release-eligibility self-test: FAIL (${failures} of ${cases} cases failed)" >&2

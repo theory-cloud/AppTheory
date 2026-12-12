@@ -18,8 +18,13 @@ permissions:
   contents: read
 
 jobs:
+  # Named for the evidence it verifies: this job reads the committed local
+  # harness record. The job id stays `examples-local`; the display name is the
+  # check context, so the `staging` ruleset's required context moves from
+  # `Examples (local harness)` to `Examples harness evidence` when this lands.
+  # Factory coordinates that ruleset change at merge time.
   examples-local:
-    name: Examples (local harness)
+    name: Examples harness evidence
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

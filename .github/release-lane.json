@@ -58,6 +58,20 @@
       }
     ]
   },
+  "releaseLines": {
+    "premain": {
+      "config": "release-please-config.premain.json",
+      "manifest": ".release-please-manifest.premain.json",
+      "maxBump": "minor",
+      "note": "The prerelease line declares its own version. A `!` marker is breaking intent, not a major: the generated release notes still record it, and scripts/compute-release-line-version.sh caps the commit-driven bump at a minor, so an RC candidate is always the next minor/patch on the current line with no Release-As trailer. Leaving the line is a declared change to maxBump (see docs/release-process.md)."
+    },
+    "main": {
+      "config": "release-please-config.json",
+      "manifest": ".release-please-manifest.json",
+      "maxBump": "minor",
+      "note": "The stable line promotes the prerelease RC baseline first, so a cycle that carried a `!` marker past premain reaches main as the version the RC already declared; maxBump caps the remaining commit-driven bump at a minor. Leaving the line is a declared change to maxBump (see docs/release-process.md)."
+    }
+  },
   "generatedReleasePullRequests": [
     {
       "workflow": "prerelease-pr.yml",

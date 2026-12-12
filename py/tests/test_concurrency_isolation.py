@@ -419,6 +419,9 @@ class TestSharedStateStaysCorrect(unittest.TestCase):
                 max_key_entries=4,
                 max_window_entries=4,
                 max_unknown_kid_fetches=10_000,
+                # This case proves shared-state correctness under overlap, not the
+                # audience binding, so it declares audience-free validation.
+                allow_any_audience=True,
             )
         )
         ctx = Context(request=_request("/"))

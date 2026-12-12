@@ -94,6 +94,8 @@ DEFAULT_CALLBACK_PATH	const
 DEFAULT_FRONT_DOOR_SECRET_TTL_SECONDS	const
 DEFAULT_REFRESH_BUDGET_SECONDS	const
 DEFAULT_REFRESH_GRACE_WINDOW_SECONDS	const
+DEFAULT_TRANSACTION_CAPACITY	const
+DEFAULT_TRANSACTION_PER_SOURCE_CAPACITY	const
 DefaultEmbeddingDimensions	const
 DefaultQueryTopK	const
 DefaultTitanEmbedTextModelId	const
@@ -695,6 +697,7 @@ TitanEmbedderConfig	interface
 TokenClaims	interface
 TokenExpectations	interface
 TokenSet	interface
+TransactionCapacityExceededError	class
 TransactionRecord	interface
 TransactionStatus	type
 TransactionStore	interface
@@ -849,6 +852,7 @@ html	function
 htmlStream	function
 insufficientScopeWWWAuthenticate	function
 isAppTheoryError	const
+isAvailabilityFailure	function
 isMicroVMTerminalState	function
 isPerRequestTokenVerdict	function
 isSupportedProfileOutputField	function

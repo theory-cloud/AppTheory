@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -18,17 +19,92 @@ import (
 // Docker talks to the Docker CLI. The local runner never uses the SDK: every
 // container, network and port operation is an explicit CLI call with a name and
 // label the runner owns.
+//
+// Every one of those calls is pinned to the daemon one selection named
+// (dockerprofile.go). The client resolves that selection once, on its first
+// command, and each child process then runs with the selected endpoint as
+// DOCKER_HOST and the caller's other selectors removed, so no call can reach
+// whichever docker context the host happens to have active.
 type Docker struct {
+	// exec runs one docker CLI command. It is a field because it is the process
+	// boundary a test replaces; production leaves it at (*Docker).run.
 	exec func(ctx context.Context, argv []string) (string, string, error)
+	// resolve runs the one selection this client is pinned to, and env is what
+	// it returned. A client a test built directly leaves resolve nil: it
+	// replaces exec and starts no process.
+	resolve func(ctx context.Context) ([]string, error)
+	once    sync.Once
+	env     []string
+	envErr  error
 }
 
-// NewDocker returns a Docker client backed by the docker CLI on PATH.
-func NewDocker() *Docker {
-	return &Docker{exec: runCommand}
+// NewDocker returns a Docker client pinned to the daemon the caller's selection
+// names.
+func NewDocker(selection DockerSelection) *Docker {
+	docker := &Docker{resolve: selectionResolver(selection)}
+	docker.exec = docker.run
+	return docker
 }
 
-func runCommand(ctx context.Context, argv []string) (string, string, error) {
+// selectionResolver resolves a selection once and renders the environment every
+// docker child process runs with. It is the one place a run says which daemon it
+// used: the run's log names the endpoint, the architecture that endpoint
+// reported and how it was chosen.
+func selectionResolver(selection DockerSelection) func(ctx context.Context) ([]string, error) {
+	return func(ctx context.Context) ([]string, error) {
+		profile, err := SelectDockerDaemon(ctx, selection)
+		if err != nil {
+			return nil, err
+		}
+		if selection.Log != nil {
+			// The selection line is progress, not a result: a log writer that
+			// fails cannot change which daemon this run uses.
+			_, _ = fmt.Fprintf(selection.Log, "local-run: docker daemon %s\n", profile.Summary()) //nolint:errcheck // progress logging
+		}
+		base := selection.Environ
+		if base == nil {
+			base = os.Environ()
+		}
+		return profile.CommandEnvironment(base), nil
+	}
+}
+
+// environment resolves the selection once and returns the environment every
+// docker child process this client starts runs with.
+func (d *Docker) environment(ctx context.Context) ([]string, error) {
+	if d.resolve == nil {
+		return nil, nil
+	}
+	d.once.Do(func() { d.env, d.envErr = d.resolve(ctx) })
+	return d.env, d.envErr
+}
+
+// newCommand is the only place this type builds a docker child process, so no
+// docker CLI call can escape the selection: the process always carries the
+// selected daemon's environment.
+func (d *Docker) newCommand(ctx context.Context, argv []string) (*exec.Cmd, error) {
+	environment, err := d.environment(ctx)
+	if err != nil {
+		return nil, err
+	}
 	command := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // argv is built from fixed docker subcommands and runner-owned names
+	if environment != nil {
+		command.Env = environment
+	}
+	return command, nil
+}
+
+// run executes one docker CLI command and collects its output.
+func (d *Docker) run(ctx context.Context, argv []string) (string, string, error) {
+	command, err := d.newCommand(ctx, argv)
+	if err != nil {
+		return "", "", err
+	}
+	return runAndCollect(command)
+}
+
+// runAndCollect runs one prepared command and keeps its stdout and stderr.
+func runAndCollect(command *exec.Cmd) (string, string, error) {
 	var stdout, stderr strings.Builder
 	command.Stdout = &stdout
 	command.Stderr = &stderr
@@ -65,6 +141,32 @@ func (d *Docker) ServerArch(ctx context.Context) (string, error) {
 }
 
 // CreateNetwork creates the run's private network.
+//
+// The network is a plain bridge, deliberately, and row 89 of the R2 residual
+// analysis is dispositioned as a measured limit rather than a fix: a container's
+// egress is denied only by the DNS sinkhole every container carries
+// (ContainerOptions.Network adds --dns ClosedDNSServer), not by the network.
+//
+// Network-level denial is expressible - `--internal` drops the default route and
+// stops a literal-address connection - but it also stops the two paths the
+// runner itself depends on: a container on an internal network keeps only the
+// on-link subnet route, so it cannot reach `host.docker.internal` (measured from
+// this runner's own harness: HTTP 000 against a host listener, with the route
+// table showing `172.18.0.0/16 dev eth0 ... scope link` and no default route),
+// and Docker creates no port publishing for an internal network (measured:
+// `docker port` reports `no public port` for a container that asked for one).
+// The runner's control fronts are reached at `host.docker.internal`, and its
+// emulators are reached through published loopback ports, so an internal run
+// network would refuse every local invocation on Docker Desktop and Colima -
+// the supported developer path. Disabling the bridge driver's masquerade instead
+// keeps the default route but blocks `host.docker.internal` too (measured: 000),
+// because reaching the VM's host-gateway address needs that NAT.
+//
+// A host-daemon Linux deployment could use the internal form (its gateway is
+// host-owned, so the runner's listeners are on-link), but that path would be a
+// second behavior selected by an environment probe, exercised by no gate here,
+// and it needs a second network for the emulators' published ports. It is
+// reported as the remaining work on this row rather than smuggled in.
 func (d *Docker) CreateNetwork(ctx context.Context, name string, labels map[string]string) error {
 	argv := make([]string, 0, 5+2*len(labels))
 	argv = append(argv, "docker", "network", "create", "--driver", "bridge")
@@ -359,7 +461,12 @@ func firstNonEmpty(values ...string) string {
 // for --timestamps; the caller parses it. The command is killed with the
 // context, so a stopped run leaves no follower behind.
 func (d *Docker) FollowLogs(ctx context.Context, name string, since time.Time, onLine func(string)) error {
-	command := exec.CommandContext(ctx, "docker", "logs", "--follow", "--timestamps", "--since", since.UTC().Format(time.RFC3339Nano), name) //nolint:gosec // name is a runner-owned container
+	command, err := d.newCommand(ctx, []string{
+		"docker", "logs", "--follow", "--timestamps", "--since", since.UTC().Format(time.RFC3339Nano), name,
+	})
+	if err != nil {
+		return fmt.Errorf("follow logs of %s: %w", name, err)
+	}
 	stdout, err := command.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("follow logs of %s: %w", name, err)

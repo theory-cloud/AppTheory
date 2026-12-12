@@ -16,19 +16,41 @@ on:
   # code-owner review of a promotion or generated release pull request therefore
   # runs the release checks against that pull request's own head, and it is the
   # only path that reports their required contexts.
+  # The event supports no branch filter, so none is written here: a filter this
+  # event does not support is either rejected with the whole workflow or ignored,
+  # and both make the review lane's coverage unknowable. Each job names the bases
+  # it reports on in its own if:, where GitHub evaluates it (THE-3780 rows 66/67).
   pull_request_review:
     types: [submitted]
-    branches: [premain, main]
 
 permissions:
   contents: read
   pull-requests: read
 
+# One event source cannot stack runs on the release runners. A submitted review
+# on a release pull request starts this workflow, so reviews share the pull
+# request's group; a superseded run is cancelled so the newest verdict is the
+# one that reports, and a review run never shares a group with another pull
+# request (THE-3780 rows 13 and 14, F9).
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Every job declared here can run on a pull request, and every one declares
+# `timeout-minutes: 10`. A job without a declared timeout inherits GitHub's
+# 360-minute default, so a wedged verification could hold a pull request for six
+# hours before anyone was told. None of these jobs has work to do that takes ten
+# minutes: each one reads a committed record or a cheap invariant, so ten
+# minutes is a ceiling on a failure, not a budget for work. The same cap applies
+# to the local-harness check in examples-local.yml and to the Pages build, which
+# renders the docs site without deploying. The release and publish workflows are
+# deliberately left alone: they build real artifacts under their own budgets.
 jobs:
   release-train-promotion:
     name: Release train promotion gate
-    if: github.event_name == 'pull_request' || github.event_name == 'pull_request_review'
+    if: (github.event_name == 'pull_request' || github.event_name == 'pull_request_review') && (github.event.pull_request.base.ref == 'premain' || github.event.pull_request.base.ref == 'main')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout trusted release gate code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,9 +103,58 @@ jobs:
             --github-head-repository "${PR_HEAD_REPOSITORY}" \
             "${pr_title_args[@]}"
 
+  promotion-gates:
+    name: Promotion gate evidence
+    # A promotion pull request carries content staging already proved, so the
+    # promotion lane does not re-execute the source suite -- it verifies the
+    # recorded evidence for the content it is about to ship. Without this step a
+    # promotion could merge on release hygiene alone while the security and build
+    # records for the promoted tree are absent or stale (THE-3780 row 63). The
+    # verifier runs from the protected staging lane; only the verified content is
+    # the pull request's own.
+    if: (github.event_name == 'pull_request' || github.event_name == 'pull_request_review') && (github.event.pull_request.base.ref == 'premain' || github.event.pull_request.base.ref == 'main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout trusted verifier code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          # Verifier code comes from the protected staging lane, never from the
+          # promoted content it verifies.
+          ref: refs/heads/staging
+          path: verifier
+      - name: Checkout the promoted content
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: content
+      - name: Verify the promoted rubric record
+        working-directory: verifier
+        env:
+          APPTHEORY_EVIDENCE_ROOT: ${{ github.workspace }}/content
+        run: bash scripts/evidence/verify-gate.sh --gate rubric --profile default --root "${APPTHEORY_EVIDENCE_ROOT}"
+      - name: Verify the promoted deterministic-build record
+        working-directory: verifier
+        env:
+          APPTHEORY_EVIDENCE_ROOT: ${{ github.workspace }}/content
+        run: bash scripts/evidence/verify-gate.sh --gate deterministic-builds --profile default --root "${APPTHEORY_EVIDENCE_ROOT}"
+      - name: Verify the promoted dependency-scan freshness
+        working-directory: verifier
+        env:
+          APPTHEORY_EVIDENCE_ROOT: ${{ github.workspace }}/content
+        run: bash scripts/evidence/verify-gate.sh --gate security-refresh --profile default --root "${APPTHEORY_EVIDENCE_ROOT}"
+
   release-security-gates:
     name: Release/security gates
+    # Deliberately unconditional: scripts/verify-ci-rubric-enforced.sh forbids a
+    # job-level if: here, because a condition is how a required always-executing
+    # gate gets vacated while its name stays green.
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,7 +165,7 @@ jobs:
       # toolchain is provisioned before them.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
       # These invariants always execute on the new commit. They are deliberately
       # not evidence-aware: their whole value is re-reading the current merge,
       # signature and workflow wiring.
@@ -114,7 +185,7 @@ jobs:
           bash scripts/verify-release-cycle.sh
       - name: Verify runtime floor claims
         run: bash scripts/verify-runtime-floor-claims.sh
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -146,18 +217,19 @@ jobs:
     # own base and head. A staging pull request still never matches this job.
     if: (github.event_name == 'pull_request' || github.event_name == 'pull_request_review') && (github.event.pull_request.base.ref == 'premain' || github.event.pull_request.base.ref == 'main') && (github.event.pull_request.head.ref == 'release-please--branches--premain' || github.event.pull_request.head.ref == 'release-please--branches--main')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: true
           cache-dependency-path: |
             go.sum
             cdk-go/apptheorycdk/go.sum
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: "npm"
@@ -184,6 +256,7 @@ jobs:
     name: Runtime line matrix (Node ${{ matrix.node-version }}, Python ${{ matrix.python-version }})
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -226,6 +299,7 @@ jobs:
     name: CDK line matrix (Node ${{ matrix.node-version }})
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -243,7 +317,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node-version }}
           cache: "npm"
@@ -259,6 +333,7 @@ jobs:
     name: Consumer install (packed artifacts)
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Both records are verified: the approved producing host proves the
@@ -275,6 +350,7 @@ jobs:
     name: Prerelease readiness (staging → premain)
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'premain' && github.event.pull_request.head.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -292,6 +368,7 @@ jobs:
     name: Release eligibility (staging → premain)
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'premain' && github.event.pull_request.head.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -328,8 +405,11 @@ jobs:
 
   version-alignment:
     name: Version alignment
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || (github.event.pull_request.head.ref != 'release-please--branches--premain' && github.event.pull_request.head.ref != 'release-please--branches--main')
+    # Required on every lane. The review leg is scoped by base, so a staging
+    # review cannot report this context a second time beside the pull-request run.
+    if: (github.event_name == 'pull_request' || github.event.pull_request.base.ref == 'premain' || github.event.pull_request.base.ref == 'main') && (github.event_name != 'pull_request' || github.event.pull_request.draft == false || (github.event.pull_request.head.ref != 'release-please--branches--premain' && github.event.pull_request.head.ref != 'release-please--branches--main'))
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify versions match VERSION
@@ -349,6 +429,7 @@ jobs:
     name: Go (test + vet)
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify the recorded Go test and vet run
@@ -358,6 +439,7 @@ jobs:
     name: TypeScript (npm pack)
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify the recorded dist-drift and package run
@@ -367,6 +449,7 @@ jobs:
     name: Python (build wheel + sdist)
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify the recorded package build
@@ -376,6 +459,7 @@ jobs:
     name: Verify deterministic builds
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify the recorded double-build comparison
@@ -385,6 +469,7 @@ jobs:
     name: CDK Go binding drift
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -397,15 +482,24 @@ jobs:
     name: Contract tests (fixtures)
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify the recorded API snapshot and contract run
         run: bash scripts/evidence/verify-gate.sh --gate contract-tests --profile default
 
+  # An evidence check is named for the evidence it verifies, and this job
+  # verifies the recorded rubric record. The job id stays `rubric`, so nothing
+  # that reads the job by id moves; the check context a required status check
+  # binds to is the display name, so the `staging` ruleset's required context
+  # moves from `Rubric (full gate set)` to `Rubric evidence` when this lands.
+  # Factory coordinates that ruleset change at merge time; this repository
+  # changes no ruleset itself.
   rubric:
-    name: Rubric (full gate set)
+    name: Rubric evidence
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify the recorded full rubric

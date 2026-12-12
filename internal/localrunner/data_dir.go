@@ -28,31 +28,61 @@ import (
 // normalizeDataDir resolves and validates an explicit data directory. It must
 // live under $HOME or the working directory so Docker can bind-mount it.
 //
-// The root is made traversable for other users (0755). The pinned emulator
+// The root is traversable for other users but not listable by them (0711), and
+// each backend's own directory is created sticky (01777). The pinned emulator
 // images run as their own non-root users (DynamoDB Local as dynamodblocal,
 // ElasticMQ as elasticmq). Colima maps a bind mount's ownership to the
-// container user, but a Linux bind mount keeps the host UID, so a private
-// 0750 root would make every backend unable to open its store.
+// container user, but a Linux bind mount keeps the host UID, so a private 0750
+// root would make every backend unable to open its store. Those container users
+// therefore keep the right to create and write their store through the mount,
+// while no other local user can enumerate what was persisted or remove and
+// replace a store the runner owns (scan row 29).
+const (
+	// dataDirRootMode is the root data directory's mode: owner rwx, others
+	// traverse without listing.
+	dataDirRootMode os.FileMode = 0o711
+	// dataDirBackendMode is one backend's directory: the container user must be
+	// able to create its store, and the sticky bit keeps an unrelated local user
+	// from deleting or renaming what it did not create.
+	dataDirBackendMode os.FileMode = os.ModeSticky | 0o777
+)
+
 func normalizeDataDir(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
+		// The documented default: no persistent data directory at all, so the run
+		// stays byte-for-byte ephemeral. An empty value never resolves to the
+		// working directory.
 		return "", nil
+	}
+	if !filepath.IsAbs(trimmed) {
+		return "", fmt.Errorf("--data-dir %q is relative; name an absolute directory", trimmed)
+	}
+	if info, linkErr := os.Lstat(trimmed); linkErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("--data-dir %s is a symlink; a data directory is a real directory", trimmed)
 	}
 	absolute, err := filepath.Abs(trimmed)
 	if err != nil {
 		return "", fmt.Errorf("resolve --data-dir %q: %w", trimmed, err)
+	}
+	// The runner widens this directory and the containers write their stores into
+	// it, so it must own the path: `/`, the home directory, the working directory,
+	// the checkout and any ancestor of those are refused before the directory is
+	// created or its mode is changed (docs/162).
+	if err := validateDataDirRoot(absolute); err != nil {
+		return "", err
 	}
 	if info, statErr := os.Stat(absolute); statErr == nil && !info.IsDir() {
 		return "", fmt.Errorf("--data-dir %s is not a directory", absolute)
 	} else if statErr != nil && !os.IsNotExist(statErr) {
 		return "", fmt.Errorf("stat --data-dir %s: %w", absolute, statErr)
 	}
-	if err := os.MkdirAll(absolute, 0o755); err != nil { //nolint:gosec // the emulator containers run as non-root users; a Linux bind mount keeps the host UID
+	if err := os.MkdirAll(absolute, dataDirRootMode); err != nil { //nolint:gosec // the emulator containers run as non-root users; a Linux bind mount keeps the host UID
 		return "", fmt.Errorf("create --data-dir %s: %w", absolute, err)
 	}
 	// MkdirAll leaves an existing directory's mode alone; a directory made by
 	// an older run (or by the user) must still be traversable by the backends.
-	if err := os.Chmod(absolute, 0o755); err != nil { //nolint:gosec // the backends must traverse the root as their own non-root users
+	if err := os.Chmod(absolute, dataDirRootMode); err != nil { //nolint:gosec // the backends must traverse the root as their own non-root users
 		return "", fmt.Errorf("make --data-dir %s traversable: %w", absolute, err)
 	}
 	if err := ensureSharedPath(absolute); err != nil {
@@ -61,15 +91,28 @@ func normalizeDataDir(raw string) (string, error) {
 	return absolute, nil
 }
 
+// validateDataDirRoot refuses a --data-dir the runner does not own.
+func validateDataDirRoot(absolute string) error {
+	resolved := absolute
+	if resolvedPath, err := filepath.EvalSymlinks(absolute); err == nil {
+		resolved = resolvedPath
+	}
+	if err := refuseUnownedRoot(resolved); err != nil {
+		return fmt.Errorf("--data-dir %s: %w", absolute, err)
+	}
+	return nil
+}
+
 // backendDataDir creates and returns one backend's persistent directory. The
-// directory is 0777 (sticky bit not set) so the container's own user can create
-// its store and the runner can still unlink it on cleanup.
+// directory is sticky and writable (01777) so the container's own user can
+// create its store, the runner can still unlink what it owns on cleanup, and an
+// unrelated local user cannot delete or rename another user's store.
 func (r *Runner) backendDataDir(name string) (string, error) {
 	dir := filepath.Join(r.dataDir, name)
-	if err := os.MkdirAll(dir, 0o777); err != nil { //nolint:gosec // the emulator's own user must write its store through the bind mount
+	if err := os.MkdirAll(dir, dataDirBackendMode); err != nil { //nolint:gosec // the emulator's own user must write its store through the bind mount
 		return "", fmt.Errorf("create the %s data directory %s: %w", name, dir, err)
 	}
-	if err := os.Chmod(dir, 0o777); err != nil { //nolint:gosec // an existing private directory from an older run must be widened
+	if err := os.Chmod(dir, dataDirBackendMode); err != nil { //nolint:gosec // an existing private directory from an older run must be widened
 		return "", fmt.Errorf("make the %s data directory writable: %w", name, err)
 	}
 	if err := ensureSharedPath(dir); err != nil {

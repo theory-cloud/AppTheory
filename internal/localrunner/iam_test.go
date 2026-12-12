@@ -489,3 +489,52 @@ func TestVerifySigV4RequiresTheSessionToken(t *testing.T) {
 		t.Fatalf("a session must resolve to its base role: %+v", principal)
 	}
 }
+
+// TestRepro_AT23_TrustPolicyDenyOverridesAnEarlierAllow pins scan row 23: an
+// explicit Deny in a role's trust policy must win over an Allow that matches the
+// same principal, in either statement order. IAM policy evaluation logic applies
+// explicit deny first; a decision that returns on the first matching Allow lets
+// statement order admit a caller the policy denies.
+//
+// https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html
+func TestRepro_AT23_TrustPolicyDenyOverridesAnEarlierAllow(t *testing.T) {
+	spec := iamTestSpec(t, "", "")
+	runner := iamTestRunner(t)
+	allowRoot := `{"Effect":"Allow","Action":"sts:AssumeRole","Principal":{"AWS":"arn:aws:iam::787107040121:root"}}`
+	denyRoot := `{"Effect":"Deny","Action":"sts:AssumeRole","Principal":{"AWS":"arn:aws:iam::787107040121:root"}}`
+	role := iamRoleSpec{
+		ARN:     "arn:aws:iam::787107040121:role/vending",
+		Account: "787107040121",
+		Stack:   "Stack",
+		Logical: "OtherRole",
+	}
+
+	// Deny after Allow: the order the defect admitted.
+	role.Trust = json.RawMessage(`{"Version":"2012-10-17","Statement":[` + allowRoot + `,` + denyRoot + `]}`)
+	allowed, reason := runner.iamAllowsAssumeRole(spec, role, callerPrincipal())
+	if allowed {
+		t.Fatalf("an explicit Deny that follows an Allow must refuse the caller")
+	}
+	if !strings.Contains(reason, "explicit Deny") {
+		t.Fatalf("the refusal must name the explicit Deny: %q", reason)
+	}
+
+	// Deny before Allow: the same decision, order independent.
+	role.Trust = json.RawMessage(`{"Version":"2012-10-17","Statement":[` + denyRoot + `,` + allowRoot + `]}`)
+	if allowed, reason := runner.iamAllowsAssumeRole(spec, role, callerPrincipal()); allowed {
+		t.Fatalf("an explicit Deny that precedes an Allow must refuse the caller: %q", reason)
+	}
+
+	// Ordinary success control: an Allow with no Deny still admits the caller.
+	role.Trust = json.RawMessage(`{"Version":"2012-10-17","Statement":[` + allowRoot + `]}`)
+	if allowed, reason := runner.iamAllowsAssumeRole(spec, role, callerPrincipal()); !allowed {
+		t.Fatalf("an Allow without a Deny must still admit the caller: %s", reason)
+	}
+
+	// Negative control: a Deny for another principal does not block this caller.
+	role.Trust = json.RawMessage(`{"Version":"2012-10-17","Statement":[` + allowRoot +
+		`,{"Effect":"Deny","Action":"sts:AssumeRole","Principal":{"AWS":"arn:aws:iam::210987654321:root"}}]}`)
+	if allowed, reason := runner.iamAllowsAssumeRole(spec, role, callerPrincipal()); !allowed {
+		t.Fatalf("a Deny for an unrelated principal must not refuse the caller: %s", reason)
+	}
+}

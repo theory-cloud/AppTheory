@@ -121,7 +121,7 @@ const RESERVED_ENV_KEYS = [
  * runtime contract; this construct only wires the deployment path.
  */
 class AppTheoryMicrovmController extends constructs_1.Construct {
-    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryMicrovmController", version: "7.7.0" };
+    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryMicrovmController", version: "7.8.0-rc.1" };
     /**
      * The underlying HTTP API Gateway v2 API.
      */

@@ -1,6 +1,15 @@
 import { TheorydbClient } from "@theory-cloud/tabletheory-ts";
 import { type Clock } from "../clock.js";
 import { type AtomicRateLimiter, type Config, type LimitDecision, type RateLimiter, type RateLimitKey, type RateLimitStrategy, type UsageStats } from "./types.js";
+/**
+ * Reports whether `err` is a recognized storage availability failure.
+ *
+ * The classification is deliberately narrow: a credential error, a validation
+ * error, a cancellation, a programming error and anything unclassified all
+ * answer false. An unrecognized failure is a configuration signal, and admitting
+ * on it turns a misconfiguration into an open door.
+ */
+export declare function isAvailabilityFailure(err: unknown): boolean;
 export declare function defaultConfig(): Config;
 export declare class DynamoRateLimiter implements AtomicRateLimiter, RateLimiter {
     private readonly _theorydb;

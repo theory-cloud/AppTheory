@@ -20,21 +20,29 @@ Notes:
 - `SEC-3` (supply-chain) may materialize Node dependencies with scripts disabled and scan `node_modules` lifecycle hooks,
   plus lightweight scans of `go.mod` and Python dependency files. Use the allowlist only with justification:
   `gov-infra/planning/apptheory-supply-chain-allowlist.txt`.
-- `SEC-2` carries exactly two reviewed exceptions, both self-expiring with a hard `recheck_by 2026-12-01` and an
-  automatic removal probe: `braces@3.0.3` reached only through the `jsii-pacmak` dev-toolchain chain in `cdk/`
-  (registry-backed probe; renewed 2026-11-01 from 2026-11-02 because no patched `braces` was published), and
-  E5 `picomatch` for `GHSA-fc5q-39xc-vjpf` - `4.0.7` in the `ts/` lint chain (registry-backed probe) and `2.3.2` in the
-  `cdk/` jsii build chain (lockfile-local probe), both dev-only, operator-ruled 2026-11-17 because npm publishes no
-  patched picomatch. The bundled `minimatch` exception (E3) was retired 2026-11-21: `aws-cdk-lib` 2.278.0 bundles
-  `minimatch 11.0.9`, meeting its removal condition, and the bundled-graph anchor now asserts that fixed graph
-  positively. Everything else still fails closed, and the exceptions, their operator rulings, and their exact scope are
-  recorded in `gov-infra/planning/apptheory-10of10-rubric.md` SEC-2.
+- `SEC-2` carries four reviewed exception records across its two checkers, all self-expiring with a hard
+  `recheck_by 2026-12-14` and an automatic removal probe. `scripts/check-visible-aws-cdk-finding.mjs` holds E2
+  `jsii-toolchain-braces` (`braces@3.0.3` reached only through the `jsii-pacmak` dev-toolchain chain in `cdk/`,
+  registry-backed probe, renewed 2026-12-07 because npm still publishes no patched `braces`), E5 `cdk-dev-picomatch`
+  (`picomatch@2.3.2` for `GHSA-fc5q-39xc-vjpf` in the `cdk/` jsii build chain, lockfile-local probe, operator-ruled
+  2026-11-17 because npm publishes no patched picomatch), and E6 `cdk-bundled-minimatch-ghsa-3924` (`minimatch@11.0.9`
+  bundled inside `aws-cdk-lib` 2.278.0, still the newest published release, so no installable `aws-cdk-lib` carries the
+  fixed `11.0.10`; operator-ruled 2026-12-07 under the standing policy for unresolvable vulnerabilities).
+  `scripts/check-visible-ts-brace-finding.mjs` holds E5 `ts-dev-picomatch` (`picomatch@4.0.7` in the `ts/` lint chain,
+  registry-backed probe) and no other record. The earlier E3 bundled `minimatch` exception was retired 2026-11-21 when
+  2.278.0's bundle met its removal condition at the then-fixed `11.0.9`; E6 was opened 2026-12-07 for the newer
+  `GHSA-3924-r96c-gp9w` on that same bundled node. Everything else still fails closed, and the exceptions, their
+  operator rulings, and their exact scope are recorded in `gov-infra/planning/apptheory-10of10-rubric.md` SEC-2.
 - The former `ts/` brace-expansion and dev-only minimatch exceptions stay retired. The 2026-11-06 adoption of
   `eslint-plugin-import-x` 4.18.0 (whose minimatch range accepts `>= 11.0.1`) removed E4
-  (`ts-dev-import-x-minimatch`): `ts/package.json` now overrides `minimatch` to `11.0.9` for every consumer,
-  including import-x. The TypeScript checker requires that exact graph, the exact minimatch parent set, and the exact
-  override map, fails on any minimatch below `11.0.1` at any node path, and excepts only E5's single dev
-  `picomatch@4.0.7`; every other OSV finding fails closed.
+  (`ts-dev-import-x-minimatch`): `ts/package.json` overrides `minimatch` to `11.0.10` for every consumer, including
+  import-x, as one flat pin (moved from `11.0.9` on 2026-12-07, the fixed version for `GHSA-3924-r96c-gp9w`). The
+  TypeScript checker requires that exact graph, the exact minimatch parent set, and the exact override map, fails on
+  any minimatch below `11.0.1` at any node path, and excepts only E5's single dev `picomatch@4.0.7`; every other OSV
+  finding fails closed. The TypeScript graph carries no `GHSA-3924-r96c-gp9w` record, because the patched override
+  resolves it, and no `cross-spawn` record either: the 2026-12-07 refresh moved `cross-spawn` from `7.0.6` to `7.1.2`
+  (published, inside `eslint`'s declared range), closing `GHSA-ghv9-86vm-4v8m`, `GHSA-m6qr-m48x-3xhh`, and
+  `GHSA-w3gc-668g-rf8f`.
 
 ## What’s In Here
 

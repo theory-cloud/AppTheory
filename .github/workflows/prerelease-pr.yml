@@ -57,11 +57,28 @@ jobs:
       - name: Verify branch version sync before release PR
         run: scripts/verify-branch-version-sync.sh
 
+      # The prerelease line declares its own version. A `!` marker in this
+      # history is breaking intent for consumers, not a major: pinned
+      # release-please would recompute a major from those markers every cycle
+      # (that is why 7.5.0-rc.1, 7.6.0 and 7.7.0 each needed a hand-added
+      # `Release-As:` trailer), so the candidate comes from the committed
+      # declaration in .github/release-lane.json instead. release-please still
+      # renders the pull request, its notes and every version file from it.
+      - name: Compute the declared prerelease line version
+        id: line_version
+        run: |
+          set -euo pipefail
+
+          version="$(scripts/compute-release-line-version.sh --channel premain)"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "prerelease-line: ${version}" >> "${GITHUB_STEP_SUMMARY}"
+
       - name: Release Please (PR only)
         id: release
         env:
           RELEASE_PLEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_AS: ${{ steps.line_version.outputs.version }}
         run: |
           # Wrapper stages release-please@17.11.2 without credentials in npm and
           # invokes its parser in-process with an environment-only token. It
@@ -69,7 +86,8 @@ jobs:
           scripts/run-release-please-pr.sh \
             --target-branch premain \
             --config-file release-please-config.premain.json \
-            --manifest-file .release-please-manifest.premain.json
+            --manifest-file .release-please-manifest.premain.json \
+            --release-as "${RELEASE_AS}"
 
       - name: Verify generated RC release PR postcondition
         env:
@@ -118,9 +136,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.release_pr.outputs.exists == 'true'
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.release_pr.outputs.exists == 'true'
         with:
           node-version: "24.13.1"

@@ -175,6 +175,7 @@ type Controller struct {
 	logging           ProviderLogging
 	loggingConfigured bool
 	deployment        ControllerDeploymentDefaults
+	namespaceClaim    string
 	clock             Clock
 	ids               IDGenerator
 	ttl               time.Duration
@@ -253,6 +254,22 @@ func WithControllerLogging(logging ProviderLogging) ControllerOption {
 func WithControllerDeploymentDefaults(defaults ControllerDeploymentDefaults) ControllerOption {
 	return func(controller *Controller) {
 		controller.deployment = normalizeControllerDeploymentDefaults(defaults)
+	}
+}
+
+// WithControllerNamespaceClaim names the verified-principal claim that is
+// authoritative for the MicroVM namespace on the controller HTTP surface.
+//
+// The controller route surface binds each request to the verified principal. The
+// tenant comes from the claim named by apptheory.WithTenantClaim and the
+// namespace from this claim; both are read from the authenticated principal's
+// claims, never from the request body, headers or query. A caller-supplied
+// namespace is only ever cross-checked against the verified one, so a controller
+// with no namespace claim configured refuses every controller request instead of
+// trusting the caller.
+func WithControllerNamespaceClaim(claim string) ControllerOption {
+	return func(controller *Controller) {
+		controller.namespaceClaim = strings.TrimSpace(claim)
 	}
 }
 
@@ -935,6 +952,11 @@ func validateControllerAuth(request ControllerRequest) error {
 	if request.AuthContext.TenantID != request.TenantID {
 		return safeError(ErrorCodeUnauthenticatedController, "apptheory: microvm controller tenant binding mismatch", request.RequestID)
 	}
+	// AuthContext is the authorized principal, and on the HTTP surface the route
+	// adapters fill both of its binding fields from the verified principal's claims
+	// (see controllerVerifiedBinding), so this comparison is between the authorized
+	// binding and the request's own namespace rather than between two values the
+	// caller supplied.
 	if request.AuthContext.Namespace != "" && request.AuthContext.Namespace != request.Namespace {
 		return safeError(ErrorCodeUnauthenticatedController, "apptheory: microvm controller namespace binding mismatch", request.RequestID)
 	}

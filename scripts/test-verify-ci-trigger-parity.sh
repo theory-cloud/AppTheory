@@ -220,9 +220,44 @@ elif mode == "examples_local_filter":
 elif mode == "add_yaml_smuggling":
     text = text.replace("  release-security-gates:\n", "  release-security-gates: &base\n", 1)
     text = text.rstrip("\n") + "\n  clone:\n    <<: *base\n    runs-on: ubuntu-latest\n"
+elif mode == "review_branch_filter":
+    # THE-3780 rows 66/67: pull_request_review supports no branch filter, so one
+    # written here decides nothing the guard can trust.
+    text = text.replace("  pull_request_review:\n    types: [submitted]\n",
+                        "  pull_request_review:\n    types: [submitted]\n    branches: [premain, main]\n", 1)
+elif mode == "branch_pattern_filter":
+    # THE-3780 row 25: a pattern is compared as an exact name, so it must be
+    # refused rather than recorded as a branch that does not exist.
+    text = text.replace("    branches: [staging, premain, main]\n",
+                        f"    branches: [staging, '{sys.argv[3]}', main]\n", 1)
+elif mode == "review_lane_dropped_from_promotion_gate":
+    # THE-3780 row 66: the guide context must report on a release-branch review,
+    # so a condition that only admits the ordinary pull request loses that base.
+    target = ("    if: (github.event_name == 'pull_request' || github.event_name == 'pull_request_review') && "
+              "(github.event.pull_request.base.ref == 'premain' || github.event.pull_request.base.ref == 'main')\n")
+    if target not in text:
+        raise SystemExit("release-train-promotion review condition fixture not found")
+    text = text.replace(target, "    if: github.event_name == 'pull_request'\n", 1)
 elif mode == "add_push_trigger":
     text = text.replace("  pull_request:\n",
                         "  push:\n    branches: [staging, premain, main]\n  pull_request:\n", 1)
+elif mode == "drop_concurrency":
+    # The F9 defect: a submitted review starts the whole workflow, and without a
+    # concurrency group and cancellation every review stacks another full run.
+    lines = [line for line in text.splitlines(keepends=True) if not line.startswith("concurrency:")]
+    index = 0
+    while index < len(lines):
+        if lines[index].startswith("concurrency:"):
+            index += 1
+            while index < len(lines) and lines[index].startswith((" ", "\t")):
+                index += 1
+            continue
+        index += 1
+    text = "".join(lines)
+elif mode == "drop_concurrency_cancel":
+    text = "".join(
+        line for line in text.splitlines(keepends=True) if "cancel-in-progress:" not in line
+    )
 elif mode == "add_pull_request_trigger":
     text = text.replace("  push:\n    branches: [staging]\n",
                         "  push:\n    branches: [staging]\n  pull_request:\n    types: [opened, synchronize]\n", 1)
@@ -499,11 +534,53 @@ reset_fixture
 mutate pages.yml add_pull_request_trigger
 expect_fail "exempted publisher gained a pull_request trigger" "must be classified"
 
-# K. Positive control: the shipped wiring is green again.
+# K. The CI workflow must bound review-triggered runs: a review starts the whole
+# workflow on a release pull request, so a missing group or cancellation stacks
+# full runs on the release runners (THE-3780 rows 13 and 14, F9).
+reset_fixture
+mutate ci.yml drop_concurrency
+expect_fail "ci.yml without a concurrency group" "must declare a top-level concurrency group"
+
+reset_fixture
+mutate ci.yml drop_concurrency_cancel
+expect_fail "ci.yml without cancel-in-progress" "must declare cancel-in-progress"
+
+# L. A new job that executes something on the staging pull request without
+# being a recorded check fails: the only jobs allowed to run there are the
+# recorded fast checks and the recorded evidence-aware jobs, exactly as
+# cmd/ci-guard pins them. Executing is not a class a job can claim by name.
+reset_fixture
+mutate ci.yml append "  unreviewed-lane:
+    name: Unreviewed lane
+    if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging'
+    runs-on: ubuntu-latest
+    steps:
+      - run: bash scripts/run-an-unrecorded-check.sh"
+expect_fail "unrecorded execution lane on the staging pull request" "neither verifies a recorded gate result"
+
+# L. THE-3780 rows 25, 66 and 67: the review lane's base coverage is decided by
+# evaluated conditions, never by a trigger filter or a mention.
+reset_fixture
+mutate ci.yml review_branch_filter
+expect_fail "review trigger regains an unsupported branch filter" "the event supports no branch filter"
+
+reset_fixture
+mutate ci.yml branch_pattern_filter "premain*"
+expect_fail "branch filter widened into a glob" "is a pattern"
+
+reset_fixture
+mutate ci.yml branch_pattern_filter "!main"
+expect_fail "branch filter inverted by a negation" "is a pattern"
+
+reset_fixture
+mutate ci.yml review_lane_dropped_from_promotion_gate
+expect_fail "promotion gate no longer reports on a release-branch review" "must report on a submitted review"
+
+# M. Positive control: the shipped wiring is green again.
 reset_fixture
 expect_pass "restored shipped wiring"
 
-# L. The wrapper runs the real workflow directory in the real tree.
+# N. The wrapper runs the real workflow directory in the real tree.
 if ! bash "${repo_root}/scripts/verify-ci-trigger-parity.sh" >"${out}" 2>&1; then
   cat "${out}" >&2
   echo "test-verify-ci-trigger-parity: FAIL (the guard must PASS on the real tree)" >&2

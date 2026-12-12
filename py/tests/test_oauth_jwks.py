@@ -268,6 +268,19 @@ def _validate(validator: Any, token: str, ctx: Context | None = None) -> tuple[b
     return True, ""
 
 
+def _validator(options: JWKSValidatorOptions):
+    """Builds a validator for the key/transport cases in this file.
+
+    Those cases exercise key resolution and fetch hygiene, not the audience
+    binding, so an option set that names no audience declares audience-free
+    validation explicitly. The row-72 controls call new_jwks_validator directly
+    and assert the fail-closed default.
+    """
+    if options.required_audience is None:
+        options.allow_any_audience = True
+    return new_jwks_validator(options)
+
+
 def _new_env(
     transport: _CountingTransport,
     clock: _Clock,
@@ -277,7 +290,13 @@ def _new_env(
     discovery_url: str = "",
     **options: Any,
 ):
-    return new_jwks_validator(
+    # The key-handling cases exercise key resolution, not the audience binding, so
+    # an option set that names no audience declares audience-free validation
+    # explicitly; the row-72 controls construct through new_jwks_validator and
+    # assert the fail-closed default.
+    if options.get("required_audience") is None:
+        options.setdefault("allow_any_audience", True)
+    return _validator(
         JWKSValidatorOptions(
             issuer=issuer,
             jwks_uri=jwks_uri,
@@ -837,7 +856,7 @@ class JwksValidatorBehaviourTests(unittest.TestCase):
         def boom(_url: str) -> tuple[int, dict[str, str], bytes]:
             raise OSError("connection refused")
 
-        validator = new_jwks_validator(
+        validator = _validator(
             JWKSValidatorOptions(issuer=ISSUER, jwks_uri=JWKS_URI, http_get=boom, now=_Clock(NOW))
         )
         accepted, code = _validate(validator, _jwt(key, "k1", _claims()))
@@ -976,7 +995,7 @@ class FetchTimeoutTests(unittest.TestCase):
         # The listener is on loopback, which the framework transport refuses by
         # default, so the loopback suite opts in to the documented override and
         # this test keeps exercising the fetch timeout rather than the guard.
-        validator = new_jwks_validator(
+        validator = _validator(
             JWKSValidatorOptions(
                 issuer=ISSUER,
                 jwks_uri=f"https://127.0.0.1:{self._port}/jwks.json",
@@ -1015,7 +1034,7 @@ class HostGuardTransportTests(unittest.TestCase):
 
     def _guard_failure(self, jwks_uri: str, **options: Any) -> tuple[str, float]:
         key = _test_key("host-guard")
-        validator = new_jwks_validator(
+        validator = _validator(
             JWKSValidatorOptions(
                 issuer=GUARD_ISSUER,
                 jwks_uri=jwks_uri,
@@ -1137,7 +1156,7 @@ class BodyDeadlineTests(unittest.TestCase):
             # therefore the framework transport's own.
             return jwks._default_http_get(url.replace("https://", "http://", 1), timeout=timeout)
 
-        return new_jwks_validator(
+        return _validator(
             JWKSValidatorOptions(
                 issuer=ISSUER,
                 jwks_uri=f"https://127.0.0.1:{server.port}/jwks.json",
@@ -1170,3 +1189,179 @@ class BodyDeadlineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JwksValidatorAudienceBindingTests(unittest.TestCase):
+    # Row 72: a validator that requires no audience accepts every token its issuer
+    # signed, whichever resource the token was minted for. The pinned contract
+    # calls for an exact match against the route-derived audience, so a validator
+    # with no audience decision may not be constructed at all.
+    def test_repro_at72_a_validator_requires_an_audience_decision(self) -> None:
+        with self.assertRaises(ValueError) as raised:
+            new_jwks_validator(JWKSValidatorOptions(issuer=ISSUER, jwks_uri=JWKS_URI))
+        self.assertIn("must bound the audience it accepts", str(raised.exception))
+
+        # The authorized positive controls: a route-derived audience and the
+        # explicit audience-free declaration both construct.
+        route_derived = new_jwks_validator(
+            JWKSValidatorOptions(
+                issuer=ISSUER,
+                jwks_uri=JWKS_URI,
+                required_audience=f"{ISSUER}/acme/mcp",
+            )
+        )
+        self.assertTrue(callable(route_derived))
+        audience_free = new_jwks_validator(
+            JWKSValidatorOptions(issuer=ISSUER, jwks_uri=JWKS_URI, allow_any_audience=True)
+        )
+        self.assertTrue(callable(audience_free))
+
+
+class _GatedTransport:
+    """Injectable ``http_get`` fake whose later fetches block until released.
+
+    The first fetch is served immediately so a test can warm the key cache
+    through the ordinary path; every later fetch parks on :attr:`release` after
+    setting :attr:`entered`, which is what lets a test hold one key-set refresh
+    open and observe what the validator does to everything else meanwhile.
+    """
+
+    def __init__(self, *documents: dict[str, Any]) -> None:
+        self._documents = list(documents) or [{"keys": []}]
+        self._guard = threading.Lock()
+        self._calls = 0
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    @property
+    def fetch_count(self) -> int:
+        with self._guard:
+            return self._calls
+
+    def __call__(self, _url: str) -> tuple[int, dict[str, str], bytes]:
+        with self._guard:
+            self._calls += 1
+            document = self._documents[min(self._calls, len(self._documents)) - 1]
+            gated = self._calls > 1
+        if gated:
+            self.entered.set()
+            if not self.release.wait(10.0):
+                raise AssertionError("a gated fetch was never released")
+        body = json.dumps(document, separators=(",", ":")).encode("utf-8")
+        return 200, {"content-type": "application/json"}, body
+
+
+class _ValidationThread:
+    """Runs one validation on its own thread so a test can bound the wait."""
+
+    def __init__(self, validator: Any, token: str) -> None:
+        self.accepted = False
+        self.error = ""
+        self.done = threading.Event()
+        self._validator = validator
+        self._token = token
+        self._started = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> "_ValidationThread":
+        self._thread.start()
+        self._started.wait(5.0)
+        return self
+
+    def _run(self) -> None:
+        self._started.set()
+        accepted, code = _validate(self._validator, self._token)
+        self.accepted = accepted
+        self.error = code
+        self.done.set()
+
+
+class JwksRefreshLockTests(unittest.TestCase):
+    """Row 11: the key-set refresh must not hold the cache lock across the network.
+
+    The validator is shared by every request in an execution environment. A
+    single unknown-``kid`` token opens one key-set fetch, which is network I/O;
+    if the cache lock is held for its duration, a token whose ``kid`` is already
+    cached - the overwhelmingly common case - waits on an attacker's fetch. The
+    lock therefore covers the cache and nothing else, concurrent unknown kids
+    share one in-flight fetch, and every waiter re-probes the cache afterwards.
+    """
+
+    def _warm(self, key: tuple[int, int, int], transport: _GatedTransport) -> Any:
+        validator = _new_env(transport, _Clock(NOW))
+        accepted, code = _validate(validator, _jwt(key, "k1", _claims()))
+        self.assertTrue(accepted, code)
+        self.assertEqual(transport.fetch_count, 1, "the warm-up must be the first fetch")
+        return validator
+
+    def test_repro_at11_a_cached_key_validates_while_an_unknown_kid_fetch_is_open(self) -> None:
+        key = _test_key("row-11-cached-during-fetch")
+        transport = _GatedTransport(_jwks(_jwk("k1", key)))
+        validator = self._warm(key, transport)
+
+        unknown = _ValidationThread(validator, _jwt(key, "k2", _claims())).start()
+        self.assertTrue(transport.entered.wait(5.0), "the unknown-kid fetch never started")
+
+        started = time.monotonic()
+        cached = _ValidationThread(validator, _jwt(key, "k1", _claims())).start()
+        self.assertTrue(
+            cached.done.wait(2.0),
+            "a cached-key validation waited on an unrelated in-flight key-set fetch: "
+            "the cache lock is held across the network",
+        )
+        elapsed = time.monotonic() - started
+        self.assertTrue(cached.accepted, f"a cached kid must still validate, got {cached.error}")
+        self.assertLess(elapsed, 1.5, f"a cached kid must validate promptly, took {elapsed:.2f}s")
+
+        transport.release.set()
+        self.assertTrue(unknown.done.wait(5.0), "the unknown-kid validation never finished")
+        self.assertFalse(unknown.accepted, "an unpublished kid must fail closed")
+        self.assertTrue(
+            _validate(validator, _jwt(key, "k1", _claims()))[0],
+            "the cached kid must still validate after the fetch completes",
+        )
+
+    def test_repro_at11_a_second_unknown_kid_joins_the_in_flight_fetch(self) -> None:
+        key = _test_key("row-11-single-flight")
+        transport = _GatedTransport(_jwks(_jwk("k1", key)))
+        validator = self._warm(key, transport)
+
+        first = _ValidationThread(validator, _jwt(key, "k2", _claims())).start()
+        self.assertTrue(transport.entered.wait(5.0), "the first unknown-kid fetch never started")
+        second = _ValidationThread(validator, _jwt(key, "k3", _claims())).start()
+
+        deadline = time.monotonic() + 0.5
+        while time.monotonic() < deadline:
+            self.assertEqual(
+                2,
+                transport.fetch_count,
+                "a second unknown kid started its own fetch instead of joining the in-flight one",
+            )
+            time.sleep(0.02)
+        self.assertFalse(second.accepted, "a joined validation must not be admitted before the fetch returns")
+
+        transport.release.set()
+        self.assertTrue(first.done.wait(5.0))
+        self.assertTrue(second.done.wait(5.0))
+        self.assertFalse(first.accepted)
+        self.assertFalse(second.accepted)
+
+    def test_a_refresh_publishes_a_new_key_to_every_waiter(self) -> None:
+        old_key = _test_key("row-11-publish-old")
+        new_key = _test_key("row-11-publish-new")
+        transport = _GatedTransport(
+            _jwks(_jwk("k1", old_key)),
+            _jwks(_jwk("k1", old_key), _jwk("k2", new_key)),
+        )
+        validator = self._warm(old_key, transport)
+
+        unknown = _ValidationThread(validator, _jwt(new_key, "k2", _claims())).start()
+        self.assertTrue(transport.entered.wait(5.0), "the publication fetch never started")
+        transport.release.set()
+        self.assertTrue(unknown.done.wait(5.0), "a published key must resolve for its caller")
+        self.assertTrue(unknown.accepted, f"the published key must validate, got {unknown.error}")
+
+        accepted, code = _validate(validator, _jwt(new_key, "k2", _claims()))
+        self.assertTrue(accepted, code)
+        accepted, code = _validate(validator, _jwt(old_key, "k1", _claims()))
+        self.assertTrue(accepted, code)

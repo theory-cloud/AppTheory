@@ -59,7 +59,7 @@ function evaluate(scenario) {
     case "preview":
       return naming.visibilityPreview(scenario.rules ?? {}, scenario.sources);
     case "manifest":
-      return naming.visibilityManifest(scenario.rules ?? {}, scenario.sources);
+      return naming.visibilityManifest(scenario.context ?? {}, scenario.rules ?? {}, scenario.sources);
     case "keeper":
       return { answer: naming.keeperDecision(scenario.rules, scenario.logical, scenario.aws_result) };
     case "visible":

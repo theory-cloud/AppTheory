@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import {
   ApiGatewayManagementApiClient,
   GetConnectionCommand,
@@ -50,10 +52,41 @@ function appendEventBridgeRecord(entry) {
   if (eventBridgeRecords.length > streamRecordHistory) eventBridgeRecords.shift();
 }
 
-// recordSNSEvent stores the documented Lambda SNS record fields the harness
-// asserts for every language.
-function recordSNSEvent(record) {
+// The notification content this demo never republishes. Residual row 38: the
+// public route that exposes the last notification exposed the whole record — the
+// payload, its attributes' values, the subject and the unsubscribe token — on an
+// unauthenticated GET.
+const snsRedactedFields = ["message", "messageAttributes.*.Value", "subject", "unsubscribeUrl"];
+
+// digestBytes returns the byte length and the SHA-256 of a notification string.
+// A digest is what lets a caller prove which bytes arrived without the demo
+// handing them the bytes.
+function digestBytes(value) {
+  const text = typeof value === "string" ? value : "";
+  return {
+    bytes: Buffer.byteLength(text, "utf8"),
+    sha256: createHash("sha256").update(text, "utf8").digest("hex"),
+  };
+}
+
+// snsReceipt verifies the documented Lambda SNS record and projects it into a
+// receipt: the metadata a caller can safely read plus a digest of each piece of
+// content. The handler still handles the notification — that is what `shapeOk`
+// reports — but no content leaves it.
+function snsReceipt(record) {
   const sns = record?.Sns ?? {};
+  const attributes = {};
+  for (const [name, raw] of Object.entries(sns.MessageAttributes ?? {})) {
+    const attribute = raw && typeof raw === "object" ? raw : {};
+    const value = digestBytes(attribute.Value ?? "");
+    attributes[name] = {
+      Type: typeof attribute.Type === "string" ? attribute.Type : "",
+      valueBytes: value.bytes,
+      valueSha256: value.sha256,
+    };
+  }
+  const message = digestBytes(sns.Message ?? "");
+  const subject = digestBytes(sns.Subject ?? "");
   const entry = {
     lang,
     eventSource: record?.EventSource ?? "",
@@ -62,12 +95,14 @@ function recordSNSEvent(record) {
     type: sns.Type ?? "",
     messageId: sns.MessageId ?? "",
     topicArn: sns.TopicArn ?? "",
-    subject: sns.Subject ?? "",
-    message: sns.Message ?? "",
     timestamp: sns.Timestamp ?? "",
     signatureVersion: sns.SignatureVersion ?? "",
-    unsubscribeUrl: sns.UnsubscribeUrl ?? "",
-    messageAttributes: sns.MessageAttributes ?? {},
+    messageBytes: message.bytes,
+    messageSha256: message.sha256,
+    subjectBytes: subject.bytes,
+    subjectSha256: subject.sha256,
+    messageAttributes: attributes,
+    redacted: [...snsRedactedFields],
   };
   entry.shapeOk =
     entry.type === "Notification" &&
@@ -75,7 +110,7 @@ function recordSNSEvent(record) {
     entry.topicArn !== "" &&
     entry.timestamp !== "" &&
     entry.signatureVersion !== "" &&
-    entry.unsubscribeUrl !== "";
+    (sns.UnsubscribeUrl ?? "") !== "";
   return entry;
 }
 
@@ -148,6 +183,7 @@ app.get("/eventbridge-records", () => json(200, { records: eventBridgeRecords.sl
 // SDK call carries a fractional Time and the rule delivers it back. The Lambda
 // Node.js runtime ships the AWS SDK v3 on NODE_PATH; the lazy import keeps the
 // host-side handler test free of the package.
+// examples-lint: allow unauthenticated-route the row publishes one EventBridge event through the handler; the demo exposes no caller data, and the row drives it over loopback
 app.post("/event-time/{seconds}/{nanos}", async (ctx) => {
   const { EventBridgeClient, PutEventsCommand } = await import("@aws-sdk/client-eventbridge");
   const seconds = Number(ctx.param("seconds"));
@@ -177,7 +213,7 @@ app.post("/event-time/{seconds}/{nanos}", async (ctx) => {
 
 
 app.sns(snsTopicName, (_ctx, record) => {
-  lastSNSRecord = recordSNSEvent(record);
+  lastSNSRecord = snsReceipt(record);
   return lastSNSRecord;
 });
 

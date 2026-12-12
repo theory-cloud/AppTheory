@@ -33,6 +33,9 @@ import sys
 import time
 from pathlib import Path
 
+from cleanup_safety import UnsafeCleanup, owned_work_root, remove_tree  # noqa: E402
+import docker_daemon  # noqa: E402  (a script sibling next to this file)
+
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "scripts" / "local" / "conformance" / "handlers"
 PASS_MARKER = "runtime-api-conformance: PASS"
@@ -101,18 +104,35 @@ class SuiteFailure(Exception):
         self.output = output
 
 
-def docker_arch() -> str:
-    result = subprocess.run(
-        ["docker", "version", "--format", "{{.Server.Arch}}"], capture_output=True, text=True, check=False
-    )
-    if result.returncode != 0:
-        raise SuiteFailure("docker is unavailable", result.stderr.strip())
-    arch = result.stdout.strip().lower()
-    if arch in ("arm64", "aarch64"):
-        return "arm64"
-    if arch in ("amd64", "x86_64"):
-        return "amd64"
-    raise SuiteFailure(f"unsupported docker architecture {arch!r}")
+def select_daemon(runner: Path) -> tuple[dict, str]:
+    """Select the container daemon the suite runs on, once, through the runner.
+
+    The architecture comes from that daemon, not from a name and not from
+    whichever docker context the host has active: the runner discovers every
+    daemon it can reach, asks each one what it serves and refuses when none or
+    several serve the architecture the proof needs. The selection is pinned in
+    this process's environment, so every container the suite starts -- and the
+    runner invocations it drives -- reach the same daemon.
+    """
+    try:
+        profile = docker_daemon.select(runner)
+    except docker_daemon.DockerDaemonUnavailable as refusal:
+        raise SuiteFailure("no container daemon could be selected", str(refusal)) from refusal
+    docker_daemon.pin(profile)
+    arch = str(profile.get("serverArch") or "").strip()
+    if arch not in ("arm64", "amd64"):
+        raise SuiteFailure(f"the selected daemon reports an unsupported architecture {arch!r}", docker_daemon.describe(profile))
+    return profile, arch
+
+
+def lambda_architecture(arch: str) -> str:
+    """The Lambda architecture name for the architecture the daemon serves.
+
+    The runner's `--architecture` accepts arm64 and x86_64; the daemon reports
+    arm64 or amd64. Declaring it keeps the suite on the daemon it selected
+    instead of asking for the x86_64 default a managed runtime implies.
+    """
+    return "arm64" if arch == "arm64" else "x86_64"
 
 
 def build_handlers(workdir: Path, arch: str) -> dict[str, dict[str, Path]]:
@@ -188,10 +208,15 @@ def invoke(
     handler: str,
     events: list[dict],
     *,
+    architecture: str,
     rie: bool,
     function_timeout: int,
     timeout: float = 180.0,
 ) -> tuple[list[dict], str, int]:
+    # The architecture is declared, not inferred: without it the runner assumes a
+    # managed runtime is x86_64 and then refuses a daemon that serves the native
+    # architecture, which is the selection doing its job. The suite built its
+    # handlers for the selected daemon, so it says so.
     argv = [
         str(runner),
         "invoke",
@@ -201,6 +226,8 @@ def invoke(
         runtime,
         "--handler",
         handler,
+        "--architecture",
+        architecture,
         "--profile",
         str(profile),
         "--name-prefix",
@@ -321,6 +348,8 @@ def run_language(
     handlers: dict[str, Path],
     mode: str,
     results: dict,
+    *,
+    architecture: str,
 ) -> None:
     spec = LANGUAGES[language]
     rie = mode == "rie"
@@ -328,7 +357,7 @@ def run_language(
     buffered_cases = [case for case in WARM_CASES if case["name"] != "streaming"]
     buffered_results, stderr, code = invoke(
         runner, profile, prefix, handlers["warm"], spec["runtime"], spec["handler"],
-        [case["event"] for case in buffered_cases], rie=rie, function_timeout=5,
+        [case["event"] for case in buffered_cases], architecture=architecture, rie=rie, function_timeout=5,
     )
     if code != 0 and len(buffered_results) != len(buffered_cases):
         raise SuiteFailure(f"{language}/{mode}: the buffered invocations failed", stderr)
@@ -338,7 +367,7 @@ def run_language(
     if "stream_handler" in spec:
         stream_results, stderr, code = invoke(
             runner, profile, prefix, handlers["warm"], spec["runtime"], spec["stream_handler"],
-            [{"case": "stream"}], rie=rie, function_timeout=5,
+            [{"case": "stream"}], architecture=architecture, rie=rie, function_timeout=5,
         )
         if not stream_results:
             raise SuiteFailure(f"{language}/{mode}: the streaming invocation returned nothing", stderr)
@@ -346,7 +375,7 @@ def run_language(
 
     timeout_results, stderr, code = invoke(
         runner, profile, prefix, handlers["warm"], spec["runtime"], spec["handler"],
-        [{"case": "timeout"}], rie=rie, function_timeout=1, timeout=120.0,
+        [{"case": "timeout"}], architecture=architecture, rie=rie, function_timeout=1, timeout=120.0,
     )
     timeout_result = normalize(timeout_results[0]) if timeout_results else {}
     timeout_detail = " ".join(
@@ -365,7 +394,7 @@ def run_language(
 
     init_results, stderr, code = invoke(
         runner, profile, prefix, handlers["init"], spec["runtime"], spec["handler"],
-        [{"case": "json"}], rie=rie, function_timeout=5, timeout=120.0,
+        [{"case": "json"}], architecture=architecture, rie=rie, function_timeout=5, timeout=120.0,
     )
     init_result = normalize(init_results[0]) if init_results else {}
     init_detail = " ".join(
@@ -457,8 +486,22 @@ def main(argv: list[str] | None = None) -> int:
 
     # Colima shares $HOME, not the system temporary directory; the runner
     # refuses a code directory outside $HOME and the checkout.
-    workdir = Path(args.workdir) if args.workdir else Path.home() / ".cache" / f"apptheory-runtime-api-conformance-{os.getpid()}"
-    shutil.rmtree(workdir, ignore_errors=True)
+    # The work directory is created, filled with generated handlers and cleared
+    # again. It comes from a flag, so it is proved to be a directory this script
+    # owns before anything is written or removed beneath it, and every delete
+    # below goes through the same guard (Factory docs/162).
+    try:
+        workdir = owned_work_root(
+            args.workdir
+            if args.workdir
+            else Path.home() / ".cache" / f"apptheory-runtime-api-conformance-{os.getpid()}",
+            label="work directory",
+            protect=(ROOT,),
+        )
+        remove_tree(workdir, workdir.parent, label="stale conformance work directory")
+    except UnsafeCleanup as refusal:
+        print(f"{FAIL_MARKER}: refusing --workdir: {refusal}", file=sys.stderr)
+        return 2
     workdir.mkdir(parents=True, exist_ok=True)
     runner = Path(args.runner)
     profile = Path(args.profile)
@@ -466,14 +509,19 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{FAIL_MARKER}: the runner binary {runner} does not exist", file=sys.stderr)
         return 2
     try:
-        arch = docker_arch()
-        print(f"runtime API conformance: {len(languages)} language(s), docker {arch}")
+        # Named apart from `profile` below: that one is the local execution
+        # profile this suite passes to every runner invocation.
+        daemon, arch = select_daemon(runner)
+        print(f"runtime API conformance: {len(languages)} language(s), container daemon {docker_daemon.describe(daemon)}")
         handlers = build_handlers(workdir, arch)
         results: dict = {}
         for language in languages:
             for mode in ("rie", "runner"):
                 print(f"  {language}/{mode}: running")
-                run_language(runner, profile, f"r3a-conformance-{os.getpid()}", language, handlers[language], mode, results)
+                run_language(
+                    runner, profile, f"r3a-conformance-{os.getpid()}", language, handlers[language], mode, results,
+                    architecture=lambda_architecture(arch),
+                )
         differences, failures = compare(results)
 
         print()
@@ -521,10 +569,7 @@ def main(argv: list[str] | None = None) -> int:
         print(FAIL_MARKER)
         return 1
     finally:
-        if args.workdir is None:
-            shutil.rmtree(workdir, ignore_errors=True)
-        else:
-            shutil.rmtree(workdir, ignore_errors=True)
+        remove_tree(workdir, workdir.parent, label="conformance work directory")
 
 
 if __name__ == "__main__":
