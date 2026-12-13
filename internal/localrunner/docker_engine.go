@@ -76,10 +76,18 @@ func (d *Docker) EngineInfo(ctx context.Context) (EngineInfo, error) {
 	return EngineInfo{ID: id, MemoryLimitBytes: limit, Architecture: architecture, Endpoint: endpoint}, nil
 }
 
+// engineIdentitySeam is the daemon read every caller in this package performs
+// through EngineIdentity. It exists so this package's tests need no daemon; no flag,
+// environment variable or argument reaches it, and the shipped read is the daemon's
+// own answer.
+var engineIdentitySeam = func(ctx context.Context, dockerHost, arch string) (EngineInfo, error) {
+	return NewDocker(DockerSelection{FlagHost: dockerHost, RequiredArch: arch}).EngineInfo(ctx)
+}
+
 // EngineIdentity asks the selected daemon for its own identity. It is the one read
 // a lane makes to key its book and to compare before each command it runs.
 func EngineIdentity(ctx context.Context, dockerHost, arch string) (EngineInfo, error) {
-	return NewDocker(DockerSelection{FlagHost: dockerHost, RequiredArch: arch}).EngineInfo(ctx)
+	return engineIdentitySeam(ctx, dockerHost, arch)
 }
 
 // ContainerMemoryUsage reads the memory the engine's running containers are using
