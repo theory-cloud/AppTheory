@@ -37,6 +37,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"os/exec"
@@ -565,7 +566,33 @@ func prepareHarnessInputDirectory(into string) error {
 // entry that could escape it or that is not a plain file or directory. The rule is
 // the contract's: no `.git`, no link, no device, no escaping path, and nothing
 // ambiguous. It returns the number of entries it wrote.
+//
+// The destination is resolved once, before anything is written, and every entry is
+// confined to the resolved directory: no level between the destination and an entry
+// may be a link, so a link standing in the destination where a directory belongs
+// cannot redirect a write outside it. The whole tree is then read back and refused
+// unless every entry is a plain file or a directory whose resolved location is still
+// inside the destination. A materialization that is refused leaves nothing behind.
 func ExtractHarnessArchive(stream io.Reader, directory string) (int, error) {
+	resolved, err := resolveAllowingMissing(directory)
+	if err != nil {
+		return 0, refuseInput("I7", "resolve the materialization directory %s: %v", directory, err)
+	}
+	into := &harnessMaterialization{directory: resolved}
+	written, err := extractHarnessArchiveInto(stream, into)
+	if err == nil {
+		err = verifyHarnessMaterialization(resolved)
+	}
+	if err != nil {
+		into.discard()
+		return written, err
+	}
+	return written, nil
+}
+
+// extractHarnessArchiveInto is the extraction itself: it reads one entry at a time
+// and writes it through the materialization, which is what confines it.
+func extractHarnessArchiveInto(stream io.Reader, into *harnessMaterialization) (int, error) {
 	reader := tar.NewReader(stream)
 	written := 0
 	for {
@@ -590,11 +617,195 @@ func ExtractHarnessArchive(stream io.Reader, directory string) (int, error) {
 		if err != nil {
 			return written, err
 		}
-		if err := writeHarnessArchiveEntry(directory, name, reader, header); err != nil {
+		if err := into.write(name, reader, header); err != nil {
 			return written, err
 		}
 	}
 	return written, nil
+}
+
+// harnessMaterialization is one extraction's own account of what it wrote: the
+// destination it resolved, the files it created and the directories it created. A
+// refusal removes exactly those, so a refused materialization leaves nothing behind
+// and touches nothing that was already in the destination.
+type harnessMaterialization struct {
+	directory string
+	created   []string
+}
+
+// ensureDestination creates the destination when it is missing, one level at a time,
+// remembering each level it created.
+func (into *harnessMaterialization) ensureDestination() error {
+	missing := make([]string, 0, 4)
+	for current := into.directory; ; {
+		_, err := os.Lstat(current)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return refuseInput("I7", "read the materialization directory %s: %v", current, err)
+		}
+		missing = append(missing, current)
+		parent := filepath.Dir(current)
+		if parent == current {
+			break
+		}
+		current = parent
+	}
+	for index := len(missing) - 1; index >= 0; index-- {
+		if err := into.makeDirectory(missing[index]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// makeDirectory creates one level of the materialization, and reports a level that
+// already stands there as a link rather than following it: a link is what would
+// carry a write outside the destination.
+func (into *harnessMaterialization) makeDirectory(path string) error {
+	err := os.Mkdir(path, 0o750)
+	if err == nil {
+		into.created = append(into.created, path)
+		return nil
+	}
+	if !errors.Is(err, os.ErrExist) {
+		return refuseInput("I7", "create the directory %s: %v", path, err)
+	}
+	info, statErr := os.Lstat(path)
+	if statErr != nil {
+		return refuseInput("I7", "read the directory %s: %v", path, statErr)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return refuseInput("I7", "the materialization directory %s carries the link %s where a directory belongs; a link would carry a write outside the materialization", into.directory, path)
+	}
+	if !info.IsDir() {
+		return refuseInput("I7", "the path %s in the materialization directory is not a directory", path)
+	}
+	return nil
+}
+
+// ensureParents creates every level between the destination and one entry's own
+// path.
+func (into *harnessMaterialization) ensureParents(relative string) error {
+	parts := strings.Split(relative, string(filepath.Separator))
+	current := into.directory
+	for _, part := range parts[:len(parts)-1] {
+		current = filepath.Join(current, part)
+		if err := into.makeDirectory(current); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// discard removes what this extraction wrote, deepest first, and leaves anything it
+// did not create alone.
+func (into *harnessMaterialization) discard() {
+	for index := len(into.created) - 1; index >= 0; index-- {
+		_ = os.RemoveAll(into.created[index]) //nolint:errcheck // a refusal removes what it wrote, best effort
+	}
+}
+
+// write creates one entry inside the destination, refusing a name that is not a
+// path inside it, a mode that would carry privilege, a link anywhere on the way to
+// it, and an entry it already wrote.
+func (into *harnessMaterialization) write(name string, reader io.Reader, header *tar.Header) error {
+	if name == "" {
+		return nil
+	}
+	// The name came out of the archive, so it is checked here, at the write: it
+	// must be a relative path with no way out, and the resolved destination must
+	// sit under the directory the caller named.
+	relative := filepath.FromSlash(name)
+	if !filepath.IsLocal(relative) {
+		return refuseInput("I7", "the archive entry %q is not a name inside the materialization directory", header.Name)
+	}
+	target := filepath.Join(into.directory, relative)
+	if !strings.HasPrefix(target, filepath.Clean(into.directory)+string(filepath.Separator)) {
+		return refuseInput("I7", "the archive entry %q resolves outside %s", header.Name, into.directory)
+	}
+	// The privilege bits are read from the archive's own mode word: os.FileMode
+	// keeps them in its high bits, not in the permission field.
+	if header.Mode&0o6000 != 0 {
+		return refuseInput("I7", "the archive entry %q carries a setuid or setgid mode", header.Name)
+	}
+	// The archive's mode word is narrowed to its permission bits; the value is
+	// bounded by the mask, so the conversion carries no overflow.
+	mode := os.FileMode(header.Mode & 0o777) //nolint:gosec // masked to the permission field
+	if err := into.ensureDestination(); err != nil {
+		return err
+	}
+	if err := into.ensureParents(relative); err != nil {
+		return err
+	}
+	if header.Typeflag == tar.TypeDir {
+		return into.makeDirectory(target)
+	}
+	fileMode := os.FileMode(0o644)
+	if mode&0o111 != 0 {
+		fileMode = 0o755
+	}
+	// An exclusive creation opens a name no link is standing on: the operating
+	// system refuses an existing path, which is what a planted link is.
+	file, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, fileMode) //nolint:gosec // the path is resolved and confined above
+	if err != nil {
+		return refuseInput("I7", "create the archive entry %q: %v", header.Name, err)
+	}
+	into.created = append(into.created, target)
+	if _, err := io.Copy(file, reader); err != nil { //nolint:gosec // the archive's own bytes, bounded by the archive
+		_ = file.Close() //nolint:errcheck // the copy already failed
+		return fmt.Errorf("write the archive entry %s: %w", target, err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close the archive entry %s: %w", target, err)
+	}
+	// The file mode is set with the open above; an umask can only narrow it,
+	// which is why the executable bit is applied again here.
+	if fileMode&0o111 != 0 {
+		if err := os.Chmod(target, fileMode); err != nil {
+			return fmt.Errorf("restore the mode of %s: %w", target, err)
+		}
+	}
+	return nil
+}
+
+// verifyHarnessMaterialization reads back the tree an extraction wrote and refuses
+// it unless every entry is a plain file or a directory and every file's resolved
+// location is still inside the destination. It is the other half of the guarantee
+// the write makes: a link that appeared while the archive was being written is
+// caught here, and the materialization is refused whole rather than kept in part.
+func verifyHarnessMaterialization(directory string) error {
+	resolved, err := filepath.EvalSymlinks(directory)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			// An archive that wrote nothing has nothing to verify.
+			return nil
+		}
+		return refuseInput("I7", "resolve the materialization directory %s: %v", directory, err)
+	}
+	return filepath.WalkDir(resolved, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return refuseInput("I7", "read the materialization at %s: %v", path, walkErr)
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			return refuseInput("I7", "the materialization carries the link %s; an input has no links", path)
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return refuseInput("I7", "the materialization carries the entry %s of type %v, which an input never has", path, entry.Type())
+		}
+		actual, evalErr := filepath.EvalSymlinks(path)
+		if evalErr != nil {
+			return refuseInput("I7", "resolve the materialization entry %s: %v", path, evalErr)
+		}
+		if !strings.HasPrefix(actual, resolved+string(filepath.Separator)) {
+			return refuseInput("I7", "the materialization entry %s resolves to %s, which is outside %s", path, actual, resolved)
+		}
+		return nil
+	})
 }
 
 // harnessArchiveTarget reads one entry's name and refuses every shape the contract
@@ -631,64 +842,20 @@ func harnessArchiveTarget(header *tar.Header) (string, error) {
 	return cleaned, nil
 }
 
-// writeHarnessArchiveEntry creates one entry inside directory, refusing a name that
-// is not a path inside it, a mode that would carry privilege, and an entry it
-// already wrote.
+// writeHarnessArchiveEntry creates one entry inside an existing materialization
+// directory, refusing a name that is not a path inside it, a mode that would carry
+// privilege, a link standing anywhere between the directory and the entry, and an
+// entry it already wrote. It is the write with the materialization's own account
+// discarded; a caller that must leave nothing behind on a refusal uses the account.
 func writeHarnessArchiveEntry(directory, name string, reader io.Reader, header *tar.Header) error {
 	if name == "" {
 		return nil
 	}
-	// The name came out of the archive, so it is checked here, at the write: it
-	// must be a relative path with no way out, and the resolved destination must
-	// sit under the directory the caller named.
-	relative := filepath.FromSlash(name)
-	if !filepath.IsLocal(relative) {
-		return refuseInput("I7", "the archive entry %q is not a name inside the materialization directory", header.Name)
-	}
-	target := filepath.Join(directory, relative)
-	if !strings.HasPrefix(target, filepath.Clean(directory)+string(filepath.Separator)) {
-		return refuseInput("I7", "the archive entry %q resolves outside %s", header.Name, directory)
-	}
-	// The privilege bits are read from the archive's own mode word: os.FileMode
-	// keeps them in its high bits, not in the permission field.
-	if header.Mode&0o6000 != 0 {
-		return refuseInput("I7", "the archive entry %q carries a setuid or setgid mode", header.Name)
-	}
-	// The archive's mode word is narrowed to its permission bits; the value is
-	// bounded by the mask, so the conversion carries no overflow.
-	mode := os.FileMode(header.Mode & 0o777) //nolint:gosec // masked to the permission field
-	if header.Typeflag == tar.TypeDir {
-		if err := os.MkdirAll(target, 0o750); err != nil {
-			return fmt.Errorf("create the directory %s: %w", target, err)
-		}
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
-		return fmt.Errorf("create the parent of %s: %w", target, err)
-	}
-	fileMode := os.FileMode(0o644)
-	if mode&0o111 != 0 {
-		fileMode = 0o755
-	}
-	file, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, fileMode) //nolint:gosec // the path is resolved and confined above
+	resolved, err := resolveAllowingMissing(directory)
 	if err != nil {
-		return refuseInput("I7", "create the archive entry %q: %v", header.Name, err)
+		return refuseInput("I7", "resolve the materialization directory %s: %v", directory, err)
 	}
-	if _, err := io.Copy(file, reader); err != nil { //nolint:gosec // the archive's own bytes, bounded by the archive
-		_ = file.Close() //nolint:errcheck // the copy already failed
-		return fmt.Errorf("write the archive entry %s: %w", target, err)
-	}
-	if err := file.Close(); err != nil {
-		return fmt.Errorf("close the archive entry %s: %w", target, err)
-	}
-	// The file mode is set with the open above; an umask can only narrow it,
-	// which is why the executable bit is applied again here.
-	if fileMode&0o111 != 0 {
-		if err := os.Chmod(target, fileMode); err != nil {
-			return fmt.Errorf("restore the mode of %s: %w", target, err)
-		}
-	}
-	return nil
+	return (&harnessMaterialization{directory: resolved}).write(name, reader, header)
 }
 
 // harnessInputGit runs one git command with replace objects disabled and every

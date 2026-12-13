@@ -493,3 +493,139 @@ func assertHarnessInputRefused(t *testing.T, err error, rule string) {
 		t.Fatalf("refused by %q, want %q: %v", refusal.Rule, rule, err)
 	}
 }
+
+// R1 (I7, ADV-1412-02): the destination's own tree is checked, not only the archive's
+// names. A link standing where a directory belongs cannot carry a write outside the
+// materialization: the entry is refused, nothing is written past the destination, and
+// a refused materialization leaves nothing of its own behind.
+func TestExtractHarnessArchiveRefusesALinkInTheDestination(t *testing.T) {
+	cases := []struct {
+		name   string
+		header *tar.Header
+		entry  string
+	}{
+		{"a file under a linked directory", &tar.Header{Name: "docs/notes.txt", Mode: 0o644, Typeflag: tar.TypeReg, Size: 5}, "docs"},
+		{"a directory entry standing on a link", &tar.Header{Name: "docs/", Mode: 0o755, Typeflag: tar.TypeDir}, "docs"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			var buffer bytes.Buffer
+			writer := tar.NewWriter(&buffer)
+			if err := writer.WriteHeader(testCase.header); err != nil {
+				t.Fatalf("write the header: %v", err)
+			}
+			if testCase.header.Size > 0 {
+				if _, err := writer.Write([]byte("hello")); err != nil {
+					t.Fatalf("write the content: %v", err)
+				}
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatalf("close the archive: %v", err)
+			}
+
+			holder := t.TempDir()
+			outside := filepath.Join(holder, "outside")
+			into := filepath.Join(holder, "materialization")
+			for _, directory := range []string{outside, into} {
+				if err := os.MkdirAll(directory, 0o750); err != nil {
+					t.Fatalf("create %s: %v", directory, err)
+				}
+			}
+			if err := os.Symlink(outside, filepath.Join(into, testCase.entry)); err != nil {
+				t.Fatalf("plant the link: %v", err)
+			}
+
+			if _, err := ExtractHarnessArchive(bytes.NewReader(buffer.Bytes()), into); err == nil {
+				t.Fatal("an entry was accepted through a link planted in the destination")
+			}
+			// Nothing reached the far side of the link.
+			outsideEntries, err := os.ReadDir(outside)
+			if err != nil {
+				t.Fatalf("read the outside directory: %v", err)
+			}
+			if len(outsideEntries) != 0 {
+				t.Fatalf("the materialization wrote %d entr(y/ies) outside its directory", len(outsideEntries))
+			}
+			// And nothing of its own is left behind: the planted link is all that is
+			// there, because the link was not the extraction's to remove.
+			intoEntries, err := os.ReadDir(into)
+			if err != nil {
+				t.Fatalf("read the materialization directory: %v", err)
+			}
+			if len(intoEntries) != 1 || intoEntries[0].Name() != testCase.entry {
+				t.Fatalf("the refused materialization left %d entr(y/ies) behind", len(intoEntries))
+			}
+		})
+	}
+}
+
+// R1 (I7, ADV-1412-02): the tree an extraction wrote is read back, and any entry that
+// is not a plain file or directory, or that resolves outside the destination, refuses
+// the whole materialization.
+func TestVerifyHarnessMaterializationRefusesALinkOrAnEscape(t *testing.T) {
+	holder := t.TempDir()
+	into := filepath.Join(holder, "materialization")
+	outside := filepath.Join(holder, "outside")
+	for _, directory := range []string{into, outside} {
+		if err := os.MkdirAll(directory, 0o750); err != nil {
+			t.Fatalf("create %s: %v", directory, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(into, "plain.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write the plain entry: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "elsewhere.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write the outside entry: %v", err)
+	}
+	if err := verifyHarnessMaterialization(into); err != nil {
+		t.Fatalf("a plain materialization was refused: %v", err)
+	}
+	link := filepath.Join(into, "linked.txt")
+	if err := os.Symlink(filepath.Join(outside, "elsewhere.txt"), link); err != nil {
+		t.Fatalf("plant the link: %v", err)
+	}
+	if err := verifyHarnessMaterialization(into); err == nil {
+		t.Fatal("a materialization carrying a link was verified")
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatalf("remove the link: %v", err)
+	}
+	// An empty destination has nothing to verify, which is what an empty archive has.
+	empty := filepath.Join(holder, "empty")
+	if err := verifyHarnessMaterialization(empty); err != nil {
+		t.Fatalf("a destination that was never created was refused: %v", err)
+	}
+}
+
+// R1 (I7, ADV-1412-02): a refusal leaves nothing behind, including the destination
+// levels the extraction had to create for itself. The destination a caller already
+// had is not the extraction's to remove, so only what it created goes.
+func TestRefusedMaterializationRemovesWhatItCreated(t *testing.T) {
+	var buffer bytes.Buffer
+	writer := tar.NewWriter(&buffer)
+	if err := writer.WriteHeader(&tar.Header{Name: "kept.txt", Mode: 0o644, Typeflag: tar.TypeReg, Size: 1}); err != nil {
+		t.Fatalf("write the header: %v", err)
+	}
+	if _, err := writer.Write([]byte("x")); err != nil {
+		t.Fatalf("write the content: %v", err)
+	}
+	if err := writer.WriteHeader(&tar.Header{Name: "privileged", Mode: 0o4755, Typeflag: tar.TypeReg, Size: 1}); err != nil {
+		t.Fatalf("write the refused header: %v", err)
+	}
+	if _, err := writer.Write([]byte("x")); err != nil {
+		t.Fatalf("write the refused content: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close the archive: %v", err)
+	}
+
+	holder := t.TempDir()
+	created := filepath.Join(holder, "created")
+	into := filepath.Join(created, "materialization")
+	if _, err := ExtractHarnessArchive(bytes.NewReader(buffer.Bytes()), into); err == nil {
+		t.Fatal("an archive carrying a setuid mode was accepted")
+	}
+	if _, statErr := os.Stat(created); statErr == nil {
+		t.Fatal("the destination the refused extraction created survived its refusal")
+	}
+}

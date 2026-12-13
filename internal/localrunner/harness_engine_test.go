@@ -1050,11 +1050,11 @@ func TestArchiveDirectoriesAndMaterializationRefusals(t *testing.T) {
 		t.Fatalf("write the obstruction: %v", err)
 	}
 	if err := writeHarnessArchiveEntry(directory, "obstruction/entry.txt", strings.NewReader("x"), &tar.Header{Name: "obstruction/entry.txt", Mode: 0o644}); err == nil ||
-		!strings.Contains(err.Error(), "create the parent") {
+		!strings.Contains(err.Error(), "is not a directory") {
 		t.Fatalf("an entry under a file = %v", err)
 	}
 	if err := writeHarnessArchiveEntry(directory, "obstruction/child", nil, &tar.Header{Name: "obstruction/child", Typeflag: tar.TypeDir, Mode: 0o755}); err == nil ||
-		!strings.Contains(err.Error(), "create the directory") {
+		!strings.Contains(err.Error(), "is not a directory") {
 		t.Fatalf("a directory under a file = %v", err)
 	}
 
