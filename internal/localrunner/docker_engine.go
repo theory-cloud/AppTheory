@@ -160,7 +160,10 @@ func parseDockerMemory(value string) (int64, error) {
 	return 0, fmt.Errorf("%q carries no unit this harness names", value)
 }
 
-// RemoveContainerByID removes one container by identifier, without force.
+// RemoveContainerByID removes one container by identifier, force included: the
+// teardown removes a container that may still be running, so `docker rm -f` is what
+// makes it complete rather than refuse. The force reaches the container this
+// runner started and nothing else.
 func (d *Docker) RemoveContainerByID(ctx context.Context, id string) error {
 	if _, stderr, err := d.exec(ctx, []string{"docker", "rm", "-f", id}); err != nil {
 		return fmt.Errorf("remove container %s: %s", id, firstNonEmpty(dockerFirstLine(stderr), err.Error()))
