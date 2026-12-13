@@ -136,29 +136,30 @@ passed `npm audit` with zero vulnerabilities. The removal rationale was:
 - `yaml`: the TableTheory release asset now resolves `yaml@2.9.1`; AppTheory should not override TableTheory's
   transitive dependency unless a current advisory or contract gate requires it.
 
-The repository pins AWS CDK `2.278.0`, whose public npm tarball (registry integrity checked) bundles the patched
-`minimatch@11.0.9` and `brace-expansion@5.0.13`. That meets the documented removal conditions of two former
-bundled-dependency exceptions, so both are retired - standard maintenance, not a new exception grant:
-`brace-expansion 5.0.9` (operator-ruled 2026-10-03) and `minimatch < 11.0.1` (`GHSA-g3hv-75wg-m249`, retired
-2026-11-21). The CDK npm-audit and GovTheory OSV gates still verify the exact bundled graph, now as a positive
-assertion (`minimatch 11.0.9`, never below the `11.0.1` floor, and `brace-expansion >= 5.0.12`), and accept three
-reviewed, self-expiring exceptions: the `braces 3.0.3` dev chain reached only through the
-`jsii-pacmak` / `jsii-rosetta` / `fast-glob` / `micromatch` toolchain (operator-ruled 2026-10-04), the
-2026-11-17 dev-only picomatch chain (E5), and - added 2026-12-07 - `GHSA-3924-r96c-gp9w` on the bundled
-`minimatch 11.0.9` (E6, `cdk-bundled-minimatch-ghsa-3924`). The `braces` exception carries a hard `recheck_by`
-deadline (2026-12-14; renewed 2026-11-01 from 2026-11-02 and 2026-12-07 from 2026-12-01 because the registry still
-published no patched `braces`, latest `3.0.3`) and a removal condition (see
-`gov-infra/planning/apptheory-10of10-rubric.md` SEC-2). E6 records the one advisory AWS's own bundle still carries:
-`GHSA-3924-r96c-gp9w` affects `minimatch >= 11.0.6 <= 11.0.9` and is fixed in `11.0.10`, but `aws-cdk-lib` 2.278.0 is
-still the newest published release and its tarball still bundles `11.0.9`, so no installable `aws-cdk-lib` clears it.
-The exception is scoped to every lockfile in `AWS_CDK_LOCKFILES` (each installs the same pinned aws-cdk-lib), is
-lockfile-local and self-expiring - it fails with a removal message as soon as the pin bundles `minimatch >= 11.0.10` -
-and it deliberately leaves the fixed-graph anchor unchanged so the occurrence stays documented rather than hidden.
-The 2026-11-01 refresh moved the pin from `2.273.0` to `2.275.0`; the 2026-11-17 refresh moved it to `2.277.0`; the 2026-11-21 AT-CDK2278 change moved it
-to `2.278.0`, whose tarball no longer carries an affected `minimatch`. The stale `aws-cdk-lib.minimatch: 10.2.4`
-overrides were removed from `cdk/` and the affected examples at the same time: a probe proved npm never rewrites
-bundled dependency contents, so the pin was inert and only named an affected release in the manifests.
-Any vulnerable bundle, AWS CDK, minimatch, brace-expansion, package-path, or finding drift fails closed.
+The repository pins AWS CDK `2.279.0`, whose public npm tarball (downloaded from the registry and integrity-checked
+against the registry record on 2026-12-13) bundles the patched `minimatch@11.0.12`, `brace-expansion@5.1.4`, and
+`balanced-match@4.0.4`. That meets the documented removal conditions of three former bundled-dependency exceptions, so
+all three are retired - standard maintenance, not a new exception grant: `brace-expansion 5.0.9` (operator-ruled
+2026-10-03), `minimatch < 11.0.1` (`GHSA-g3hv-75wg-m249`, retired 2026-11-21), and `GHSA-3924-r96c-gp9w` on the bundled
+`minimatch` (E6, `cdk-bundled-minimatch-ghsa-3924`, retired 2026-12-13). The CDK npm-audit and GovTheory OSV gates
+still verify the exact bundled graph, now as a positive assertion (`minimatch 11.0.12`, never below the `11.0.10`
+advisory floor, and `brace-expansion 5.1.4`), and accept two reviewed, self-expiring exceptions: the `braces 3.0.3`
+dev chain reached only through the `jsii-pacmak` / `jsii-rosetta` / `fast-glob` / `micromatch` toolchain
+(operator-ruled 2026-10-04) and the 2026-11-17 dev-only picomatch chain (E5, one record per lockfile class). Both
+carry a hard `recheck_by` deadline (2026-12-14; renewed 2026-11-01 from 2026-11-02 and 2026-12-07 from 2026-12-01
+because the registry still published no patched `braces`, latest `3.0.3`, and no picomatch above the advisory's last
+affected `4.0.7`) and a removal condition (see `gov-infra/planning/apptheory-10of10-rubric.md` SEC-2). E6's occurrence is gone rather than excused:
+`GHSA-3924-r96c-gp9w` affects `minimatch >= 11.0.6 <= 11.0.9` and is fixed in `11.0.10`, and `aws-cdk-lib` 2.279.0
+now bundles `11.0.12`, so the exception, its `recheck_by`, and its lockfile-local removal probe were removed. The
+bundled-graph anchor is what fails closed now, for every lockfile in `AWS_CDK_LOCKFILES` (each installs the same
+pinned aws-cdk-lib): a bundled `minimatch` below `11.0.10`, an unexpected `brace-expansion`, a second `minimatch`
+instance, or any node-path drift is an unexpected finding, not an exception.
+The 2026-11-01 refresh moved the pin from `2.273.0` to `2.275.0`; the 2026-11-17 refresh moved it to `2.277.0`; the
+2026-11-21 AT-CDK2278 change moved it to `2.278.0`; the 2026-12-13 AT-CDK2279 change moved it to `2.279.0`, whose
+tarball bundles a `minimatch` above the advisory's fixed version for the first time. The stale
+`aws-cdk-lib.minimatch: 10.2.4` overrides were removed from `cdk/` and the affected examples in 2026-11-21: a probe
+proved npm never rewrites bundled dependency contents, so the pin was inert and only named an affected release in the
+manifests. Any vulnerable bundle, AWS CDK, minimatch, brace-expansion, package-path, or finding drift fails closed.
 
 The TypeScript lint graph carries one active `overrides` block; its only dependency-audit exception is E5 picomatch.
 `ts/package.json` pins `minimatch` to the patched `11.0.10` with a single flat override, and `eslint-plugin-import-x`
@@ -209,11 +210,12 @@ inside `eslint`'s declared `^7.0.6` range). That closed `GHSA-ghv9-86vm-4v8m` (c
 `GHSA-m6qr-m48x-3xhh` (high), and `GHSA-w3gc-668g-rf8f` (high), and `npm audit` inside `ts/` now reports zero
 findings. No exception was recorded for any of the three: each was resolvable.
 
-The CDK-bundled occurrence is separate and still excepted: `aws-cdk-lib` 2.278.0 (still the newest published release)
-bundles `minimatch 11.0.9` inside its own tarball, so no installable `aws-cdk-lib` clears it. That record,
-`cdk-bundled-minimatch-ghsa-3924`, lives in `scripts/check-visible-aws-cdk-finding.mjs` with its own `recheck_by` and
-lockfile-local removal condition, and the CDK fixed-graph anchor still asserts the bundled `11.0.9` exactly so the
-occurrence stays documented rather than hidden.
+The CDK-bundled occurrence is no longer excepted either. `aws-cdk-lib` 2.279.0, pinned 2026-12-13, bundles
+`minimatch 11.0.12` inside its own tarball, so the occurrence that record `cdk-bundled-minimatch-ghsa-3924` covered is
+gone. The record, its `recheck_by`, and its lockfile-local removal probe were removed from
+`scripts/check-visible-aws-cdk-finding.mjs`, and the CDK fixed-graph anchor now asserts the bundled `11.0.12` exactly
+(never below `11.0.10`) with `brace-expansion 5.1.4`, so an affected bundle is a fail-closed finding rather than an
+accepted one.
 
 The 2026-11-06 `eslint` 10.13.0 -> 10.14.0 move (Dependabot #1222) is an in-family devDependency bump. eslint's own
 `minimatch` range moved `^10.2.5` -> `^10.2.6`, which the override resolves onto the hoisted `11.0.1`, so the

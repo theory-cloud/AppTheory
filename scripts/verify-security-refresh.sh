@@ -116,7 +116,9 @@ scan_npm() {
   require_cmd npm
 
   # The CDK graph is scanned through the repository gate: the fixed bundled-graph
-  # anchor plus the remaining reviewed, self-expiring exceptions.
+  # anchor plus the remaining reviewed, self-expiring exceptions. The bundled path
+  # itself carries no exception - aws-cdk-lib 2.279.0 bundles the fixed minimatch
+  # 11.0.12, so the retired-minimatch shapes now fail closed.
   if [[ -f "cdk/package-lock.json" ]]; then
     echo "==> npm audit (cdk, reviewed-exception gate)" >&2
     bash scripts/verify-cdk-audit.sh || fail "CDK dependency audit failed"

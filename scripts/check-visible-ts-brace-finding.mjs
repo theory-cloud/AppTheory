@@ -222,10 +222,12 @@ const E5 = {
 // re-pinning an affected 11.0.6 - 11.0.9 node fails the gate as graph drift
 // rather than passing as an exception.
 //
-// The CDK occurrence is a separate record and stays: aws-cdk-lib 2.278.0 (still
-// the newest published release) bundles minimatch 11.0.9 inside its own
-// tarball, so that one is genuinely unresolvable and is recorded in
-// scripts/check-visible-aws-cdk-finding.mjs as `cdk-bundled-minimatch-ghsa-3924`.
+// The CDK occurrence was a separate record (`cdk-bundled-minimatch-ghsa-3924`
+// in scripts/check-visible-aws-cdk-finding.mjs) and is now retired as well:
+// aws-cdk-lib 2.279.0, pinned on 2026-12-13, bundles the fixed minimatch
+// 11.0.12 inside its own tarball, so that occurrence is gone rather than
+// excepted. Neither checker names GHSA-3924-r96c-gp9w in any exception list any
+// more; the CDK checker asserts the fixed bundle positively instead.
 
 const EXCEPTIONS = [E5];
 
