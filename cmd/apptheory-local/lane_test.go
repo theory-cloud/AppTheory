@@ -110,3 +110,25 @@ func TestInvokeReservesTheDefaultBeforeItStarts(t *testing.T) {
 	}
 	noop()
 }
+
+// R2 (round-1 follow-up on ADV-1412-02): a command never joins a lane id that is not
+// a lane identifier into a path. applyLane loads the lane record first, so a walking
+// id is refused before any name prefix, state directory, host mapping or ownership
+// marker is applied, and before the daemon identity is compared.
+func TestApplyLaneRefusesALaneIDThatIsNotALaneIdentifier(t *testing.T) {
+	root := t.TempDir()
+	for _, laneID := range []string{"../outside-lane", "..", "synthetic/lane", "./synthetic-lane-a"} {
+		config := &commandConfig{laneRoot: root, lane: laneID}
+		options := &localrunner.Options{}
+		err := config.applyLane(options)
+		if err == nil {
+			t.Fatalf("applyLane accepted lane id %q", laneID)
+		}
+		if !strings.Contains(err.Error(), "not a lane identifier") {
+			t.Fatalf("applyLane refused lane id %q for the wrong reason: %v", laneID, err)
+		}
+		if options.NamePrefix != "" {
+			t.Fatalf("applyLane applied a name prefix for lane id %q", laneID)
+		}
+	}
+}

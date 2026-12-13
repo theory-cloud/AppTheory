@@ -334,8 +334,17 @@ func LoadLane(root, laneID string) (*LaneRecord, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The lane id is validated here, before it joins a path, exactly as a role is
+	// validated before it joins one: an id is a name the contract defines, so an id
+	// carrying a path separator or `..` can never resolve outside the lanes root.
+	// Every caller that reaches a lane record comes through this function - `lane
+	// admit`, `lane hosts`, `lane publish`, and applyLane - so one check covers them
+	// all.
+	if !LaneIDValid(laneID) {
+		return nil, fmt.Errorf("lane id %q is not a lane identifier", laneID)
+	}
 	path := filepath.Join(laneDirectory(root, laneID), laneRecordFileName)
-	encoded, err := os.ReadFile(path) //nolint:gosec // a lane id validated by the caller resolves to one record
+	encoded, err := os.ReadFile(path) //nolint:gosec // a validated lane id resolves to one record
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("lane %s does not exist under %s", laneID, root)
