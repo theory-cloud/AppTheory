@@ -164,7 +164,7 @@ func (r *Runner) validateCoResidence() error {
 		if name == "" {
 			continue
 		}
-		if err := validateTLSHost(name); err != nil {
+		if err := validateTLSHost(name, r.localHostScope()); err != nil {
 			return fmt.Errorf("--peer-host %q: %w", entry, err)
 		}
 		if seen[name] {

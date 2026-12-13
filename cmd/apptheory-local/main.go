@@ -116,8 +116,10 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "apptheory-local: --seed is only valid on run and session")
 		return 2
 	}
-	if (config.lane != "" || config.laneRoot != "") && command != commandRun && command != commandSession {
-		fmt.Fprintln(os.Stderr, "apptheory-local: --lane and --lane-root are only valid on run and session")
+	// plan joins a lane too: a harness plans inside its lane exactly what it then
+	// runs, so the preview reaches the same verdict on the same names.
+	if (config.lane != "" || config.laneRoot != "") && command != commandRun && command != commandSession && command != "plan" {
+		fmt.Fprintln(os.Stderr, "apptheory-local: --lane and --lane-root are only valid on run, session and plan")
 		return 2
 	}
 	if config.dataDir != "" && command != commandRun && command != commandSession && command != commandInvoke {
@@ -269,7 +271,7 @@ func (c *commandConfig) register(flags *flag.FlagSet) {
 	flags.BoolVar(&c.mail, "mail", false, "run/session: start the local mail surface: the profile's digest-pinned SMTP sink, an SMTP ingress that runs the app's SES receipt rules, and the sink's HTTPS read API (default off)")
 	flags.StringVar(&c.mailHost, "mail-host", "", "run/session with --mail: the public host of the mail surface (a *.localhost name; default mail.localhost)")
 	flags.StringVar(&c.dockerHost, "docker-host", "", "select this container daemon endpoint explicitly (verified against the architecture the run needs; the default discovers the one native daemon)")
-	flags.StringVar(&c.lane, "lane", "", "run inside this admitted lane: take its name prefix, state directory, host mappings and ownership marker (default: the run is a lane of its own)")
+	flags.StringVar(&c.lane, "lane", "", "run (or plan) inside this admitted lane: take its name prefix, state directory, host names, host mappings and ownership marker (default: the run is a lane of its own)")
 	flags.StringVar(&c.laneRoot, "lane-root", "", "the directory lanes live under (default: the user cache directory)")
 }
 
@@ -766,6 +768,7 @@ const tlsUsageText = `apptheory-local tls manages the local certificate authorit
 Usage:
   apptheory-local tls ca   --data-dir <dir> [--shared-dir <dir>]
   apptheory-local tls leaf --data-dir <dir> --name <host> [--name <host>...] --out <dir> [--shared-dir <dir>]
+  apptheory-local tls leaf --lane-id <id> --name <role>.<lane>.localhost --out <dir> [--lane-root <dir>] [--shared-dir <dir>]
 
 ` + "ca" + ` creates the CA on first use and prints its certificate and key paths.
 ` + "leaf" + ` issues a server certificate for an auxiliary service (for example a local
@@ -778,6 +781,13 @@ every one of them trusts; a --data-dir that already carries a run's shared CA is
 that shared directory, and the CA there is reopened rather than replaced so this
 command cannot mint a second trust root beside it; otherwise the CA lives under
 <data-dir>/tls. The key is at 0600 and the directory at 0700.
+
+--lane-id selects a lane for the leaf. With it the names may be that lane's own
+host names (` + "`<role>.<lane>.localhost`" + `, the roles the lane up declared) and the
+CA is the lane's state directory, which is the shared directory every run joined
+to that lane is given, unless --shared-dir names another. Without it a
+multi-label ` + "`*.localhost`" + ` name is refused exactly as before, so an auxiliary
+service outside a lane is unchanged.
 `
 
 const dockerProfileUsageText = `apptheory-local docker-profile prints the container daemon every docker command
@@ -910,10 +920,19 @@ func runTLSCommand(args []string) int {
 		var names stringList
 		flags.Var(&names, "name", "a localhost or *.localhost name the certificate must cover (repeatable)")
 		out := flags.String("out", "", "directory for cert.pem and key.pem")
+		laneID := flags.String("lane-id", "", "issue the leaf for this lane: its declared host names, from its own CA")
+		laneRoot := flags.String("lane-root", "", "the directory lanes live under (default: the user cache directory)")
 		if err := flags.Parse(args[1:]); err != nil {
 			return 2
 		}
-		certPath, keyPath, err := localrunner.TLSLeaf(*dataDir, names, *out, *sharedDir)
+		certPath, keyPath, err := localrunner.TLSLeaf(localrunner.TLSLeafRequest{
+			Names:     names,
+			OutDir:    *out,
+			DataDir:   *dataDir,
+			SharedDir: *sharedDir,
+			LaneID:    *laneID,
+			LaneRoot:  *laneRoot,
+		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "apptheory-local tls leaf: %v\n", err)
 			return 1

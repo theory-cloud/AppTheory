@@ -15,20 +15,20 @@ import (
 )
 
 func TestValidateOriginOverridesRefusesNonLoopback(t *testing.T) {
-	if err := validateOriginOverrides(map[string]string{"api.example.com": "https://example.com"}); err == nil {
+	if err := validateOriginOverrides(map[string]string{"api.example.com": "https://example.com"}, nil); err == nil {
 		t.Fatal("a non-loopback origin override must be refused")
 	}
 	for _, raw := range []string{"http://127.0.0.1:9000", "http://localhost:9000", "http://[::1]:9000", "https://app.localhost:9000", "https://auth-api.localhost"} {
-		if err := validateOriginOverrides(map[string]string{"api.example.com": raw}); err != nil {
+		if err := validateOriginOverrides(map[string]string{"api.example.com": raw}, nil); err != nil {
 			t.Fatalf("%s: %v", raw, err)
 		}
 	}
 	for _, raw := range []string{"http://app.localhost.example.com:9000", "http://10.0.0.1:9000", "http://example.com"} {
-		if err := validateOriginOverrides(map[string]string{"api.example.com": raw}); err == nil {
+		if err := validateOriginOverrides(map[string]string{"api.example.com": raw}, nil); err == nil {
 			t.Fatalf("%s: a non-loopback mapping must be refused", raw)
 		}
 	}
-	if err := validateOriginOverrides(map[string]string{"": "http://127.0.0.1:9000"}); err == nil {
+	if err := validateOriginOverrides(map[string]string{"": "http://127.0.0.1:9000"}, nil); err == nil {
 		t.Fatal("an empty domain must be refused")
 	}
 }
@@ -128,7 +128,7 @@ func TestHTTPOriginSendsTheOriginRequest(t *testing.T) {
 		LocalURL:      server.URL,
 		Custom:        &localcloudfront.CustomOrigin{},
 		CustomHeaders: map[string]string{"x-origin-key": "local"},
-	}, nil)
+	}, nil, nil)
 	if err != nil {
 		t.Fatalf("new origin: %v", err)
 	}
@@ -236,7 +236,7 @@ func TestNewHTTPOriginRefusesAnUnusableURL(t *testing.T) {
 		{ID: "b", LocalURL: "ftp://127.0.0.1:9000"},
 		{ID: "c", LocalURL: "not a url"},
 	} {
-		if _, err := newHTTPOrigin(origin, nil); err == nil {
+		if _, err := newHTTPOrigin(origin, nil, nil); err == nil {
 			t.Fatalf("origin %+v must be refused", origin)
 		}
 	}
@@ -303,7 +303,7 @@ func TestRepro_AT24_OriginHopRefusesANameThatResolvesOffMachine(t *testing.T) {
 		Kind:       localcloudfront.OriginCustom,
 		LocalURL:   "http://app.localhost:9",
 		Custom:     &localcloudfront.CustomOrigin{},
-	}, nil)
+	}, nil, nil)
 	if err != nil {
 		t.Fatalf("new origin: %v", err)
 	}
@@ -361,7 +361,7 @@ func TestRepro_AT24_OriginHopRefusesANameThatResolvesOffMachine(t *testing.T) {
 		Kind:       localcloudfront.OriginCustom,
 		LocalURL:   "http://app.localhost:" + port,
 		Custom:     &localcloudfront.CustomOrigin{},
-	}, nil)
+	}, nil, nil)
 	if err != nil {
 		t.Fatalf("new loopback origin: %v", err)
 	}

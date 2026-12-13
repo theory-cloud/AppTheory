@@ -628,6 +628,14 @@ func (c *commandConfig) applyLane(options *localrunner.Options) error {
 	if err != nil {
 		return err
 	}
+	// The lane's identity is what its record declares: its identifier, its
+	// ownership marker and its host names. It is applied from the record before the
+	// daemon is compared, because every check below returns an error, so a lane
+	// this command may not join starts nothing with them, and the host names are
+	// never a permission the daemon grants.
+	options.Lane = lane.LaneID
+	options.LaneMarker = lane.Owner.Marker
+	options.LaneHosts = append([]string(nil), lane.Hostnames...)
 	info, err := localrunner.EngineIdentity(context.Background(), options.DockerHost, lane.Engine.Architecture)
 	if err != nil {
 		return err
@@ -650,8 +658,6 @@ func (c *commandConfig) applyLane(options *localrunner.Options) error {
 		return fmt.Errorf("lane %s holds no live reservation on this engine: admit it first with `apptheory-local lane admit --lane-id %s` (a run outside a lane reserves the runner's default itself)",
 			lane.LaneID, lane.LaneID)
 	}
-	options.Lane = lane.LaneID
-	options.LaneMarker = lane.Owner.Marker
 	if len(c.peerHosts) == 0 {
 		// The lane's own host names are the mapping the processes it starts need.
 		addresses, listErr := localrunner.ListRoleAddresses(c.laneRoot, lane.LaneID)

@@ -187,10 +187,54 @@ type localTLS struct {
 	leafKey       *ecdsa.PrivateKey
 }
 
+// laneHostScope is the host-name scope of an invocation joined to a lane: the
+// names that lane's record declares, and nothing else. It is the only widening
+// `validateTLSHost` accepts, it is built from the lane record the contract
+// defines (never from a flag), and an invocation outside a lane has none, so
+// today's single-label rule is exactly what a run without `--lane` gets.
+type laneHostScope struct {
+	// lane is the identifier of the lane the invocation joined.
+	lane string
+	// names is the lane record's `hostnames`, the roles it declared.
+	names map[string]bool
+}
+
+// laneHostScopeFor builds the scope of an invocation joined to laneID from the
+// host names its record declares. It returns nil when there is no lane, which
+// is the shape that keeps the single-label rule unchanged.
+func laneHostScopeFor(laneID string, hostnames []string) *laneHostScope {
+	laneID = strings.TrimSpace(laneID)
+	if laneID == "" || len(hostnames) == 0 {
+		return nil
+	}
+	scope := &laneHostScope{lane: laneID, names: make(map[string]bool, len(hostnames))}
+	for _, name := range hostnames {
+		if trimmed := strings.ToLower(strings.TrimSpace(name)); trimmed != "" {
+			scope.names[trimmed] = true
+		}
+	}
+	return scope
+}
+
+// declares reports whether the lane's record names host.
+func (s *laneHostScope) declares(host string) bool {
+	return s != nil && s.names[host]
+}
+
 // validateTLSHost rejects a public host that cannot be an OIDC issuer and a
 // WebAuthn RP ID. It must be `localhost` or a `*.localhost` DNS name: no port,
 // no scheme, no IP literal, no other domain.
-func validateTLSHost(host string) error {
+//
+// The one multi-label form it accepts is a lane's own name,
+// `<role>.<lane>.localhost`, and only when scope is the lane the invocation
+// joined and that lane's record declares the name (contract
+// `local-harness-lane` v0.1 rule L1). The reason the single-label rule exists
+// holds for that form: the name is still inside the loopback namespace RFC 6761
+// section 6.3 reserves, the lane label is the lane identifier the contract
+// defines, nothing is resolved through a hosts-file edit, and the origin hop
+// keeps its dial-time loopback pin (loopbackDialContext).
+// https://www.rfc-editor.org/rfc/rfc6761#section-6.3
+func validateTLSHost(host string, scope *laneHostScope) error {
 	host = strings.TrimSpace(host)
 	if host == "" {
 		return errors.New("the local TLS host must not be empty")
@@ -205,9 +249,33 @@ func validateTLSHost(host string) error {
 		return fmt.Errorf("the local TLS host %q must be localhost or a *.localhost name", host)
 	}
 	label := strings.TrimSuffix(host, ".localhost")
-	if label == "" || strings.Contains(label, ".") {
+	if label == "" {
 		return fmt.Errorf("the local TLS host %q must be a single *.localhost label", host)
 	}
+	if !strings.Contains(label, ".") {
+		return validateLocalLabel(host, label)
+	}
+	// A multi-label name is the lane form or nothing. Everything refused before
+	// this change is refused with the message it always printed.
+	role, laneID, shaped := splitLaneHostName(label)
+	if !shaped || scope == nil {
+		return fmt.Errorf("the local TLS host %q must be a single *.localhost label", host)
+	}
+	if laneID != scope.lane {
+		return fmt.Errorf(
+			"the local TLS host %q is a host name of lane %s, but this invocation joined lane %s: a lane's host names belong to that lane",
+			host, laneID, scope.lane)
+	}
+	if !scope.declares(host) {
+		return fmt.Errorf(
+			"lane %s does not declare role %q, so the local TLS host %q is not one of its host names: declare the role at lane up or name a role the lane declares",
+			scope.lane, role, host)
+	}
+	return nil
+}
+
+// validateLocalLabel checks the single `*.localhost` label's shape.
+func validateLocalLabel(host, label string) error {
 	for _, char := range label {
 		switch {
 		case char >= 'a' && char <= 'z', char >= '0' && char <= '9', char == '-':
@@ -219,6 +287,20 @@ func validateTLSHost(host string) error {
 		return fmt.Errorf("the local TLS host %q has a leading or trailing hyphen", host)
 	}
 	return nil
+}
+
+// splitLaneHostName splits `<role>.<lane>` and reports whether both parts are
+// names the contract defines. A label with more than two parts is not the lane
+// form.
+func splitLaneHostName(label string) (string, string, bool) {
+	role, laneID, found := strings.Cut(label, ".")
+	if !found || strings.Contains(laneID, ".") {
+		return "", "", false
+	}
+	if !LaneRoleValid(role) || !LaneIDValid(laneID) {
+		return "", "", false
+	}
+	return role, laneID, true
 }
 
 // initTLS creates or reuses the run's local CA. When the run opted in it also
@@ -240,8 +322,11 @@ func (r *Runner) initTLS(spec *Spec) error {
 	if host == "" {
 		host = tlsDefaultHost
 	}
+	// The scope a run joined to a lane validates against: that lane's own host
+	// names. A run outside a lane has none, so it validates exactly as before.
+	scope := r.localHostScope()
 	if public {
-		if err := validateTLSHost(host); err != nil {
+		if err := validateTLSHost(host, scope); err != nil {
 			return err
 		}
 	}
@@ -265,7 +350,7 @@ func (r *Runner) initTLS(spec *Spec) error {
 	}
 	if public {
 		state.host = host
-		if leafErr := state.issuePublicLeaf(tlsOriginNames(spec)); leafErr != nil {
+		if leafErr := state.issuePublicLeaf(tlsOriginNames(spec, scope), scope); leafErr != nil {
 			return leafErr
 		}
 	}
@@ -305,7 +390,7 @@ func (r *Runner) initTLS(spec *Spec) error {
 		if trimmed == "" || trimmed == host {
 			continue
 		}
-		if err := validateTLSHost(trimmed); err != nil {
+		if err := validateTLSHost(trimmed, scope); err != nil {
 			return fmt.Errorf("--tls-aux %q: %w", name, err)
 		}
 		r.addHostEntry(trimmed)
@@ -338,7 +423,10 @@ func (r *Runner) initTLS(spec *Spec) error {
 // distribution origins a CloudFront hop has to verify against the declared
 // origin domain name, which is the name CloudFront's certificate rule uses.
 func newLocalTLS(dir, host string, originNames ...string) (*localTLS, error) {
-	if err := validateTLSHost(host); err != nil {
+	// No lane scope: this constructor loads a CA for a caller that names its own
+	// host, so it accepts exactly the names it accepted before a run could join
+	// a lane.
+	if err := validateTLSHost(host, nil); err != nil {
 		return nil, err
 	}
 	state, err := newLocalCASigner(dir)
@@ -346,10 +434,16 @@ func newLocalTLS(dir, host string, originNames ...string) (*localTLS, error) {
 		return nil, err
 	}
 	state.host = host
-	if err := state.issuePublicLeaf(originNames); err != nil {
+	if err := state.issuePublicLeaf(originNames, nil); err != nil {
 		return nil, err
 	}
 	return state, nil
+}
+
+// localHostScope is the host-name scope this run joined a lane with. A run
+// outside a lane returns nil, so the single-label rule stays the whole rule.
+func (r *Runner) localHostScope() *laneHostScope {
+	return r.options.localHostScope()
 }
 
 // newLocalCASigner loads or creates the CA in dir and returns the signer. It
@@ -540,7 +634,7 @@ func lockTLSDirectory(dir string) (func(), error) {
 // local name, and both loopback addresses, so a browser, curl, a Go, Node or
 // Python client, and the runner's own CloudFront origin hop all verify the
 // same chain.
-func (s *localTLS) issuePublicLeaf(originNames []string) error {
+func (s *localTLS) issuePublicLeaf(originNames []string, scope *laneHostScope) error {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return fmt.Errorf("generate the local TLS leaf key: %w", err)
@@ -552,7 +646,7 @@ func (s *localTLS) issuePublicLeaf(originNames []string) error {
 		if name == "" || seen[name] {
 			continue
 		}
-		if nameErr := validateTLSHost(name); nameErr != nil {
+		if nameErr := validateTLSHost(name, scope); nameErr != nil {
 			// An origin domain outside the local name space keeps the run
 			// certificate it has; the origin hop verifies the mapped host
 			// instead. Signing an arbitrary public name with a local CA is not

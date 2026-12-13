@@ -82,7 +82,7 @@ func (r *Runner) mailHostName() (string, error) {
 	if host == "" {
 		host = mailDefaultHost
 	}
-	if err := validateTLSHost(host); err != nil {
+	if err := validateTLSHost(host, r.localHostScope()); err != nil {
 		return "", fmt.Errorf("--mail-host %q: %w", r.options.MailHost, err)
 	}
 	return host, nil

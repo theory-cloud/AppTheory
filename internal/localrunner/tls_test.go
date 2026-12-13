@@ -21,7 +21,7 @@ import (
 func TestValidateTLSHost(t *testing.T) {
 	valid := []string{"localhost", "app.localhost", "idp.localhost", "a1.localhost"}
 	for _, host := range valid {
-		if err := validateTLSHost(host); err != nil {
+		if err := validateTLSHost(host, nil); err != nil {
 			t.Fatalf("validateTLSHost(%q) = %v, want nil", host, err)
 		}
 	}
@@ -31,7 +31,7 @@ func TestValidateTLSHost(t *testing.T) {
 		"https://app.localhost", "127.0.0.1", "app.localhost.",
 	}
 	for _, host := range invalid {
-		if err := validateTLSHost(host); err == nil {
+		if err := validateTLSHost(host, nil); err == nil {
 			t.Fatalf("validateTLSHost(%q) = nil, want an error", host)
 		}
 	}
@@ -496,7 +496,7 @@ func TestTLSCARequiresADataDir(t *testing.T) {
 func TestTLSLeafIssuesAnAuxiliaryCertificate(t *testing.T) {
 	dataDir := testBase(t)
 	out := filepath.Join(testBase(t), "aux")
-	certPath, keyPath, err := TLSLeaf(dataDir, []string{"idp.localhost", "idp.localhost"}, out)
+	certPath, keyPath, err := TLSLeaf(TLSLeafRequest{DataDir: dataDir, Names: []string{"idp.localhost", "idp.localhost"}, OutDir: out})
 	if err != nil {
 		t.Fatalf("TLSLeaf: %v", err)
 	}
@@ -541,11 +541,11 @@ func TestTLSLeafIssuesAnAuxiliaryCertificate(t *testing.T) {
 		{name: "no names", names: nil, out: out, wantErr: true},
 		{name: "bad name", names: []string{"example.com"}, out: out, wantErr: true},
 	} {
-		if _, _, err := TLSLeaf(dataDir, testCase.names, testCase.out); (err != nil) != testCase.wantErr {
+		if _, _, err := TLSLeaf(TLSLeafRequest{DataDir: dataDir, Names: testCase.names, OutDir: testCase.out}); (err != nil) != testCase.wantErr {
 			t.Fatalf("%s: TLSLeaf error = %v, wantErr %v", testCase.name, err, testCase.wantErr)
 		}
 	}
-	if _, _, err := TLSLeaf("", []string{"idp.localhost"}, out); err == nil {
+	if _, _, err := TLSLeaf(TLSLeafRequest{Names: []string{"idp.localhost"}, OutDir: out}); err == nil {
 		t.Fatal("TLSLeaf without --data-dir must fail")
 	}
 }
@@ -733,7 +733,7 @@ func TestTLSEdgeFailures(t *testing.T) {
 	if _, err := newLocalTLS(filePath, "app.localhost"); err == nil {
 		t.Fatal("newLocalTLS must fail when the directory cannot be created")
 	}
-	if _, _, err := TLSLeaf(base, []string{"idp.localhost"}, filePath); err == nil {
+	if _, _, err := TLSLeaf(TLSLeafRequest{DataDir: base, Names: []string{"idp.localhost"}, OutDir: filePath}); err == nil {
 		t.Fatal("TLSLeaf must fail when --out is a file")
 	}
 

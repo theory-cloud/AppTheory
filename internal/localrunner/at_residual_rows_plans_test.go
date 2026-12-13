@@ -140,7 +140,7 @@ func TestRepro_AT73_AuxiliaryLeafUsesTheRunsSharedCA(t *testing.T) {
 	}
 
 	out := filepath.Join(t.TempDir(), "aux")
-	certPath, _, err := TLSLeaf(shared, []string{"idp.localhost"}, out)
+	certPath, _, err := TLSLeaf(TLSLeafRequest{DataDir: shared, Names: []string{"idp.localhost"}, OutDir: out})
 	if err != nil {
 		t.Fatalf("TLSLeaf: %v", err)
 	}
@@ -207,7 +207,7 @@ func TestControl_AT73_ExplicitSharedDirectoryIsTheRunsCA(t *testing.T) {
 	}
 	dataDir := testSharedDir(t)
 	out := filepath.Join(t.TempDir(), "aux")
-	certPath, _, err := TLSLeaf(dataDir, []string{"idp.localhost"}, out, shared)
+	certPath, _, err := TLSLeaf(TLSLeafRequest{DataDir: dataDir, Names: []string{"idp.localhost"}, OutDir: out, SharedDir: shared})
 	if err != nil {
 		t.Fatalf("TLSLeaf with an explicit shared directory: %v", err)
 	}
@@ -225,7 +225,7 @@ func TestControl_AT73_ExplicitSharedDirectoryIsTheRunsCA(t *testing.T) {
 func TestControl_AT73_DataDirWithoutASharedCAKeepsTodaysLocation(t *testing.T) {
 	dataDir := testSharedDir(t)
 	out := filepath.Join(t.TempDir(), "aux")
-	certPath, _, err := TLSLeaf(dataDir, []string{"idp.localhost"}, out)
+	certPath, _, err := TLSLeaf(TLSLeafRequest{DataDir: dataDir, Names: []string{"idp.localhost"}, OutDir: out})
 	if err != nil {
 		t.Fatalf("TLSLeaf: %v", err)
 	}

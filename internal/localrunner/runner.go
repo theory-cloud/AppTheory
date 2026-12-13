@@ -180,6 +180,11 @@ type Options struct {
 	Lane string
 	// LaneMarker is the marker the lane's containers and networks carry.
 	LaneMarker string
+	// LaneHosts are the host names the joined lane's record declares. They are
+	// the only names beyond the single-label form the run accepts, and they are
+	// read from the lane record, never from a flag. A run outside a lane leaves
+	// this empty.
+	LaneHosts []string
 }
 
 // Runner owns one local run: the derived surface, the Docker network, the
@@ -576,7 +581,15 @@ func (r *Runner) deliverySQSClient() (*sqs.Client, error) {
 // normalizeOptions applies defaults and rejects unusable combinations before
 // any synthesis or container work.
 //
+// localHostScope is the host-name scope these options carry: the host names the
+// joined lane's record declares. Options outside a lane return nil, which is the
+// shape that keeps the single-label rule unchanged.
+//
 //nolint:gocyclo // one validation per option.
+func (options Options) localHostScope() *laneHostScope {
+	return laneHostScopeFor(options.Lane, options.LaneHosts)
+}
+
 func normalizeOptions(options Options) (Options, error) {
 	options.Stdout = outputOrDefault(options.Stdout)
 	if options.Handler != nil {
@@ -625,7 +638,7 @@ func normalizeOptions(options Options) (Options, error) {
 	if options.SynthTimeout <= 0 {
 		options.SynthTimeout = 30 * time.Minute
 	}
-	if err := validateOriginOverrides(options.Origins); err != nil {
+	if err := validateOriginOverrides(options.Origins, options.localHostScope()); err != nil {
 		return Options{}, err
 	}
 	country, countryErr := validateViewerCountry(options.ViewerCountry)
