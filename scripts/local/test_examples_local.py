@@ -205,8 +205,10 @@ class RealTreeTests(unittest.TestCase):
         # ASGI entry point, the WSGI entry point and the local WSGI server that
         # serves it, the staging script that builds the package the stack ships,
         # and the two node --test journeys the restv1-inventory and web-function
-        # rows execute (handlers/inventory.test.mjs and app/server.test.mjs).
-        self.assertEqual(156, len(classified))
+        # rows execute (handlers/inventory.test.mjs and app/server.test.mjs), and
+        # the two-lane lane-host-names row that proves a run is served at its
+        # lane's own host names and that a role address can be withdrawn.
+        self.assertEqual(157, len(classified))
         by_key = {entry.key: entry for entry in entries}
         expected = {
             "examples/cdk/ssr-site/bin/apptheory-ssr-site.ts": "ssr-site-gateway",
