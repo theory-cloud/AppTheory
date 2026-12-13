@@ -2195,8 +2195,9 @@ bindable before it is claimed.
 
 **The default reserve is 512 MiB.** It describes no application: it is what a
 process that declares nothing is assumed to need, measured on this repository's
-own examples harness (one row's own containers peak at 186 MiB, two overlapping
-row stacks at 359 MiB, on an 11.66 GiB engine) and set one power of two above that
+own examples harness (one row's stack peaks at 173.1 MiB, its heaviest single
+container at 185.9 MiB, two overlapping row stacks at 359.0 MiB, over 92
+one-second samples on an 11.66 GiB engine) and set one power of two above that
 peak. It is the only memory figure in AppTheory.
 
 ### Check, inspect and tear down

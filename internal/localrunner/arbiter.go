@@ -48,9 +48,10 @@ const (
 	// examples harness (see docs/reference/local-runner-configuration.md) and is the
 	// only memory figure in AppTheory.
 	//
-	// Measured on darwin/arm64 with an 11.66 GiB engine: one harness row's own
-	// containers peak at 186 MiB, and two overlapping row stacks peak at 359 MiB.
-	// The default is one power of two above that peak.
+	// Measured on darwin/arm64 with an 11.66 GiB engine, over 92 one-second samples:
+	// one row's stack peaks at 173.1 MiB, its heaviest single container at
+	// 185.9 MiB, and two overlapping row stacks peak at 359.0 MiB. The default is
+	// one power of two above that peak.
 	defaultLaneReserveBytes int64 = 512 << 20
 
 	// laneAdmissionWait is how long an admission waits before it is refused. A
