@@ -175,6 +175,11 @@ type Options struct {
 	// selection: an explicit choice names a daemon, it does not relax the
 	// architecture. Empty lets the run discover exactly one daemon.
 	DockerHost string
+
+	// Lane is the lane this run belongs to; empty means it is a lane of its own.
+	Lane string
+	// LaneMarker is the marker the lane's containers and networks carry.
+	LaneMarker string
 }
 
 // Runner owns one local run: the derived surface, the Docker network, the
@@ -1876,11 +1881,7 @@ func (r *Runner) RuntimeMode() string {
 }
 
 func (r *Runner) labels() map[string]string {
-	return map[string]string{
-		labelRun:     r.runID,
-		labelApp:     r.appHash,
-		labelManaged: "true",
-	}
+	return jobLabels(r.runID, r.appHash, r.options.LaneMarker)
 }
 
 func (r *Runner) containerName(logicalID string) string {
