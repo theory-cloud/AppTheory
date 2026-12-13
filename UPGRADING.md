@@ -17,6 +17,47 @@ or deprecation posture must add or update a section here before the release is p
 
 ### Unreleased
 
+- **The local runner serves a lane at the lane's own host names, and a role
+  address can be withdrawn.** A harness that runs a stack in a lane had no way to
+  serve it: `apptheory-local` refused any `*.localhost` name with more than one
+  label, so a lane's own `<role>.<lane>.localhost` name was refused as
+  `--tls-host`, as `--tls-aux`, as an `--origin` target, as a declared origin
+  domain name and by `tls leaf`. Nothing is removed, renamed or given a new
+  meaning, and a run outside a lane behaves exactly as before.
+
+  - **A run joined to a lane (`--lane <id>`) is served at that lane's own host
+    names**: the names the lane's record declares at `lane up` are valid local TLS
+    hosts, the public leaf names them so a client connects by the lane name and
+    verifies the chain to the lane's CA, the containers receive the mapping, and
+    the origin hop's dial-time loopback pin is unchanged. A name of another lane,
+    or a role the lane never declared, is refused naming the lane and the name. A
+    multi-label `*.localhost` name outside a lane is refused with the message it
+    always printed, and there is no flag that disables host validation.
+  - **`tls leaf --lane-id <id>`** issues an auxiliary service's certificate for a
+    lane host name from the lane's own CA (its state directory, unless
+    `--shared-dir` names another). Without `--lane-id` the command is unchanged.
+  - **`plan` accepts `--lane` and `--lane-root`**, so a harness previews inside its
+    lane exactly what it then runs, and the preview reaches the same verdict on the
+    same names.
+  - **`lane role withdraw --lane-id <id> --role <role> --commit <sha> --tree <sha>`**
+    removes one lane's published address for one role, and only when the record
+    carries that commit and tree; otherwise it refuses and prints what is recorded.
+    It removes nothing else — not the lane, its reservation, its port-block claim or
+    another role's address — so a harness that joined a lane somebody else
+    allocated stops its own run and withdraws its own address instead of taking the
+    lane down. A role address is one role per port; withdrawing frees the port for
+    another role.
+  - **The examples harness writes one schedule document per run** to
+    `~/.cache/apptheory-examples-local/schedule/` (never committed) and prints busy
+    and idle seconds per lane, the five longest rows and the five longest
+    serialized chains before its `RESULT` line. How rows run is unchanged: the
+    dispatch order, the worker count and its maximum, the row set and the resource
+    keys are exactly as they were.
+
+  No exported SDK API changes: `api-snapshots/` and `ts/dist/` are untouched. The
+  additions are on the `apptheory-local` command line, which is the surface a
+  harness uses.
+
 - **The local runner gains harness inputs at a derived revision, lanes and
   memory-aware admission, and one behaviour of `run` changes.** Every existing
   subcommand, flag and behaviour of `apptheory-local` is unchanged; nothing is

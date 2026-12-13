@@ -651,20 +651,28 @@ apptheory-local lane up --lane-id <id> --role <role> [--role <role>...]
 # 2. Reserve the stack's claim on the engine and read the decision.
 apptheory-local lane admit --lane-id <id> [--reserve-bytes <n>]
 
-# 3. Bring the stack up inside the lane, one run per role.
-apptheory-local run --app <cdk-app-dir> --lane <id> ...
+# 3. Bring the stack up inside the lane, one run per role, at the lane's own host
+#    name. The name is the lane's, not the harness's: <role>.<lane>.localhost, for a
+#    role the lane declared at step 1.
+apptheory-local run --app <cdk-app-dir> --lane <id> --tls \
+    --tls-host <role>.<lane>.localhost ...
 
 # 4. Publish what serves each role, with the commit and tree of what serves it.
 apptheory-local lane role publish --lane-id <id> --role <role> --port <n> \
     --commit <sha> --tree <sha>
 
-# 5. Resolve a role address, in its own lane only.
+# 5. When this harness stops its own run, withdraw its address. It is a later
+#    process than the one that published, and it removes that one record only.
+apptheory-local lane role withdraw --lane-id <id> --role <role> \
+    --commit <sha> --tree <sha>
+
+# 6. Resolve a role address, in its own lane only.
 apptheory-local lane role resolve --lane-id <id> --role <role>
 
-# 6. Before each command the lane runs, compare the daemon's identity.
+# 7. Before each command the lane runs, compare the daemon's identity.
 apptheory-local lane check --lane-id <id>
 
-# 7. Take the lane down: exactly what it started, and nothing else.
+# 8. Take the lane down: exactly what it started, and nothing else.
 apptheory-local lane down --lane-id <id>
 ```
 
@@ -678,9 +686,33 @@ What the lane gives each run:
   two cookie jars;
 - an **ownership marker**, so teardown removes exactly what the lane started.
 
-`run --lane <id>` takes the lane's prefix, state directory, host mappings and
-marker, and refuses to start when the lane holds no live reservation or when the
-daemon's identity differs from the lane's.
+`run --lane <id>` takes the lane's prefix, state directory, host names, host
+mappings and marker, and refuses to start when the lane holds no live reservation
+or when the daemon's identity differs from the lane's.
+
+A run joined to a lane is **served at the lane's own host name**. `--tls-host`
+accepts `<role>.<lane>.localhost` for a role the lane declared, `--tls-aux`
+accepts another of them, `--origin` and a declared origin domain name may name
+one, and the public leaf names it — so an application whose issuer, portal, API
+base, redirect URIs and WebAuthn RP ID are `https` runs in a lane and is reached
+at the lane's name over the lane's CA. An auxiliary service gets its certificate
+from that same CA with `tls leaf --lane-id <id> --name <role>.<lane>.localhost`.
+A name of another lane, or a role the lane never declared, is refused naming both;
+a multi-label `*.localhost` name outside a lane is refused exactly as before.
+`plan` joins the lane too, so step 3 can be previewed with the same arguments and
+reaches the same verdict.
+
+A joining harness stops its own runs and then **withdraws its own address**: `lane
+role withdraw` removes that one record, and only when it carries the commit and
+tree the harness published, because the address names what serves it. It touches
+nothing else — not the lane, its reservation, its port-block claim, or another
+role's address — so a harness that joins a lane somebody else allocated does not
+take the lane down. One role per port: a port in the lane's block serves one role
+at a time, so a product whose front door and API share a listener gives one of
+them another port in the block.
+
+Nothing in any lane record is application-specific. The harness states its roles
+and its reserve; the runner names no consumer.
 
 ### What a harness declares
 

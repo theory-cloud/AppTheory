@@ -26,9 +26,10 @@ apptheory-local lane up   --lane-id ID --role ROLE [--role ROLE...] [flags]
 apptheory-local lane admit --lane-id ID [--reserve-bytes N] [--wait DURATION] [flags]
 apptheory-local lane check --lane-id ID [flags]
 apptheory-local lane hosts --lane-id ID [--json]
-apptheory-local lane role publish --lane-id ID --role ROLE --port N --commit SHA --tree SHA
-apptheory-local lane role resolve --lane-id ID --role ROLE [--json]
-apptheory-local lane role list    --lane-id ID [--json]
+apptheory-local lane role publish  --lane-id ID --role ROLE --port N --commit SHA --tree SHA [--json]
+apptheory-local lane role withdraw --lane-id ID --role ROLE --commit SHA --tree SHA [--json]
+apptheory-local lane role resolve  --lane-id ID --role ROLE [--json]
+apptheory-local lane role list     --lane-id ID [--json]
 apptheory-local lane arbiter [--json] [flags]
 apptheory-local lane down --lane-id ID
 ```
@@ -77,19 +78,19 @@ function the CDK definition targets and reads one JSON command per line.
 | `--memory MB` | 128 | `invoke --handler-dir`: function memory. |
 | `--timeout SECONDS` | 3 | `invoke --handler-dir`: function timeout. |
 | `--watch` | off | `run`/`session`: follow `cdk.json`'s `watch` include/exclude (or the app directory), re-synthesize on a change and apply the new surface without restarting the listeners. See [Dev loop](#dev-loop). |
-| `--lane ID` | none | `run`/`session`: join this admitted lane — take its name prefix, state directory, host mappings and ownership marker, after comparing the daemon's identity with the lane's. The lane must hold a live reservation (`lane admit`). Without `--lane` the run is a lane of its own and reserves the runner's default reserve before it starts. |
-| `--lane-root DIR` | `<user cache>/apptheory-local/lanes` | `run`/`session`: the directory lanes live under. The reservation registry is one level above it, at `<cache root>/arbiter/<engine identifier>/`. |
+| `--lane ID` | none | `run`/`session`/`plan`: join this admitted lane — take its name prefix, state directory, host names, host mappings and ownership marker, after comparing the daemon's identity with the lane's. The lane must hold a live reservation (`lane admit`). Without `--lane` the run is a lane of its own and reserves the runner's default reserve before it starts. `plan` joins it too, so a harness previews inside its lane exactly what it then runs, and both reach the same verdict on the same names. |
+| `--lane-root DIR` | `<user cache>/apptheory-local/lanes` | `run`/`session`/`plan` and `tls leaf --lane-id`: the directory lanes live under. The reservation registry is one level above it, at `<cache root>/arbiter/<engine identifier>/`. |
 | `--data-dir DIR` | none (ephemeral) | `run`/`session`/`invoke`: keep DynamoDB Local, s3proxy and ElasticMQ state under `DIR`, plus the runner's KMS key material, S3 SSE-S3 records and the versioned buckets' version log; the declared SQS queues are created by ElasticMQ's restore and their attributes and redrive policy are reconciled on the next start; moto stays in memory. See [Dev loop](#dev-loop). |
 | `--seed COMMAND` | none | `run`/`session`: run `sh -c COMMAND` after provisioning and before `local-run: ready`. See [Dev loop](#dev-loop). |
 | `--port LOGICALID=PORT` | none | `run`/`session`/`plan`: pin a served public surface (API, Function URL, WebSocket API or CloudFront distribution) to a declared port. Repeatable; needs `--port-base`. Pinned ports are reserved first and the counter skips them; a collision, an out-of-range port, a repeated surface or an unknown id fails closed. |
 | `--tls` | off | `run`/`session`: serve every public listener over HTTPS from a certificate the run's local CA signs. |
-| `--tls-host HOST` | `app.localhost` | `run`/`session` with `--tls`: the public `*.localhost` host name. |
-| `--tls-aux HOST` | none | `run`/`session` with `--tls`: an auxiliary `*.localhost` name a function container must reach (for example a local test IdP). Repeatable. |
+| `--tls-host HOST` | `app.localhost` | `run`/`session` with `--tls`: the public `*.localhost` host name. In a lane (`--lane`) it may be one of that lane's own host names — `<role>.<lane>.localhost`, for a role the lane declared at `lane up` — and the leaf names it, so a client that connects by the lane name verifies the chain to the lane's CA. Any other multi-label `*.localhost` name is refused, outside a lane and inside it. |
+| `--tls-aux HOST` | none | `run`/`session` with `--tls`: an auxiliary `*.localhost` name a function container must reach (for example a local test IdP). Repeatable. In a lane it may be another of the lane's declared host names; its certificate comes from `tls leaf --lane-id`. |
 | `--shared-dir DIR` | none | `run`/`session`/`invoke`: the directory co-resident runs share: the IAM plane at `<DIR>/iam` and the CA at `<DIR>/ca`. `tls ca` and `tls leaf` accept it too, so an auxiliary-service certificate is signed by the CA the run actually loads. |
 | `--shared-network NAME` | none | `run`/`session`: join every co-resident run's containers to one Docker bridge, so a run reaches a sibling's listener at the host address this run also binds. Backend aliases and the endpoints injected into functions carry the run's name prefix (`<prefix>-moto`), so two runs never resolve one Docker DNS name and the preflight resolves the same name a function sees. A run's cleanup leaves the network; remove it with `down --shared-network`. |
 | `--peer-host HOST` | none | `run`/`session` with `--tls`: map a co-resident run's public `*.localhost` name into this run's function containers. Repeatable. |
 | `--mail` | off | `run`/`session`: start the local mail surface: the profile's digest-pinned Mailpit sink, an SMTP ingress that runs the app's SES receipt rules, and the sink's HTTPS read API. |
-| `--mail-host HOST` | `mail.localhost` | `run`/`session` with `--mail`: the mail surface's public `*.localhost` name. |
+| `--mail-host HOST` | `mail.localhost` | `run`/`session` with `--mail`: the mail surface's public `*.localhost` name, or one of the joined lane's own host names when the run is in a lane. |
 | `--docker-host ENDPOINT` | discovered | Select this container daemon endpoint explicitly. It is verified against the architecture the command needs like any other selection (an explicit choice names a daemon; it does not relax the architecture), and it is applied to the environment of every Docker command the command runs. Empty discovers the one daemon of the required architecture. See [The container daemon](#the-container-daemon). |
 
 Exit codes: `0` success, `1` a run/plan failure, `2` a usage error.
@@ -383,7 +384,10 @@ treated as that shared directory and its CA is reopened, never replaced, so a
 command cannot mint a second trust root beside an existing one; otherwise the CA
 is `<data-dir>/tls`. `tls ca`, `tls leaf` and `run --tls` all resolve through the
 same rule, so an auxiliary service's certificate always chains to the CA a
-function container trusts.
+function container trusts. `tls leaf --lane-id ID` resolves the lane's own state
+directory as that shared directory, so an auxiliary service in a lane is signed by
+the CA every run joined to the lane loads; an explicit `--shared-dir` still wins,
+and without `--lane-id` nothing about the command changes.
 
 The data directory must be under `$HOME` or the working directory so Docker can
 bind-mount it. The pinned emulator images run as their own non-root users
@@ -2153,6 +2157,20 @@ A role is published in the lane that declared it, on a port inside the lane's
 block, and carries the commit and tree of what serves it — so the lane shows what
 runs in it. A process resolves only a role of its own lane; a role of another lane
 is refused.
+
+`lane role withdraw` removes exactly that lane's published address for that one
+role, and nothing else: not the lane record, the reservation, the port-block
+claim, a directory, a container or another role's address. It compares no pid, so
+a harness's stop command — a later process than the one that published — can
+withdraw what it built. It removes the address only when the stored record carries
+the commit and tree the caller names, because the address names what serves it;
+otherwise it refuses and prints what is recorded. After it the role is not
+published, `lane role list` omits it, and its port can serve another role. `lane
+down` still removes everything the lane started.
+
+One role per port: a port in a lane's block serves one role at a time, so a
+product whose front door and API share a listener gives one of them another port
+in the block rather than publishing two roles on one address.
 
 ### Admit the lane against the engine's memory
 
