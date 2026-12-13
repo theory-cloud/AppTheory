@@ -336,10 +336,10 @@ func TestArbiterReportCountsAndNamesARemedy(t *testing.T) {
 	_ = root
 }
 
-// L3-L7 (the sanctioned behaviour change of this work): an unlaned run reserves the
-// runner's default, so a host whose cache directory is not writable now stops instead
-// of running. The refusal says which requirement it failed, not only which path it
-// tried.
+// L3-L7 (the one sanctioned behavior change of this work): an unlaned run reserves
+// the runner's default, so a host whose cache directory is not writable now stops
+// instead of running. The refusal says which requirement it failed, not only which
+// path it tried.
 func TestAdmissionNamesAWritableCacheDirectory(t *testing.T) {
 	holder := t.TempDir()
 	blocked := filepath.Join(holder, "blocked")
