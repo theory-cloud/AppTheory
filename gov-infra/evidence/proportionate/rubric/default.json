@@ -5,17 +5,17 @@
         "make",
         "rubric"
       ],
-      "durationSeconds": 655.207,
+      "durationSeconds": 676.5,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-13T04:28:48Z",
+      "finishedAt": "2026-12-13T07:50:01Z",
       "id": "rubric",
-      "inputsDigest": "sha256:5d211feb1750299dfec9dc182a8f6754049f90f96ee6fac473124282389bb6a9",
+      "inputsDigest": "sha256:16875d7962bfd005020739d2ca8cff2a47eac31569c2a343ad3f83c9372675db",
       "logAuthority": "host-local",
-      "logDigest": "sha256:dab79622d8b3e4c5b628412d2e62f248439f35be42f835ae35ffe030e64c5b7a",
-      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261213T041753Z-98298.log",
+      "logDigest": "sha256:0b84d88736a57d7f35a6eb5c93d78e404efb6a3c6fbd5a91b3f2767ca87bb2e1",
+      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261213T073845Z-34837.log",
       "reused": false,
-      "startedAt": "2026-12-13T04:17:53Z"
+      "startedAt": "2026-12-13T07:38:45Z"
     }
   ],
   "consumed": [
@@ -35,14 +35,14 @@
       "recordedAt": "2026-12-11T10:59:08Z"
     },
     {
-      "digest": "sha256:b4a31aa85129a96d31cfb5964da6cc245a996a437dcd1bb653bad9aa0910f45a",
+      "digest": "sha256:be4d776579bef577208d20942609087f1b84ca3fcb45ef624e9db3aadbde5b75",
       "gate": "go",
-      "recordedAt": "2026-12-13T02:57:14Z"
+      "recordedAt": "2026-12-13T06:08:33Z"
     },
     {
-      "digest": "sha256:620c41d4ac4def0335055b416163c9754eeced44221b628231eaaf0e8bf84d70",
+      "digest": "sha256:ba03345894918301f48e60c6559295d5d9760257a75529113586854f1161db35",
       "gate": "unit",
-      "recordedAt": "2026-12-13T02:58:15Z"
+      "recordedAt": "2026-12-13T06:09:39Z"
     }
   ],
   "description": "Full local rubric gate used by the staging required context; composes independently produced product records and executes only rubric-unique checks",
@@ -63,7 +63,7 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-13T04:28:48Z",
+  "recordedAt": "2026-12-13T07:50:01Z",
   "releaseOnly": {
     "digest": "sha256:04b2cd15936b260a0c2ef24c89fc58c7822d0353d23874e0811073ea4286d11d",
     "fileCount": 566,
@@ -73,7 +73,7 @@
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:aa136928e77087873490f37cdd9a9192dacc1a52ffdbb4c8464b95e72895804a",
+    "digest": "sha256:80aa7fde479b524c249a0381da5178dcb5dcd9110ab5d326c6e54980d125deff",
     "fileCount": 3537,
     "paths": [
       "**"
@@ -81,7 +81,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:4bd167a8d069c972baaa6817816e8bec889c3c64a15f2d3040c9441f12a5210c",
+    "digest": "sha256:1fe93ef743335ff7ef9738a13f05463baac3bf28bb96d4129479231989db002c",
     "fileCount": 2971
   },
   "verdict": "PASS"
