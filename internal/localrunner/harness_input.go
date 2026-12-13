@@ -586,20 +586,20 @@ func ExtractHarnessArchive(stream io.Reader, directory string) (int, error) {
 		if written > harnessInputMaxTarEntries {
 			return written, refuseInput("I7", "the archive carries more than %d entries", harnessInputMaxTarEntries)
 		}
-		target, err := harnessArchiveTarget(directory, header)
+		name, err := harnessArchiveTarget(header)
 		if err != nil {
 			return written, err
 		}
-		if err := writeHarnessArchiveEntry(reader, header, target); err != nil {
+		if err := writeHarnessArchiveEntry(directory, name, reader, header); err != nil {
 			return written, err
 		}
 	}
 	return written, nil
 }
 
-// harnessArchiveTarget resolves one entry's destination, refusing every shape the
-// contract refuses.
-func harnessArchiveTarget(directory string, header *tar.Header) (string, error) {
+// harnessArchiveTarget reads one entry's name and refuses every shape the contract
+// refuses, returning the name relative to the materialization directory.
+func harnessArchiveTarget(header *tar.Header) (string, error) {
 	name := header.Name
 	if name == "" || strings.ContainsRune(name, 0) || strings.Contains(name, `\`) {
 		return "", refuseInput("I7", "the archive carries an unusable entry name %q", name)
@@ -626,18 +626,28 @@ func harnessArchiveTarget(directory string, header *tar.Header) (string, error) 
 	default:
 		return "", refuseInput("I7", "the archive carries the entry %q of type %q, which an input never has", name, header.Typeflag)
 	}
-	target := filepath.Join(directory, filepath.FromSlash(cleaned))
-	if !harnessInputWithin(target, directory) || target == directory {
-		return "", refuseInput("I7", "the archive entry %q resolves outside %s", name, directory)
-	}
-	return target, nil
+	// The destination is resolved where it is written, not here: the write checks
+	// that the name is local to the caller's directory before it touches anything.
+	return cleaned, nil
 }
 
-// writeHarnessArchiveEntry creates one entry, refusing a mode that would carry
-// privilege and refusing to overwrite an entry it already wrote.
-func writeHarnessArchiveEntry(reader io.Reader, header *tar.Header, target string) error {
-	if target == "" {
+// writeHarnessArchiveEntry creates one entry inside directory, refusing a name that
+// is not a path inside it, a mode that would carry privilege, and an entry it
+// already wrote.
+func writeHarnessArchiveEntry(directory, name string, reader io.Reader, header *tar.Header) error {
+	if name == "" {
 		return nil
+	}
+	// The name came out of the archive, so it is checked here, at the write: it
+	// must be a relative path with no way out, and the resolved destination must
+	// sit under the directory the caller named.
+	relative := filepath.FromSlash(name)
+	if !filepath.IsLocal(relative) {
+		return refuseInput("I7", "the archive entry %q is not a name inside the materialization directory", header.Name)
+	}
+	target := filepath.Join(directory, relative)
+	if !strings.HasPrefix(target, filepath.Clean(directory)+string(filepath.Separator)) {
+		return refuseInput("I7", "the archive entry %q resolves outside %s", header.Name, directory)
 	}
 	// The privilege bits are read from the archive's own mode word: os.FileMode
 	// keeps them in its high bits, not in the permission field.

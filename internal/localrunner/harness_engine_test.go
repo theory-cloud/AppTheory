@@ -710,18 +710,25 @@ func TestReservationBookCountsWhatItMustInspect(t *testing.T) {
 // privilege bit, and an entry is never overwritten.
 func TestArchiveEntriesCarryNoPrivilege(t *testing.T) {
 	directory := t.TempDir()
-	if err := writeHarnessArchiveEntry(strings.NewReader("x"), &tar.Header{Name: "plain", Mode: 0o644}, ""); err != nil {
+	if err := writeHarnessArchiveEntry(directory, "", strings.NewReader("x"), &tar.Header{Name: "plain", Mode: 0o644}); err != nil {
 		t.Fatalf("an entry that resolves to nothing = %v", err)
 	}
-	if err := writeHarnessArchiveEntry(strings.NewReader("x"), &tar.Header{Name: "setuid", Mode: 0o4755}, filepath.Join(directory, "setuid")); err == nil ||
+	if err := writeHarnessArchiveEntry(directory, "setuid", strings.NewReader("x"), &tar.Header{Name: "setuid", Mode: 0o4755}); err == nil ||
 		!strings.Contains(err.Error(), "setuid") {
 		t.Fatalf("a setuid entry = %v", err)
 	}
-	if err := writeHarnessArchiveEntry(nil, &tar.Header{Name: "nested", Typeflag: tar.TypeDir, Mode: 0o755}, filepath.Join(directory, "nested")); err != nil {
+	// A name that is not a path inside the directory is refused where it is
+	// written, whatever the archive says.
+	for _, escaping := range []string{"../escape.txt", "/abs/escape.txt", "nested/../../escape.txt"} {
+		if err := writeHarnessArchiveEntry(directory, escaping, strings.NewReader("x"), &tar.Header{Name: escaping, Mode: 0o644}); err == nil {
+			t.Fatalf("the name %q was written", escaping)
+		}
+	}
+	if err := writeHarnessArchiveEntry(directory, "nested", nil, &tar.Header{Name: "nested", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
 		t.Fatalf("a directory entry = %v", err)
 	}
 	script := filepath.Join(directory, "nested", "run.sh")
-	if err := writeHarnessArchiveEntry(strings.NewReader("#!/bin/sh\n"), &tar.Header{Name: "nested/run.sh", Mode: 0o755}, script); err != nil {
+	if err := writeHarnessArchiveEntry(directory, "nested/run.sh", strings.NewReader("#!/bin/sh\n"), &tar.Header{Name: "nested/run.sh", Mode: 0o755}); err != nil {
 		t.Fatalf("an executable entry = %v", err)
 	}
 	info, err := os.Stat(script)
@@ -731,7 +738,7 @@ func TestArchiveEntriesCarryNoPrivilege(t *testing.T) {
 	if info.Mode().Perm() != 0o755 {
 		t.Fatalf("the executable entry carries %v", info.Mode().Perm())
 	}
-	if err := writeHarnessArchiveEntry(strings.NewReader("again"), &tar.Header{Name: "nested/run.sh", Mode: 0o755}, script); err == nil ||
+	if err := writeHarnessArchiveEntry(directory, "nested/run.sh", strings.NewReader("again"), &tar.Header{Name: "nested/run.sh", Mode: 0o755}); err == nil ||
 		!strings.Contains(err.Error(), "create the archive entry") {
 		t.Fatalf("an entry written twice = %v", err)
 	}
@@ -957,10 +964,10 @@ func TestInputPathAndArchiveRefusals(t *testing.T) {
 		!strings.Contains(err.Error(), "read the archive") {
 		t.Fatalf("an unreadable archive = %v", err)
 	}
-	if target, err := harnessArchiveTarget(directory, &tar.Header{Name: "."}); err != nil || target != "" {
+	if target, err := harnessArchiveTarget(&tar.Header{Name: "."}); err != nil || target != "" {
 		t.Fatalf("an entry naming the directory itself = %q, %v", target, err)
 	}
-	if _, err := harnessArchiveTarget(directory, &tar.Header{Name: `nested\entry.txt`}); err == nil {
+	if _, err := harnessArchiveTarget(&tar.Header{Name: `nested\entry.txt`}); err == nil {
 		t.Fatal("an entry with a backslash was accepted")
 	}
 }
@@ -1042,13 +1049,11 @@ func TestArchiveDirectoriesAndMaterializationRefusals(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(directory, "obstruction"), []byte("x"), 0o600); err != nil {
 		t.Fatalf("write the obstruction: %v", err)
 	}
-	if err := writeHarnessArchiveEntry(strings.NewReader("x"), &tar.Header{Name: "obstruction/entry.txt", Mode: 0o644},
-		filepath.Join(directory, "obstruction", "entry.txt")); err == nil ||
+	if err := writeHarnessArchiveEntry(directory, "obstruction/entry.txt", strings.NewReader("x"), &tar.Header{Name: "obstruction/entry.txt", Mode: 0o644}); err == nil ||
 		!strings.Contains(err.Error(), "create the parent") {
 		t.Fatalf("an entry under a file = %v", err)
 	}
-	if err := writeHarnessArchiveEntry(nil, &tar.Header{Name: "obstruction/child", Typeflag: tar.TypeDir, Mode: 0o755},
-		filepath.Join(directory, "obstruction", "child")); err == nil ||
+	if err := writeHarnessArchiveEntry(directory, "obstruction/child", nil, &tar.Header{Name: "obstruction/child", Typeflag: tar.TypeDir, Mode: 0o755}); err == nil ||
 		!strings.Contains(err.Error(), "create the directory") {
 		t.Fatalf("a directory under a file = %v", err)
 	}
