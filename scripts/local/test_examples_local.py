@@ -659,6 +659,87 @@ class ScheduleDocumentTests(unittest.TestCase):
         self.assertEqual(1.5, timing.seconds)
 
 
+class LaneHostNamesTests(unittest.TestCase):
+    """The two-lane scenario's helpers, pinned without a container daemon.
+
+    The scenario itself runs real runs in real lanes as a harness row; these cases
+    pin the pure decisions it makes, so a broken helper fails here in a second
+    rather than after a lane has been allocated and a stack has started.
+    """
+
+    def module(self):
+        return __import__("lane_host_names")
+
+    def test_lane_host_names_are_formed_and_disjoint(self) -> None:
+        scenario = self.module()
+        self.assertEqual("app.lane-alpha.localhost", scenario.lane_host_name("lane-alpha", "app"))
+        first = scenario.lane_host_name("lane-alpha", "app")
+        second = scenario.lane_host_name("lane-beta", "app")
+        self.assertNotEqual(first, second)
+        self.assertTrue(scenario.disjoint([first, second]))
+        self.assertFalse(scenario.disjoint([first, first]))
+
+    def test_the_served_url_is_the_one_the_run_reported(self) -> None:
+        scenario = self.module()
+        text = (
+            "local-run: ready\n"
+            "serving httpv2 HttpApi at https://app.lane-alpha.localhost:8143\n"
+        )
+        self.assertEqual(
+            "https://app.lane-alpha.localhost:8143", scenario.parse_serving_url(text)
+        )
+        # A plain-HTTP run is not the scenario's shape: it proves nothing about a name.
+        with self.assertRaises(scenario.ScenarioFailure):
+            scenario.parse_serving_url("serving httpv2 HttpApi at http://127.0.0.1:8143\n")
+
+    def test_a_free_span_avoids_a_bound_port_and_refuses_an_impossible_one(self) -> None:
+        scenario = self.module()
+        low = 18100
+        high = 18110
+        busy = low + 2
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            listener.bind(("127.0.0.1", busy))
+            listener.listen(1)
+            base = scenario.free_span(low, high, 3)
+            self.assertFalse(base <= busy <= base + 2, f"the span {base} covers the busy port {busy}")
+        finally:
+            listener.close()
+        with self.assertRaises(scenario.ScenarioFailure):
+            scenario.free_span(low, high, high - low + 2)
+
+    def test_json_is_read_from_stdout_only(self) -> None:
+        scenario = self.module()
+        result = subprocess.CompletedProcess(
+            args=["lane"], returncode=0,
+            stdout='{"lane_id": "lane-alpha", "ports": {"first": 8131, "last": 8142}}\n',
+            stderr="local-run: admission admitted\n{not json}\n",
+        )
+        record = scenario._json_stdout(result, "lane up lane-alpha")
+        self.assertEqual("lane-alpha", record["lane_id"])
+        empty = subprocess.CompletedProcess(args=["lane"], returncode=0, stdout="", stderr="nothing")
+        with self.assertRaises(scenario.ScenarioFailure):
+            scenario._json_stdout(empty, "lane up")
+        # A list of records is a document too: the first bracket starts it.
+        listed = subprocess.CompletedProcess(
+            args=["lane"], returncode=0,
+            stdout='[\n  {"role": "first", "commit": "%s"},\n  {"role": "peer"}\n]\n' % ("a" * 40),
+            stderr="",
+        )
+        self.assertEqual(["first", "peer"], [row["role"] for row in scenario._json_stdout(listed, "lane role list")])
+
+    def test_the_scenario_is_a_classified_harness_row(self) -> None:
+        self.assertIn("lane-host-names", harness.RUNNERS)
+        self.assertEqual(
+            frozenset({"lanes:host-names"}), harness.worker_resources("lane-host-names")
+        )
+        profile, entries = harness.load_manifest(harness.MANIFEST_PATH)
+        rows = [entry for entry in entries if entry.runner == "lane-host-names"]
+        self.assertEqual(1, len(rows))
+        self.assertEqual("scripts/local/lane_host_names.py", rows[0].data.get("script"))
+        self.assertIn(rows[0].class_name, harness.CLASSES)
+
+
 def _control_handler(serial: bool, shared_tag: bool):
     """Build a request handler that streams one event per tick, in one of three control modes.
 

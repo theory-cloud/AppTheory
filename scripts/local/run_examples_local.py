@@ -9098,6 +9098,31 @@ def run_lambda_packaging(harness: Harness) -> str:
         stop_local_app(harness, run)
 
 
+def run_lane_host_names(harness: Harness) -> str:
+    """Two lanes served at their own host names, and a role address withdrawn.
+
+    The scenario lives in its own module so it runs alone as well:
+    ``python3 scripts/local/lane_host_names.py``. It imports nothing from this
+    harness, so this row only builds the runner and hands it the environment.
+    """
+    import lane_host_names  # noqa: PLC0415 - the scenario imports nothing from this module
+
+    binary = prepare_local_runner(harness)
+    profile, _ = load_manifest(MANIFEST_PATH)
+    ports = profile["ports"]
+    summary = lane_host_names.run_scenario(
+        runner=binary,
+        env=harness.env,
+        lane_root=lane_host_names.scratch_lane_root(prefix=f"lane-host-names-{harness.lease.checkout}"),
+        parts="ab",
+    )
+    for lane_root in (summary["lane_root"],):
+        shutil.rmtree(lane_root, ignore_errors=True)
+    if not (int(ports["first"]) <= summary["port_range"][0] and summary["port_range"][1] <= int(ports["last"])):
+        raise HarnessFailure(f"the scenario used ports outside the profile's range: {summary['port_range']}")
+    return summary["summary"]
+
+
 def run_runtime_api_conformance(harness: Harness) -> str:
     """Compare the runner's Runtime API with the RIE on the real images."""
     workdir = STATE_DIR / "conformance"
@@ -10006,6 +10031,7 @@ RUNNERS: dict[str, Callable[[Harness], str]] = {
     "ssr-assets-upload": run_ssr_assets_upload,
     "lambda-packaging": run_lambda_packaging,
     "runtime-api-conformance": run_runtime_api_conformance,
+    "lane-host-names": run_lane_host_names,
     "dev-loop-watch-go": run_dev_loop_watch_go,
     "dev-loop-watch-ts": run_dev_loop_watch_ts,
     "dev-loop-watch-py": run_dev_loop_watch_py,
@@ -10178,6 +10204,9 @@ STANDALONE_ROWS: dict[str, tuple[str, ...]] = {
     "web-function:python": ("web-function-python",),
     "web-function:python-wsgi": ("web-function-python-wsgi",),
     "runtime:conformance": ("runtime-api-conformance",),
+    # The two-lane scenario allocates its own lane blocks inside the profile's
+    # range and starts its own runner processes, so it owns them and nothing else.
+    "lanes:host-names": ("lane-host-names",),
 }
 
 # Rows that additionally bind a host-global port or a fixed local table.

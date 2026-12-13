@@ -1083,6 +1083,13 @@
    "script": "scripts/local/runtime_api_conformance.py",
    "description": "Runtime API conformance: one handler set per language on the real digest-pinned runtime images, run once under the embedded Runtime Interface Emulator and once under the runner's Lambda Runtime API, comparing status, headers, body bytes, handler errors, timeouts and initialization failures.",
    "gap": "The comparison runs this host's architecture; the Lambda service's Init-phase billing and its 10-second Init limit are not emulated."
+  },
+  "scripts/local/lane_host_names.py": {
+   "class": "L1",
+   "run": "lane-host-names",
+   "script": "scripts/local/lane_host_names.py",
+   "description": "Two lanes at once, each serving the same small example at its own <role>.<lane>.localhost name over its own lane CA, with disjoint port blocks, host names and state directories; then a joined peer in one lane, mapped into the lane's runs, reached at its lane host name, stopped by what started it and withdrawn from a separate process while the first role's address stands.",
+   "gap": "The scenario uses one synthetic example and one lane root per invocation: it proves the runner's host-name scope and the withdrawal, not a product's own stack, its memory figure or its port choice."
   }
  }
 }
