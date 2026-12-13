@@ -86,6 +86,11 @@ ROOT = Path(__file__).resolve().parents[2]
 HARNESS_DIR = Path(__file__).resolve().parent
 MANIFEST_PATH = HARNESS_DIR / "examples-local.json"
 STATE_DIR = Path.home() / ".cache" / "apptheory-examples-local"
+# SCHEDULE_DIR holds one JSON document per run: what each row did, on which lane,
+# for how long. It is an untracked artefact of this harness, beside the other
+# artefacts it owns, and it is never committed: Factory replays the document to
+# find the run's critical path, and any change to the schedule is decided from it.
+SCHEDULE_DIR = STATE_DIR / "schedule"
 # PROJECT_PREFIX starts every compose project this harness creates, and
 # SLOT_CLAIM_DIR holds the per-slot claims that reserve a slot atomically.
 PROJECT_PREFIX = "apptheory-examples-local"
@@ -10341,18 +10346,60 @@ class RowTask:
     resources: frozenset[str]
 
 
+@dataclass
+class RowTiming:
+    """One row's record in the run's schedule document.
+
+    It is the row's index, label, runner, resource keys, lane and start, end,
+    duration and status: everything a reader needs to replay the run and find the
+    critical path, and nothing the run does not already know.
+    """
+
+    index: int
+    label: str
+    runner: str
+    resources: list[str]
+    lane: int
+    start: str
+    end: str
+    seconds: float
+    status: str
+
+    def as_document(self) -> dict:
+        return {
+            "index": self.index,
+            "label": self.label,
+            "runner": self.runner,
+            "resources": list(self.resources),
+            "lane": self.lane,
+            "start": self.start,
+            "end": self.end,
+            "seconds": round(self.seconds, 3),
+            "status": self.status,
+        }
+
+
 class RowReport:
-    """Row start and result blocks, each written whole under one lock."""
+    """Row start and result blocks, each written whole under one lock.
+
+    It also keeps one RowTiming per row, so the run can end by writing the
+    schedule document and printing where the time went. Recording a row changes
+    nothing about how it runs: no dispatch, key, worker or row-set decision reads
+    these records.
+    """
 
     def __init__(self, workers: int) -> None:
         self.workers = workers
         self.lock = threading.Lock()
+        self.timings: list[RowTiming] = []
+        self._started: dict[int, str] = {}
 
     def _lane(self, lane: WorkerLane) -> str:
         return f" w{lane.index + 1}" if self.workers > 1 else ""
 
     def start(self, task: RowTask, lane: WorkerLane) -> None:
         with self.lock:
+            self._started[task.index] = _instant()
             print(
                 f"  [{task.index:>2}/{task.total}] {task.entry.label:<64} "
                 f"{task.entry.class_name:<3} RUN{self._lane(lane)}",
@@ -10379,7 +10426,21 @@ class RowReport:
             block.append(f"        {failure.message}")
             if failure.output.strip():
                 block.extend(f"        | {line}" for line in _tail(failure.output).splitlines())
+        ended = _instant()
         with self.lock:
+            self.timings.append(
+                RowTiming(
+                    index=task.index,
+                    label=task.entry.label,
+                    runner=task.entry.runner,
+                    resources=sorted(task.resources),
+                    lane=lane.index + 1,
+                    start=self._started.pop(task.index, ended),
+                    end=ended,
+                    seconds=seconds,
+                    status=status,
+                )
+            )
             print("\n".join(block), flush=True)
 
 
@@ -10512,6 +10573,180 @@ class RowScheduler:
                 self.failed[task.entry.key] = failure
             self.cond.notify_all()
         self.report.finish(task, lane, status, detail, failure, seconds)
+
+
+# --- the schedule document ---------------------------------------------------
+
+
+def _instant() -> str:
+    """One UTC instant, at the resolution the document keeps."""
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")
+
+
+def schedule_document(
+    timings: list[RowTiming],
+    *,
+    workers_requested: int,
+    workers_effective: int,
+    started_at: str,
+    ended_at: str,
+    lanes: list[WorkerLane] | None = None,
+    repository: Path | None = None,
+    rows_expected: int | None = None,
+) -> dict:
+    """The whole run as one document: every row, every lane, and the totals.
+
+    Busy seconds per lane are the seconds a row was running on that lane; idle
+    seconds are the run's span minus its busy seconds, floored at zero because a
+    row's own teardown can outlast the lane's last dispatch. A serialized chain is
+    the rows that shared one resource key, in start order, with their total: it is
+    how a reader sees which key the run queued behind.
+    """
+    lane_numbers = sorted({timing.lane for timing in timings})
+    if lanes:
+        lane_numbers = sorted({lane.index + 1 for lane in lanes} | set(lane_numbers))
+    span = round(sum(row["seconds"] for row in (timing.as_document() for timing in timings)), 3)
+    lane_documents: list[dict] = []
+    for number in lane_numbers:
+        rows = [timing for timing in timings if timing.lane == number]
+        busy = round(sum(row.seconds for row in rows), 3)
+        lane_documents.append(
+            {
+                "lane": number,
+                "rows": len(rows),
+                "busy_seconds": busy,
+                # A lane with no row is idle for the whole run it was reserved for:
+                # the span of the lane's own rows is the part it served.
+                "idle_seconds": round(max(0.0, _lane_span(rows) - busy), 3),
+            }
+        )
+    chains: dict[str, list[RowTiming]] = {}
+    for timing in sorted(timings, key=lambda row: (row.start, row.index)):
+        for key in timing.resources:
+            chains.setdefault(key, []).append(timing)
+    chain_documents = [
+        {
+            "resource": key,
+            "rows": len(rows),
+            "seconds": round(sum(row.seconds for row in rows), 3),
+            "labels": [row.label for row in rows],
+        }
+        for key, rows in sorted(chains.items(), key=lambda item: -sum(row.seconds for row in item[1]))
+    ]
+    longest_rows = sorted(timings, key=lambda row: -row.seconds)
+    return {
+        "version": "1",
+        "kind": "examples_local_schedule",
+        "repository": str(repository) if repository is not None else str(ROOT),
+        "started_at": started_at,
+        "ended_at": ended_at,
+        "seconds": round(_span_seconds(started_at, ended_at), 3),
+        "workers": {
+            "requested": workers_requested,
+            "effective": workers_effective,
+        },
+        "rows_expected": rows_expected if rows_expected is not None else len(timings),
+        "rows_run": len(timings),
+        "rows_total_seconds": span,
+        "lanes": lane_documents,
+        "rows": [timing.as_document() for timing in timings],
+        "longest_rows": [
+            {"index": row.index, "label": row.label, "seconds": round(row.seconds, 3)}
+            for row in longest_rows[:5]
+        ],
+        "longest_chains": chain_documents[:5],
+        "chains": chain_documents,
+    }
+
+
+def _span_seconds(started_at: str, ended_at: str) -> float:
+    """The wall-clock span between two instants the document carries."""
+    try:
+        start = datetime.datetime.fromisoformat(started_at)
+        end = datetime.datetime.fromisoformat(ended_at)
+    except ValueError:
+        return 0.0
+    return max(0.0, (end - start).total_seconds())
+
+
+def _lane_span(rows: list[RowTiming]) -> float:
+    """The seconds between a lane's first row starting and its last row ending."""
+    if not rows:
+        return 0.0
+    start = min(row.start for row in rows)
+    end = max(row.end for row in rows)
+    return _span_seconds(start, end)
+
+
+def write_schedule_document(document: dict, directory: Path | None = None) -> Path:
+    """Write the run's schedule document where this harness keeps its artefacts."""
+    target_dir = directory or SCHEDULE_DIR
+    target_dir.mkdir(parents=True, exist_ok=True)
+    stamp = document.get("started_at", "").replace(":", "").replace("-", "").replace(".", "")
+    path = target_dir / f"run-{stamp or 'undated'}.json"
+    path.write_text(json.dumps(document, indent=2, sort_keys=False) + "\n", encoding="utf-8")
+    return path
+
+
+def _write_schedule(
+    report: RowReport,
+    *,
+    requested: int,
+    effective: int,
+    lanes: list[WorkerLane],
+    started_at: str,
+    rows_expected: int,
+) -> None:
+    """Write the run's schedule document and print its summary; never fail the run.
+
+    A run's verdict is its rows'. A document that cannot be written is reported
+    and drops the summary, so an unwritable artefact directory can never turn a
+    passing run into a failing one, and it can never hide a failing one either.
+    """
+    try:
+        document = schedule_document(
+            report.timings,
+            workers_requested=requested,
+            workers_effective=effective,
+            started_at=started_at,
+            ended_at=_instant(),
+            lanes=lanes,
+            rows_expected=rows_expected,
+        )
+        path = write_schedule_document(document)
+    except OSError as failure:
+        print(f"examples-local: the schedule document was not written: {failure}", file=sys.stderr)
+        return
+    print_schedule_summary(document, path)
+
+
+def print_schedule_summary(document: dict, path: Path) -> None:
+    """Name the document and print the compact summary its reader starts from."""
+    print()
+    print("schedule")
+    print(f"  document:   {path}")
+    for lane in document["lanes"]:
+        print(
+            f"  lane w{lane['lane']}:   busy {lane['busy_seconds']:.1f}s, "
+            f"idle {lane['idle_seconds']:.1f}s, {lane['rows']} row(s)"
+        )
+    longest = document["longest_rows"]
+    if longest:
+        print("  longest rows:")
+        for row in longest:
+            print(f"    [{row['index']:>2}] {row['label']:<60} {row['seconds']:7.1f}s")
+    chains = document["longest_chains"]
+    if chains:
+        print("  longest chains:")
+        for chain in chains:
+            print(
+                f"    {chain['resource']:<32} {chain['rows']:>2} row(s) "
+                f"{chain['seconds']:7.1f}s  {', '.join(chain['labels'][:4])}"
+                + (" ..." if chain["rows"] > 4 else "")
+            )
+    print(f"  total:      {document['rows_run']} row(s) in {document['seconds']:.1f}s "
+          f"({document['workers']['requested']} requested, "
+          f"{document['workers']['effective']} effective)")
 
 
 # --- reporting --------------------------------------------------------------
@@ -10780,9 +11015,14 @@ def main(argv: list[str] | None = None) -> int:
     ]
     report = RowReport(workers=len(lanes))
     scheduler = RowScheduler(harnesses, lanes, tasks, report, RUNNERS)
+    run_started = _instant()
     try:
         results, failures = scheduler.run()
     except KeyboardInterrupt:
+        # The rows that finished are the run's record: write it before leaving, so
+        # an interrupted run says where its time went too.
+        _write_schedule(report, requested=requested, effective=len(lanes), lanes=lanes,
+                        started_at=run_started, rows_expected=len(executed))
         print(
             "\nexamples-local: interrupted; in-flight rows finished their teardown",
             file=sys.stderr,
@@ -10845,6 +11085,11 @@ def main(argv: list[str] | None = None) -> int:
 
     print()
     print(f"counts: {passed} passed, {failed} failed, {len(pending)} pending-milestone")
+    # The run's schedule document, and the compact summary its reader starts from.
+    # It is written and printed last, but before the RESULT line, because RESULT
+    # stays the final line every consumer of this harness reads.
+    _write_schedule(report, requested=requested, effective=len(lanes), lanes=lanes,
+                    started_at=run_started, rows_expected=len(executed))
     lease.release()
     if failures:
         print("RESULT: FAIL")

@@ -551,6 +551,114 @@ class LocalRunnerHelperTests(unittest.TestCase):
             harness._assert_request_id({"request_id": ""}, "empty")
 
 
+class ScheduleDocumentTests(unittest.TestCase):
+    """THE-3879: every run writes one schedule document, and nothing else changes.
+
+    The rows below are a small set that shares one resource key, so the document's
+    chains are exercised: two rows on one lane behind one key, one row on another.
+    """
+
+    def rows(self) -> list[harness.RowTiming]:
+        return [
+            harness.RowTiming(
+                index=1, label="first row", runner="first-runner",
+                resources=["app:one"], lane=1,
+                start="2026-01-01T00:00:00.000+00:00", end="2026-01-01T00:01:00.000+00:00",
+                seconds=60.0, status="PASS",
+            ),
+            harness.RowTiming(
+                index=2, label="second row", runner="second-runner",
+                resources=["app:one"], lane=1,
+                start="2026-01-01T00:01:00.000+00:00", end="2026-01-01T00:02:30.000+00:00",
+                seconds=90.0, status="PASS",
+            ),
+            harness.RowTiming(
+                index=3, label="third row", runner="third-runner",
+                resources=["testkit:ts"], lane=2,
+                start="2026-01-01T00:00:10.000+00:00", end="2026-01-01T00:00:20.000+00:00",
+                seconds=10.0, status="FAIL",
+            ),
+        ]
+
+    def document(self, rows: list[harness.RowTiming] | None = None) -> dict:
+        return harness.schedule_document(
+            self.rows() if rows is None else rows,
+            workers_requested=4,
+            workers_effective=2,
+            started_at="2026-01-01T00:00:00.000+00:00",
+            ended_at="2026-01-01T00:02:30.000+00:00",
+            rows_expected=3,
+        )
+
+    def test_every_row_carries_what_a_replay_needs(self) -> None:
+        document = self.document()
+        self.assertEqual(3, document["rows_run"])
+        self.assertEqual({"requested": 4, "effective": 2}, document["workers"])
+        self.assertEqual(150.0, document["seconds"])
+        for row, expected in zip(document["rows"], self.rows()):
+            self.assertEqual(
+                {"index", "label", "runner", "resources", "lane", "start", "end", "seconds", "status"},
+                set(row),
+            )
+            self.assertEqual(expected.index, row["index"])
+            self.assertEqual(expected.label, row["label"])
+            self.assertEqual(expected.runner, row["runner"])
+            self.assertEqual(expected.resources, row["resources"])
+            self.assertEqual(expected.lane, row["lane"])
+            self.assertEqual(expected.start, row["start"])
+            self.assertEqual(expected.end, row["end"])
+            self.assertEqual(round(expected.seconds, 3), row["seconds"])
+            self.assertEqual(expected.status, row["status"])
+
+    def test_busy_and_idle_seconds_are_per_lane(self) -> None:
+        lanes = {lane["lane"]: lane for lane in self.document()["lanes"]}
+        # Lane 1 ran two rows back to back for its whole span: 60 + 90 busy, no idle.
+        self.assertEqual(2, lanes[1]["rows"])
+        self.assertEqual(150.0, lanes[1]["busy_seconds"])
+        self.assertEqual(0.0, lanes[1]["idle_seconds"])
+        # Lane 2 ran one ten-second row inside its own span, so it is idle for the
+        # rest of the seconds it held a port block for.
+        self.assertEqual(1, lanes[2]["rows"])
+        self.assertEqual(10.0, lanes[2]["busy_seconds"])
+
+    def test_the_longest_rows_and_chains_are_reported(self) -> None:
+        document = self.document()
+        self.assertEqual(
+            [(2, "second row", 90.0), (1, "first row", 60.0), (3, "third row", 10.0)],
+            [(row["index"], row["label"], row["seconds"]) for row in document["longest_rows"]],
+        )
+        self.assertEqual("app:one", document["longest_chains"][0]["resource"])
+        self.assertEqual(2, document["longest_chains"][0]["rows"])
+        self.assertEqual(150.0, document["longest_chains"][0]["seconds"])
+        self.assertEqual(["first row", "second row"], document["longest_chains"][0]["labels"])
+
+    def test_the_document_is_written_where_the_run_keeps_its_artefacts(self) -> None:
+        document = self.document()
+        with tempfile.TemporaryDirectory(prefix="apptheory-schedule-") as directory:
+            path = harness.write_schedule_document(document, Path(directory))
+            self.assertEqual(Path(directory), path.parent)
+            written = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(document, written)
+            self.assertEqual("examples_local_schedule", written["kind"])
+
+    def test_the_runner_keeps_one_record_per_row(self) -> None:
+        report = harness.RowReport(workers=2)
+        lane = harness.WorkerLane(index=0, slot=-1, port_base=18000, aux_port=18000)
+        other = harness.WorkerLane(index=1, slot=-1, port_base=18010, aux_port=18010)
+        entry = harness.Entry(key="row", kind="suite", data={"class": "L1"})
+        task = harness.RowTask(index=1, total=1, entry=entry, resources=frozenset({"app:one"}))
+        report.start(task, lane)
+        report.finish(task, other, "PASS", "", None, 1.5)
+        self.assertEqual(1, len(report.timings))
+        timing = report.timings[0]
+        self.assertEqual(1, timing.index)
+        self.assertEqual(entry.label, timing.label)
+        self.assertEqual(["app:one"], timing.resources)
+        self.assertEqual(2, timing.lane)
+        self.assertEqual("PASS", timing.status)
+        self.assertEqual(1.5, timing.seconds)
+
+
 def _control_handler(serial: bool, shared_tag: bool):
     """Build a request handler that streams one event per tick, in one of three control modes.
 
