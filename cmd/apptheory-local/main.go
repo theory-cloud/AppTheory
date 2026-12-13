@@ -282,7 +282,7 @@ func (c *commandConfig) execute(command string) int {
 		return 2
 	}
 	if c.lane != "" {
-		if laneErr := c.applyLane(&options); laneErr != nil {
+		if laneErr := c.applyLane(&options, command); laneErr != nil {
 			fmt.Fprintf(os.Stderr, "apptheory-local: %v\n", laneErr)
 			return 1
 		}

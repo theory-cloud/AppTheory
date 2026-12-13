@@ -662,7 +662,7 @@ func (c *commandConfig) admitUnlanedRun(ctx context.Context) (*localrunner.Admis
 // lane's. The comparison happens before the run's first command, which is what L7
 // requires of every command a lane runs; a harness compares again before each of its
 // own commands with `lane check`.
-func (c *commandConfig) applyLane(options *localrunner.Options) error {
+func (c *commandConfig) applyLane(options *localrunner.Options, command string) error {
 	lane, err := localrunner.LoadLane(c.laneRoot, c.lane)
 	if err != nil {
 		return err
@@ -697,8 +697,12 @@ func (c *commandConfig) applyLane(options *localrunner.Options) error {
 		return fmt.Errorf("lane %s holds no live reservation on this engine: admit it first with `apptheory-local lane admit --lane-id %s` (a run outside a lane reserves the runner's default itself)",
 			lane.LaneID, lane.LaneID)
 	}
-	if len(c.peerHosts) == 0 {
+	if command != "plan" && len(c.peerHosts) == 0 {
 		// The lane's own host names are the mapping the processes it starts need.
+		// A plan starts no container, so the lane's published addresses are not a
+		// mapping it has to give: it previews the run without inventing one, and the
+		// names it validates are the lane's declared host names, which is the verdict
+		// it shares with the run.
 		addresses, listErr := localrunner.ListRoleAddresses(c.laneRoot, lane.LaneID)
 		if listErr != nil {
 			return listErr

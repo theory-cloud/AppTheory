@@ -122,7 +122,7 @@ func TestApplyLaneRefusesALaneIDThatIsNotALaneIdentifier(t *testing.T) {
 	for _, laneID := range []string{"../outside-lane", "..", "synthetic/lane", "./synthetic-lane-a"} {
 		config := &commandConfig{laneRoot: root, lane: laneID}
 		options := &localrunner.Options{}
-		err := config.applyLane(options)
+		err := config.applyLane(options, commandRun)
 		if err == nil {
 			t.Fatalf("applyLane accepted lane id %q", laneID)
 		}
@@ -145,7 +145,7 @@ func TestApplyLaneTakesTheLanesOwnHostNames(t *testing.T) {
 	// applyLane compares the daemon's identity and the lane's reservation before it
 	// applies anything, and this test has neither; the host names are applied from
 	// the record, which is what the test reads.
-	_ = config.applyLane(options)
+	_ = config.applyLane(options, commandRun)
 	if len(options.LaneHosts) != len(record.Hostnames) {
 		t.Fatalf("options carry %v, want the lane's host names %v", options.LaneHosts, record.Hostnames)
 	}
