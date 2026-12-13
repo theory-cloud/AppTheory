@@ -73,18 +73,19 @@ Enforcement rule (anti-drift):
 
 **10/10 definition:** SEC-1 through SEC-4 pass.
 
-### SEC-2 dependency-audit exceptions: three live operator-ruled exceptions
+### SEC-2 dependency-audit exceptions: two live operator-ruled exceptions
 
-SEC-2 grants **no dependency-audit exceptions** beyond the three live ones below (E2 is the AWS-published jsii
-dev-toolchain chain in the CDK lockfile class; E5 is the 2026-11-17 dev-only picomatch chain; E6 is the
-2026-12-07 GHSA-3924-r96c-gp9w minimatch occurrence, recorded once per project scope). Each is an exact match
-(lockfile, package, version, node path / dependency chain, and advisory ids) and is **self-expiring and
-fail-closed**: it carries a hard `recheck_by` deadline, a removal probe runs on every invocation so a stale exception
-cannot survive by never matching again (registry-backed for the jsii chain and for E5's `ts/` shape, lockfile-local
-for E5's `cdk/` shape and for E6's two shapes), and when a removal condition is met the checker fails with a clear
-message. Any *other* finding, in any lockfile, still fails the gate. Nothing beyond these three may be added without a
-new operator ruling (or, for a vulnerability that cannot currently be resolved, without applying the standing
-exception policy below).
+SEC-2 grants **no dependency-audit exceptions** beyond the two live ones below (E2 is the AWS-published jsii
+dev-toolchain chain in the CDK lockfile class; E5 is the 2026-11-17 dev-only picomatch chain, carried as two
+per-lockfile-class records). Each is an exact match (lockfile, package, version, node path / dependency chain, and
+advisory ids) and is **self-expiring and fail-closed**: it carries a hard `recheck_by` deadline, a removal probe runs
+on every invocation so a stale exception cannot survive by never matching again (registry-backed for the jsii chain
+and for E5's `ts/` shape, lockfile-local for E5's `cdk/` shape), and when a removal condition is met the checker fails
+with a clear message. The bundled AWS CDK path carries **no** record: E6 was retired on 2026-12-13 because the pinned
+`aws-cdk-lib` 2.279.0 bundles the fixed `minimatch`, and the CDK fixed-graph anchor now asserts that fixed bundle
+positively, so an affected bundle fails closed instead of being excepted. Any *other* finding, in any lockfile, still
+fails the gate. Nothing beyond these two may be added without a new operator ruling (or, for a vulnerability that
+cannot currently be resolved, without applying the standing exception policy below).
 
 Operator rulings, quoted verbatim:
 
@@ -139,12 +140,15 @@ which are pure propagation of this single advisory. The advisory's range is `aff
 publishes **no** patched `braces`, so no installable version pair clears it; the chain is the dev
 toolchain of the cdk devDependency `jsii-pacmak`, build-time only. Scope: `cdk/package-lock.json` only
 (the example lockfiles do not carry the jsii chain). **Removal condition:** a patched `braces` (> 3.0.3)
-is published, or the jsii toolchain no longer resolves `braces <= 3.0.3`. **Hard recheck by 2026-12-14
-(renewed 2026-11-01 from 2026-11-02, then 2026-12-07 from 2026-12-01).** The renewal is standard maintenance
-under the same 2026-10-04 ruling, not a new exception grant: on **2026-11-01** the npm registry's latest published
-`braces` was still **3.0.3**, and the 2026-12-07 renewal re-checked the same registry (`npm view braces version`
-answers 3.0.3, and the published version list ends at 3.0.3), so no patched release exists and the removal condition
-remains unmet. The checker records each renewal and its evidence in `E2.renewal`.
+is published, or the jsii toolchain no longer resolves `braces <= 3.0.3`. **Hard recheck by 2027-01-12
+(renewed 2026-11-01 from 2026-11-02, 2026-12-07 from 2026-12-01, and 2026-12-13 from 2026-12-14).** Each renewal is
+standard maintenance under the same 2026-10-04 ruling and the operator's standing exception policy of 2026-12-07, not
+a new exception grant, and each left the scope and removal condition unchanged. Registry evidence: on **2026-11-01**
+the latest published `braces` was still **3.0.3**; the 2026-12-07 renewal re-checked the same registry; and the
+**2026-12-13** renewal re-read `npm view braces version` (**3.0.3**, published 2024-05-21T08:59:11.390Z) plus the full
+published version list, which still ends at 3.0.3, so no patched release exists and the removal condition remains
+unmet. The `aws-cdk-lib` 2.278.0 -> 2.279.0 move did not touch this node: `cdk/package-lock.json` still resolves
+exactly one dev `braces@3.0.3`. The checker records each renewal and its evidence in `E2.renewal`.
 
 **E3 (retired 2026-11-21) - minimatch 10.2.6 bundled inside aws-cdk-lib.** Finding
 `GHSA-g3hv-75wg-m249` (moderate, `CVE-2026-118764`) on `minimatch@10.2.6` at
@@ -173,9 +177,12 @@ OSV flags exactly two copies across the whole SEC-2 scan set, and both are `dev:
 
 **Removal condition:** a picomatch release patches `GHSA-fc5q-39xc-vjpf` (a stable `picomatch >= 4.0.8`, the first
 release above the advisory's last affected `4.0.7`, is published) and the affected toolchain resolves it, or the
-lockfile no longer resolves picomatch `<= 4.0.7`. **Hard recheck by 2026-12-14 (renewed 2026-12-07 from
-2026-12-01 under the standing exception policy; standard maintenance under the existing 2026-11-17 ruling, original
-removal condition unchanged).** For the `ts/` shape the removal
+lockfile no longer resolves picomatch `<= 4.0.7`. **Hard recheck by 2027-01-12 (renewed 2026-12-07 from
+2026-12-01 and 2026-12-13 from 2026-12-14 under the standing exception policy; standard maintenance under the
+existing 2026-11-17 ruling, scope and original removal condition unchanged).** The 2026-12-13 renewal re-read
+`npm view picomatch version` (**4.0.7**, published 2026-08-24T14:36:23.690Z) and the full published version list,
+which still ends at 4.0.7, so no stable `>= 4.0.8` exists; both lockfile shapes were unchanged by the `aws-cdk-lib`
+2.279.0 move (`cdk/` still resolves `picomatch@2.3.2`, `ts/` still resolves `picomatch@4.0.7`). For the `ts/` shape the removal
 probe reads the npm registry on every invocation; for the `cdk/` shape it is lockfile-local, because a published
 `4.0.8` cannot reach the cdk graph until `micromatch` changes its `^2.3.1` range, so a registry read there would fire
 the removal message while no installable fix exists. The checkers fail closed on the same advisory on a non-dev or
@@ -189,31 +196,23 @@ lockfile is missing, and `check-visible-aws-cdk-finding.mjs --self-test` perform
 against `AWS_CDK_LOCKFILES`. A new example lockfile therefore cannot be added without either being
 scanned or failing SEC-2.
 
-**E6 - minimatch 11.0.9 against `GHSA-3924-r96c-gp9w` (added 2026-12-07, one record per project scope).**
-Finding `GHSA-3924-r96c-gp9w` (low, `CVE-2026-141514`, `CWE-1321`), advisory range `>= 11.0.6 <= 11.0.9` with a
-`fixed` event at `11.0.10`, on two exact nodes:
-
-- `cdk/package-lock.json` plus every `examples/cdk/*/package-lock.json` in `AWS_CDK_LOCKFILES`:
-  `minimatch@11.0.9` at `node_modules/aws-cdk-lib/node_modules/minimatch` (`inBundle`), reached only through
-  aws-cdk-lib's own bundled minimatch. AWS publishes the bundled copy, `aws-cdk-lib` 2.278.0 is still the newest
-  published release, and its tarball still bundles `11.0.9`, so no installable `aws-cdk-lib` resolves the fixed
-  version (npm's `fixAvailable` answer is a downgrade to 2.277.0, whose bundle is the older affected 10.x line).
-  Recorded as `cdk-bundled-minimatch-ghsa-3924` in `scripts/check-visible-aws-cdk-finding.mjs`. **This record stays
-  live**; its removal condition is still unmet.
-- `ts/package-lock.json`: **RETIRED 2026-12-07** - resolved, not excepted. The occurrence WAS resolvable upstream
-  (`npm view minimatch version` answered `11.0.10`), so the standing exception policy for unresolvable
-  vulnerabilities did not apply and no exception is retained. The reviewed override was moved to a single flat
-  `minimatch` `11.0.10`, `ts/` now resolves exactly one hoisted `11.0.10` at `node_modules/minimatch`, and the
-  checker pins that version exactly - re-pinning any affected `11.0.6` - `11.0.9` node fails closed as graph drift.
-
-The surviving record is `dev: true` / build-and-deploy tooling only; no AppTheory runtime package or Lambda ships
-the node. Operator ruling: 2026-12-07 wave-wide `GHSA-3924-r96c-gp9w` ruling applied under the standing exception
-policy (quoted above) - now narrowed to the CDK-bundled occurrence, the only scope that remains unresolvable.
-**Removal condition (CDK):** the aws-cdk-lib release this repository pins bundles `minimatch >= 11.0.10`, or the
-occurrence otherwise disappears - lockfile-local, so the checker fails with a removal message on the first install
-that moves. **Hard recheck by 2026-12-14.** The CDK fixed-graph anchor is deliberately unchanged by this exception: it
-still asserts `minimatch 11.0.9` exactly, so the occurrence stays documented rather than hidden, and any other advisory
-on the bundled node still fails closed.
+**E6 (retired 2026-12-13) - minimatch bundled inside aws-cdk-lib against `GHSA-3924-r96c-gp9w`.** Finding
+`GHSA-3924-r96c-gp9w` (low, `CVE-2026-141514`, `CWE-1321`), advisory range `>= 11.0.6 <= 11.0.9` with a `fixed`
+event at `11.0.10`. The record `cdk-bundled-minimatch-ghsa-3924` covered `minimatch@11.0.9` at
+`node_modules/aws-cdk-lib/node_modules/minimatch` (`inBundle`) in `cdk/package-lock.json` plus every
+`examples/cdk/*/package-lock.json` in `AWS_CDK_LOCKFILES`. **Its removal condition - "the aws-cdk-lib release this
+repository pins bundles `minimatch >= 11.0.10`" - is now MET:** on 2026-12-13 this repository moved its exact
+peer/dev pin to `aws-cdk-lib` **2.279.0**, whose public npm tarball (downloaded and integrity-checked against the
+registry record: sha1 `6352066c2880fe32c38b61b566a71bd9628b1ca9`, sha512
+`beYzen9rzw7GAtLypYJAC3jEGlH9jLtI0bx/dHt2EP74nZhvd3dJGSsUGSfxYRPzMo1ZngxMQKQEd/7/opUDNg==`) carries exactly one
+`node_modules/minimatch` at **11.0.12**, with `brace-expansion 5.1.4` and `balanced-match 4.0.4`. The occurrence is
+gone rather than excused, so the record, its `recheck_by` and its lockfile-local removal probe were removed as
+standard maintenance of a RESOLVABLE finding - the standing exception policy for unresolvable vulnerabilities never
+applied to it. The CDK fixed-graph anchor now asserts the FIXED bundle positively (exact `minimatch 11.0.12`, never
+below the `11.0.10` advisory floor, `brace-expansion 5.1.4`), so a bundled `minimatch` below `11.0.10`, an unexpected
+`brace-expansion`, a second `minimatch` instance, or any node-path drift fails closed as an unexpected finding. The
+checker's self-test proves both directions: a bundled `11.0.9` fails the anchor and a bundled `11.0.12` satisfies it,
+and the former E6 npm/OSV finding shapes match no exception any more.
 
 **E4 (retired 2026-11-06) - minimatch 10.2.6 kept for eslint-plugin-import-x (TypeScript lint tooling, dev-only).**
 Finding `GHSA-g3hv-75wg-m249` (moderate, `CVE-2026-118764`) on `minimatch@10.2.6` at

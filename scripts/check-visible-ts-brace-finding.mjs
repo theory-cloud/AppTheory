@@ -19,8 +19,9 @@
 // latest picomatch is 4.0.7), so nothing installable clears it. Operator-ruled
 // 2026-11-17 as a scoped, expiring exception. See `E5` below for the exact
 // scope, recheck deadline, removal condition, and justification. Renewed
-// 2026-12-07 through 2026-12-14 as standard maintenance under the standing
-// exception policy; see `E5.renewal`.
+// 2026-12-07 through 2026-12-14, and again on 2026-12-13 through 2027-01-12,
+// as standard maintenance under the standing exception policy; see
+// `E5.renewal`.
 //
 // Retired E6 (`ts-minimatch-ghsa-3924`, retired 2026-12-07): minimatch 11.0.9,
 // the single hoisted node every TypeScript lint-tool consumer resolved through
@@ -193,9 +194,9 @@ const E5 = {
   ],
   operatorRuling: "2026-11-17",
   owner: "theory-cloud/AppTheory steward (Factory dependency sweeps)",
-  recheckBy: "2026-12-14",
+  recheckBy: "2027-01-12",
   renewal:
-    "Renewed 2026-12-07 from 2026-12-01 to 2026-12-14 under the standing exception policy (Factory docs/001-current-decisions.md, \"Unresolvable vulnerabilities use the standing exception policy\", operator ruling 2026-12-07); standard maintenance under the existing 2026-11-17 ruling, no new exception grant, no per-occurrence approval required, and the original removal condition below is unchanged. Evidence checked 2026-12-07: `npm view picomatch version` answers 4.0.7 and the registry's full published version list ends at 4.0.7, so no stable picomatch >= 4.0.8 exists and the removal condition is unmet; `ts/package-lock.json` still resolves a single dev picomatch 4.0.7 at node_modules/picomatch through the reviewed @typescript-eslint chain.",
+    "Renewed 2026-12-13 from 2026-12-14 to 2027-01-12 under the standing exception policy (Factory docs/001-current-decisions.md, \"Unresolvable vulnerabilities use the standing exception policy\", operator ruling 2026-12-07); standard maintenance under the existing 2026-11-17 ruling, no new exception grant, no per-occurrence approval required, and the exact scope (advisory, package, version, node) and the original removal condition below are unchanged. Evidence checked 2026-12-13: `npm view picomatch version` answers 4.0.7 (published 2026-08-24T14:36:23.690Z) and the registry's full published version list ends at 4.0.7, so no stable picomatch >= 4.0.8 exists and the removal condition is unmet; `ts/package-lock.json` still resolves a single dev picomatch 4.0.7 at node_modules/picomatch through the reviewed @typescript-eslint chain, and this change did not touch it. Earlier renewal: 2026-12-07 from 2026-12-01.",
   justification:
     "Operator-ruled 2026-11-17 (Factory docs/058 DEPS-20261117): picomatch <= 4.0.7 is affected by GHSA-fc5q-39xc-vjpf and npm publishes NO patched picomatch (latest is 4.0.7, no fixed event in the advisory), so the TypeScript lint toolchain cannot be upgraded out of it. Lint/build-time only: the node is dev: true, reached only through @typescript-eslint/parser -> typescript-estree -> tinyglobby -> picomatch, and the published package's runtime dependencies never mention picomatch. Self-expiring; see the removal condition.",
   removalCondition:
@@ -222,10 +223,12 @@ const E5 = {
 // re-pinning an affected 11.0.6 - 11.0.9 node fails the gate as graph drift
 // rather than passing as an exception.
 //
-// The CDK occurrence is a separate record and stays: aws-cdk-lib 2.278.0 (still
-// the newest published release) bundles minimatch 11.0.9 inside its own
-// tarball, so that one is genuinely unresolvable and is recorded in
-// scripts/check-visible-aws-cdk-finding.mjs as `cdk-bundled-minimatch-ghsa-3924`.
+// The CDK occurrence was a separate record (`cdk-bundled-minimatch-ghsa-3924`
+// in scripts/check-visible-aws-cdk-finding.mjs) and is now retired as well:
+// aws-cdk-lib 2.279.0, pinned on 2026-12-13, bundles the fixed minimatch
+// 11.0.12 inside its own tarball, so that occurrence is gone rather than
+// excepted. Neither checker names GHSA-3924-r96c-gp9w in any exception list any
+// more; the CDK checker asserts the fixed bundle positively instead.
 
 const EXCEPTIONS = [E5];
 
@@ -959,12 +962,17 @@ function runSelfTest() {
     true,
   );
 
-  expect("(E5) recheck_by: the day before is live", recheckExpired("2026-12-13T23:59:59Z", E5.recheckBy), false);
-  expect("(E5) recheck_by: the deadline itself expires", recheckExpired("2026-12-14T00:00:00Z", E5.recheckBy), true);
-  expect("(E5) recheck_by: a past deadline is expired", recheckExpired("2026-12-15T00:00:00Z", E5.recheckBy), true);
+  expect("(E5) recheck_by: the day before is live", recheckExpired("2027-01-11T23:59:59Z", E5.recheckBy), false);
+  expect("(E5) recheck_by: the deadline itself expires", recheckExpired("2027-01-12T00:00:00Z", E5.recheckBy), true);
+  expect("(E5) recheck_by: a past deadline is expired", recheckExpired("2027-01-13T00:00:00Z", E5.recheckBy), true);
   expect(
     "(E5) recheck_by: the superseded 2026-12-01 deadline no longer expires",
     recheckExpired("2026-12-01T00:00:00Z", E5.recheckBy),
+    false,
+  );
+  expect(
+    "(E5) recheck_by: the superseded 2026-12-14 deadline no longer expires",
+    recheckExpired("2026-12-14T00:00:00Z", E5.recheckBy),
     false,
   );
   expect(

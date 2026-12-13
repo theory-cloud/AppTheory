@@ -570,3 +570,79 @@ func TestContainerMemoryUsageWaitsForAContainerItHasNotSampled(t *testing.T) {
 		t.Fatalf("the refusal = %v, want it to name the unsampled container", err)
 	}
 }
+
+// R2 (round-1 follow-up on ADV-1412-02): a lane identifier is validated where a
+// lane record is LOADED, before it joins a path - the same place and the same way
+// the role fix validated a role. LoadLane joins the id into the record path, so a
+// walking id used to read a record outside the lanes root and return it whenever
+// that record claimed the id; it is reachable from `lane publish --lane ...`
+// (LoadLane, then a write under the same directory) and from applyLane. A refused
+// id must read nothing outside the root and write nothing there, and a lane id the
+// contract names must still load.
+func TestLoadLaneRefusesALaneIDThatIsNotALaneIdentifier(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "lanes")
+	if err := os.MkdirAll(root, 0o750); err != nil {
+		t.Fatalf("create the lanes root: %v", err)
+	}
+	lane := laneTestUp(t, root, "synthetic-lane-a", "alpha")
+
+	// A record that sits OUTSIDE the lanes root and claims the walking id. Only a
+	// load that joins the unvalidated id into a path can reach it, so reading it is
+	// what proves the walk happened.
+	outside := filepath.Join(parent, "outside-lane")
+	if err := os.MkdirAll(outside, 0o750); err != nil {
+		t.Fatalf("create the directory outside the lanes root: %v", err)
+	}
+	planted := *lane
+	planted.LaneID = "../outside-lane"
+	encoded, err := planted.JSON()
+	if err != nil {
+		t.Fatalf("render the planted record: %v", err)
+	}
+	plantedPath := filepath.Join(outside, laneRecordFileName)
+	if writeErr := os.WriteFile(plantedPath, encoded, 0o600); writeErr != nil {
+		t.Fatalf("plant the record outside the lanes root: %v", writeErr)
+	}
+
+	walking := []string{
+		"../outside-lane",
+		"..",
+		"./synthetic-lane-a",
+		"synthetic-lane-a/../synthetic-lane-a",
+		"synthetic/lane",
+		"synthetic-lane-a/",
+	}
+	for _, laneID := range walking {
+		if record, loadErr := LoadLane(root, laneID); loadErr == nil {
+			t.Fatalf("lane id %q loaded %+v from outside the lanes root", laneID, record)
+		}
+		// `lane publish --lane ...` loads and then writes under the same directory.
+		if _, publishErr := PublishRoleAddress(root, laneID, "alpha", lane.Ports.First, laneTestCommit, laneTestTree); publishErr == nil {
+			t.Fatalf("lane id %q published a role address", laneID)
+		}
+	}
+
+	// Nothing outside the lanes root was written, and the planted record is intact:
+	// the id was refused, not read and discarded.
+	if _, statErr := os.Stat(filepath.Join(outside, laneRolesDirName)); statErr == nil {
+		t.Fatal("a walking lane id created a roles directory outside the lanes root")
+	}
+	intact, err := os.ReadFile(plantedPath) //nolint:gosec // the test's own planted fixture
+	if err != nil {
+		t.Fatalf("re-read the planted record: %v", err)
+	}
+	if string(intact) != string(encoded) {
+		t.Fatal("a refused lane load modified the record outside the lanes root")
+	}
+
+	// A lane id the contract names still loads, so the refusal is the id's and not
+	// the read's.
+	loaded, err := LoadLane(root, "synthetic-lane-a")
+	if err != nil {
+		t.Fatalf("load a declared lane: %v", err)
+	}
+	if loaded.LaneID != "synthetic-lane-a" {
+		t.Fatalf("loaded lane %q, not the lane asked for", loaded.LaneID)
+	}
+}

@@ -766,6 +766,9 @@ osv_scan_lockfile() {
   # reviewed, self-expiring E2 exception plus the
   # 2026-11-17 dev-chain picomatch exception (E5); each names the exact
   # lockfile, package, version, node path / dependency chain, and advisory ids.
+  # The bundled aws-cdk-lib minimatch path carries NO exception since 2026-12-13:
+  # the checker asserts the fixed bundle positively (minimatch 11.0.12, never
+  # below 11.0.10, brace-expansion 5.1.4) and fails closed on anything else.
   # The TypeScript checker (scripts/check-visible-ts-brace-finding.mjs) grants
   # exactly one, E5 `ts-dev-picomatch`: picomatch 4.0.7 reached only through the
   # @typescript-eslint lint chain, with a hard recheck_by and a registry-backed

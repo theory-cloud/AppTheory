@@ -6,7 +6,7 @@
     ]
   },
   "dependencies": {
-    "aws-cdk-lib": "2.278.0",
+    "aws-cdk-lib": "2.279.0",
     "constructs": "^10.8.1"
   },
   "dependencyClosure": {
@@ -224,6 +224,19 @@
             }
           }
         },
+        "aws-cdk-lib.aws_amplifygen3": {
+          "targets": {
+            "dotnet": {
+              "namespace": "Amazon.CDK.AWS.AmplifyGen3"
+            },
+            "java": {
+              "package": "software.amazon.awscdk.services.amplifygen3"
+            },
+            "python": {
+              "module": "aws_cdk.aws_amplifygen3"
+            }
+          }
+        },
         "aws-cdk-lib.aws_amplifyuibuilder": {
           "targets": {
             "dotnet": {
@@ -286,6 +299,19 @@
             },
             "python": {
               "module": "aws_cdk.aws_apigatewayv2_integrations"
+            }
+          }
+        },
+        "aws-cdk-lib.aws_apiportal": {
+          "targets": {
+            "dotnet": {
+              "namespace": "Amazon.CDK.AWS.APIPortal"
+            },
+            "java": {
+              "package": "software.amazon.awscdk.services.apiportal"
+            },
+            "python": {
+              "module": "aws_cdk.aws_apiportal"
             }
           }
         },
@@ -481,6 +507,19 @@
             },
             "python": {
               "module": "aws_cdk.aws_arczonalshift"
+            }
+          }
+        },
+        "aws-cdk-lib.aws_assurance": {
+          "targets": {
+            "dotnet": {
+              "namespace": "Amazon.CDK.AWS.Assurance"
+            },
+            "java": {
+              "package": "software.amazon.awscdk.services.assurance"
+            },
+            "python": {
+              "module": "aws_cdk.aws_assurance"
             }
           }
         },
@@ -848,6 +887,19 @@
             }
           }
         },
+        "aws-cdk-lib.aws_cloudextensions": {
+          "targets": {
+            "dotnet": {
+              "namespace": "Amazon.CDK.AWS.CloudExtensions"
+            },
+            "java": {
+              "package": "software.amazon.awscdk.services.cloudextensions"
+            },
+            "python": {
+              "module": "aws_cdk.aws_cloudextensions"
+            }
+          }
+        },
         "aws-cdk-lib.aws_cloudformation": {
           "targets": {
             "dotnet": {
@@ -1210,6 +1262,19 @@
             },
             "python": {
               "module": "aws_cdk.aws_controltower"
+            }
+          }
+        },
+        "aws-cdk-lib.aws_credentialbroker": {
+          "targets": {
+            "dotnet": {
+              "namespace": "Amazon.CDK.AWS.CredentialBroker"
+            },
+            "java": {
+              "package": "software.amazon.awscdk.services.credentialbroker"
+            },
+            "python": {
+              "module": "aws_cdk.aws_credentialbroker"
             }
           }
         },
@@ -1671,6 +1736,19 @@
             },
             "python": {
               "module": "aws_cdk.aws_elasticloadbalancing"
+            }
+          }
+        },
+        "aws-cdk-lib.aws_elasticloadbalancingproxy": {
+          "targets": {
+            "dotnet": {
+              "namespace": "Amazon.CDK.AWS.ElasticLoadBalancingProxy"
+            },
+            "java": {
+              "package": "software.amazon.awscdk.services.elasticloadbalancingproxy"
+            },
+            "python": {
+              "module": "aws_cdk.aws_elasticloadbalancingproxy"
             }
           }
         },
@@ -3156,6 +3234,19 @@
             },
             "python": {
               "module": "aws_cdk.aws_opensearch"
+            }
+          }
+        },
+        "aws-cdk-lib.aws_opensearchmemory": {
+          "targets": {
+            "dotnet": {
+              "namespace": "Amazon.CDK.AWS.OpenSearchMemory"
+            },
+            "java": {
+              "package": "software.amazon.awscdk.services.opensearchmemory"
+            },
+            "python": {
+              "module": "aws_cdk.aws_opensearchmemory"
             }
           }
         },
@@ -4802,6 +4893,22 @@
             }
           }
         },
+        "aws-cdk-lib.interfaces.aws_amplifygen3": {
+          "targets": {
+            "dotnet": {
+              "namespace": "Amazon.CDK.Interfaces.AmplifyGen3"
+            },
+            "go": {
+              "packageName": "interfacesawsamplifygen3"
+            },
+            "java": {
+              "package": "software.amazon.awscdk.interfaces.amplifygen3"
+            },
+            "python": {
+              "module": "aws_cdk.interfaces.aws_amplifygen3"
+            }
+          }
+        },
         "aws-cdk-lib.interfaces.aws_amplifyuibuilder": {
           "targets": {
             "dotnet": {
@@ -4847,6 +4954,22 @@
             },
             "python": {
               "module": "aws_cdk.interfaces.aws_apigatewayv2"
+            }
+          }
+        },
+        "aws-cdk-lib.interfaces.aws_apiportal": {
+          "targets": {
+            "dotnet": {
+              "namespace": "Amazon.CDK.Interfaces.APIPortal"
+            },
+            "go": {
+              "packageName": "interfacesawsapiportal"
+            },
+            "java": {
+              "package": "software.amazon.awscdk.interfaces.apiportal"
+            },
+            "python": {
+              "module": "aws_cdk.interfaces.aws_apiportal"
             }
           }
         },
@@ -5087,6 +5210,22 @@
             },
             "python": {
               "module": "aws_cdk.interfaces.aws_arczonalshift"
+            }
+          }
+        },
+        "aws-cdk-lib.interfaces.aws_assurance": {
+          "targets": {
+            "dotnet": {
+              "namespace": "Amazon.CDK.Interfaces.Assurance"
+            },
+            "go": {
+              "packageName": "interfacesawsassurance"
+            },
+            "java": {
+              "package": "software.amazon.awscdk.interfaces.assurance"
+            },
+            "python": {
+              "module": "aws_cdk.interfaces.aws_assurance"
             }
           }
         },
@@ -5538,6 +5677,22 @@
             }
           }
         },
+        "aws-cdk-lib.interfaces.aws_cloudextensions": {
+          "targets": {
+            "dotnet": {
+              "namespace": "Amazon.CDK.Interfaces.CloudExtensions"
+            },
+            "go": {
+              "packageName": "interfacesawscloudextensions"
+            },
+            "java": {
+              "package": "software.amazon.awscdk.interfaces.cloudextensions"
+            },
+            "python": {
+              "module": "aws_cdk.interfaces.aws_cloudextensions"
+            }
+          }
+        },
         "aws-cdk-lib.interfaces.aws_cloudformation": {
           "targets": {
             "dotnet": {
@@ -5919,6 +6074,22 @@
             },
             "python": {
               "module": "aws_cdk.interfaces.aws_controltower"
+            }
+          }
+        },
+        "aws-cdk-lib.interfaces.aws_credentialbroker": {
+          "targets": {
+            "dotnet": {
+              "namespace": "Amazon.CDK.Interfaces.CredentialBroker"
+            },
+            "go": {
+              "packageName": "interfacesawscredentialbroker"
+            },
+            "java": {
+              "package": "software.amazon.awscdk.interfaces.credentialbroker"
+            },
+            "python": {
+              "module": "aws_cdk.interfaces.aws_credentialbroker"
             }
           }
         },
@@ -6399,6 +6570,22 @@
             },
             "python": {
               "module": "aws_cdk.interfaces.aws_elasticloadbalancing"
+            }
+          }
+        },
+        "aws-cdk-lib.interfaces.aws_elasticloadbalancingproxy": {
+          "targets": {
+            "dotnet": {
+              "namespace": "Amazon.CDK.Interfaces.ElasticLoadBalancingProxy"
+            },
+            "go": {
+              "packageName": "interfacesawselasticloadbalancingproxy"
+            },
+            "java": {
+              "package": "software.amazon.awscdk.interfaces.elasticloadbalancingproxy"
+            },
+            "python": {
+              "module": "aws_cdk.interfaces.aws_elasticloadbalancingproxy"
             }
           }
         },
@@ -8079,6 +8266,22 @@
             },
             "python": {
               "module": "aws_cdk.interfaces.aws_opensearch"
+            }
+          }
+        },
+        "aws-cdk-lib.interfaces.aws_opensearchmemory": {
+          "targets": {
+            "dotnet": {
+              "namespace": "Amazon.CDK.Interfaces.OpenSearchMemory"
+            },
+            "go": {
+              "packageName": "interfacesawsopensearchmemory"
+            },
+            "java": {
+              "package": "software.amazon.awscdk.interfaces.opensearchmemory"
+            },
+            "python": {
+              "module": "aws_cdk.interfaces.aws_opensearchmemory"
             }
           }
         },
@@ -36352,5 +36555,5 @@
     }
   },
   "version": "7.8.0",
-  "fingerprint": "9Pu7uxf+jeYkO0TI9wXPwOQ7pNArEOX0gwJTGKOgcGE="
+  "fingerprint": "ZeXVS2hweAqFfatrxRLed9OAoAiLYi+1ELftTJunQSE="
 }

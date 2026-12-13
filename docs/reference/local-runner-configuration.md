@@ -2193,6 +2193,17 @@ minutes, polled every two seconds. A port block is 64 ports by default, scanned
 from an offset derived from the lane's identifier, and every port is verified
 bindable before it is claimed.
 
+**A dead lane keeps its port block.** The claim on a block belongs to the lane id,
+not to the process that allocated it: it is a file under
+`<cache root>/lanes/.claims/<first>-<last>` that names the lane, is never taken
+over, and is given back only when `lane down` runs for that lane id. So a lane
+whose processes are gone without `lane down` keeps its port-block claim, and its
+record keeps its ports out of the next allocation. The next `lane up` takes the
+next free block, skipping the dead lane's; the same lane id cannot be re-created
+while its record exists, and `lane up` refuses it with that remedy. Run
+`lane down --lane-id ID` for the dead lane first: it releases the claim together
+with the rest of what the lane started.
+
 **The default reserve is 512 MiB.** It describes no application: it is what a
 process that declares nothing is assumed to need, measured on this repository's
 own examples harness (one row's stack peaks at 173.1 MiB, its heaviest single
