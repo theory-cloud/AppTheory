@@ -152,8 +152,8 @@
 // Each remaining exception is exact: lockfile, package, version, node path /
 // dependency chain, and advisory ids. Each is ALSO self-expiring and fail
 // closed:
-//   * recheck_by - E2 2026-12-14 (renewed 2026-12-07), E5 2026-12-14 (renewed
-//     2026-12-07) - after that date the exception no longer applies and the
+//   * recheck_by - E2 2027-01-12 (renewed 2026-12-13), E5 2027-01-12 (renewed
+//     2026-12-13) - after that date the exception no longer applies and the
 //     checker fails, forcing a fresh review;
 //   * a removal probe runs on every invocation (never only when a finding
 //     happens to appear), so a stale exception cannot survive by simply never
@@ -452,9 +452,9 @@ const E2 = {
   ],
   operatorRuling: "2026-10-04",
   owner: "theory-cloud/AppTheory steward (Factory dependency sweeps)",
-  recheckBy: "2026-12-14",
+  recheckBy: "2027-01-12",
   renewal:
-    "Renewed 2026-12-07 (standard maintenance under the existing 2026-10-04 ruling; no new exception grant; operator decision receipt m3-at-e2-operator-decision.md). The previous recheck_by was 2026-12-01, before that 2026-11-02 (renewed 2026-11-01). Evidence checked 2026-12-07: `npm view braces version` answers 3.0.3 and the registry's full published version list ends at 3.0.3, so NO patched braces (> 3.0.3) exists and the removal condition is unmet.",
+    "Renewed 2026-12-13 from 2026-12-14 to 2027-01-12 under the operator's standing exception policy of 2026-12-07 (Factory docs/001-current-decisions.md, \"Unresolvable vulnerabilities use the standing exception policy\"; per-occurrence re-approval is not required). Standard maintenance under the existing 2026-10-04 ruling; no new exception grant, and the exact scope (advisory, package, version, node) and removal condition are unchanged. Evidence checked 2026-12-13: `npm view braces version` answers 3.0.3 (published 2024-05-21T08:59:11.390Z) and the registry's full published version list ends at 3.0.3, so NO patched braces (> 3.0.3) exists and the removal condition is unmet. The aws-cdk-lib 2.278.0 -> 2.279.0 move did not touch this finding: cdk/package-lock.json still resolves exactly one dev braces 3.0.3 at node_modules/braces through the same jsii-pacmak / jsii-rosetta / fast-glob / micromatch chain. Earlier renewals: 2026-12-07 from 2026-12-01 (receipt m3-at-e2-operator-decision.md), 2026-11-01 from 2026-11-02.",
   justification:
     "AWS-published build-toolchain transitive chain with no upstream fix: braces <= 3.0.3 is affected and npm publishes no patched release, so the jsii-pacmak dev toolchain cannot be upgraded out of it. Build-time only; AppTheory ships no runtime package or Lambda with it. Operator-ruled 2026-10-04, same treatment as the retired bundled-dependency exception. Self-expiring; see the removal condition in this file.",
   removalCondition:
@@ -488,9 +488,9 @@ const E5 = {
   ],
   operatorRuling: "2026-11-17",
   owner: "theory-cloud/AppTheory steward (Factory dependency sweeps)",
-  recheckBy: "2026-12-14",
+  recheckBy: "2027-01-12",
   renewal:
-    "Renewed 2026-12-07 (standard maintenance under the existing 2026-11-17 ruling; no new exception grant; operator decision receipt m3-at-e5-operator-decision.md). The previous recheck_by was 2026-12-01. Evidence checked 2026-12-07: `npm view picomatch version` answers 4.0.7 and the registry's full published version list ends at 4.0.7, so no release above the advisory's last affected 4.0.7 exists, and the cdk lockfile still resolves picomatch 2.3.2 for micromatch, so the removal condition is unmet.",
+    "Renewed 2026-12-13 from 2026-12-14 to 2027-01-12 under the operator's standing exception policy of 2026-12-07 (Factory docs/001-current-decisions.md, \"Unresolvable vulnerabilities use the standing exception policy\"; per-occurrence re-approval is not required). Standard maintenance under the existing 2026-11-17 ruling; no new exception grant, and the exact scope (advisory, package, version, node) and removal condition are unchanged. Evidence checked 2026-12-13: `npm view picomatch version` answers 4.0.7 (published 2026-08-24T14:36:23.690Z) and the registry's full published version list ends at 4.0.7, so no release above the advisory's last affected 4.0.7 exists, and the cdk lockfile still resolves picomatch 2.3.2 for micromatch, so the removal condition is unmet. The aws-cdk-lib 2.278.0 -> 2.279.0 move did not touch this node. Earlier renewal: 2026-12-07 from 2026-12-01 (receipt m3-at-e5-operator-decision.md).",
   justification:
     "Operator-ruled 2026-11-17 (Factory docs/058 DEPS-20261117): picomatch <= 4.0.7 is affected by GHSA-fc5q-39xc-vjpf and npm publishes NO patched picomatch (latest 4.0.7, no fixed event), so the jsii dev toolchain cannot be upgraded out of it. Build-time only; cdk/ declares no runtime dependencies and no AppTheory runtime package or Lambda ships it. Self-expiring; see the removal condition.",
   removalCondition:
@@ -1144,22 +1144,27 @@ function runSelfTest() {
   // boundary AND prove the superseded deadline no longer expires.
   cases.push({
     label: "(e) E5 recheck_by boundary: the day before is live",
-    actual: recheckExpired("2026-12-13T23:59:59Z", E5.recheckBy),
+    actual: recheckExpired("2027-01-11T23:59:59Z", E5.recheckBy),
     expected: false,
   });
   cases.push({
     label: "(e) E5 recheck_by boundary: the deadline itself expires",
-    actual: recheckExpired("2026-12-14T00:00:00Z", E5.recheckBy),
+    actual: recheckExpired("2027-01-12T00:00:00Z", E5.recheckBy),
     expected: true,
   });
   cases.push({
     label: "(e) E5 recheck_by boundary: a past deadline is expired",
-    actual: recheckExpired("2026-12-15T00:00:00Z", E5.recheckBy),
+    actual: recheckExpired("2027-01-13T00:00:00Z", E5.recheckBy),
     expected: true,
   });
   cases.push({
     label: "(e) E5 recheck_by boundary: the superseded 2026-12-01 deadline no longer expires",
     actual: recheckExpired("2026-12-01T00:00:00Z", E5.recheckBy),
+    expected: false,
+  });
+  cases.push({
+    label: "(e) E5 recheck_by boundary: the superseded 2026-12-14 deadline no longer expires",
+    actual: recheckExpired("2026-12-14T00:00:00Z", E5.recheckBy),
     expected: false,
   });
 
@@ -1458,12 +1463,13 @@ function runSelfTest() {
   });
 
   // (e) after recheck_by an exception stops applying. E2's deadline was renewed
-  // from 2026-11-02 to 2026-12-01 on 2026-11-01 and from 2026-12-01 to
-  // 2026-12-14 on 2026-12-07, so the cases below pin the renewed boundary AND
-  // prove each superseded date no longer expires.
+  // from 2026-11-02 to 2026-12-01 on 2026-11-01, from 2026-12-01 to 2026-12-14
+  // on 2026-12-07, and from 2026-12-14 to 2027-01-12 on 2026-12-13, so the
+  // cases below pin the renewed boundary AND prove each superseded date no
+  // longer expires.
   cases.push({
     label: "(e) E2 recheck_by boundary: the day before is live",
-    actual: recheckExpired("2026-12-13T23:59:59Z", E2.recheckBy),
+    actual: recheckExpired("2027-01-11T23:59:59Z", E2.recheckBy),
     expected: false,
   });
   cases.push({
@@ -1477,13 +1483,18 @@ function runSelfTest() {
     expected: false,
   });
   cases.push({
-    label: "(e) E2 recheck_by boundary: the deadline itself expires",
+    label: "(e) E2 recheck_by boundary: the superseded 2026-12-14 deadline no longer expires",
     actual: recheckExpired("2026-12-14T00:00:00Z", E2.recheckBy),
+    expected: false,
+  });
+  cases.push({
+    label: "(e) E2 recheck_by boundary: the deadline itself expires",
+    actual: recheckExpired("2027-01-12T00:00:00Z", E2.recheckBy),
     expected: true,
   });
   cases.push({
     label: "(e) E2 recheck_by boundary: after the deadline expires",
-    actual: recheckExpired("2026-12-15T00:00:00Z", E2.recheckBy),
+    actual: recheckExpired("2027-01-13T00:00:00Z", E2.recheckBy),
     expected: true,
   });
 

@@ -21,13 +21,13 @@ Notes:
   plus lightweight scans of `go.mod` and Python dependency files. Use the allowlist only with justification:
   `gov-infra/planning/apptheory-supply-chain-allowlist.txt`.
 - `SEC-2` carries three reviewed exception records across its two checkers, all self-expiring with a hard
-  `recheck_by 2026-12-14` and an automatic removal probe. `scripts/check-visible-aws-cdk-finding.mjs` holds E2
+  `recheck_by 2027-01-12` and an automatic removal probe. `scripts/check-visible-aws-cdk-finding.mjs` holds E2
   `jsii-toolchain-braces` (`braces@3.0.3` reached only through the `jsii-pacmak` dev-toolchain chain in `cdk/`,
-  registry-backed probe, renewed 2026-12-07 because npm still publishes no patched `braces`) and E5
+  registry-backed probe, renewed 2026-12-13 because the npm registry still publishes no patched `braces`) and E5
   `cdk-dev-picomatch` (`picomatch@2.3.2` for `GHSA-fc5q-39xc-vjpf` in the `cdk/` jsii build chain, lockfile-local
-  probe, operator-ruled 2026-11-17 because npm publishes no patched picomatch).
+  probe, operator-ruled 2026-11-17 because npm publishes no patched picomatch, renewed 2026-12-13).
   `scripts/check-visible-ts-brace-finding.mjs` holds E5 `ts-dev-picomatch` (`picomatch@4.0.7` in the `ts/` lint chain,
-  registry-backed probe) and no other record. The two bundled `minimatch` exceptions are both
+  registry-backed probe, renewed 2026-12-13) and no other record. The two bundled `minimatch` exceptions are both
   retired: E3 on 2026-11-21 when the then-pinned 2.278.0 bundle met its removal condition at `11.0.9`, and E6
   (`cdk-bundled-minimatch-ghsa-3924`, `GHSA-3924-r96c-gp9w`) on 2026-12-13 when the pin moved to `aws-cdk-lib` 2.279.0,
   whose tarball bundles the fixed `minimatch 11.0.12` and `brace-expansion 5.1.4`. The CDK checker asserts that fixed

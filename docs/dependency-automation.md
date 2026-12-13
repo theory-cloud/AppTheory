@@ -146,9 +146,10 @@ still verify the exact bundled graph, now as a positive assertion (`minimatch 11
 advisory floor, and `brace-expansion 5.1.4`), and accept two reviewed, self-expiring exceptions: the `braces 3.0.3`
 dev chain reached only through the `jsii-pacmak` / `jsii-rosetta` / `fast-glob` / `micromatch` toolchain
 (operator-ruled 2026-10-04) and the 2026-11-17 dev-only picomatch chain (E5, one record per lockfile class). Both
-carry a hard `recheck_by` deadline (2026-12-14; renewed 2026-11-01 from 2026-11-02 and 2026-12-07 from 2026-12-01
-because the registry still published no patched `braces`, latest `3.0.3`, and no picomatch above the advisory's last
-affected `4.0.7`) and a removal condition (see `gov-infra/planning/apptheory-10of10-rubric.md` SEC-2). E6's occurrence is gone rather than excused:
+carry a hard `recheck_by` deadline (2027-01-12; renewed 2026-11-01 from 2026-11-02, 2026-12-07 from 2026-12-01, and
+2026-12-13 from 2026-12-14 because the registry still published no patched `braces` - latest `3.0.3`, published
+2024-05-21 - and no picomatch above the advisory's last affected `4.0.7`, published 2026-08-24) and a removal
+condition (see `gov-infra/planning/apptheory-10of10-rubric.md` SEC-2). E6's occurrence is gone rather than excused:
 `GHSA-3924-r96c-gp9w` affects `minimatch >= 11.0.6 <= 11.0.9` and is fixed in `11.0.10`, and `aws-cdk-lib` 2.279.0
 now bundles `11.0.12`, so the exception, its `recheck_by`, and its lockfile-local removal probe were removed. The
 bundled-graph anchor is what fails closed now, for every lockfile in `AWS_CDK_LOCKFILES` (each installs the same
@@ -562,3 +563,46 @@ than a staged rollout. The release is stable (`v7.0.2`, eight assets, published 
 - **Evidence.** Every gate whose scope projection contains `go.mod`, `go.sum`, `ts/`, `py/`, `examples/`,
   `docs/Gemfile.lock`, `cdk/` or the `securityInputs` list was re-collected on the final tree through the sanctioned
   lanes, and the rubric was recorded last, alone, on the resulting clean tree.
+
+## Refresh register (2026-12-13, AT-CDK2279)
+
+The exact AWS CDK peer/dev pin moved from `2.278.0` to `2.279.0` in `cdk/package.json`, in all 24
+`examples/cdk/*/package.json` manifests, and in the three `templates/apptheory-init/*/package.json.tmpl` files; the cdk
+and example lockfiles, `cdk/.jsii`, and the generated `cdk-go` bindings were regenerated through the repository's own
+scripts (`npm install`, `npm run build`, `scripts/update-cdk-generated.sh`). The peer stays exact. No runtime package,
+version literal, or compatibility range changed.
+
+- **Physical package verification.** The public `aws-cdk-lib@2.279.0` tarball was downloaded from the npm registry and
+  its SHA-1 (`6352066c2880fe32c38b61b566a71bd9628b1ca9`) and SHA-512
+  (`beYzen9rzw7GAtLypYJAC3jEGlH9jLtI0bx/dHt2EP74nZhvd3dJGSsUGSfxYRPzMo1ZngxMQKQEd/7/opUDNg==`) matched the
+  registry metadata exactly. Its `bundleDependencies` names `minimatch`, its own `minimatch` range is `^11.0.12`, and
+  the extracted tarball carries exactly one `node_modules/minimatch` at **11.0.12**, with `brace-expansion 5.1.4`
+  and `balanced-match 4.0.4`. The same measurement was repeated on the outgoing `2.278.0` tarball (integrity
+  `E5OfaAeWGpZk9TWUodhsNLLCPzM8ObydK5BewEgfOGwYt6UA+8po/+SyLLuFr4DoSjw17vMZg9eCNP6nlymNJg==`, matching the
+  registry) and confirms it bundles `minimatch 11.0.9` with `brace-expansion 5.0.13`.
+- **E6 retired.** The bundled-minimatch exception's removal condition - "the pinned `aws-cdk-lib` bundles
+  `minimatch >= 11.0.10`" - was met, so the record, its `recheck_by`, and its lockfile-local removal probe were
+  removed. The bundled-graph anchor now asserts the fixed graph positively: `aws-cdk-lib` 2.279.0, exact
+  `minimatch 11.0.12`, never below GHSA-3924-r96c-gp9w's `11.0.10` floor, and `brace-expansion 5.1.4`. The checkers'
+  self-tests prove both directions: a bundled `11.0.9` fails the anchor and a bundled `11.0.12` satisfies it.
+- **The other two records re-proved and renewed.** The registry was read on 2026-12-13 for both: the latest published
+  `braces` is still **3.0.3** (published 2024-05-21T08:59:11.390Z, full version list ends there) and the latest
+  published `picomatch` is still **4.0.7** (published 2026-08-24T14:36:23.690Z, full version list ends there), so no
+  patched release of either exists and both removal conditions stay unmet. E2 (`jsii-toolchain-braces`) and both E5
+  records (`cdk-dev-picomatch`, `ts-dev-picomatch`) were therefore renewed under the operator's standing exception
+  policy of 2026-12-07 with `recheck_by` moved from 2026-12-14 to **2027-01-12**: evidence and date changed, scope
+  (advisory, package, version, node) unchanged. Neither node moved with the pin - `cdk/package-lock.json` still
+  resolves exactly one dev `braces@3.0.3` and `picomatch@2.3.2`, and `ts/package-lock.json` still resolves one dev
+  `picomatch@4.0.7`.
+- **Audit.** `scripts/verify-cdk-audit.sh` passes with no exception applied at all (`reviewedExceptions: []`) and the
+  anchor reporting 2.279.0 / 11.0.12 / 5.1.4; `npm audit` in `cdk/` reports `found 0 vulnerabilities`.
+- **Synth drift.** Two templates moved and every changed line is an asset identity only: the `aws-cdk-lib`
+  `AwsCliLayer` zip that `BucketDeployment` installs, which moves because `@aws-cdk/asset-awscli-v1` moved 2.2.297 ->
+  2.2.298. `ssr-site` (`1c432fe2…` -> `399c8db0…`, three `AwsCliLayer` resources) and
+  `ssr-only-provided-assets-site` (`fb43a448…` -> `a8439e22…`, one). Each diff is `Properties/Code/S3Key` and
+  `Metadata/aws:asset:path` on those resources and nothing else; no CloudFormation resource, property, IAM statement,
+  route, or output changed. The other 24 example stacks kept their hashes, `local-resources` included, so the
+  `AwsCustomResource` provider asset is unchanged. This is offline synth evidence, not deployment proof.
+- **Consumer consequence.** A consumer that stays on `2.278.0` is unaffected until it moves. A consumer that installs
+  this package's next release satisfies the exact `aws-cdk-lib 2.279.0` peer with no `--force` and no
+  `--legacy-peer-deps`.

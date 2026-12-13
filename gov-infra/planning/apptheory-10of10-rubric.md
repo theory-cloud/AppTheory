@@ -140,12 +140,15 @@ which are pure propagation of this single advisory. The advisory's range is `aff
 publishes **no** patched `braces`, so no installable version pair clears it; the chain is the dev
 toolchain of the cdk devDependency `jsii-pacmak`, build-time only. Scope: `cdk/package-lock.json` only
 (the example lockfiles do not carry the jsii chain). **Removal condition:** a patched `braces` (> 3.0.3)
-is published, or the jsii toolchain no longer resolves `braces <= 3.0.3`. **Hard recheck by 2026-12-14
-(renewed 2026-11-01 from 2026-11-02, then 2026-12-07 from 2026-12-01).** The renewal is standard maintenance
-under the same 2026-10-04 ruling, not a new exception grant: on **2026-11-01** the npm registry's latest published
-`braces` was still **3.0.3**, and the 2026-12-07 renewal re-checked the same registry (`npm view braces version`
-answers 3.0.3, and the published version list ends at 3.0.3), so no patched release exists and the removal condition
-remains unmet. The checker records each renewal and its evidence in `E2.renewal`.
+is published, or the jsii toolchain no longer resolves `braces <= 3.0.3`. **Hard recheck by 2027-01-12
+(renewed 2026-11-01 from 2026-11-02, 2026-12-07 from 2026-12-01, and 2026-12-13 from 2026-12-14).** Each renewal is
+standard maintenance under the same 2026-10-04 ruling and the operator's standing exception policy of 2026-12-07, not
+a new exception grant, and each left the scope and removal condition unchanged. Registry evidence: on **2026-11-01**
+the latest published `braces` was still **3.0.3**; the 2026-12-07 renewal re-checked the same registry; and the
+**2026-12-13** renewal re-read `npm view braces version` (**3.0.3**, published 2024-05-21T08:59:11.390Z) plus the full
+published version list, which still ends at 3.0.3, so no patched release exists and the removal condition remains
+unmet. The `aws-cdk-lib` 2.278.0 -> 2.279.0 move did not touch this node: `cdk/package-lock.json` still resolves
+exactly one dev `braces@3.0.3`. The checker records each renewal and its evidence in `E2.renewal`.
 
 **E3 (retired 2026-11-21) - minimatch 10.2.6 bundled inside aws-cdk-lib.** Finding
 `GHSA-g3hv-75wg-m249` (moderate, `CVE-2026-118764`) on `minimatch@10.2.6` at
@@ -174,9 +177,12 @@ OSV flags exactly two copies across the whole SEC-2 scan set, and both are `dev:
 
 **Removal condition:** a picomatch release patches `GHSA-fc5q-39xc-vjpf` (a stable `picomatch >= 4.0.8`, the first
 release above the advisory's last affected `4.0.7`, is published) and the affected toolchain resolves it, or the
-lockfile no longer resolves picomatch `<= 4.0.7`. **Hard recheck by 2026-12-14 (renewed 2026-12-07 from
-2026-12-01 under the standing exception policy; standard maintenance under the existing 2026-11-17 ruling, original
-removal condition unchanged).** For the `ts/` shape the removal
+lockfile no longer resolves picomatch `<= 4.0.7`. **Hard recheck by 2027-01-12 (renewed 2026-12-07 from
+2026-12-01 and 2026-12-13 from 2026-12-14 under the standing exception policy; standard maintenance under the
+existing 2026-11-17 ruling, scope and original removal condition unchanged).** The 2026-12-13 renewal re-read
+`npm view picomatch version` (**4.0.7**, published 2026-08-24T14:36:23.690Z) and the full published version list,
+which still ends at 4.0.7, so no stable `>= 4.0.8` exists; both lockfile shapes were unchanged by the `aws-cdk-lib`
+2.279.0 move (`cdk/` still resolves `picomatch@2.3.2`, `ts/` still resolves `picomatch@4.0.7`). For the `ts/` shape the removal
 probe reads the npm registry on every invocation; for the `cdk/` shape it is lockfile-local, because a published
 `4.0.8` cannot reach the cdk graph until `micromatch` changes its `^2.3.1` range, so a registry read there would fire
 the removal message while no installable fix exists. The checkers fail closed on the same advisory on a non-dev or
