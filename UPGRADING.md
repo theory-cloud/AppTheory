@@ -17,6 +17,42 @@ or deprecation posture must add or update a section here before the release is p
 
 ### Unreleased
 
+- **The local runner gains harness inputs at a derived revision, lanes and
+  memory-aware admission, and one behaviour of `run` changes.** Every existing
+  subcommand, flag and behaviour of `apptheory-local` is unchanged; nothing is
+  removed, renamed or given a new meaning. The addition is a set of operations a
+  harness calls, and they name no application.
+
+  - **`input resolve`** derives a repository's revision from its base-branch head
+    when a harness collects: it checks the address the fetch will really use after
+    every configured rewrite (`url.<base>.insteadOf`), observes the head through
+    the GitHub API and through nothing else, fetches exactly that commit and
+    materializes it into a fresh directory of the caller's own. There is no second
+    channel for the head: if the API cannot answer, the input is refused. This
+    replaces any hand-maintained commit, tag or archive digest for a dependency.
+  - **`lane`** makes a lane the unit of isolation: one contiguous port block, host
+    names of the form `<role>.<lane>.localhost`, its own name prefix, its own state
+    directory (the shared directory a run is given) and its own ownership marker.
+    `lane up|down|hosts|check|admit|arbiter` and `lane role publish|resolve|list`
+    are the surface, and `run --lane <id>` joins a lane.
+  - **Admission** is arithmetic against the engine's own identity and memory
+    limit: a lane is admitted only if usage plus the reservations of live other
+    lanes plus its own reserve fits `floor(0.75 x` the limit `)`. The one memory
+    figure AppTheory holds is the default reserve for a process that declares
+    nothing: **512 MiB**, measured on this repository's own examples harness.
+  - **The one behaviour change:** a `run` that is not part of an admitted lane
+    reserves that default before it starts, because admission holds for every
+    process that goes through the runner. A host with an engine too small for the
+    default refuses the run and names the numbers; `lane admit` reports the same
+    arithmetic for a lane. `plan`, `invoke`, `session`, `down`, `tls` and
+    `docker-profile` take no lane and reserve nothing.
+
+  No exported SDK API changes: `api-snapshots/` and `ts/dist/` are untouched. The
+  operations are on the command line, which is the only surface a harness uses —
+  this repository's own Python examples harness builds the binary and calls it
+  directly.
+
+
 - **MicroVM controller routes bind the tenant and the namespace to the verified principal, and the caller-tenant
   compatibility path is gone.** The fixed `/microvms` controller surface used to take the tenant from the caller's
   `x-tenant-id` header (or `tenant_id` body/query value) whenever the app configured no principal-aware resolver, and it
@@ -47,8 +83,8 @@ or deprecation posture must add or update a section here before the release is p
   surface gains exactly one symbol, `WithControllerNamespaceClaim`.
 
 - **TableTheory v7: the Go module path moves to `/v7`, and managed lifecycle timestamps become opt-in.** AppTheory
-  now builds on `github.com/theory-cloud/tabletheory/v7 v7.1.0` in Go, `theory-cloud-tabletheory-ts-7.1.0.tgz` in
-  TypeScript and `tabletheory_py-7.1.0-py3-none-any.whl` in Python (the v7 line has since taken the `7.1.0` minor).
+  now builds on `github.com/theory-cloud/tabletheory/v7 v7.2.0` in Go, `theory-cloud-tabletheory-ts-7.2.0.tgz` in
+  TypeScript and `tabletheory_py-7.2.0-py3-none-any.whl` in Python (the v7 line has since taken the `7.2.0` minor).
   Nothing about routing, the error envelope, event normalization, middleware order or any contract fixture
   changes: the 328 contract fixtures and 83 resource-naming
   fixtures pass unchanged in all three runtimes, and no CDK construct, template, resource name or synthesized
@@ -70,7 +106,7 @@ or deprecation posture must add or update a section here before the release is p
   | `NewTableTheorySessionRegistry(db tablecore.DB) (*TableTheorySessionRegistry, error)` | `runtime/microvm` |
 
   Their names and shapes are unchanged; only the TableTheory major behind their `core.DB` parameter moves. Before
-  upgrading, `go get github.com/theory-cloud/tabletheory/v7@v7.1.0`, then rewrite every TableTheory `/v6` import to
+  upgrading, `go get github.com/theory-cloud/tabletheory/v7@v7.2.0`, then rewrite every TableTheory `/v6` import to
   `/v7` and pass a v7 handle. Do not keep both TableTheory majors in one application — their otherwise similar
   interfaces are distinct types, and mixing them fails at compile time.
 
@@ -108,7 +144,7 @@ or deprecation posture must add or update a section here before the release is p
   the conditional create (`Create()` in Go, `ifNotExists` in TypeScript) when you need write-once to be enforced
   rather than observed.
 
-  **TableTheory 7.0.1, retained through the 7.1.0 minor this line now pins, fixes what v7.0.0 wrote and read.** Managed `created_at` and `updated_at` are
+  **TableTheory 7.0.1, retained through the 7.2.0 minor this line now pins, fixes what v7.0.0 wrote and read.** Managed `created_at` and `updated_at` are
   now always written in UTC, so a clock that returns a local-zone instant can no longer put an offset in a stored
   timestamp. A transaction's creation-time pre-reads are now one `BatchGetItem` per 100 keys inside the execute
   context (the Go `ctx`, the TypeScript abort signal), matched by canonical key value with duplicate keys asked once,

@@ -15,11 +15,12 @@
 //     dependency ("if a vulnerable dependency is bundled in AWS we make an
 //     exception until its updated there", 2026-10-03).
 //
-// Three exceptions remain (E2 below, the 2026-11-17 picomatch dev-chain
-// exception, and the 2026-12-07 bundled minimatch exception for
-// GHSA-3924-r96c-gp9w). The npm scanner path and the OSV scanner path match
-// findings against that list and nothing else; no other code path can suppress
-// a finding.
+// Two exceptions remain (E2 below and the 2026-11-17 picomatch dev-chain
+// exception). The 2026-12-07 bundled minimatch exception (E6) was retired on
+// 2026-12-13 when the pin moved to the first aws-cdk-lib release whose tarball
+// bundles the fixed minimatch. The npm scanner path and the OSV scanner path
+// match findings against that list and nothing else; no other code path can
+// suppress a finding.
 //
 // ---------------------------------------------------------------------------
 // E2 - braces 3.0.3 in the jsii build toolchain
@@ -104,42 +105,28 @@
 //           micromatch, so the removal condition is still unmet.
 //
 // ---------------------------------------------------------------------------
-// E6 - minimatch 11.0.9 bundled in aws-cdk-lib (added 2026-12-07)
+// E6 (retired 2026-12-13) - minimatch bundled inside aws-cdk-lib
 // ---------------------------------------------------------------------------
-// Finding   GHSA-3924-r96c-gp9w (low, CVE-2026-141514, CWE-1321) on
-//           minimatch@11.0.9 at
-//           node_modules/aws-cdk-lib/node_modules/minimatch (inBundle),
-//           reached only through aws-cdk-lib's own bundled minimatch. npm also
-//           lists the aws-cdk-lib entry, which is pure propagation of this
-//           single advisory; the propagation shape carries no advisory id, so
-//           the exact root entry below is what fails closed.
-// Why an upgrade cannot resolve it (2026-12-07): the advisory's range is
-//           ">= 11.0.6 <= 11.0.9" with a fixed event at 11.0.10, but AWS
-//           publishes the bundled copy and 2.278.0 is still the newest
-//           published aws-cdk-lib. `npm view aws-cdk-lib version` answers
-//           2.278.0 and its published tarball bundles minimatch 11.0.9, so no
-//           installable aws-cdk-lib resolves the fixed version and npm's own
-//           "fixAvailable" answer is a downgrade to 2.277.0, which bundles the
-//           older affected 10.x line.
-// Ruling:   2026-12-07 wave-wide operator ruling for exactly this advisory
-//           (m3-ghsa-3924-operator-decision.md: "use this for any cases of this
-//           same vulnerability"), applied under the standing exception policy
-//           (Factory docs/001-current-decisions.md, "Unresolvable
-//           vulnerabilities use the standing exception policy"). Each
-//           repository records its own exact package/node/project scope and
-//           evidence; this entry is AppTheory's.
-// Scope:    every lockfile in AWS_CDK_LOCKFILES, because every routed lockfile
-//           installs aws-cdk-lib 2.278.0 and therefore the same bundled node.
-// Removal condition: the aws-cdk-lib release this repository pins bundles
-//           minimatch >= 11.0.10 (the advisory's fixed version), or the
-//           bundled occurrence otherwise disappears. Lockfile-local, so it fires
-//           on the first install that carries a fixed bundle.
+// The former E6 exception (`cdk-bundled-minimatch-ghsa-3924`) covered
+// GHSA-3924-r96c-gp9w (low, CVE-2026-141514, CWE-1321) on minimatch@11.0.9 at
+// node_modules/aws-cdk-lib/node_modules/minimatch (inBundle), reached only
+// through aws-cdk-lib's own bundled minimatch. Its documented removal condition
+// - "the aws-cdk-lib release this repository pins bundles minimatch >=
+// 11.0.10" - is now met: this repository pins aws-cdk-lib 2.279.0, whose public
+// tarball (downloaded from the npm registry on 2026-12-13 and integrity-checked
+// against the registry record: sha1 6352066c2880fe32c38b61b566a71bd9628b1ca9,
+// sha512 beYzen9rzw7GAtLypYJAC3jEGlH9jLtI0bx/dHt2EP74nZhvd3dJGSsUGSfxYRPzMo1ZngxMQKQEd/7/opUDNg==)
+// carries exactly one node_modules/minimatch at 11.0.12, with
+// brace-expansion 5.1.4 and balanced-match 4.0.4. Retiring the exception is
+// STANDARD MAINTENANCE of a RESOLVABLE occurrence, not a new exception grant.
 //
-// The fixed-graph anchor below is deliberately UNCHANGED by this exception: it
-// still asserts minimatch 11.0.9 exactly, at or above the retired E3 floor,
-// with brace-expansion 5.0.13. The anchor documents the occurrence positively;
-// E6 is the reviewed, expiring acceptance of the advisory on it. Relaxing the
-// anchor would hide the occurrence instead of recording it.
+// The bundled path carries no exception any more. The fixed-graph anchor below
+// asserts the FIXED bundle positively (exact minimatch 11.0.12, never below the
+// 11.0.10 advisory floor, and brace-expansion 5.1.4), so a bundled minimatch
+// below 11.0.10, an unexpected brace-expansion, a second minimatch instance, or
+// any node-path drift fails closed as an unexpected finding rather than being
+// excepted. The self-test pins both directions: a bundled 11.0.9 fails the
+// anchor and a bundled 11.0.12 satisfies it.
 //
 // ---------------------------------------------------------------------------
 // Retired 2026-10-10 - brace-expansion bundled inside aws-cdk-lib
@@ -165,9 +152,9 @@
 // Each remaining exception is exact: lockfile, package, version, node path /
 // dependency chain, and advisory ids. Each is ALSO self-expiring and fail
 // closed:
-//   * recheck_by - E2 2026-12-14 (renewed 2026-12-07), E5 2026-12-14 (renewed
-//     2026-12-07), E6 2026-12-14 - after that date the exception no longer
-//     applies and the checker fails, forcing a fresh review;
+//   * recheck_by - E2 2027-01-12 (renewed 2026-12-13), E5 2027-01-12 (renewed
+//     2026-12-13) - after that date the exception no longer applies and the
+//     checker fails, forcing a fresh review;
 //   * a removal probe runs on every invocation (never only when a finding
 //     happens to appear), so a stale exception cannot survive by simply never
 //     matching again; when a removal condition is met the checker fails with a
@@ -366,23 +353,24 @@ function canonicalLockfilePath(value) {
 // ---------------------------------------------------------------------------
 
 // The reviewed bundled graph anchor: the exact AWS CDK bundled graph this
-// repository resolves after the aws-cdk-lib 2.278.0 bump, whose published,
-// integrity-checked tarball bundles minimatch 11.0.9 (at or above the retired
-// E3 advisory's 11.0.1 floor) and the patched brace-expansion 5.0.13. It is not
-// an exception; it is the integrity assertion every routed lockfile must
-// satisfy. It fails closed on a vulnerable bundle (any minimatch or
-// brace-expansion version below its patched floor), on a different bundled
-// version, on any node-path drift, and on any second minimatch instance, so no
-// non-bundled copy can hide behind the bundled path.
+// repository resolves after the aws-cdk-lib 2.279.0 bump, whose published,
+// integrity-checked tarball bundles minimatch 11.0.12 (at or above
+// GHSA-3924-r96c-gp9w's 11.0.10 fixed version, which is why the retired E6
+// exception is gone) and brace-expansion 5.1.4. It is not an exception; it is
+// the integrity assertion every routed lockfile must satisfy. It fails closed
+// on a vulnerable bundle (any minimatch below 11.0.10 or any brace-expansion
+// version below its patched floor), on a different bundled version, on any
+// node-path drift, and on any second minimatch instance, so no non-bundled copy
+// can hide behind the bundled path.
 const AWS_CDK_BUNDLE = {
   packageName: "brace-expansion",
   packagePath: "node_modules/aws-cdk-lib/node_modules/brace-expansion",
-  packageVersion: "5.0.13",
-  cdkVersion: "2.278.0",
+  packageVersion: "5.1.4",
+  cdkVersion: "2.279.0",
   minimatchPath: "node_modules/aws-cdk-lib/node_modules/minimatch",
-  minimatchVersion: "11.0.9",
+  minimatchVersion: "11.0.12",
   minimatchBraceExpansionRange: "^5.0.12",
-  minimatchPatchedFloor: "11.0.1",
+  minimatchPatchedFloor: "11.0.10",
   patchedFloor: "5.0.12",
 };
 
@@ -464,9 +452,9 @@ const E2 = {
   ],
   operatorRuling: "2026-10-04",
   owner: "theory-cloud/AppTheory steward (Factory dependency sweeps)",
-  recheckBy: "2026-12-14",
+  recheckBy: "2027-01-12",
   renewal:
-    "Renewed 2026-12-07 (standard maintenance under the existing 2026-10-04 ruling; no new exception grant; operator decision receipt m3-at-e2-operator-decision.md). The previous recheck_by was 2026-12-01, before that 2026-11-02 (renewed 2026-11-01). Evidence checked 2026-12-07: `npm view braces version` answers 3.0.3 and the registry's full published version list ends at 3.0.3, so NO patched braces (> 3.0.3) exists and the removal condition is unmet.",
+    "Renewed 2026-12-13 from 2026-12-14 to 2027-01-12 under the operator's standing exception policy of 2026-12-07 (Factory docs/001-current-decisions.md, \"Unresolvable vulnerabilities use the standing exception policy\"; per-occurrence re-approval is not required). Standard maintenance under the existing 2026-10-04 ruling; no new exception grant, and the exact scope (advisory, package, version, node) and removal condition are unchanged. Evidence checked 2026-12-13: `npm view braces version` answers 3.0.3 (published 2024-05-21T08:59:11.390Z) and the registry's full published version list ends at 3.0.3, so NO patched braces (> 3.0.3) exists and the removal condition is unmet. The aws-cdk-lib 2.278.0 -> 2.279.0 move did not touch this finding: cdk/package-lock.json still resolves exactly one dev braces 3.0.3 at node_modules/braces through the same jsii-pacmak / jsii-rosetta / fast-glob / micromatch chain. Earlier renewals: 2026-12-07 from 2026-12-01 (receipt m3-at-e2-operator-decision.md), 2026-11-01 from 2026-11-02.",
   justification:
     "AWS-published build-toolchain transitive chain with no upstream fix: braces <= 3.0.3 is affected and npm publishes no patched release, so the jsii-pacmak dev toolchain cannot be upgraded out of it. Build-time only; AppTheory ships no runtime package or Lambda with it. Operator-ruled 2026-10-04, same treatment as the retired bundled-dependency exception. Self-expiring; see the removal condition in this file.",
   removalCondition:
@@ -500,48 +488,16 @@ const E5 = {
   ],
   operatorRuling: "2026-11-17",
   owner: "theory-cloud/AppTheory steward (Factory dependency sweeps)",
-  recheckBy: "2026-12-14",
+  recheckBy: "2027-01-12",
   renewal:
-    "Renewed 2026-12-07 (standard maintenance under the existing 2026-11-17 ruling; no new exception grant; operator decision receipt m3-at-e5-operator-decision.md). The previous recheck_by was 2026-12-01. Evidence checked 2026-12-07: `npm view picomatch version` answers 4.0.7 and the registry's full published version list ends at 4.0.7, so no release above the advisory's last affected 4.0.7 exists, and the cdk lockfile still resolves picomatch 2.3.2 for micromatch, so the removal condition is unmet.",
+    "Renewed 2026-12-13 from 2026-12-14 to 2027-01-12 under the operator's standing exception policy of 2026-12-07 (Factory docs/001-current-decisions.md, \"Unresolvable vulnerabilities use the standing exception policy\"; per-occurrence re-approval is not required). Standard maintenance under the existing 2026-11-17 ruling; no new exception grant, and the exact scope (advisory, package, version, node) and removal condition are unchanged. Evidence checked 2026-12-13: `npm view picomatch version` answers 4.0.7 (published 2026-08-24T14:36:23.690Z) and the registry's full published version list ends at 4.0.7, so no release above the advisory's last affected 4.0.7 exists, and the cdk lockfile still resolves picomatch 2.3.2 for micromatch, so the removal condition is unmet. The aws-cdk-lib 2.278.0 -> 2.279.0 move did not touch this node. Earlier renewal: 2026-12-07 from 2026-12-01 (receipt m3-at-e5-operator-decision.md).",
   justification:
     "Operator-ruled 2026-11-17 (Factory docs/058 DEPS-20261117): picomatch <= 4.0.7 is affected by GHSA-fc5q-39xc-vjpf and npm publishes NO patched picomatch (latest 4.0.7, no fixed event), so the jsii dev toolchain cannot be upgraded out of it. Build-time only; cdk/ declares no runtime dependencies and no AppTheory runtime package or Lambda ships it. Self-expiring; see the removal condition.",
   removalCondition:
     "a picomatch release patches GHSA-fc5q-39xc-vjpf (a stable picomatch >= 4.0.8 is published) and the jsii toolchain resolves it, or cdk/ no longer resolves picomatch <= 4.0.7",
 };
 
-const E6 = {
-  exceptionId: "cdk-bundled-minimatch-ghsa-3924",
-  kind: "bundled-upstream",
-  // Every routed lockfile installs the same pinned aws-cdk-lib, so every one of
-  // them carries the same bundled node and needs the same exact scope record.
-  lockfiles: AWS_CDK_LOCKFILES,
-  packageName: "minimatch",
-  packagePath: "node_modules/aws-cdk-lib/node_modules/minimatch",
-  packageVersion: "11.0.9",
-  patchedFloor: "11.0.10",
-  // npm reports the root finding with effect aws-cdk-lib, then lists
-  // aws-cdk-lib as a pure propagation entry of it.
-  effects: ["aws-cdk-lib"],
-  chain: [{ name: "aws-cdk-lib", path: "node_modules/aws-cdk-lib", via: "minimatch", effects: [] }],
-  advisories: [
-    {
-      id: "GHSA-3924-r96c-gp9w",
-      alias: "CVE-2026-141514",
-      url: "https://github.com/advisories/GHSA-3924-r96c-gp9w",
-    },
-  ],
-  operatorRuling: "2026-12-07",
-  standingPolicy:
-    "Factory docs/001-current-decisions.md, \"Unresolvable vulnerabilities use the standing exception policy\" (operator ruling 2026-12-07)",
-  owner: "theory-cloud/AppTheory steward (Factory dependency sweeps)",
-  recheckBy: "2026-12-14",
-  justification:
-    "GHSA-3924-r96c-gp9w affects minimatch >= 11.0.6 <= 11.0.9 and is fixed in 11.0.10, but the fixed copy can only arrive inside an aws-cdk-lib tarball. `npm view aws-cdk-lib version` answered 2.278.0 on 2026-12-07 and that release still bundles minimatch 11.0.9, so no installable aws-cdk-lib clears it (npm's fixAvailable answer is a downgrade to 2.277.0, whose bundle is the older affected 10.x line). Build/deploy-tooling only: the node is inBundle, and no AppTheory runtime package or Lambda ships minimatch. Operator-ruled 2026-12-07 for exactly this advisory (each occurrence records its own scope) under the standing exception policy; self-expiring, see the removal condition.",
-  removalCondition:
-    "the aws-cdk-lib version this repository pins bundles minimatch >= 11.0.10 (the advisory's fixed version), or the bundled occurrence otherwise disappears",
-};
-
-const EXCEPTIONS = [E2, E5, E6];
+const EXCEPTIONS = [E2, E5];
 
 function exceptionById(exceptionId) {
   return EXCEPTIONS.find((exception) => exception.exceptionId === exceptionId) ?? null;
@@ -577,8 +533,9 @@ function npmViaPropagationNames(via) {
 
 // The reviewed finding shapes are E2's braces root and exact propagation chain
 // (cdk lockfile only) and E5's picomatch root and exact propagation chain.
-// Findings on the retired E1 bundled brace-expansion and E3 bundled minimatch
-// shapes still match nothing here.
+// Findings on the retired E1 bundled brace-expansion, E3 bundled minimatch and
+// E6 bundled minimatch shapes still match nothing here: the bundled graph is
+// asserted positively by the fixed-graph anchor instead.
 function npmMatchingException(name, vuln, canonicalLockfile) {
   for (const exception of EXCEPTIONS) {
     if (!exception.lockfiles.includes(canonicalLockfile)) continue;
@@ -845,22 +802,6 @@ function e5RemovalReasons(packages) {
   return reasons;
 }
 
-// E6's removal condition is lockfile-local for the same reason: the fixed
-// minimatch can only arrive inside an aws-cdk-lib tarball, so a registry read
-// would fire the removal message while no installable aws-cdk-lib carries it.
-// The bundled-graph anchor and this probe both fail once the pin resolves a
-// fixed bundle. Pure so the self-test can drive it.
-function e6RemovalReasons(packages) {
-  const reasons = [];
-  const version = packages[E6.packagePath]?.version;
-  if (version && compareVersionStrings(version, E6.patchedFloor) >= 0) {
-    reasons.push(
-      `the bundled aws-cdk-lib now resolves ${E6.packageName} ${version} >= ${E6.patchedFloor}`,
-    );
-  }
-  return reasons;
-}
-
 // ---------------------------------------------------------------------------
 // Registry-backed removal probe
 // ---------------------------------------------------------------------------
@@ -1012,7 +953,7 @@ function runSelfTest() {
       dependencies: { "brace-expansion": "^5.0.12" },
     },
     "node_modules/aws-cdk-lib/node_modules/brace-expansion": {
-      version: "5.0.13",
+      version: "5.1.4",
       inBundle: true,
       dependencies: { "balanced-match": "^4.0.2" },
     },
@@ -1203,22 +1144,27 @@ function runSelfTest() {
   // boundary AND prove the superseded deadline no longer expires.
   cases.push({
     label: "(e) E5 recheck_by boundary: the day before is live",
-    actual: recheckExpired("2026-12-13T23:59:59Z", E5.recheckBy),
+    actual: recheckExpired("2027-01-11T23:59:59Z", E5.recheckBy),
     expected: false,
   });
   cases.push({
     label: "(e) E5 recheck_by boundary: the deadline itself expires",
-    actual: recheckExpired("2026-12-14T00:00:00Z", E5.recheckBy),
+    actual: recheckExpired("2027-01-12T00:00:00Z", E5.recheckBy),
     expected: true,
   });
   cases.push({
     label: "(e) E5 recheck_by boundary: a past deadline is expired",
-    actual: recheckExpired("2026-12-15T00:00:00Z", E5.recheckBy),
+    actual: recheckExpired("2027-01-13T00:00:00Z", E5.recheckBy),
     expected: true,
   });
   cases.push({
     label: "(e) E5 recheck_by boundary: the superseded 2026-12-01 deadline no longer expires",
     actual: recheckExpired("2026-12-01T00:00:00Z", E5.recheckBy),
+    expected: false,
+  });
+  cases.push({
+    label: "(e) E5 recheck_by boundary: the superseded 2026-12-14 deadline no longer expires",
+    actual: recheckExpired("2026-12-14T00:00:00Z", E5.recheckBy),
     expected: false,
   });
 
@@ -1236,118 +1182,37 @@ function runSelfTest() {
     expected: true,
   });
 
-  // (E6) GHSA-3924-r96c-gp9w on the bundled minimatch 11.0.9: the exact npm
-  // root shape, its aws-cdk-lib propagation, and the exact OSV shape all match
-  // on every routed lockfile; every deviation still fails closed.
-  const e6RootVuln = {
-    name: E6.packageName,
-    nodes: [E6.packagePath],
-    effects: E6.effects,
-    via: [{ url: E6.advisories[0].url }],
+  // The retired E6 exception must excuse nothing: the exact bundled minimatch
+  // shapes it used to cover now fail on every routed lockfile, so a regression
+  // to an affected 11.0.6 - 11.0.9 bundled copy cannot hide behind it.
+  const retiredE6RootVuln = {
+    name: "minimatch",
+    nodes: [AWS_CDK_BUNDLE.minimatchPath],
+    effects: ["aws-cdk-lib"],
+    via: [{ url: "https://github.com/advisories/GHSA-3924-r96c-gp9w" }],
   };
-  expectNpm("npm E6 root real shape matches", E6.packageName, e6RootVuln, canonical, true);
   expectNpm(
-    "npm E6 root real shape matches on a routed example lockfile",
-    E6.packageName,
-    e6RootVuln,
+    "retired E6: the former bundled minimatch npm shape is no longer excepted",
+    "minimatch",
+    retiredE6RootVuln,
+    canonical,
+    false,
+  );
+  expectNpm(
+    "retired E6: the former bundled npm shape is not excepted for a routed example lockfile",
+    "minimatch",
+    retiredE6RootVuln,
     otherLockfile,
-    true,
+    false,
   );
-  for (const link of E6.chain) {
-    expectNpm(
-      `npm E6 chain link ${link.name} matches`,
-      link.name,
-      { name: link.name, nodes: [link.path], effects: link.effects, via: [link.via] },
-      canonical,
-      true,
-    );
-  }
   expectOsv(
-    "osv E6 real shape matches",
+    "retired E6: an osv minimatch 11.0.9 finding is no longer excepted",
     osvResult(canonical),
-    osvPkg(E6.packageName, E6.packageVersion),
-    { id: E6.advisories[0].id, aliases: [E6.advisories[0].alias] },
-    canonical,
-    true,
-  );
-  expectOsv(
-    "osv E6 real shape matches on a routed example lockfile",
-    osvResult(otherLockfile),
-    osvPkg(E6.packageName, E6.packageVersion),
-    { id: E6.advisories[0].id, aliases: [E6.advisories[0].alias] },
-    otherLockfile,
-    true,
-  );
-  // (a6) another advisory on the same bundled version still fails.
-  expectNpm(
-    "(a6) npm E6 a different advisory url fails",
-    E6.packageName,
-    { ...e6RootVuln, via: [{ url: "https://github.com/advisories/GHSA-0000-0000-0000" }] },
+    osvPkg("minimatch", "11.0.9"),
+    { id: "GHSA-3924-r96c-gp9w", aliases: ["CVE-2026-141514"] },
     canonical,
     false,
   );
-  expectOsv(
-    "(a6) osv E6 a different advisory id fails",
-    osvResult(canonical),
-    osvPkg(E6.packageName, E6.packageVersion),
-    { id: "GHSA-0000-0000-0000", aliases: [E6.advisories[0].alias] },
-    canonical,
-    false,
-  );
-  // (b6) a different bundled version still fails.
-  expectOsv(
-    "(b6) osv E6 a different minimatch version fails",
-    osvResult(canonical),
-    osvPkg(E6.packageName, "11.0.10"),
-    { id: E6.advisories[0].id, aliases: [E6.advisories[0].alias] },
-    canonical,
-    false,
-  );
-  // (d6) a lockfile outside AWS_CDK_LOCKFILES is still not excepted.
-  expectNpm(
-    "(d6) npm E6 the root shape on an unrouted lockfile fails",
-    E6.packageName,
-    e6RootVuln,
-    unroutedLockfile,
-    false,
-  );
-  expectOsv(
-    "(d6) osv E6 on an unrouted lockfile fails",
-    osvResult(unroutedLockfile),
-    osvPkg(E6.packageName, E6.packageVersion),
-    { id: E6.advisories[0].id, aliases: [E6.advisories[0].alias] },
-    unroutedLockfile,
-    false,
-  );
-  // (e6) the E6 recheck_by boundary.
-  cases.push({
-    label: "(e6) E6 recheck_by boundary: the day before is live",
-    actual: recheckExpired("2026-12-13T23:59:59Z", E6.recheckBy),
-    expected: false,
-  });
-  cases.push({
-    label: "(e6) E6 recheck_by boundary: the deadline itself expires",
-    actual: recheckExpired("2026-12-14T00:00:00Z", E6.recheckBy),
-    expected: true,
-  });
-  cases.push({
-    label: "(e6) E6 recheck_by boundary: a past deadline is expired",
-    actual: recheckExpired("2026-12-15T00:00:00Z", E6.recheckBy),
-    expected: true,
-  });
-  // (f6) the E6 removal condition is detected, and the current pin keeps it live.
-  const patchedBundle = validPackages();
-  patchedBundle[AWS_CDK_BUNDLE.minimatchPath].version = "11.0.10";
-  cases.push({
-    label: "(f6) E6 removal: the bundled aws-cdk-lib resolves minimatch 11.0.10",
-    actual: e6RemovalReasons(patchedBundle).length > 0,
-    expected: true,
-  });
-  cases.push({
-    label: "(f6) E6 stays live: the bundled aws-cdk-lib resolves minimatch 11.0.9",
-    actual: e6RemovalReasons(validPackages()).length === 0,
-    expected: true,
-  });
 
   // The retired E1 exception must excuse nothing: the exact bundled
   // brace-expansion shapes it used to cover now fail on every routed lockfile.
@@ -1413,16 +1278,16 @@ function runSelfTest() {
     otherLockfile,
     false,
   );
-  // The aws-cdk-lib propagation entry carries no advisory identity at all, so it
-  // is matched only as E6's reviewed propagation link. Fail-closed is preserved
-  // by the advisory-exact root entry above, which is unmatched for any bundled
-  // minimatch advisory other than GHSA-3924-r96c-gp9w.
+  // The aws-cdk-lib propagation entry carries no advisory identity at all, and
+  // the only record that ever excused it (E6) is retired, so it is unmatched
+  // everywhere: a bundled minimatch advisory now surfaces on the root entry and
+  // fails closed.
   expectNpm(
-    "retired E3: the aws-cdk-lib propagation entry is excused only as E6's reviewed propagation link",
+    "retired E6: the aws-cdk-lib propagation entry is no longer excused",
     "aws-cdk-lib",
     retiredE3PropagationVuln,
     canonical,
-    true,
+    false,
   );
   expectOsv(
     "retired E3: an osv minimatch 10.2.6 finding is no longer excepted",
@@ -1510,7 +1375,7 @@ function runSelfTest() {
     actual: awsCdkBundleGraphProblems(plantedTopLevel).length > 0,
     expected: true,
   });
-  const plantedMinimatch = { ...validPackages(), "node_modules/minimatch": { version: "11.0.9", dev: true } };
+  const plantedMinimatch = { ...validPackages(), "node_modules/minimatch": { version: "11.0.12", dev: true } };
   cases.push({
     label: "(c) a planted top-level minimatch fails the fixed-graph anchor",
     actual: awsCdkBundleGraphProblems(plantedMinimatch).length > 0,
@@ -1567,7 +1432,7 @@ function runSelfTest() {
     expected: true,
   });
   const driftedBundleVersion = { ...validPackages() };
-  driftedBundleVersion["node_modules/aws-cdk-lib/node_modules/brace-expansion"].version = "5.0.14";
+  driftedBundleVersion["node_modules/aws-cdk-lib/node_modules/brace-expansion"].version = "5.1.5";
   cases.push({
     label: "(d2) a drifted bundled brace-expansion version fails the fixed-graph anchor",
     actual: awsCdkBundleGraphProblems(driftedBundleVersion).length > 0,
@@ -1598,12 +1463,13 @@ function runSelfTest() {
   });
 
   // (e) after recheck_by an exception stops applying. E2's deadline was renewed
-  // from 2026-11-02 to 2026-12-01 on 2026-11-01 and from 2026-12-01 to
-  // 2026-12-14 on 2026-12-07, so the cases below pin the renewed boundary AND
-  // prove each superseded date no longer expires.
+  // from 2026-11-02 to 2026-12-01 on 2026-11-01, from 2026-12-01 to 2026-12-14
+  // on 2026-12-07, and from 2026-12-14 to 2027-01-12 on 2026-12-13, so the
+  // cases below pin the renewed boundary AND prove each superseded date no
+  // longer expires.
   cases.push({
     label: "(e) E2 recheck_by boundary: the day before is live",
-    actual: recheckExpired("2026-12-13T23:59:59Z", E2.recheckBy),
+    actual: recheckExpired("2027-01-11T23:59:59Z", E2.recheckBy),
     expected: false,
   });
   cases.push({
@@ -1617,13 +1483,18 @@ function runSelfTest() {
     expected: false,
   });
   cases.push({
-    label: "(e) E2 recheck_by boundary: the deadline itself expires",
+    label: "(e) E2 recheck_by boundary: the superseded 2026-12-14 deadline no longer expires",
     actual: recheckExpired("2026-12-14T00:00:00Z", E2.recheckBy),
+    expected: false,
+  });
+  cases.push({
+    label: "(e) E2 recheck_by boundary: the deadline itself expires",
+    actual: recheckExpired("2027-01-12T00:00:00Z", E2.recheckBy),
     expected: true,
   });
   cases.push({
     label: "(e) E2 recheck_by boundary: after the deadline expires",
-    actual: recheckExpired("2026-12-15T00:00:00Z", E2.recheckBy),
+    actual: recheckExpired("2027-01-13T00:00:00Z", E2.recheckBy),
     expected: true,
   });
 
@@ -1648,9 +1519,24 @@ function runSelfTest() {
   const belowFloorBundledMinimatch = validPackages();
   belowFloorBundledMinimatch[AWS_CDK_BUNDLE.minimatchPath].version = "11.0.0";
   cases.push({
-    label: "(f) a bundled minimatch 11.0.0 below the 11.0.1 floor fails the fixed-graph anchor",
+    label: "(f) a bundled minimatch 11.0.0 below the 11.0.10 floor fails the fixed-graph anchor",
     actual: awsCdkBundleGraphProblems(belowFloorBundledMinimatch).length > 0,
     expected: true,
+  });
+  // The retired E6 exception's exact affected version: with the exception gone
+  // the anchor itself must refuse it, which is the fail-closed control the
+  // retirement rests on.
+  const lastAffectedBundledMinimatch = validPackages();
+  lastAffectedBundledMinimatch[AWS_CDK_BUNDLE.minimatchPath].version = "11.0.9";
+  cases.push({
+    label: "(f) the last affected bundled minimatch 11.0.9 fails the fixed-graph anchor",
+    actual: awsCdkBundleGraphProblems(lastAffectedBundledMinimatch).length > 0,
+    expected: true,
+  });
+  cases.push({
+    label: "(f) the reviewed bundled minimatch 11.0.12 satisfies the fixed-graph anchor",
+    actual: awsCdkBundleGraphProblems(validPackages()).length,
+    expected: 0,
   });
 
   // (g) the OSV report contract: any shape that could hide a finding is a
@@ -1754,15 +1640,14 @@ async function main() {
     }
   }
 
-  // Lockfile-local removal probe for E5 and E6. It runs before the graph
-  // anchors so that a patched dependency yields the actionable "remove the
-  // exception" message instead of a generic graph-drift failure.
+  // Lockfile-local removal probe for E5. It runs before the graph anchors so
+  // that a patched dependency yields the actionable "remove the exception"
+  // message instead of a generic graph-drift failure. E6 has no probe left
+  // because the exception is retired; a bundle below the 11.0.10 floor now
+  // fails the fixed-graph anchor instead.
   const localRemovalReasons = [];
   if (inScopeExceptions.includes(E5)) {
     localRemovalReasons.push(...e5RemovalReasons(packages));
-  }
-  if (inScopeExceptions.includes(E6)) {
-    localRemovalReasons.push(...e6RemovalReasons(packages));
   }
   if (localRemovalReasons.length > 0) {
     for (const reason of localRemovalReasons) {

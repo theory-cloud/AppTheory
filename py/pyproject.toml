@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "apptheory"
-version = "7.8.0-rc.1"
+version = "7.8.0"
 requires-python = ">=3.12"
 description = "AppTheory — multi-language serverless application framework (Python package)"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
-  "tabletheory-py @ https://github.com/theory-cloud/TableTheory/releases/download/v7.1.0/tabletheory_py-7.1.0-py3-none-any.whl#sha256=421b9150959fb12d81aff8f0ee82670a7d76fff677abf24e34430c069d1d0395",
+  "tabletheory-py @ https://github.com/theory-cloud/TableTheory/releases/download/v7.2.0/tabletheory_py-7.2.0-py3-none-any.whl#sha256=55520eae290d7127011306742171e22380653871f974f501697f7bc0474a1484",
 ]
 
 [tool.setuptools]

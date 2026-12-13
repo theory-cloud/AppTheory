@@ -632,3 +632,102 @@ client binary. A profile that cannot be exercised for an environmental reason
 `BLOCKED` with the exact reason and is not counted as proof; a profile that acts
 wrongly is a failure. A `BLOCKED` profile means the authoritative proof must come
 from TMS's real-client run, which exercises the same facade against Autheory.
+
+## Running more than one harness at once
+
+Two harness runs on one host used to collide: they shared ports, a cookie jar, a
+state directory and a CA, and nothing stopped a third from exhausting memory. A
+**lane** is the unit of isolation and admission now. Everything two lanes could
+otherwise share belongs to the lane, and a lane is admitted only if the container
+engine can hold it beside the lanes already running.
+
+The runner implements the mechanism and names no application. A harness decides
+which roles it needs, what its stack reserves and how it is started.
+
+```bash
+# 1. Allocate the lane's own namespaces and print its record.
+apptheory-local lane up --lane-id <id> --role <role> [--role <role>...]
+
+# 2. Reserve the stack's claim on the engine and read the decision.
+apptheory-local lane admit --lane-id <id> [--reserve-bytes <n>]
+
+# 3. Bring the stack up inside the lane, one run per role.
+apptheory-local run --app <cdk-app-dir> --lane <id> ...
+
+# 4. Publish what serves each role, with the commit and tree of what serves it.
+apptheory-local lane role publish --lane-id <id> --role <role> --port <n> \
+    --commit <sha> --tree <sha>
+
+# 5. Resolve a role address, in its own lane only.
+apptheory-local lane role resolve --lane-id <id> --role <role>
+
+# 6. Before each command the lane runs, compare the daemon's identity.
+apptheory-local lane check --lane-id <id>
+
+# 7. Take the lane down: exactly what it started, and nothing else.
+apptheory-local lane down --lane-id <id>
+```
+
+What the lane gives each run:
+
+- one contiguous **port block**, so two lanes never bind the same listener;
+- **host names** of the form `<role>.<lane>.localhost`, so a browser session in
+  one lane cannot read a cookie set in another;
+- its own **name prefix** and its own **state directory** — the shared directory a
+  run is given, holding the CA and the IAM plane — so two lanes trust two CAs and
+  two cookie jars;
+- an **ownership marker**, so teardown removes exactly what the lane started.
+
+`run --lane <id>` takes the lane's prefix, state directory, host mappings and
+marker, and refuses to start when the lane holds no live reservation or when the
+daemon's identity differs from the lane's.
+
+### What a harness declares
+
+- **Roles.** The roles its stack serves. Each becomes a host name and can carry a
+  published address. A role is published in the lane that declared it and resolved
+  only in that lane.
+- **Its reserve.** What its stack needs, in bytes, from **one measurement it
+  records in its own repository**. A declared reserve of zero is not a
+  declaration and is refused. A harness that declares nothing gets the runner's
+  default reserve: 512 MiB, the one memory figure AppTheory holds, measured on this
+  repository's own examples harness and describing no application.
+- **Its start and stop commands.** The runner runs only what the harness tells it.
+
+### Admission, in one paragraph
+
+A lane is admitted only if `usage + reserved by live other lanes + own reserve` is
+at most `floor(0.75 x the engine's memory limit)`. The lane reserves first and then
+re-reads every live record, giving up its own record when the total would pass the
+fraction, so a race can only under-admit. The engine is identified by the `Id` the
+daemon reports for itself, so two spellings of one daemon share one book. A dead
+owner's record is ignored and left in place; a record that cannot be read counts as
+the default reserve, is reported, and is never deleted — the runner prints one
+manual remedy for one named record, and a person runs it after looking. Every
+decision is printed with every number.
+
+### Outside a lane
+
+A `run` that is not part of an admitted lane reserves the runner's default before
+it starts, because admission holds for every process that goes through the runner.
+Every other invocation behaves as it did before; `plan`, `invoke`, `session`,
+`down`, `tls` and `docker-profile` take no lane.
+
+### Running a dependency at its derived revision
+
+A harness that brings up a dependency should not carry a hand-maintained commit or
+archive digest. Ask the runner for the revision when you collect:
+
+```bash
+apptheory-local input resolve --repository <owner>/<name> --into <fresh-dir> --json
+```
+
+It refuses a checkout whose effective `origin` is not one of the repository's two
+canonical addresses, observes the head through the GitHub API alone, fetches
+exactly that commit and materializes it into your fresh directory, reporting the
+commit, the tree, the address used and the channel. If the API cannot answer, the
+input is refused: there is no second channel, and no flag or environment variable
+supplies a head.
+
+Where an operating system does not resolve `*.localhost`, refuse to start a client
+you cannot map, and say so. Never edit the host's hosts file.

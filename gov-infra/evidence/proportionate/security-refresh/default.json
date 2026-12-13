@@ -5,28 +5,29 @@
         "bash",
         "scripts/verify-security-refresh.sh"
       ],
-      "durationSeconds": 28.627,
+      "durationSeconds": 30.632,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-11T13:11:14Z",
+      "finishedAt": "2026-12-13T15:28:01Z",
       "id": "security-refresh",
-      "inputsDigest": "sha256:5ad93f94bd81a2db7b8f36b75ceef6456e7438204c3195b6eb030188ce38d453",
+      "inputsDigest": "sha256:72cc1ce7b9774c5fea15c511eaebb89c811a2d1080e25daa004fc3597a391ce0",
       "logAuthority": "host-local",
-      "logDigest": "sha256:9f9f067cb0d4fef2408257a2a4a4271a2e702e3ee1a4ee433b0c9e5315a4e1c9",
-      "logRef": "gov-infra/evidence/proportionate/local/security-refresh-security-refresh-20261211T131046Z-62808.log",
+      "logDigest": "sha256:5ef5bbecb46b98920e729d05466f8e655e852c43f064f2ffb6e1bf51b00ee34e",
+      "logRef": "gov-infra/evidence/proportionate/local/security-refresh-security-refresh-20261213T152731Z-42715.log",
       "reused": false,
-      "startedAt": "2026-12-11T13:10:46Z"
+      "startedAt": "2026-12-13T15:27:31Z"
     }
   ],
   "consumed": [],
   "dependency": {
-    "digest": "sha256:613098519495e59397d7d1928bb7463db19e1525ad21cf8e605f8a21b5823539",
-    "fileCount": 37
+    "digest": "sha256:322c724acd7e342ed19ac212278fac5646de7fa79a73c5c7fa944a84bfdaa2f0",
+    "fileCount": 37,
+    "normalizedDigest": "sha256:a597b225faeceed0bd78c27af1352f1a0759424a0e7193c0af2de33b306fd0d2"
   },
-  "description": "Dependency vulnerability refresh bounded by the tracked max age, verified on the promotion pull request so a stale scan record fails there",
+  "description": "Dependency vulnerability refresh bounded by the tracked max age, verified on the promotion pull request so a stale scan record fails there; a pure release-version transformation of release-only dependency inputs is verified from the record's structural dependency projection, where only AppTheory's own version fields may move and a record without that projection additionally proves no release version survives anywhere else in those inputs, instead of requiring a re-scan, and every other dependency delta still fails closed",
   "environment": {
     "go": "go1.27.5",
-    "node": "v24.21.0",
+    "node": "v24.13.1",
     "platform": {
       "arch": "arm64",
       "os": "darwin"
@@ -41,21 +42,21 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-11T13:11:14Z",
+  "recordedAt": "2026-12-13T15:28:01Z",
   "releaseOnly": {
-    "digest": "sha256:449c275fbda8a8eb6c0217fb2e49ae775cd25612c6301f1e0b0f232d3ba87277",
+    "digest": "sha256:a2c2a42084f1b19ee5ee88bfda46f5392036eb7a90aeeb8a75071bc4ac11b776",
     "fileCount": 566,
-    "normalizedDigest": "sha256:cf3a41f3b395c8e1803502395877ee7c807029bed9b6aa1eb0b8606b1e0e75ce",
-    "version": "7.7.0"
+    "normalizedDigest": "sha256:00f60ec093745fce6e91ffcbdcac3c8319678ce8f5492033bfbcaada8024fece",
+    "version": "7.8.0"
   },
   "reviews": [],
   "scan": {
     "maxAgeSeconds": 86400,
-    "scannedAt": "2026-12-11T13:11:14Z"
+    "scannedAt": "2026-12-13T15:28:01Z"
   },
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:40d8b6a44de39a0820d0120a37e82bc8b4d9779a629e9d2bad497c3b3a84f198",
+    "digest": "sha256:feeda850f85d78396794632659a6ee4ebd9e3e84b4bb89a2ffb3601fe4ad7fb0",
     "fileCount": 39,
     "paths": [
       "go.mod",
@@ -78,8 +79,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:f2683679c0e903fae64b8d0d0bd3818d402bc5083019a90f7be998ce9996513f",
-    "fileCount": 2956
+    "digest": "sha256:57413ff80faa488884ab82de41071ef1efc92d34433f25c663f1917635eee094",
+    "fileCount": 2971
   },
   "verdict": "PASS"
 }
