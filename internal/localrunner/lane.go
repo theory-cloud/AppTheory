@@ -71,6 +71,11 @@ const (
 	laneMarkerPattern   = 16
 	laneInstantLayout   = "2006-01-02T15:04:05Z"
 	laneStartTimeLayout = "Mon Jan _2 15:04:05 2006"
+
+	// laneClaimDirName holds one claim file per block a lane holds. The name starts
+	// with a dot, which no lane identifier may, so a claim directory can never be
+	// mistaken for a lane.
+	laneClaimDirName = ".claims"
 )
 
 // LaneOwner is who a record belongs to: the process, the instant the operating
@@ -268,13 +273,18 @@ func AllocateLane(ctx context.Context, req LaneUpRequest) (*LaneRecord, error) {
 		Owner:      owner,
 		CreatedAt:  time.Now().UTC().Format(laneInstantLayout),
 	}
+	// The lane's block is claimed before its record is written. A failure between
+	// the two gives the claim back: a claim is only ever released by the lane that
+	// made it, so a claim this lane abandoned would hold its block for good.
 	for _, sub := range []string{laneRolesDirName, laneSharedDirName, filepath.Join(laneSharedDirName, "ca"), filepath.Join(laneSharedDirName, "iam")} {
 		if mkdirErr := os.MkdirAll(filepath.Join(directory, sub), 0o750); mkdirErr != nil {
+			releaseLanePortBlock(root, laneID, ports)
 			return nil, fmt.Errorf("create the lane directory %s: %w", filepath.Join(directory, sub), mkdirErr)
 		}
 	}
 	// The record is written last: a lane exists only when its record does.
 	if err := writeJSONAtomic(filepath.Join(directory, laneRecordFileName), record); err != nil {
+		releaseLanePortBlock(root, laneID, ports)
 		return nil, err
 	}
 	return record, nil
@@ -545,6 +555,8 @@ func removeLaneWith(ctx context.Context, root, laneID string, docker laneResourc
 	// The lane's own reservation record, and only when it is still the one this
 	// lane wrote.
 	removeLaneReservation(root, lane)
+	// The lane's claim on its port block, again only when it is still this lane's.
+	releaseLanePortBlock(root, lane.LaneID, lane.Ports)
 	// The lane's own files, confined to the lane directory this package owns.
 	directory := laneDirectory(root, laneID)
 	if err := removeOwnedTree(root, directory); err != nil {
@@ -685,10 +697,15 @@ func lanePortIsFree(ctx context.Context, port int) bool {
 	return true
 }
 
-// allocateLanePorts claims one contiguous block that no other live lane declares
-// and no process on this host is listening on. The block a lane gets is derived
-// from its own identifier, so two lanes started at the same moment do not scan the
-// same range first.
+// allocateLanePorts claims one contiguous block that no other lane declares, no
+// process on this host is listening on, and no other allocation holds. The block a
+// lane gets is derived from its own identifier, so two lanes started at the same
+// moment do not scan the same range first.
+//
+// Probing a block and recording it are one step: the block is claimed by creating a
+// file for it exclusively, so of two allocations that reach the same block at the
+// same moment exactly one holds it, and the other scans on to the next free block.
+// The record written afterwards is the contract's, not the claim.
 func allocateLanePorts(ctx context.Context, root, laneID string, requestedBase, block int) (LanePorts, error) {
 	taken, err := liveLanePorts(root, laneID)
 	if err != nil {
@@ -706,11 +723,69 @@ func allocateLanePorts(ctx context.Context, root, laneID string, requestedBase, 
 		if candidate+block-1 > 65535 {
 			candidate = 1024 + (attempt*block)%(65535-block-1024)
 		}
-		if laneBlockAvailable(ctx, candidate, block, taken) {
-			return LanePorts{First: candidate, Last: candidate + block - 1}, nil
+		if !laneBlockAvailable(ctx, candidate, block, taken) {
+			continue
+		}
+		ports := LanePorts{First: candidate, Last: candidate + block - 1}
+		claimed, claimErr := claimLanePortBlock(root, laneID, ports)
+		if claimErr != nil {
+			return LanePorts{}, claimErr
+		}
+		if claimed {
+			return ports, nil
 		}
 	}
 	return LanePorts{}, fmt.Errorf("no free port block of %d ports was found for lane %s after %d attempts", block, laneID, lanePortScanLimit)
+}
+
+// laneBlockClaimPath is where one block's claim lives: the block's own bounds name
+// the file, so two lanes asking for the same block ask for the same file.
+func laneBlockClaimPath(root string, ports LanePorts) string {
+	return filepath.Join(root, laneClaimDirName, fmt.Sprintf("%d-%d", ports.First, ports.Last))
+}
+
+// claimLanePortBlock takes one block for one lane in a single step: the claim file
+// is created exclusively, so a block is never handed to two lanes, whatever runs
+// beside this allocation. A claim is never taken over: the lane that made it may be
+// between its claim and its record, and a block this runner cannot vouch for is a
+// block it does not hand out.
+func claimLanePortBlock(root, laneID string, ports LanePorts) (bool, error) {
+	dir := filepath.Join(root, laneClaimDirName)
+	if mkdirErr := os.MkdirAll(dir, 0o750); mkdirErr != nil {
+		return false, fmt.Errorf("create the port claim directory %s: %w", dir, mkdirErr)
+	}
+	path := laneBlockClaimPath(root, ports)
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640) //nolint:gosec // a path this package built under its own root
+	if err == nil {
+		_, writeErr := file.WriteString(laneID + "\n")
+		closeErr := file.Close()
+		if writeErr != nil || closeErr != nil {
+			_ = os.Remove(path) //nolint:errcheck // the claim could not be written, so it is not this lane's
+			return false, fmt.Errorf("claim port block %d-%d for lane %s: %w", ports.First, ports.Last, laneID, errors.Join(writeErr, closeErr))
+		}
+		return true, nil
+	}
+	if !errors.Is(err, os.ErrExist) {
+		return false, fmt.Errorf("claim port block %d-%d for lane %s: %w", ports.First, ports.Last, laneID, err)
+	}
+	// The block is already claimed. It is this lane's only when the claim names it;
+	// otherwise the allocation scans on.
+	held, readErr := os.ReadFile(path) //nolint:gosec // a path this package built under its own root
+	if readErr == nil && strings.TrimSpace(string(held)) == laneID {
+		return true, nil
+	}
+	return false, nil
+}
+
+// releaseLanePortBlock gives one block back, and only when the claim on it is still
+// this lane's own.
+func releaseLanePortBlock(root, laneID string, ports LanePorts) {
+	path := laneBlockClaimPath(root, ports)
+	held, err := os.ReadFile(path) //nolint:gosec // a path this package built under its own root
+	if err != nil || strings.TrimSpace(string(held)) != laneID {
+		return
+	}
+	_ = os.Remove(path) //nolint:errcheck // the lane's own claim, best effort at teardown
 }
 
 // lanePortScanStart derives a scan start from the lane identifier.

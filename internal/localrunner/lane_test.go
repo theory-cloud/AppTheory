@@ -3,10 +3,13 @@ package localrunner
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -406,5 +409,126 @@ func TestRoleAddressRefusesARoleThatIsNotARoleName(t *testing.T) {
 	}
 	if _, err := ResolveRoleAddress(root, lane.LaneID, "alpha"); err != nil {
 		t.Fatalf("resolve the declared role: %v", err)
+	}
+}
+
+// R2 (L1, ADV-1412-05): the claim on a block is one step, so two allocations that
+// reach the same block at the same moment cannot both hold it. Several allocations
+// started together end with distinct blocks and none of them fails, and each lane's
+// claim names the lane that holds it.
+func TestConcurrentAllocationsClaimDistinctBlocks(t *testing.T) {
+	const lanes = 8
+	for round := 0; round < 3; round++ {
+		root := t.TempDir()
+		base := 41200
+		results := make([]struct {
+			record *LaneRecord
+			err    error
+		}, lanes)
+		start := make(chan struct{})
+		var waiting sync.WaitGroup
+		for index := 0; index < lanes; index++ {
+			waiting.Add(1)
+			go func(index int) {
+				defer waiting.Done()
+				<-start
+				record, err := AllocateLane(context.Background(), LaneUpRequest{
+					LaneID:         fmt.Sprintf("synthetic-lane-%c", 'a'+index),
+					Roles:          []string{"alpha"},
+					Root:           root,
+					PortBlock:      4,
+					PortBase:       base,
+					OwnerPID:       4242,
+					OwnerStartedAt: "2026-01-01T00:00:00Z",
+					engine:         laneTestEngine(laneTestEngineID),
+				})
+				results[index] = struct {
+					record *LaneRecord
+					err    error
+				}{record, err}
+			}(index)
+		}
+		close(start)
+		waiting.Wait()
+
+		holders := map[int]string{}
+		for _, result := range results {
+			if result.err != nil {
+				t.Fatalf("round %d: a concurrent allocation failed: %v", round, result.err)
+			}
+			if owner, taken := holders[result.record.Ports.First]; taken {
+				t.Fatalf("round %d: lanes %s and %s recorded the same block starting at %d",
+					round, owner, result.record.LaneID, result.record.Ports.First)
+			}
+			holders[result.record.Ports.First] = result.record.LaneID
+			held, err := os.ReadFile(laneBlockClaimPath(root, result.record.Ports))
+			if err != nil {
+				t.Fatalf("round %d: lane %s holds no claim on its block: %v", round, result.record.LaneID, err)
+			}
+			if strings.TrimSpace(string(held)) != result.record.LaneID {
+				t.Fatalf("round %d: the claim on block %d-%d names %q, not lane %s",
+					round, result.record.Ports.First, result.record.Ports.Last, strings.TrimSpace(string(held)), result.record.LaneID)
+			}
+		}
+		if len(holders) != lanes {
+			t.Fatalf("round %d: %d lanes share %d blocks", round, lanes, len(holders))
+		}
+	}
+}
+
+// R2 (L7, ADV-1412-05): a claim belongs to the lane that made it. Teardown gives the
+// block back and leaves a sibling's claim alone, and an allocation that cannot finish
+// gives its own claim back instead of holding a block the runner cannot attribute.
+func TestPortBlockClaimIsGivenBackOnlyByTheLaneThatMadeIt(t *testing.T) {
+	root := t.TempDir()
+	lane := laneTestUp(t, root, "synthetic-lane-a", "alpha")
+	sibling := laneTestUp(t, root, "synthetic-lane-b", "alpha")
+
+	if _, err := removeLaneWith(context.Background(), root, lane.LaneID, &laneTestRemover{owned: lane.Owner.Marker}); err != nil {
+		t.Fatalf("take the lane down: %v", err)
+	}
+	if _, statErr := os.Stat(laneBlockClaimPath(root, lane.Ports)); statErr == nil {
+		t.Fatal("the taken-down lane's own block is still claimed")
+	}
+	if _, statErr := os.Stat(laneBlockClaimPath(root, sibling.Ports)); statErr != nil {
+		t.Fatalf("a sibling lane's claim was removed: %v", statErr)
+	}
+
+	// A lane that cannot be created gives its block back: a claim this runner
+	// abandoned would hold a block for good, because a claim is released only by the
+	// lane that made it.
+	stuck := "synthetic-lane-stuck"
+	stuckDirectory := filepath.Join(root, stuck)
+	if err := os.MkdirAll(stuckDirectory, 0o750); err != nil {
+		t.Fatalf("create the lane directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(stuckDirectory, laneRolesDirName), []byte("not a directory"), 0o600); err != nil {
+		t.Fatalf("obstruct the lane's roles directory: %v", err)
+	}
+	_, err := AllocateLane(context.Background(), LaneUpRequest{
+		LaneID:         stuck,
+		Roles:          []string{"alpha"},
+		Root:           root,
+		PortBlock:      4,
+		PortBase:       sibling.Ports.Last + 1,
+		OwnerPID:       4242,
+		OwnerStartedAt: "2026-01-01T00:00:00Z",
+		engine:         laneTestEngine(laneTestEngineID),
+	})
+	if err == nil {
+		t.Fatal("a lane whose directory could not be created was allocated")
+	}
+	claims, readErr := os.ReadDir(filepath.Join(root, laneClaimDirName))
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		t.Fatalf("read the claims: %v", readErr)
+	}
+	for _, entry := range claims {
+		held, readFileErr := os.ReadFile(filepath.Join(root, laneClaimDirName, entry.Name())) //nolint:gosec // a directory this package wrote
+		if readFileErr != nil {
+			t.Fatalf("read the claim %s: %v", entry.Name(), readFileErr)
+		}
+		if strings.TrimSpace(string(held)) == stuck {
+			t.Fatalf("the claim %s was left behind by a lane that was never created", entry.Name())
+		}
 	}
 }
