@@ -581,15 +581,7 @@ func (r *Runner) deliverySQSClient() (*sqs.Client, error) {
 // normalizeOptions applies defaults and rejects unusable combinations before
 // any synthesis or container work.
 //
-// localHostScope is the host-name scope these options carry: the host names the
-// joined lane's record declares. Options outside a lane return nil, which is the
-// shape that keeps the single-label rule unchanged.
-//
 //nolint:gocyclo // one validation per option.
-func (options Options) localHostScope() *laneHostScope {
-	return laneHostScopeFor(options.Lane, options.LaneHosts)
-}
-
 func normalizeOptions(options Options) (Options, error) {
 	options.Stdout = outputOrDefault(options.Stdout)
 	if options.Handler != nil {

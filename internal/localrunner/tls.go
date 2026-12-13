@@ -216,6 +216,13 @@ func laneHostScopeFor(laneID string, hostnames []string) *laneHostScope {
 	return scope
 }
 
+// localHostScope is the host-name scope these options carry: the host names the
+// joined lane's record declares. Options outside a lane return nil, which is the
+// shape that keeps the single-label rule unchanged.
+func (options Options) localHostScope() *laneHostScope {
+	return laneHostScopeFor(options.Lane, options.LaneHosts)
+}
+
 // declares reports whether the lane's record names host.
 func (s *laneHostScope) declares(host string) bool {
 	return s != nil && s.names[host]
