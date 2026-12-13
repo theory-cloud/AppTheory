@@ -429,6 +429,14 @@ func ResolveRoleAddress(root, laneID, role string) (*RoleAddress, error) {
 	if !LaneIDValid(laneID) {
 		return nil, fmt.Errorf("lane id %q is not a lane identifier", laneID)
 	}
+	// The role is validated here, before it joins a path, exactly as publication
+	// validates it: a role is a name the contract defines, so a name carrying a
+	// path separator or `..` can never resolve outside the lane's own roles
+	// directory.
+	role = strings.TrimSpace(role)
+	if !LaneRoleValid(role) {
+		return nil, fmt.Errorf("role %q is not a role name", role)
+	}
 	address := &RoleAddress{}
 	path := filepath.Join(laneDirectory(root, laneID), laneRolesDirName, role+".json")
 	encoded, err := os.ReadFile(path) //nolint:gosec // a validated lane id and role resolve to one record

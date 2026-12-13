@@ -362,3 +362,49 @@ func TestLoadLaneRefusesAnUnknownOrMismatchedRecord(t *testing.T) {
 		t.Fatal("a mismatched lane record was accepted")
 	}
 }
+
+// R2 (L2, ADV-1412-01): a role resolves only inside its own lane's roles directory.
+// A role name is a name the contract defines, so it is validated before it joins a
+// path: a name carrying `..` or a separator cannot read a document that was never
+// published in the lane, and it cannot leave the roles directory to do it.
+func TestRoleAddressRefusesARoleThatIsNotARoleName(t *testing.T) {
+	root := t.TempDir()
+	lane := laneTestUp(t, root, "synthetic-lane-a", "alpha")
+	// A document that looks exactly like a published role address, sitting outside
+	// the lane's own roles directory. Only a role name that walks the path can reach
+	// it, so resolving one is what proves the walk happened.
+	escaped := filepath.Join(root, lane.LaneID, "escaped")
+	if err := os.MkdirAll(escaped, 0o750); err != nil {
+		t.Fatalf("create the escape directory: %v", err)
+	}
+	planted := &RoleAddress{
+		Version:     LaneRecordVersion,
+		Kind:        RoleAddressKind,
+		LaneID:      lane.LaneID,
+		Role:        "alpha",
+		Address:     "https://alpha." + lane.LaneID + ".localhost:" + strconv.Itoa(lane.Ports.First),
+		Commit:      laneTestCommit,
+		Tree:        laneTestTree,
+		PublishedAt: "2026-01-01T00:00:00Z",
+	}
+	encoded, err := planted.JSON()
+	if err != nil {
+		t.Fatalf("render the planted address: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(escaped, "alpha.json"), encoded, 0o600); err != nil {
+		t.Fatalf("plant the address outside the roles directory: %v", err)
+	}
+
+	for _, role := range []string{"../escaped/alpha", "..", "alpha/../escaped/alpha", "../" + lane.LaneID + "/escaped/alpha"} {
+		if _, resolveErr := ResolveRoleAddress(root, lane.LaneID, role); resolveErr == nil {
+			t.Fatalf("role %q resolved a document outside the lane's roles directory", role)
+		}
+	}
+	// A declared role still resolves, so the refusal is the name's and not the read's.
+	if _, err := PublishRoleAddress(root, lane.LaneID, "alpha", lane.Ports.First, laneTestCommit, laneTestTree); err != nil {
+		t.Fatalf("publish the declared role: %v", err)
+	}
+	if _, err := ResolveRoleAddress(root, lane.LaneID, "alpha"); err != nil {
+		t.Fatalf("resolve the declared role: %v", err)
+	}
+}
