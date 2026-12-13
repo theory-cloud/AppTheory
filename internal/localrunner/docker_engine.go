@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // EngineIDPattern is the shape of the identifier a daemon reports for itself. A
@@ -90,6 +91,19 @@ func EngineIdentity(ctx context.Context, dockerHost, arch string) (EngineInfo, e
 	return engineIdentitySeam(ctx, dockerHost, arch)
 }
 
+// containerUsageNoReading is how the engine renders a container it has not sampled
+// yet: Docker prints `--` for a container whose cgroup it has not read, which is a
+// container that has only just started.
+const containerUsageNoReading = "--"
+
+const (
+	// containerUsageAttempts bounds how many samples one read takes while a
+	// container the engine has not sampled yet is waited for.
+	containerUsageAttempts = 4
+	// containerUsagePause is how long one read waits between samples.
+	containerUsagePause = 250 * time.Millisecond
+)
+
 // ContainerMemoryUsage reads the memory the engine's running containers are using
 // now, through the Docker API alone.
 //
@@ -98,32 +112,82 @@ func EngineIdentity(ctx context.Context, dockerHost, arch string) (EngineInfo, e
 // where the engine breaks it out. This is the candidate the lane contract names,
 // and it is the honest one: a process that never went through the runner is
 // counted by current usage only when it is already running.
+//
+// A container that has only just started is listed before the engine has sampled
+// its cgroup, and its usage is rendered `--` until it has. The absence of a reading
+// is not a reading the runner can add, and it is not a number it may guess at
+// either: the sample is taken again, a bounded number of times, and a container the
+// engine still reports nothing for is refused rather than counted as free.
 func (d *Docker) ContainerMemoryUsage(ctx context.Context) (int64, error) {
+	waiting := ""
+	for attempt := 0; attempt < containerUsageAttempts; attempt++ {
+		total, unsampled, err := d.containerMemoryUsageSample(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if unsampled == "" {
+			return total, nil
+		}
+		waiting = unsampled
+		if attempt+1 == containerUsageAttempts {
+			break
+		}
+		if err := waitForContainerUsage(ctx, containerUsagePause); err != nil {
+			return 0, err
+		}
+	}
+	return 0, fmt.Errorf("the engine reported no memory reading for container %s after %d samples: a container it has not sampled yet is waited for, never counted as free", waiting, containerUsageAttempts)
+}
+
+// containerMemoryUsageSample reads one sample, and reports the first container the
+// engine had no reading for, if any.
+func (d *Docker) containerMemoryUsageSample(ctx context.Context) (int64, string, error) {
 	stdout, stderr, err := d.exec(ctx, []string{
 		"docker", "stats", "--no-stream", "--format", "{{.ID}}|{{.MemUsage}}",
 	})
 	if err != nil {
-		return 0, fmt.Errorf("read the engine's current memory usage: %s", firstNonEmpty(dockerFirstLine(stderr), dockerFirstLine(stdout), err.Error()))
+		return 0, "", fmt.Errorf("read the engine's current memory usage: %s", firstNonEmpty(dockerFirstLine(stderr), dockerFirstLine(stdout), err.Error()))
 	}
 	total := int64(0)
+	unsampled := ""
 	for _, line := range splitLines(stdout) {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
-		_, usage, found := strings.Cut(line, "|")
+		id, usage, found := strings.Cut(line, "|")
 		if !found {
-			return 0, fmt.Errorf("the engine reported the usage line %q, which carries no separated usage field", line)
+			return 0, "", fmt.Errorf("the engine reported the usage line %q, which carries no separated usage field", line)
 		}
 		// "12.34MiB / 7.65GiB" - the first value is the container's own usage.
 		used, _, _ := strings.Cut(strings.TrimSpace(usage), "/")
-		bytes, parseErr := parseDockerMemory(strings.TrimSpace(used))
+		used = strings.TrimSpace(used)
+		if used == containerUsageNoReading {
+			if unsampled == "" {
+				unsampled = strings.TrimSpace(id)
+			}
+			continue
+		}
+		bytes, parseErr := parseDockerMemory(used)
 		if parseErr != nil {
-			return 0, fmt.Errorf("read the engine's reported usage %q: %w", strings.TrimSpace(used), parseErr)
+			return 0, "", fmt.Errorf("read the engine's reported usage %q: %w", used, parseErr)
 		}
 		total += bytes
 	}
-	return total, nil
+	return total, unsampled, nil
+}
+
+// waitForContainerUsage waits one pause before the next sample, or stops when the
+// command that asked for the reading is done.
+func waitForContainerUsage(ctx context.Context, pause time.Duration) error {
+	timer := time.NewTimer(pause)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("wait for a memory reading: %w", ctx.Err())
+	case <-timer.C:
+		return nil
+	}
 }
 
 // parseDockerMemory converts one Docker memory rendering ("0B", "512KiB",

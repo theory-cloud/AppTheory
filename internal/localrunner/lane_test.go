@@ -532,3 +532,41 @@ func TestPortBlockClaimIsGivenBackOnlyByTheLaneThatMadeIt(t *testing.T) {
 		}
 	}
 }
+
+// R2 (usage read, ADV-1412-03's caller): a container the engine has only just
+// started is listed before its cgroup has been sampled, and its usage is rendered
+// `--` until it has. That absence is waited for, a bounded number of times, and it
+// is not the absence of a number the runner may fill in: a container the engine
+// never samples is refused rather than counted as free.
+func TestContainerMemoryUsageWaitsForAContainerItHasNotSampled(t *testing.T) {
+	samples := 0
+	docker := &Docker{exec: func(context.Context, []string) (string, string, error) {
+		samples++
+		if samples == 1 {
+			return "aaa|2MiB / 7.65GiB\nbbb|--\n", "", nil
+		}
+		return "aaa|2MiB / 7.65GiB\nbbb|3MiB / 7.65GiB\n", "", nil
+	}}
+	usage, err := docker.ContainerMemoryUsage(context.Background())
+	if err != nil {
+		t.Fatalf("read the usage of a container the engine had not sampled yet: %v", err)
+	}
+	if want := int64(5 * 1024 * 1024); usage != want {
+		t.Fatalf("usage = %d, want %d", usage, want)
+	}
+	if samples < 2 {
+		t.Fatalf("the read took %d sample(s), so it accepted the absence of a reading", samples)
+	}
+
+	// A container the engine never samples is refused, and the refusal names it.
+	never := &Docker{exec: func(context.Context, []string) (string, string, error) {
+		return "aaa|2MiB / 7.65GiB\nbbb|--\n", "", nil
+	}}
+	_, err = never.ContainerMemoryUsage(context.Background())
+	if err == nil {
+		t.Fatal("a container the engine never sampled was counted as free")
+	}
+	if !strings.Contains(err.Error(), "bbb") {
+		t.Fatalf("the refusal = %v, want it to name the unsampled container", err)
+	}
+}
