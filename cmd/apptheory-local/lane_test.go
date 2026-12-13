@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -74,4 +76,37 @@ func buildLocalRunner(t *testing.T) string {
 		t.Fatalf("build the runner: %v (%s)", err, output)
 	}
 	return binary
+}
+
+// ADV-1412-03: admission holds for every process that goes through the runner, so an
+// invoke outside a lane reserves the runner's default before it starts, exactly as a
+// run and a session do. The lane root here cannot be a cache root, so the reservation
+// is attempted and refused: that is what makes the attempt visible without a stack
+// being started.
+func TestInvokeReservesTheDefaultBeforeItStarts(t *testing.T) {
+	holder := t.TempDir()
+	blocked := filepath.Join(holder, "blocked")
+	if err := os.WriteFile(blocked, []byte("not a directory"), 0o600); err != nil {
+		t.Fatalf("write the obstruction: %v", err)
+	}
+	config := &commandConfig{laneRoot: filepath.Join(blocked, "lanes")}
+	release, err := config.admitRun(context.Background(), commandInvoke)
+	if release == nil {
+		t.Fatal("admission returned no release for an invoke")
+	}
+	release()
+	if err == nil {
+		t.Fatal("an invoke outside a lane started without reserving the runner's default")
+	}
+
+	// A command that starts no process through the runner reserves nothing.
+	quiet := &commandConfig{}
+	noop, quietErr := quiet.admitRun(context.Background(), "plan")
+	if quietErr != nil {
+		t.Fatalf("plan was refused admission: %v", quietErr)
+	}
+	if noop == nil {
+		t.Fatal("admission returned no release for plan")
+	}
+	noop()
 }

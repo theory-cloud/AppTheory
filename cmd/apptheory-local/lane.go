@@ -532,12 +532,13 @@ func printRoleAddress(asJSON bool, address *localrunner.RoleAddress) {
 	fmt.Printf("%-16s %-52s commit=%s tree=%s\n", address.Role, address.Address, address.Commit, address.Tree)
 }
 
-// admitRun applies admission to a run or a session. A run inside a lane holds the
-// claim its harness was admitted on; a run outside one reserves the runner's own
-// default, because admission holds for every process that goes through the runner.
-// The returned function releases the claim.
+// admitRun applies admission to a run, a session and an invoke. A process inside a
+// lane holds the claim its harness was admitted on, and `applyLane` refuses a lane
+// that holds none; a process outside one reserves the runner's own default, because
+// admission holds for every process that goes through the runner. The returned
+// function releases the claim.
 func (c *commandConfig) admitRun(ctx context.Context, command string) (func(), error) {
-	if command != commandRun && command != commandSession {
+	if command != commandRun && command != commandSession && command != commandInvoke {
 		return func() {}, nil
 	}
 	if c.lane != "" {
