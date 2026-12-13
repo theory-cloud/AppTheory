@@ -335,3 +335,30 @@ func TestArbiterReportCountsAndNamesARemedy(t *testing.T) {
 	}
 	_ = root
 }
+
+// L3-L7 (the sanctioned behaviour change of this work): an unlaned run reserves the
+// runner's default, so a host whose cache directory is not writable now stops instead
+// of running. The refusal says which requirement it failed, not only which path it
+// tried.
+func TestAdmissionNamesAWritableCacheDirectory(t *testing.T) {
+	holder := t.TempDir()
+	blocked := filepath.Join(holder, "blocked")
+	if err := os.WriteFile(blocked, []byte("not a directory"), 0o600); err != nil {
+		t.Fatalf("write the obstruction: %v", err)
+	}
+	_, err := AdmitLane(context.Background(), AdmissionRequest{
+		LaneID:         "synthetic-lane-a",
+		Root:           blocked,
+		OwnerStartedAt: "2026-01-01T00:00:00Z",
+		engine: func(context.Context) (EngineInfo, error) {
+			return EngineInfo{ID: laneTestEngineID, MemoryLimitBytes: laneTestLimit, Architecture: "arm64"}, nil
+		},
+		usage: func(context.Context) (int64, error) { return 0, nil },
+	})
+	if err == nil {
+		t.Fatal("an admission into an unwritable cache root was accepted")
+	}
+	if !strings.Contains(err.Error(), "writable cache directory") {
+		t.Fatalf("the refusal = %v, want it to name the writable cache directory a reservation needs", err)
+	}
+}

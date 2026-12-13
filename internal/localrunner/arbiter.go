@@ -242,7 +242,11 @@ func AdmitLane(ctx context.Context, req AdmissionRequest) (*Admission, error) {
 	}
 	dir := arbiterDirectory(root, engine.ID)
 	if mkdirErr := os.MkdirAll(dir, 0o750); mkdirErr != nil {
-		return nil, fmt.Errorf("create the reservation registry %s: %w", dir, mkdirErr)
+		// The registry is the one thing admission cannot do without, so the message
+		// names the requirement rather than only the failed path: a host whose cache
+		// directory is not writable stops every admission, including the default
+		// reserve a run outside a lane makes for itself.
+		return nil, fmt.Errorf("create the reservation registry %s: %w; a reservation needs a writable cache directory, which is the user cache directory unless the lane root names another", dir, mkdirErr)
 	}
 	owner, err := admissionOwner(&req, laneID)
 	if err != nil {
