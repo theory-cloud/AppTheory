@@ -601,8 +601,8 @@ func TestLoadLaneRefusesALaneIDThatIsNotALaneIdentifier(t *testing.T) {
 		t.Fatalf("render the planted record: %v", err)
 	}
 	plantedPath := filepath.Join(outside, laneRecordFileName)
-	if err := os.WriteFile(plantedPath, encoded, 0o600); err != nil {
-		t.Fatalf("plant the record outside the lanes root: %v", err)
+	if writeErr := os.WriteFile(plantedPath, encoded, 0o600); writeErr != nil {
+		t.Fatalf("plant the record outside the lanes root: %v", writeErr)
 	}
 
 	walking := []string{
