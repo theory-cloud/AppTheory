@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,6 +47,7 @@ func TestCommandSurfaceStaysAdditive(t *testing.T) {
 		{[]string{"lane"}, 2},
 		{[]string{"lane", "help"}, 0},
 		{[]string{"lane", "role"}, 2},
+		{[]string{"lane", "role", "withdraw"}, 2},
 		{[]string{"input", "resolve"}, 2},
 		{[]string{"plan"}, 2},
 	}
@@ -131,4 +133,101 @@ func TestApplyLaneRefusesALaneIDThatIsNotALaneIdentifier(t *testing.T) {
 			t.Fatalf("applyLane applied a name prefix for lane id %q", laneID)
 		}
 	}
+}
+
+// R1: a run that joins a lane takes the lane record's host names into its options,
+// so the runner's one host validator accepts exactly the names that lane declares.
+func TestApplyLaneTakesTheLanesOwnHostNames(t *testing.T) {
+	root := t.TempDir()
+	record := writeLaneTestRecord(t, root, "synthetic-lane-a", "alpha", "beta")
+	config := &commandConfig{laneRoot: root, lane: record.LaneID}
+	options := &localrunner.Options{}
+	// applyLane compares the daemon's identity and the lane's reservation before it
+	// applies anything, and this test has neither; the host names are applied from
+	// the record, which is what the test reads.
+	_ = config.applyLane(options)
+	if len(options.LaneHosts) != len(record.Hostnames) {
+		t.Fatalf("options carry %v, want the lane's host names %v", options.LaneHosts, record.Hostnames)
+	}
+	for index, hostname := range record.Hostnames {
+		if options.LaneHosts[index] != hostname {
+			t.Fatalf("options host names %v, want %v", options.LaneHosts, record.Hostnames)
+		}
+	}
+}
+
+// R4: `plan` joins a lane, so a harness previews inside its lane exactly what it then
+// runs. Before this change the lane selection was refused outside run and session.
+func TestPlanAcceptsTheLaneSelection(t *testing.T) {
+	binary := buildLocalRunner(t)
+	appDir := t.TempDir()
+	laneRoot := t.TempDir()
+	output, code := runLocalRunner(t, binary, "plan", "--app", appDir, "--lane", "synthetic-lane-a", "--lane-root", laneRoot)
+	if strings.Contains(output, "only valid on run and session") {
+		t.Fatalf("plan still refuses the lane selection: %s", output)
+	}
+	if !strings.Contains(output, "not a lane identifier") && !strings.Contains(output, "does not exist") {
+		t.Fatalf("plan did not reach the lane record at all (exit %d): %s", code, output)
+	}
+
+	// The same arguments reach the same verdict through `run`, because both
+	// commands join the lane through the one applyLane and normalize the same
+	// options.
+	runOutput, runCode := runLocalRunner(t, binary, "run", "--app", appDir, "--lane", "synthetic-lane-a", "--lane-root", laneRoot)
+	if runCode != code || runOutput != output {
+		t.Fatalf("plan and run disagree:\nplan (%d): %s\nrun (%d): %s", code, output, runCode, runOutput)
+	}
+	// A lane selection on a command that joins no lane is still refused.
+	downOutput, downCode := runLocalRunner(t, binary, "down", "--app", appDir, "--lane", "synthetic-lane-a")
+	if downCode != 2 || !strings.Contains(downOutput, "only valid on run, session and plan") {
+		t.Fatalf("down accepted the lane selection (exit %d): %s", downCode, downOutput)
+	}
+}
+
+// runLocalRunner runs the built binary and returns its combined output and its exit
+// code, which is how a refused shape is read.
+func runLocalRunner(t *testing.T, binary string, args ...string) (string, int) {
+	t.Helper()
+	command := exec.CommandContext(t.Context(), binary, args...) //nolint:gosec // the test's own binary
+	combined, runErr := command.CombinedOutput()
+	code := 0
+	if command.ProcessState != nil {
+		code = command.ProcessState.ExitCode()
+	} else if runErr != nil {
+		t.Fatalf("%v could not start: %v", args, runErr)
+	}
+	return string(combined), code
+}
+
+// writeLaneTestRecord writes one lane record the command reads, without a daemon:
+// allocation needs an engine identity to account against, and this test only needs
+// the record's host names.
+func writeLaneTestRecord(t *testing.T, root, laneID string, roles ...string) *localrunner.LaneRecord {
+	t.Helper()
+	record := &localrunner.LaneRecord{
+		Version:    localrunner.LaneRecordVersion,
+		Kind:       localrunner.LaneKind,
+		LaneID:     laneID,
+		NamePrefix: laneID,
+		Ports:      localrunner.LanePorts{First: 18000, Last: 18063},
+		StateDir:   filepath.Join(root, laneID, "shared"),
+		Engine:     localrunner.LaneEngine{ID: "9d3c2a60-2f5e-4c8b-9a71-3f6d1e8b0c24", Architecture: "arm64"},
+		Owner:      localrunner.LaneOwner{PID: 4242, StartedAt: "2026-01-01T00:00:00Z", Marker: "lane:" + laneID + ":0000000000000000"},
+		CreatedAt:  "2026-01-01T00:00:00Z",
+	}
+	for _, role := range roles {
+		record.Hostnames = append(record.Hostnames, localrunner.LaneHostName(laneID, role))
+	}
+	directory := filepath.Join(root, laneID)
+	if err := os.MkdirAll(filepath.Join(directory, "roles"), 0o750); err != nil {
+		t.Fatalf("create the lane directory: %v", err)
+	}
+	document, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		t.Fatalf("encode the lane record: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "lane.json"), document, 0o600); err != nil {
+		t.Fatalf("write the lane record: %v", err)
+	}
+	return record
 }

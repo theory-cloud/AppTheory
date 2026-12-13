@@ -413,6 +413,51 @@ func PublishRoleAddress(root string, laneID, role string, port int, commit, tree
 	return address, nil
 }
 
+// WithdrawRoleAddress removes one lane's published address for one role, and only
+// when the stored record is exactly what the caller says it built: an address
+// names what serves it (L2), so a harness withdraws the commit and tree it
+// published, and nothing else.
+//
+// It removes that one record and nothing else: not the lane record, the
+// reservation, the port-block claim, a directory, a container or another role's
+// address. It compares no pid, because a harness's stop command is a later
+// process than the one that published. After it, a role is not published, `lane
+// role list` omits it, and the port a lane's block gave it can serve another role.
+func WithdrawRoleAddress(root, laneID, role, commit, tree string) (*RoleAddress, error) {
+	resolvedRoot, err := laneRootOr(root)
+	if err != nil {
+		return nil, err
+	}
+	// The lane record is read first: withdrawal is a change to one lane, and a
+	// lane that does not exist has no address to withdraw.
+	if _, err := LoadLane(resolvedRoot, laneID); err != nil {
+		return nil, err
+	}
+	role = strings.TrimSpace(role)
+	if !LaneRoleValid(role) {
+		return nil, fmt.Errorf("role %q is not a role name", role)
+	}
+	commit = strings.TrimSpace(commit)
+	tree = strings.TrimSpace(tree)
+	if !harnessInputCommitPattern.MatchString(commit) || !harnessInputCommitPattern.MatchString(tree) {
+		return nil, errors.New("a role address carries the full 40-hex commit and tree of what serves it")
+	}
+	address, err := ResolveRoleAddress(resolvedRoot, laneID, role)
+	if err != nil {
+		return nil, err
+	}
+	if address.Commit != commit || address.Tree != tree {
+		return nil, fmt.Errorf(
+			"lane %s records role %q at %s for commit %s tree %s, not commit %s tree %s: a withdrawal names exactly what was published, and what is recorded stands",
+			laneID, role, address.Address, address.Commit, address.Tree, commit, tree)
+	}
+	path := filepath.Join(laneDirectory(resolvedRoot, laneID), laneRolesDirName, role+".json")
+	if err := os.Remove(path); err != nil { //nolint:gosec // a validated lane id and role resolve to one record
+		return nil, fmt.Errorf("withdraw role %q in lane %s: %w", role, laneID, err)
+	}
+	return address, nil
+}
+
 // laneDeclaresRole reports whether a lane's record names the role's host name.
 func laneDeclaresRole(lane *LaneRecord, laneID, role string) bool {
 	want := LaneHostName(laneID, role)

@@ -28,9 +28,10 @@ application: a harness states which roles it needs.
 Usage:
   apptheory-local lane up   --lane-id <id> --role <role> [--role <role>...] [flags]
   apptheory-local lane hosts --lane-id <id> [--json]
-  apptheory-local lane role publish --lane-id <id> --role <role> --port <n> --commit <sha> --tree <sha>
-  apptheory-local lane role resolve --lane-id <id> --role <role> [--json]
-  apptheory-local lane role list    --lane-id <id> [--json]
+  apptheory-local lane role publish  --lane-id <id> --role <role> --port <n> --commit <sha> --tree <sha> [--json]
+  apptheory-local lane role withdraw --lane-id <id> --role <role> --commit <sha> --tree <sha> [--json]
+  apptheory-local lane role resolve  --lane-id <id> --role <role> [--json]
+  apptheory-local lane role list     --lane-id <id> [--json]
   apptheory-local lane admit --lane-id <id> [--reserve-bytes <n>] [--wait <duration>] [flags]
   apptheory-local lane check --lane-id <id> [flags]
   apptheory-local lane arbiter [--json] [flags]
@@ -48,6 +49,14 @@ one manual remedy for one named record it could not read; it deletes nothing.
 containers and networks carrying its marker, its published role addresses and its
 own directories, and nothing else. A role is published in a lane that declared it
 and resolved only in its own lane.
+
+"role publish" writes one role's address, carrying the commit and tree of what
+serves it. "role withdraw" removes exactly that address, and only when the stored
+record carries the commit and tree the caller names, so a harness's stop command
+(a later process than the one that published) withdraws what it built without
+touching the lane, its reservation, its port-block claim or another role's
+address. One role per port: a port in a lane's block serves one role at a time,
+and withdrawing an address frees its port for another role.
 
 Flags:
 `
@@ -430,6 +439,8 @@ func runLaneRole(args []string) int {
 	switch action {
 	case "publish":
 		return runLaneRolePublish(args[1:])
+	case "withdraw":
+		return runLaneRoleWithdraw(args[1:])
 	case "resolve":
 		return runLaneRoleResolve(args[1:])
 	case "list":
@@ -462,6 +473,34 @@ func runLaneRolePublish(args []string) int {
 		return 1
 	}
 	printRoleAddress(lane.json, address)
+	return 0
+}
+
+func runLaneRoleWithdraw(args []string) int {
+	flags := flag.NewFlagSet("apptheory-local lane role withdraw", flag.ContinueOnError)
+	flags.SetOutput(os.Stderr)
+	lane := &laneFlags{}
+	registerLaneFlags(flags, lane, false)
+	role := flags.String("role", "", "the role whose address is withdrawn")
+	commit := flags.String("commit", "", "the commit of what serves the role; it must match the record")
+	tree := flags.String("tree", "", "the tree of what serves the role; it must match the record")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if lane.laneID == "" || *role == "" {
+		fmt.Fprintln(os.Stderr, "apptheory-local lane role withdraw: --lane-id and --role are required")
+		return 2
+	}
+	address, err := localrunner.WithdrawRoleAddress(lane.root, lane.laneID, *role, *commit, *tree)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "apptheory-local lane role withdraw: %v\n", err)
+		return 1
+	}
+	if lane.json {
+		printRoleAddress(true, address)
+		return 0
+	}
+	fmt.Printf("withdrawn %-16s %-52s commit=%s tree=%s\n", address.Role, address.Address, address.Commit, address.Tree)
 	return 0
 }
 
