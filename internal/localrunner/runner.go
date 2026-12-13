@@ -29,15 +29,12 @@ const (
 	defaultMaxConcurrent = maxConcurrency
 	// cleanupTimeout bounds the run-wide container listing. Each removal has its
 	// own cleanupStepTimeout so one slow Docker call cannot starve the rest.
-	cleanupTimeout     = 10 * time.Second
-	cleanupStepTimeout = 5 * time.Second
-	labelRun           = "apptheory.local.run"
-	labelApp           = "apptheory.local.app"
-	labelManaged       = "apptheory.local.managed"
-	labelSharedNetwork = "apptheory.local.shared"
-	// labelLane marks every container and network one lane's runs created, so a
-	// lane removes exactly what it started and nothing else.
-	labelLane           = "apptheory.local.lane"
+	cleanupTimeout      = 10 * time.Second
+	cleanupStepTimeout  = 5 * time.Second
+	labelRun            = "apptheory.local.run"
+	labelApp            = "apptheory.local.app"
+	labelManaged        = "apptheory.local.managed"
+	labelSharedNetwork  = "apptheory.local.shared"
 	backendDynamoDB     = "dynamodb"
 	backendDynamoDBName = "dynamodb-local"
 )
@@ -179,13 +176,9 @@ type Options struct {
 	// architecture. Empty lets the run discover exactly one daemon.
 	DockerHost string
 
-	// Lane is the lane this run belongs to. Empty means the run is a lane of its
-	// own: it still reserves the runner's default reserve before it starts, and
-	// its containers carry no lane marker.
+	// Lane is the lane this run belongs to; empty means it is a lane of its own.
 	Lane string
-	// LaneMarker is the ownership marker the lane's record carries. Every
-	// container and network this run creates carries it, so the lane removes
-	// exactly what it started and nothing else.
+	// LaneMarker is the marker the lane's containers and networks carry.
 	LaneMarker string
 }
 
@@ -1888,15 +1881,7 @@ func (r *Runner) RuntimeMode() string {
 }
 
 func (r *Runner) labels() map[string]string {
-	labels := map[string]string{
-		labelRun:     r.runID,
-		labelApp:     r.appHash,
-		labelManaged: "true",
-	}
-	if r.options.LaneMarker != "" {
-		labels[labelLane] = r.options.LaneMarker
-	}
-	return labels
+	return jobLabels(r.runID, r.appHash, r.options.LaneMarker)
 }
 
 func (r *Runner) containerName(logicalID string) string {

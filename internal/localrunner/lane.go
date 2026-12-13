@@ -609,6 +609,24 @@ func laneOwner(pid int, startedAt, laneID string) (LaneOwner, error) {
 	return LaneOwner{PID: pid, StartedAt: instant, Marker: marker}, nil
 }
 
+// labelLane marks every container and network one lane's runs created, so a lane
+// removes exactly what it started and nothing else.
+const labelLane = "apptheory.local.lane"
+
+// jobLabels are the labels every resource one run creates carries: the run, the app,
+// the runner's management marker, and the lane's marker when the run is in a lane.
+func jobLabels(runID, appHash, laneMarker string) map[string]string {
+	labels := map[string]string{
+		labelRun:     runID,
+		labelApp:     appHash,
+		labelManaged: "true",
+	}
+	if laneMarker != "" {
+		labels[labelLane] = laneMarker
+	}
+	return labels
+}
+
 // LaneMarker mints one lane's ownership marker. A claim and a lane share theirs.
 func LaneMarker(laneID string) (string, error) {
 	return laneMarker(laneID)
