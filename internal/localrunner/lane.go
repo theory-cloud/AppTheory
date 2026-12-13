@@ -430,8 +430,8 @@ func WithdrawRoleAddress(root, laneID, role, commit, tree string) (*RoleAddress,
 	}
 	// The lane record is read first: withdrawal is a change to one lane, and a
 	// lane that does not exist has no address to withdraw.
-	if _, err := LoadLane(resolvedRoot, laneID); err != nil {
-		return nil, err
+	if _, loadErr := LoadLane(resolvedRoot, laneID); loadErr != nil {
+		return nil, loadErr
 	}
 	role = strings.TrimSpace(role)
 	if !LaneRoleValid(role) {

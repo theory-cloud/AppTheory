@@ -76,8 +76,8 @@ func TLSLeaf(req TLSLeafRequest) (string, string, error) {
 	seen := map[string]struct{}{}
 	for _, name := range req.Names {
 		name = strings.ToLower(strings.TrimSpace(name))
-		if err := validateTLSHost(name, scope); err != nil {
-			return "", "", err
+		if nameErr := validateTLSHost(name, scope); nameErr != nil {
+			return "", "", nameErr
 		}
 		if _, ok := seen[name]; ok {
 			continue

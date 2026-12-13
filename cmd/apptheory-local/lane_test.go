@@ -142,10 +142,12 @@ func TestApplyLaneTakesTheLanesOwnHostNames(t *testing.T) {
 	record := writeLaneTestRecord(t, root, "synthetic-lane-a", "alpha", "beta")
 	config := &commandConfig{laneRoot: root, lane: record.LaneID}
 	options := &localrunner.Options{}
-	// applyLane compares the daemon's identity and the lane's reservation before it
-	// applies anything, and this test has neither; the host names are applied from
-	// the record, which is what the test reads.
-	_ = config.applyLane(options, commandRun)
+	// This lane holds no reservation, so applyLane refuses it after taking the
+	// record's identity: the host names come from the record, which is what the
+	// test reads.
+	if err := config.applyLane(options, commandRun); err == nil {
+		t.Fatal("applyLane accepted a lane that holds no live reservation")
+	}
 	if len(options.LaneHosts) != len(record.Hostnames) {
 		t.Fatalf("options carry %v, want the lane's host names %v", options.LaneHosts, record.Hostnames)
 	}

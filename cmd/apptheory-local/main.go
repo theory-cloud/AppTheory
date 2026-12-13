@@ -76,7 +76,7 @@ func run(args []string) int {
 		args = args[1:]
 	}
 	switch command {
-	case commandRun, "plan", commandInvoke, commandSession, commandDown, "tls", commandDockerProfile, "input", "lane":
+	case commandRun, commandPlan, commandInvoke, commandSession, commandDown, "tls", commandDockerProfile, "input", "lane":
 	case commandHelpWord, "-h", commandHelp:
 		fmt.Print(usageText)
 		return 0
@@ -118,7 +118,7 @@ func run(args []string) int {
 	}
 	// plan joins a lane too: a harness plans inside its lane exactly what it then
 	// runs, so the preview reaches the same verdict on the same names.
-	if (config.lane != "" || config.laneRoot != "") && command != commandRun && command != commandSession && command != "plan" {
+	if (config.lane != "" || config.laneRoot != "") && command != commandRun && command != commandSession && command != commandPlan {
 		fmt.Fprintln(os.Stderr, "apptheory-local: --lane and --lane-root are only valid on run, session and plan")
 		return 2
 	}
@@ -150,6 +150,7 @@ func run(args []string) int {
 
 const (
 	commandDown          = "down"
+	commandPlan          = "plan"
 	commandHelp          = "--help"
 	commandHelpWord      = "help"
 	commandRun           = "run"
@@ -306,7 +307,7 @@ func (c *commandConfig) execute(command string) int {
 	}
 
 	switch command {
-	case "plan":
+	case commandPlan:
 		return c.plan(ctx, runner)
 	case commandInvoke:
 		return c.invoke(ctx, runner)

@@ -110,7 +110,7 @@ func TestWithdrawRemovesOneRoleAddressAndNothingElse(t *testing.T) {
 	}
 	// The withdrawn role is not published, list omits it, and its port is free for
 	// another role in the lane.
-	if _, err := ResolveRoleAddress(root, record.LaneID, "alpha"); err == nil {
+	if _, withdrawnErr := ResolveRoleAddress(root, record.LaneID, "alpha"); withdrawnErr == nil {
 		t.Fatal("alpha still resolves after the withdrawal")
 	}
 	addresses, err := ListRoleAddresses(root, record.LaneID)
@@ -154,8 +154,8 @@ func TestWithdrawRefusesACommitOrTreeThatIsNotRecorded(t *testing.T) {
 			}
 		}
 	}
-	if _, err := ResolveRoleAddress(root, record.LaneID, "alpha"); err != nil {
-		t.Fatalf("a refused withdrawal removed the address: %v", err)
+	if _, resolveErr := ResolveRoleAddress(root, record.LaneID, "alpha"); resolveErr != nil {
+		t.Fatalf("a refused withdrawal removed the address: %v", resolveErr)
 	}
 }
 

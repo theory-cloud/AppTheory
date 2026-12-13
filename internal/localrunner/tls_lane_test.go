@@ -37,14 +37,18 @@ func laneScopeSharedRoot(t *testing.T) string {
 		t.Fatalf("resolve the home directory: %v", err)
 	}
 	parent := filepath.Join(home, ".cache", "apptheory-lane-scope-tests")
-	if err := os.MkdirAll(parent, 0o700); err != nil {
-		t.Fatalf("create %s: %v", parent, err)
+	if mkdirErr := os.MkdirAll(parent, 0o700); mkdirErr != nil {
+		t.Fatalf("create %s: %v", parent, mkdirErr)
 	}
 	root, err := os.MkdirTemp(parent, "lane-")
 	if err != nil {
 		t.Fatalf("create a lane root under %s: %v", parent, err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	t.Cleanup(func() {
+		if removeErr := os.RemoveAll(root); removeErr != nil {
+			t.Logf("remove the lane root %s: %v", root, removeErr)
+		}
+	})
 	return root
 }
 
@@ -164,13 +168,13 @@ func TestInitTLSServesTheLaneHostName(t *testing.T) {
 	if !pool.AppendCertsFromPEM(runner.tls.caPEM) {
 		t.Fatal("the run CA is not a PEM certificate")
 	}
-	if _, err := certificate.Verify(x509.VerifyOptions{Roots: pool, DNSName: host}); err != nil {
-		t.Fatalf("the public leaf does not verify at %q against the run CA: %v", host, err)
+	if _, verifyErr := certificate.Verify(x509.VerifyOptions{Roots: pool, DNSName: host}); verifyErr != nil {
+		t.Fatalf("the public leaf does not verify at %q against the run CA: %v", host, verifyErr)
 	}
 	// The same leaf does not verify under another lane's CA.
 	other := laneScopeRecord(t, root, "synthetic-lane-b", "alpha")
-	if _, _, err := TLSCA("", other.StateDir); err != nil {
-		t.Fatalf("create lane %s's CA: %v", other.LaneID, err)
+	if _, _, caErr := TLSCA("", other.StateDir); caErr != nil {
+		t.Fatalf("create lane %s's CA: %v", other.LaneID, caErr)
 	}
 	otherCA, err := os.ReadFile(filepath.Join(other.StateDir, sharedCADirName, tlsCACertFile))
 	if err != nil {
@@ -180,7 +184,7 @@ func TestInitTLSServesTheLaneHostName(t *testing.T) {
 	if !otherPool.AppendCertsFromPEM(otherCA) {
 		t.Fatal("the other lane's CA is not a PEM certificate")
 	}
-	if _, err := certificate.Verify(x509.VerifyOptions{Roots: otherPool, DNSName: host}); err == nil {
+	if _, crossErr := certificate.Verify(x509.VerifyOptions{Roots: otherPool, DNSName: host}); crossErr == nil {
 		t.Fatalf("lane %s's CA verified lane %s's leaf", other.LaneID, record.LaneID)
 	}
 	_ = tls.VersionTLS12

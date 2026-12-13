@@ -697,7 +697,7 @@ func (c *commandConfig) applyLane(options *localrunner.Options, command string) 
 		return fmt.Errorf("lane %s holds no live reservation on this engine: admit it first with `apptheory-local lane admit --lane-id %s` (a run outside a lane reserves the runner's default itself)",
 			lane.LaneID, lane.LaneID)
 	}
-	if command != "plan" && len(c.peerHosts) == 0 {
+	if command != commandPlan && len(c.peerHosts) == 0 {
 		// The lane's own host names are the mapping the processes it starts need.
 		// A plan starts no container, so the lane's published addresses are not a
 		// mapping it has to give: it previews the run without inventing one, and the
