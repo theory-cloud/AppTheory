@@ -288,13 +288,28 @@ func sortBook(items []*BookItem) {
 	})
 }
 
+// linkItem is the item a link where an item should be is classed as: it is listed so
+// that an operator sees it, and it is never followed and never removed.
+func linkItem(class BookItemClass, path string) *BookItem {
+	item := &BookItem{Class: class, Path: path, Identity: path, State: BookStateUnknown}
+	item.BaseReason = "a link where an item should be: a link is never followed and never removed"
+	item.Reason = item.BaseReason
+	item.Bytes = fileBytes(path)
+	return item
+}
+
 // laneItemFrom classifies one lane directory, and reports nil when the lane belongs
 // to another engine's book.
 func laneItemFrom(path string, record *LaneRecord, readErr error, engine string, exists func(int) bool) *BookItem {
+	if info, statErr := os.Lstat(path); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return linkItem(BookLane, path)
+	}
 	item := &BookItem{Class: BookLane, Path: path, Identity: path}
 	if readErr != nil {
 		item.State = BookStateUnknown
-		if !errors.Is(readErr, os.ErrNotExist) {
+		// A lane directory whose record is simply absent carries no owner it can
+		// test; one whose record is there and unreadable is unreadable.
+		if _, statErr := os.Lstat(filepath.Join(path, laneRecordFileName)); statErr == nil {
 			item.State = BookStateUnreadable
 		}
 		item.BaseReason = fmt.Sprintf("no owner record it can test: %v", readErr)
@@ -327,6 +342,10 @@ func readClaimItems(dir, lanesRoot string, lanes map[string]*LaneRecord, exists 
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
+		if info, statErr := os.Lstat(path); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			items = append(items, linkItem(BookPortClaim, path))
+			continue
+		}
 		item := &BookItem{Class: BookPortClaim, Path: path, Identity: path}
 		held, readErr := os.ReadFile(path) //nolint:gosec // a path this package built under its own root
 		if readErr != nil {
@@ -406,15 +425,21 @@ func readRunItems(dir string, exists func(int) bool) []*BookItem {
 	}
 	items := []*BookItem{}
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		// A link where a run directory should be is listed and never followed: the
+		// entry's own type says so, so nothing beneath it is read.
+		if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
+		if info, statErr := os.Lstat(path); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			items = append(items, linkItem(BookRunDirectory, path))
+			continue
+		}
 		item := &BookItem{Class: BookRunDirectory, Path: path, Identity: path}
 		record, readErr := ReadRunOwner(path)
 		if readErr != nil {
 			item.State = BookStateUnknown
-			if !errors.Is(readErr, os.ErrNotExist) {
+			if _, statErr := os.Lstat(filepath.Join(path, runOwnerFileName)); statErr == nil {
 				item.State = BookStateUnreadable
 			}
 			item.BaseReason = fmt.Sprintf("no owner record it can test: %v", readErr)
@@ -530,7 +555,7 @@ func pruneReasonFor(item *BookItem, now time.Time, window time.Duration) (action
 	case BookStateUnreadable:
 		return PruneKeep, "unreadable: a record that cannot be read is never removed"
 	case BookStateUnknown:
-		return PruneKeep, "unknown: no owner record it can test, and an item with no owner is never removed"
+		return PruneKeep, item.BaseReason
 	case BookStateLive:
 		return PruneKeep, item.BaseReason
 	}
@@ -659,12 +684,23 @@ func Prune(request *PruneRequest) (*PruneResult, error) {
 		if remove == nil {
 			remove = removeBookItem
 		}
-		// Only the plan's dead items, each re-proved immediately before its removal.
-		for _, item := range items {
+		exists := request.exists
+		if exists == nil {
+			exists = processExists
+		}
+		// Only the plan's dead items, each re-proved immediately before its removal:
+		// the owner record is read again from disk, the pid is asked again, and the
+		// window, the link and the checkout tests run again. An item that is no longer
+		// dead is kept, and the line says why.
+		//
+		// The order is the one removal needs, not the one the plan prints: a port-block
+		// claim's owner record is the record of the lane it names, so the claims go
+		// before the lanes they belong to. The receipt keeps the plan's own order.
+		for _, item := range removalOrder(items) {
 			if item.Action != PruneRemove {
 				continue
 			}
-			action, reason := pruneReasonFor(item, time.Now().UTC(), window)
+			action, reason := reproveBookItem(item, lanesRoot, exists, time.Now().UTC(), window)
 			item.Reason = reason
 			if action != PruneRemove {
 				item.Action = PruneKeep
@@ -683,6 +719,97 @@ func Prune(request *PruneRequest) (*PruneResult, error) {
 		return result, err
 	}
 	return result, nil
+}
+
+// removalOrder is the plan's dead items in the order they are removed: claims first,
+// then everything whose owner record is its own, then lanes - a lane's removal takes
+// its claims' owner record with it.
+func removalOrder(items []*BookItem) []*BookItem {
+	rank := func(item *BookItem) int {
+		switch item.Class {
+		case BookPortClaim:
+			return 0
+		case BookLane:
+			return 2
+		}
+		return 1
+	}
+	ordered := make([]*BookItem, 0, len(items))
+	for _, wanted := range []int{0, 1, 2} {
+		for _, item := range items {
+			if item.Action == PruneRemove && rank(item) == wanted {
+				ordered = append(ordered, item)
+			}
+		}
+	}
+	return ordered
+}
+
+// reproveBookItem tests one item again, immediately before its removal.
+//
+// It re-reads the owner record from disk - an operator may have edited it, and the
+// runner may have died differently - asks the kernel again whether the recorded pid
+// exists, and runs the window, the link and the checkout tests again. An item whose
+// owner came back, whose record stopped being readable, or that now carries a
+// checkout is kept, and the reason says so.
+func reproveBookItem(item *BookItem, lanesRoot string, exists func(int) bool, now time.Time, window time.Duration) (string, string) {
+	if _, err := os.Lstat(item.Path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			// It is already gone: there is nothing left to prove or to remove.
+			return PruneRemove, item.Reason + "; it is already gone"
+		}
+		return PruneKeep, fmt.Sprintf("it could not be inspected again: %v", err)
+	}
+	owner, createdAt, readErr := rereadOwner(item, lanesRoot)
+	if readErr != nil {
+		item.State = BookStateUnknown
+		item.Void = false
+		item.BaseReason = fmt.Sprintf("no owner record it can test: %v", readErr)
+		return PruneKeep, item.BaseReason
+	}
+	item.Owner = owner
+	item.CreatedAt = createdAt
+	item.classify(owner, exists)
+	return pruneReasonFor(item, now, window)
+}
+
+// rereadOwner reads one item's owner record again.
+func rereadOwner(item *BookItem, lanesRoot string) (*LaneOwner, string, error) {
+	switch item.Class {
+	case BookLane:
+		record, err := LoadLane(filepath.Dir(item.Path), filepath.Base(item.Path))
+		if err != nil {
+			return nil, "", err
+		}
+		owner := record.Owner
+		return &owner, record.CreatedAt, nil
+	case BookPortClaim:
+		held, err := os.ReadFile(item.Path) //nolint:gosec // a path this package built under its own root
+		if err != nil {
+			return nil, "", err
+		}
+		record, err := LoadLane(lanesRoot, strings.TrimSpace(string(held)))
+		if err != nil {
+			return nil, "", fmt.Errorf("the claim names lane %q, whose record cannot be read: %w", strings.TrimSpace(string(held)), err)
+		}
+		owner := record.Owner
+		return &owner, record.CreatedAt, nil
+	case BookReservation:
+		record, err := readReservation(item.Path)
+		if err != nil {
+			return nil, "", err
+		}
+		owner := record.Owner
+		return &owner, record.CreatedAt, nil
+	case BookRunDirectory:
+		record, err := ReadRunOwner(item.Path)
+		if err != nil {
+			return nil, "", err
+		}
+		owner := record.Owner
+		return &owner, record.CreatedAt, nil
+	}
+	return nil, "", fmt.Errorf("class %q carries no owner record this runner can read", item.Class)
 }
 
 // countAction counts the items the plan gives one action.

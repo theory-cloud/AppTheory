@@ -9294,7 +9294,7 @@ def run_lambda_packaging(harness: Harness) -> str:
         stop_local_app(harness, run)
 
 
-def census_after_rows(harness: Harness, marker: str) -> str:
+def census_after_rows(harness: Harness, marker: str, lane_root: Path | None = None) -> str:
     """The census this harness runs after its rows (L9's last sentence).
 
     It asks the runner what the engine's book still holds for this harness's own
@@ -9303,14 +9303,19 @@ def census_after_rows(harness: Harness, marker: str) -> str:
     one is the operator's prune and not a row's.
 
     The engine is the daemon the runner selects, which is L7's rule; the harness does
-    not name one.
+    not name one. The book is the host's own unless ``lane_root`` names another, which
+    is how the self-test proves this step against a private book without writing into
+    the host's.
     """
     binary = LOCAL_RUNNER_BIN
     if not binary.exists():
         raise HarnessFailure(
             f"the local runner is not in this harness's cache ({binary}); the census needs it"
         )
-    result = harness.run([str(binary), "census", "--marker", marker, "--json"], check=False)
+    argv = [str(binary), "census", "--marker", marker, "--json"]
+    if lane_root is not None:
+        argv.extend(["--lane-root", str(lane_root)])
+    result = harness.run(argv, check=False)
     try:
         report = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
