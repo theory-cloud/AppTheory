@@ -768,6 +768,147 @@ class ScheduleDocumentTests(unittest.TestCase):
         self.assertEqual(1.5, timing.seconds)
 
 
+class FakeRunProcess:
+    """A process the scenario started, as far as stopping it is concerned."""
+
+    def __init__(self) -> None:
+        self.pid = 4242
+        self.stopped = False
+        self.terminated = False
+        self.killed = False
+
+    def poll(self):
+        return 0 if self.stopped else None
+
+    def terminate(self) -> None:
+        self.stopped = True
+        self.terminated = True
+
+    def kill(self) -> None:
+        self.stopped = True
+        self.killed = True
+
+    def wait(self, timeout=None) -> int:  # noqa: ARG002 - the subprocess signature
+        return 0
+
+
+class FakeLaneControl:
+    """A stand-in for the runner: records every call, and can fail at a chosen step.
+
+    It is what makes the cleanup controls possible without a container daemon: each
+    control fails one step and reads back the order the rest were torn down in.
+    """
+
+    def __init__(self, *, fail_admit: int = 0, fail_start: int = 0, interrupt_admit: int = 0,
+                 fail_publish: bool = False, fail_down: str = "") -> None:
+        self.events: list[tuple] = []
+        self.admission_ms = 0
+        self.lane_root = None
+        self.fail_admit = fail_admit
+        self.fail_start = fail_start
+        self.interrupt_admit = interrupt_admit
+        self.fail_publish = fail_publish
+        self.fail_down = fail_down
+        self.admits = 0
+        self.starts = 0
+        self.processes: list[FakeRunProcess] = []
+        self.log_dir = Path(".")
+
+    def up(self, lane_id: str, roles: list[str], *, port_base: int, block: int = 4):
+        scenario = __import__("lane_host_names")
+        self.events.append(("up", lane_id))
+        return scenario.Lane(
+            lane_id=lane_id,
+            name_prefix=lane_id,
+            hostnames=[scenario.lane_host_name(lane_id, role) for role in sorted(roles)],
+            first=port_base,
+            last=port_base + block - 1,
+            state_dir=str(self.log_dir / lane_id),
+        )
+
+    def admit(self, lane, *, wait: str = "5m") -> str:
+        self.admits += 1
+        self.events.append(("admit", lane.lane_id))
+        if self.interrupt_admit == self.admits:
+            raise KeyboardInterrupt()
+        if self.fail_admit == self.admits:
+            raise __import__("lane_host_names").ScenarioFailure("the lane was refused admission")
+        return "admitted\n"
+
+    def down(self, lane) -> str:
+        self.events.append(("down", lane.lane_id))
+        if lane.lane_id == self.fail_down:
+            raise __import__("lane_host_names").ScenarioFailure("lane down was refused")
+        return "removed 2 resource(s)\n"
+
+    def plan(self, lane, **kwargs):
+        scenario = __import__("lane_host_names")
+        self.events.append(("plan", lane.lane_id))
+        requested = kwargs.get("tls_host") or lane.host(kwargs.get("role", "app"))
+        if requested not in lane.hostnames:
+            # The runner's own refusal: the name belongs to another lane, and it
+            # names that lane and this one.
+            parts = requested.split(".")
+            owner = parts[1] if len(parts) > 1 else "another-lane"
+            return subprocess.CompletedProcess(
+                args=["plan"], returncode=1, stdout="",
+                stderr=(
+                    f"the local TLS host {requested!r} is a host name of lane {owner}, "
+                    f"but this invocation joined lane {lane.lane_id}\n"
+                ),
+            )
+        return subprocess.CompletedProcess(args=["plan"], returncode=0, stdout="", stderr="")
+
+    def start(self, lane, role: str, *, log_dir, tag: str, port_base=None):
+        scenario = __import__("lane_host_names")
+        self.starts += 1
+        self.events.append(("start", lane.lane_id, tag))
+        if self.fail_start == self.starts:
+            raise scenario.ScenarioFailure(f"the run {tag} exited before it was ready (code 1)")
+        base = lane.first if port_base is None else port_base
+        log_path = Path(log_dir) / f"{tag}.log"
+        log_path.write_text(
+            f"local-run: ready\nserving httpv2 HttpApi at https://{lane.host(role)}:{base}\n",
+            encoding="utf-8",
+        )
+        process = FakeRunProcess()
+        self.processes.append(process)
+        return scenario.Run(
+            process=process, log_path=log_path, url=f"https://{lane.host(role)}:{base}",
+            lane=lane, role=role, name_prefix=tag,
+        )
+
+    def expect_run_refused(self, lane, role: str, *, tls_host: str, port_base: int, log_dir, tag: str,
+                           seconds: float = 300) -> str:
+        self.events.append(("run-refused", lane.lane_id, tag))
+        parts = tls_host.split(".")
+        owner = parts[1] if len(parts) > 1 else "another-lane"
+        return (
+            f"apptheory-local: the local TLS host {tls_host!r} is a host name of lane {owner}, "
+            f"but this invocation joined lane {lane.lane_id}\n"
+        )
+
+    def publish(self, lane, role: str, port: int, commit: str, tree: str) -> dict:
+        self.events.append(("publish", lane.lane_id, role))
+        scenario = __import__("lane_host_names")
+        if self.fail_publish:
+            raise scenario.ScenarioFailure("lane role publish was refused")
+        return {"address": f"https://{lane.host(role)}:{port}"}
+
+    def withdraw(self, lane, role: str, commit: str, tree: str):
+        self.events.append(("withdraw", lane.lane_id, role))
+        return subprocess.CompletedProcess(args=["withdraw"], returncode=0, stdout="withdrawn\n", stderr="")
+
+    def resolve(self, lane, role: str):
+        return subprocess.CompletedProcess(args=["resolve"], returncode=1, stdout="", stderr="not published\n")
+
+    def roles(self, lane) -> list[dict]:
+        return [{"role": "first"}]
+
+    def stops(self) -> list[str]:
+        return [event[2] for event in self.events if event[0] == "start"]
+
+
 class LaneHostNamesTests(unittest.TestCase):
     """The two-lane scenario's helpers, pinned without a container daemon.
 
@@ -801,21 +942,79 @@ class LaneHostNamesTests(unittest.TestCase):
         with self.assertRaises(scenario.ScenarioFailure):
             scenario.parse_serving_url("serving httpv2 HttpApi at http://127.0.0.1:8143\n")
 
-    def test_a_free_span_avoids_a_bound_port_and_refuses_an_impossible_one(self) -> None:
+    def test_the_lane_blocks_fit_one_worker_span_and_never_overlap(self) -> None:
         scenario = self.module()
-        low = 18100
-        high = 18110
-        busy = low + 2
-        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        try:
-            listener.bind(("127.0.0.1", busy))
-            listener.listen(1)
-            base = scenario.free_span(low, high, 3)
-            self.assertFalse(base <= busy <= base + 2, f"the span {base} covers the busy port {busy}")
-        finally:
-            listener.close()
+        # One worker lane's profile slot: nine usable ports above the harness's own
+        # DynamoDB endpoint. Two lanes of four fit, adjacent, with one to spare.
+        span = (8131, 8139)
+        bases = scenario.port_blocks(span, scenario.LANE_PORT_BLOCK, 2)
+        self.assertEqual([8131, 8135], bases)
+        blocks = [(base, base + scenario.LANE_PORT_BLOCK - 1) for base in bases]
+        self.assertTrue(scenario.blocks_disjoint(blocks))
+        self.assertLessEqual(blocks[-1][1], span[1])
+        # A joined lane asks for two blocks in one, which still fits the same span.
+        self.assertEqual(
+            [(8131, 8138)],
+            [
+                (base, base + scenario.TWO_ROLE_PORT_BLOCK - 1)
+                for base in scenario.port_blocks(span, scenario.TWO_ROLE_PORT_BLOCK, 1)
+            ],
+        )
+        # The scenario never asks the runner for a block outside the span it was given.
         with self.assertRaises(scenario.ScenarioFailure):
-            scenario.free_span(low, high, high - low + 2)
+            scenario.port_blocks((8131, 8136), scenario.LANE_PORT_BLOCK, 2)
+        self.assertFalse(scenario.blocks_disjoint([(8131, 8134), (8134, 8137)]))
+        # The blocks stay below the range the ports:second-block rows take.
+        self.assertLess(blocks[-1][1], span[0] + harness.SECOND_BLOCK_OFFSET - 1)
+
+    def test_the_registry_is_the_daemons_unless_a_caller_names_one(self) -> None:
+        scenario = self.module()
+        # No --lane-root: the runner passes no flag at all, so its own default root is
+        # used and every admission on the engine sees this run's lanes.
+        shared = scenario.Runner(Path("/bin/true"), env={}, lane_root=None)
+        self.assertNotIn("--lane-root", shared._argv("lane", "up"))
+        self.assertIsNone(shared.lane_root)
+        # A caller's root is used exactly as named, and is never removed by the run.
+        named = scenario.Runner(Path("/bin/true"), env={}, lane_root=Path("/tmp/synthetic-lanes"))
+        self.assertIn("--lane-root", named._argv("lane", "up"))
+        self.assertIn("/tmp/synthetic-lanes", named._argv("lane", "up"))
+
+    def test_a_runs_own_directory_is_created_exclusively_and_removed_through_the_proof(self) -> None:
+        scenario = self.module()
+        with tempfile.TemporaryDirectory(prefix="apptheory-lane-host-names-") as parent:
+            directory, base = scenario.run_owned_directory(base=Path(parent))
+            self.assertEqual(Path(parent), directory.parent)
+            self.assertTrue(directory.is_dir())
+            # The identifier carries a per-run token, so a second run cannot collide
+            # with this one in a registry other runs also use.
+            other, _same = scenario.run_owned_directory(base=Path(parent))
+            self.assertNotEqual(directory, other)
+            # A caller's directory is a child of the base the proof is given, and the
+            # base itself survives.
+            (directory / "logs").mkdir()
+            scenario.remove_run_directory(directory, base)
+            self.assertFalse(directory.exists())
+            self.assertTrue(Path(parent).is_dir())
+
+    def test_lane_identifiers_are_unique_per_run(self) -> None:
+        scenario = self.module()
+        token = scenario.run_token()
+        first = scenario.lane_identifier("lane-alpha", token)
+        self.assertTrue(first.startswith("lane-alpha-"))
+        self.assertNotEqual(first, scenario.lane_identifier("lane-alpha", scenario.run_token()))
+        # Both lanes of one run, and their host names, are distinct.
+        beta = scenario.lane_identifier("lane-beta", token)
+        self.assertNotEqual(first, beta)
+        self.assertTrue(scenario.disjoint([scenario.lane_host_name(first, "app"), scenario.lane_host_name(beta, "app")]))
+        with self.assertRaises(scenario.ScenarioFailure):
+            scenario.lane_identifier("Not A Lane", token)
+
+    def test_a_certificate_refusal_is_only_a_certificate_refusal(self) -> None:
+        scenario = self.module()
+        # A name nothing listens on is not evidence that a CA does not verify a leaf:
+        # the check fails instead of passing.
+        with self.assertRaises(scenario.ScenarioFailure):
+            scenario.certificate_refusal("https://app.synthetic-lane-a.localhost:1/", ca=Path("/dev/null"))
 
     def test_json_is_read_from_stdout_only(self) -> None:
         scenario = self.module()
@@ -837,11 +1036,98 @@ class LaneHostNamesTests(unittest.TestCase):
         )
         self.assertEqual(["first", "peer"], [row["role"] for row in scenario._json_stdout(listed, "lane role list")])
 
+    def part_a(self, control, *, span=(8131, 8139), directory=None):
+        scenario = self.module()
+        log_dir = Path(tempfile.mkdtemp(prefix="lane-host-names-logs-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(log_dir, ignore_errors=True))
+        return scenario._part_a(
+            control, log_dir, span=span, token="abc123",
+            directory=directory or Path(tempfile.mkdtemp(prefix="lane-host-names-state-")),
+        )
+
+    def test_a_failed_admission_takes_down_both_lanes(self) -> None:
+        # The second lane is refused admission: the first lane is up and must be taken
+        # down, in reverse order, with nothing left behind.
+        control = FakeLaneControl(fail_admit=2)
+        with self.assertRaises(self.module().ScenarioFailure) as caught:
+            self.part_a(control)
+        self.assertIn("refused admission", caught.exception.message)
+        downs = [event[1] for event in control.events if event[0] == "down"]
+        self.assertEqual(2, len(downs), control.events)
+        self.assertTrue(downs[0].endswith("abc123") and downs[0].startswith("lane-beta-"), downs)
+        self.assertTrue(downs[1].startswith("lane-alpha-"), downs)
+        self.assertEqual([], control.stops(), "a lane was admitted before it was torn down")
+
+    def test_a_failed_readiness_stops_the_earlier_run_and_both_lanes(self) -> None:
+        # The second lane's run never becomes ready: the first lane's run is stopped
+        # and both lanes are taken down, so no lane, run or scratch outlives the
+        # failure.
+        control = FakeLaneControl(fail_start=2)
+        with self.assertRaises(self.module().ScenarioFailure) as caught:
+            self.part_a(control)
+        self.assertIn("before it was ready", caught.exception.message)
+        self.assertEqual(1, len(control.processes))
+        self.assertTrue(control.processes[0].stopped, "the first lane's run was left running")
+        downs = [event[1] for event in control.events if event[0] == "down"]
+        self.assertEqual(2, len(downs), control.events)
+        self.assertTrue(downs[0].startswith("lane-beta-"), downs)
+        self.assertTrue(downs[1].startswith("lane-alpha-"), downs)
+
+    def test_an_interruption_still_unwinds_every_lane(self) -> None:
+        control = FakeLaneControl(interrupt_admit=1)
+        with self.assertRaises(KeyboardInterrupt):
+            self.part_a(control)
+        downs = [event[1] for event in control.events if event[0] == "down"]
+        self.assertEqual(2, len(downs), control.events)
+        self.assertTrue(downs[0].startswith("lane-beta-"), downs)
+
+    def test_a_failed_teardown_is_surfaced_and_the_rest_still_runs(self) -> None:
+        # The peer's publication fails and the lane's own teardown fails with it: the
+        # teardown failure is reported beside the original one, never swallowed.
+        control = FakeLaneControl(fail_publish=True, fail_down="lane-gamma-abc123")
+        log_dir = Path(tempfile.mkdtemp(prefix="lane-host-names-logs-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(log_dir, ignore_errors=True))
+        scenario = self.module()
+        with self.assertRaises(scenario.ScenarioFailure) as caught:
+            scenario._part_b(
+                control, log_dir, span=(8131, 8139), token="abc123",
+                commit="a" * 40, tree="b" * 40,
+                directory=Path(tempfile.mkdtemp(prefix="lane-host-names-state-")),
+            )
+        message = caught.exception.message
+        self.assertIn("publish was refused", message)
+        self.assertIn("teardown:", message)
+        self.assertIn("lane down was refused", message)
+        # The peer run was stopped even though the publication failed.
+        self.assertEqual(1, len(control.processes))
+        self.assertTrue(control.processes[0].stopped, "the peer was left running")
+
+    def test_an_unwindable_step_that_fails_is_reported_not_hidden(self) -> None:
+        scenario = self.module()
+        unwinder = scenario.Unwinder()
+        order = []
+        unwinder.add("first", lambda: order.append("first"))
+        unwinder.add("second", lambda: order.append("second"))
+        unwinder.add("broken", lambda: (_ for _ in ()).throw(RuntimeError("the lane was already gone")))
+        failures = unwinder.unwind()
+        # Reverse order, and the failing step is reported rather than aborting the rest.
+        self.assertEqual(["second", "first"], order)
+        self.assertEqual(1, len(failures))
+        self.assertIn("broken: the lane was already gone", failures[0])
+        self.assertEqual([], unwinder.pending())
+
     def test_the_scenario_is_a_classified_harness_row(self) -> None:
         self.assertIn("lane-host-names", harness.RUNNERS)
+        # The row drives `examples/cdk/hello-world`, so it holds that app family as
+        # well as its own key: no row that strips the example's dependencies can run
+        # while this one is in flight.
         self.assertEqual(
-            frozenset({"lanes:host-names"}), harness.worker_resources("lane-host-names")
+            frozenset({"lanes:host-names", "app:hello-world"}),
+            harness.worker_resources("lane-host-names"),
         )
+        # Its lanes are this worker's ports, below the next slot and below the block
+        # the ports:second-block rows take.
+        self.assertEqual(40, harness.SECOND_BLOCK_OFFSET)
         profile, entries = harness.load_manifest(harness.MANIFEST_PATH)
         rows = [entry for entry in entries if entry.runner == "lane-host-names"]
         self.assertEqual(1, len(rows))

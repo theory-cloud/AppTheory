@@ -9194,24 +9194,73 @@ def run_lane_host_names(harness: Harness) -> str:
 
     The scenario lives in its own module so it runs alone as well:
     ``python3 scripts/local/lane_host_names.py``. It imports nothing from this
-    harness, so this row only builds the runner and hands it the environment.
+    harness, so this row hands it the environment and the ports.
+
+    Three things belong to this row and not to the scenario:
+
+    * **The runner is the harness's own cached one.** It is built once per run,
+      before dispatch, and this row builds nothing, so no row can race another's
+      build and this one cannot rewrite a binary another row is running.
+    * **The ports are this worker lane's slot.** The scenario is handed this lane's
+      profile span - the ports this checkout's lease covers for this worker - and
+      validates the blocks the runner returned against it. Those ports are below
+      the next worker's slot, which starts one stride higher, and below the block
+      the ``ports:second-block`` rows take at ``port_base + 40``.
+    * **Nothing is deleted here.** The scenario removes the one directory it
+      created, through the repository's own cleanup proof, and returns no path this
+      row may delete.
     """
     import lane_host_names  # noqa: PLC0415 - the scenario imports nothing from this module
 
-    binary = prepare_local_runner(harness)
+    binary = LOCAL_RUNNER_BIN
+    if not binary.exists():
+        raise HarnessFailure(
+            f"the local runner is not in this harness's cache ({binary}); it is built once "
+            "per run before dispatch, and this row builds nothing"
+        )
     profile, _ = load_manifest(MANIFEST_PATH)
-    ports = profile["ports"]
+    stride = int(profile["ports"]["stride"])
+    # This worker's slot: the ports this checkout's lease covers for this row. The
+    # first port of the slot is the harness's DynamoDB endpoint, so the row's own
+    # listeners start one above it and end one below the next stride.
+    span = (harness.port_base, harness.port_base + stride - 2)
+    second_block = harness.port_base + SECOND_BLOCK_OFFSET
+    if span[1] >= second_block:
+        raise HarnessFailure(
+            f"this row's ports {span[0]}-{span[1]} reach the ports:second-block range at "
+            f"{second_block}: the two must never overlap"
+        )
     summary = lane_host_names.run_scenario(
         runner=binary,
         env=harness.env,
-        lane_root=lane_host_names.scratch_lane_root(prefix=f"lane-host-names-{harness.lease.checkout}"),
+        lane_root=None,
         parts="ab",
+        port_span=span,
     )
-    for lane_root in (summary["lane_root"],):
-        shutil.rmtree(lane_root, ignore_errors=True)
-    if not (int(ports["first"]) <= summary["port_range"][0] and summary["port_range"][1] <= int(ports["last"])):
-        raise HarnessFailure(f"the scenario used ports outside the profile's range: {summary['port_range']}")
-    return summary["summary"]
+    note_admission_ms(int(round(summary.get("admission_seconds", 0.0) * 1000)))
+    if tuple(summary["port_span"]) != span:
+        raise HarnessFailure(
+            f"the scenario was handed {summary['port_span']}, not this row's {span[0]}-{span[1]}"
+        )
+    part_a = [tuple(int(value) for value in block.split("-")) for block in summary["part_a"]["blocks"]]
+    for first, last in part_a:
+        if first < span[0] or last > span[1] or last >= second_block:
+            raise HarnessFailure(
+                f"the runner returned the block {first}-{last}, outside this row's ports {span[0]}-{span[1]}"
+            )
+    if not lane_host_names.blocks_disjoint(part_a):
+        raise HarnessFailure(f"the two lanes share a port: {part_a}")
+    first, last = (int(value) for value in summary["part_b"]["block"].split("-"))
+    if first < span[0] or last > span[1] or last >= second_block:
+        raise HarnessFailure(
+            f"the runner returned the block {first}-{last} for the joined lane, outside this row's ports "
+            f"{span[0]}-{span[1]}"
+        )
+    return (
+        f"{summary['summary']}; blocks {summary['part_a']['blocks']} and {summary['part_b']['block']} "
+        f"inside this row's {span[0]}-{span[1]} (next worker from {span[1] + 2}, "
+        f"ports:second-block from {second_block})"
+    )
 
 
 def run_runtime_api_conformance(harness: Harness) -> str:
@@ -10295,14 +10344,20 @@ STANDALONE_ROWS: dict[str, tuple[str, ...]] = {
     "web-function:python": ("web-function-python",),
     "web-function:python-wsgi": ("web-function-python-wsgi",),
     "runtime:conformance": ("runtime-api-conformance",),
-    # The two-lane scenario allocates its own lane blocks inside the profile's
-    # range and starts its own runner processes, so it owns them and nothing else.
+    # The two-lane scenario allocates its own lane blocks inside this worker's
+    # profile slot and starts its own runner processes, so it owns them and nothing
+    # else. It is keyed by what it drives: `examples/cdk/hello-world`, whose tree
+    # every row of that app shares.
     "lanes:host-names": ("lane-host-names",),
 }
 
 # Rows that additionally bind a host-global port or a fixed local table.
 EXTRA_RESOURCES: dict[str, tuple[str, ...]] = {
     "sqs-sns-targets": ("host:sns-18120",),
+    # The two-lane row drives `examples/cdk/hello-world` (it plans and runs that app
+    # inside its lanes), so it holds that app family as well as its own key: a row
+    # that strips the example's dependencies cannot run while this one is in flight.
+    "lane-host-names": ("app:hello-world",),
     # These four rows start a second co-resident run at port_base + 40, which
     # reaches four slots above the lane. They keep today's primary-lane ports
     # and run only on lane 0, so the extra block never lands inside another
@@ -10315,6 +10370,11 @@ EXTRA_RESOURCES: dict[str, tuple[str, ...]] = {
 
 # Resource keys a row may hold only on the primary lane (lane 0).
 PRIMARY_LANE_ONLY: frozenset[str] = frozenset({"ports:second-block"})
+
+# Where the `ports:second-block` rows start their second co-resident run, relative to
+# a worker lane's port base: four slots above, so it is never inside any worker lane's
+# own span (one stride) or the span a lane-allocating row uses.
+SECOND_BLOCK_OFFSET = 40
 
 # A row that holds every app family (`cdk-synth-all`) can only start when no
 # app row is in flight. Without a rule it is starved behind a continuous stream
@@ -10657,6 +10717,7 @@ class RowScheduler:
             for thread in threads:
                 thread.join()
             raise
+        self.finished_at = time.monotonic()
         failures = [
             (task.entry, self.failed[task.entry.key])
             for task in self.tasks

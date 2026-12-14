@@ -8,19 +8,40 @@ all. Everything here goes through entrypoints that already exist — ``lane up``
 and every name it uses is synthetic: no application, role, address, port, command or
 memory figure is named anywhere in it.
 
-Part A — two lanes at once. Two lanes are allocated with runner-allocated port blocks,
-each declares a role, both are admitted, and the same small existing entrypoint runs in
-each with ``--tls --tls-host <role>.<lane>.localhost``. For each lane an HTTPS client
-that trusts only that lane's CA gets the app's answer at the lane's own name, with the
-name resolved by the operating system; each lane's CA does not verify the other lane's
-leaf; the two lanes' ports, host names and state directories are disjoint; and taking
-one lane down leaves the other serving.
+Two things about ownership, because the first version of this scenario got them wrong:
+
+* **The lanes registry is the daemon's, not this scenario's.** Unless a caller names
+  ``--lane-root``, the lanes are allocated in the runner's own default root, so every
+  admission counts every other live reservation on the same engine. Two lanes in a
+  private registry would admit beside a stack another harness is running on the same
+  daemon and oversubscribe the engine. Lane identifiers carry a per-run token, so they
+  are unique in a root other runs also use.
+* **This scenario deletes exactly one directory: its own.** It creates one directory
+  exclusively for the run (logs, and the state a plan is given) and removes that
+  directory - and nothing else - through ``scripts/local/cleanup_safety.py``, on
+  success and on every failure. A caller-supplied ``--lane-root`` is never removed.
+  The lanes it allocates are taken down by their own ``lane down``, which is what
+  removes a lane's reservation, its port-block claim and its directory.
+
+Part A — two lanes at once. Two lanes are allocated inside the port span the caller
+hands in, each declares a role, both are admitted, and the same small existing
+entrypoint runs in each with ``--tls --tls-host <role>.<lane>.localhost``. For each
+lane an HTTPS client that trusts only that lane's CA gets the app's answer at the
+lane's own name, with the name resolved by the operating system. Each lane's CA does
+not verify the other lane's leaf: the certificate check fails *and* the same address
+is reachable under its own CA immediately before and after, so a refusal to connect
+or a timeout is a failure of this scenario and not evidence. The two lanes' ports,
+host names and state directories are disjoint; taking one lane down leaves the other
+serving.
 
 Part B — a joined peer. In one lane a second role joins, publishes its address with a
 commit and tree, and a run that joins the lane maps that lane host name into its
-function containers and is reached at it. The peer is then stopped by what started it,
-its address is withdrawn from a separate process, and the first role's address is still
-published.
+function containers. The peer answers at its lane host name over the lane's CA, and
+the joined run's own log carries the host mapping. The request itself is made from
+this host: the claim is the mapping the joined run applied plus the peer's published
+name, not a request made from inside the joined container. The peer is then stopped
+by what started it, its address is withdrawn from a separate process, and the first
+role's address is still published.
 
 Run it alone::
 
@@ -39,7 +60,7 @@ import argparse
 import json
 import os
 import re
-import shutil
+import secrets
 import socket
 import ssl
 import subprocess
@@ -50,6 +71,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 ROOT = Path(__file__).resolve().parents[2]
 HARNESS_DIR = Path(__file__).resolve().parent
@@ -58,10 +80,15 @@ APP = "examples/cdk/hello-world"
 APP_CONTEXT = ("lang", "go")
 READY = "local-run: ready"
 SERVING_RE = re.compile(r"^serving httpv2 \S+ at (?P<url>https?://\S+)$", re.MULTILINE)
+ADMISSION_RE = re.compile(r"^local-run: admission .*?waited=(?P<ms>\d+)ms$", re.MULTILINE)
 DEFAULT_TIMEOUT = 900
 # How many ports one lane's block holds here: one public listener, the runner's own
-# surfaces, and room for a second listener without reaching another block.
-LANE_PORT_BLOCK = 12
+# surfaces (the Function URL listener sits two ports above the base), and room for a
+# second listener without reaching another block. Two blocks fit in one worker lane's
+# profile slot, which is what keeps this scenario off every other worker's ports.
+LANE_PORT_BLOCK = 4
+# Two roles in one lane hold two listeners, so that lane asks for two blocks.
+TWO_ROLE_PORT_BLOCK = 2 * LANE_PORT_BLOCK
 
 
 class ScenarioFailure(Exception):
@@ -117,12 +144,86 @@ class Run:
         return urllib.parse.urlsplit(self.url).port or 0
 
 
+class Unwinder:
+    """Every successful allocation and start, unwound in reverse when anything fails.
+
+    A step is registered as soon as the thing it tears down exists, so a failure
+    between two steps still unwinds the first one. The happy path settles the steps it
+    tears down itself, in the order its proof needs; whatever is left is unwound here.
+    A step that fails is recorded and reported - never swallowed - and the remaining
+    steps still run.
+    """
+
+    def __init__(self) -> None:
+        self._steps: list[tuple[str, Callable[[], None]]] = []
+        self.failures: list[str] = []
+
+    def add(self, label: str, action: Callable[[], None]) -> None:
+        self._steps.append((label, action))
+
+    def settle(self, label: str) -> None:
+        self._steps = [step for step in self._steps if step[0] != label]
+
+    def pending(self) -> list[str]:
+        return [label for label, _action in self._steps]
+
+    def unwind(self) -> list[str]:
+        failures: list[str] = []
+        while self._steps:
+            label, action = self._steps.pop()
+            try:
+                action()
+            except Exception as failure:  # noqa: BLE001 - a teardown failure is reported, never hidden
+                failures.append(f"{label}: {failure}")
+        self.failures.extend(failures)
+        return failures
+
+
 # --- pure helpers the self-test pins -----------------------------------------
 
 
 def lane_host_name(lane_id: str, role: str) -> str:
     """The one host name form a lane owns: <role>.<lane>.localhost."""
     return f"{role}.{lane_id}.localhost"
+
+
+def run_token() -> str:
+    """A per-run token: lane identifiers carry it, so a shared registry stays unique."""
+    return secrets.token_hex(3)
+
+
+def lane_identifier(prefix: str, token: str) -> str:
+    """<prefix>-<token>: one lane identifier, unique to this run."""
+    lane_id = f"{prefix}-{token}"
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{5,40}", lane_id):
+        raise ScenarioFailure(f"{lane_id!r} is not a lane identifier")
+    return lane_id
+
+
+def port_blocks(span: tuple[int, int], block: int, count: int) -> list[int]:
+    """The candidate bases for count lanes of block ports inside one span.
+
+    The blocks are adjacent from the span's first port, and the last one must end at
+    or before the span's last port. Nothing is probed here: the runner allocates and
+    claims each block, and this function refuses a span that cannot hold them.
+    """
+    first, last = span
+    bases = [first + index * block for index in range(count)]
+    if bases[-1] + block - 1 > last:
+        raise ScenarioFailure(
+            f"a span of {last - first + 1} ports ({first}-{last}) cannot hold {count} "
+            f"block(s) of {block}: the runner is never asked for a block outside the span"
+        )
+    return bases
+
+
+def blocks_disjoint(blocks: list[tuple[int, int]]) -> bool:
+    """Whether every block is separate from every other one."""
+    ordered = sorted(blocks)
+    for (_first, last), (next_first, _next_last) in zip(ordered, ordered[1:]):
+        if next_first <= last:
+            return False
+    return True
 
 
 def parse_serving_url(text: str) -> str:
@@ -134,26 +235,9 @@ def parse_serving_url(text: str) -> str:
     raise ScenarioFailure("the run reported no https listener", text)
 
 
-def port_is_free(port: int) -> bool:
-    """Whether a loopback listener can bind port right now."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            probe.bind(("127.0.0.1", port))
-        except OSError:
-            return False
-    return True
-
-
-def free_span(low: int, high: int, span: int) -> int:
-    """The first base port in [low, high] whose whole span can be bound now."""
-    for base in range(low, high - span + 2):
-        if all(port_is_free(port) for port in range(base, base + span)):
-            return base
-    raise ScenarioFailure(
-        f"no free span of {span} ports inside {low}-{high}: the runner cannot allocate "
-        "a block this checkout's lease covers, and neither range is widened here"
-    )
+def admission_ms(text: str) -> int:
+    """The admission waits a runner printed, summed: what the tool made a row wait."""
+    return sum(int(match.group("ms")) for match in ADMISSION_RE.finditer(text))
 
 
 def disjoint(values: list) -> bool:
@@ -179,9 +263,8 @@ def _require(result: subprocess.CompletedProcess, label: str, *, expect: int = 0
 def _json_stdout(result: subprocess.CompletedProcess, label: str) -> object:
     """The JSON a --json command printed on stdout, and only there.
 
-    The document may be an object or an array, so the first of either bracket
-    starts it; a command that prints nothing parseable is a failure, not an empty
-    result.
+    The document may be an object or an array, so the first of either bracket starts
+    it; a command that prints nothing parseable is a failure, not an empty result.
     """
     text = result.stdout or ""
     starts = [position for position in (text.find("{"), text.find("[")) if position >= 0]
@@ -194,22 +277,34 @@ def _json_stdout(result: subprocess.CompletedProcess, label: str) -> object:
 
 
 class Runner:
-    """The runner's own commands, with the lane root every call shares."""
+    """The runner's own commands, with the lanes root every call shares.
 
-    def __init__(self, binary: Path, *, env: dict, lane_root: Path, verbose: bool = False) -> None:
+    ``lane_root`` is None when this invocation names none: the runner then uses its
+    own default root, which is the daemon's one registry for the engine, and this
+    class passes no flag at all rather than a private root of its own.
+    """
+
+    def __init__(self, binary: Path, *, env: dict, lane_root: Path | None, verbose: bool = False) -> None:
         self.binary = Path(binary)
         self.env = env
-        self.lane_root = Path(lane_root)
+        self.lane_root = Path(lane_root) if lane_root is not None else None
         self.verbose = verbose
+        # The admission waits every command this runner ran reported, summed.
+        self.admission_ms = 0
 
     def _argv(self, *args: str) -> list[str]:
-        return [str(self.binary), *args, "--lane-root", str(self.lane_root)]
+        argv = [str(self.binary), *args]
+        if self.lane_root is not None:
+            argv.extend(["--lane-root", str(self.lane_root)])
+        return argv
 
     def command(self, *args: str, label: str, timeout: int = DEFAULT_TIMEOUT) -> subprocess.CompletedProcess:
         argv = self._argv(*args)
         if self.verbose:
             print(f"    $ {' '.join(argv)}", flush=True)
-        return _run(argv, env=self.env, timeout=timeout)
+        result = _run(argv, env=self.env, timeout=timeout)
+        self.admission_ms += admission_ms((result.stdout or "") + (result.stderr or ""))
+        return result
 
     def up(self, lane_id: str, roles: list[str], *, port_base: int, block: int = LANE_PORT_BLOCK) -> Lane:
         argv = ["lane", "up", "--lane-id", lane_id, "--port-base", str(port_base), "--port-block", str(block), "--json"]
@@ -265,18 +360,20 @@ class Runner:
         listed = _json_stdout(result, "lane role list")
         return listed if isinstance(listed, list) else []
 
-    def plan(self, lane: Lane, *, role: str, port_base: int | None = None) -> str:
-        """Preview, inside the lane, exactly the run: the same arguments, no --tls."""
+    def plan(self, lane: Lane, *, role: str, port_base: int | None = None, tls_host: str | None = None,
+             data_dir: Path | None = None) -> subprocess.CompletedProcess:
+        """Preview, inside the lane, exactly the run: the same arguments, TLS included."""
         base = lane.port_base if port_base is None else port_base
-        return _require(
-            self.command(
-                "plan", "--app", APP, "-c", f"{APP_CONTEXT[0]}={APP_CONTEXT[1]}",
-                "--profile", str(PROFILE), "--port-base", str(base),
-                "--lane", lane.lane_id,
-                label=f"plan in {lane.lane_id}",
-            ),
-            f"plan in {lane.lane_id}",
-        )
+        argv = [
+            "plan", "--app", APP, "-c", f"{APP_CONTEXT[0]}={APP_CONTEXT[1]}",
+            "--profile", str(PROFILE), "--port-base", str(base),
+            "--lane", lane.lane_id,
+        ]
+        if tls_host is not None:
+            argv.extend(["--tls", "--tls-host", tls_host])
+        if data_dir is not None:
+            argv.extend(["--data-dir", str(data_dir)])
+        return self.command(*argv, label=f"plan in {lane.lane_id}")
 
     def start(self, lane: Lane, role: str, *, log_dir: Path, tag: str, port_base: int | None = None) -> Run:
         log_path = log_dir / f"{tag}.log"
@@ -296,8 +393,9 @@ class Runner:
         )
         try:
             url = self._wait_ready(process, log_path)
-        except ScenarioFailure:
+        except BaseException:
             stop(process)
+            log.close()
             raise
         finally:
             log.close()
@@ -312,13 +410,36 @@ class Runner:
                     f"the run exited before it was ready (code {process.returncode})", text
                 )
             if READY in text:
+                self.admission_ms += admission_ms(text)
                 return parse_serving_url(text)
             time.sleep(0.25)
         raise ScenarioFailure("the run did not become ready", log_path.read_text(encoding="utf-8", errors="replace"))
 
+    def expect_run_refused(self, lane: Lane, role: str, *, tls_host: str, port_base: int, log_dir: Path,
+                           tag: str, seconds: float = 300) -> str:
+        """Start the run the plan refused, and require it to be refused the same way."""
+        log_path = log_dir / f"{tag}.log"
+        argv = self._argv(
+            "run", "--app", APP, "-c", f"{APP_CONTEXT[0]}={APP_CONTEXT[1]}",
+            "--profile", str(PROFILE), "--port-base", str(port_base),
+            "--name-prefix", f"{lane.name_prefix}-{tag}", "--lane", lane.lane_id,
+            "--tls", "--tls-host", tls_host,
+        )
+        if self.verbose:
+            print(f"    $ {' '.join(argv)} > {log_path}", flush=True)
+        result = subprocess.run(
+            argv, cwd=str(ROOT), env=self.env, capture_output=True, text=True, timeout=seconds
+        )
+        output = (result.stdout or "") + (result.stderr or "")
+        self.admission_ms += admission_ms(output)
+        log_path.write_text(output, encoding="utf-8")
+        if result.returncode == 0:
+            raise ScenarioFailure(f"run accepted the host name {tls_host!r} that plan refused", output)
+        return output
+
 
 def stop(process: subprocess.Popen, seconds: float = 120) -> int:
-    """Stop one process this scenario started, and wait for it."""
+    """Stop one process this scenario started, and wait for it to be gone."""
     if process.poll() is None:
         process.terminate()
     deadline = time.monotonic() + seconds
@@ -327,6 +448,8 @@ def stop(process: subprocess.Popen, seconds: float = 120) -> int:
     if process.poll() is None:
         process.kill()
         process.wait(timeout=30)
+    if process.poll() is None:
+        raise ScenarioFailure(f"process {process.pid} did not stop")
     return process.returncode or 0
 
 
@@ -343,13 +466,36 @@ def https_get(url: str, *, ca: Path, timeout: float = 30) -> tuple[int, str]:
         return response.status, response.read().decode("utf-8", "replace")
 
 
-def verify_fails(url: str, *, ca: Path, timeout: float = 30) -> bool:
-    """Whether the client refuses url under this CA: the CA does not verify that leaf."""
+def certificate_refusal(url: str, *, ca: Path, timeout: float = 30) -> str:
+    """Require this CA to fail the certificate check of url, and say why it failed.
+
+    Only a certificate verification failure counts. A refused connection, a timeout,
+    a name the resolver does not know or any other error would make "the other lane's
+    CA does not verify this leaf" true for a reason that has nothing to do with the
+    certificate, so each of those is raised as a failure of this check instead.
+    """
+    parsed = urllib.parse.urlsplit(url)
+    host = parsed.hostname or ""
+    port = parsed.port or 443
+    # A CA that cannot even be loaded is a scenario failure, not a certificate the
+    # other lane's leaf failed to verify.
     try:
-        https_get(url, ca=ca, timeout=timeout)
-    except (ssl.SSLError, urllib.error.URLError, ssl.CertificateError):
-        return True
-    return False
+        context = ssl.create_default_context(cafile=str(ca))
+    except (OSError, ssl.SSLError) as failure:
+        raise ScenarioFailure(f"the CA {ca} could not be loaded: {failure}") from failure
+    context.check_hostname = True
+    context.verify_mode = ssl.CERT_REQUIRED
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as raw:
+            with context.wrap_socket(raw, server_hostname=host):
+                return ""
+    except ssl.SSLCertVerificationError as failure:
+        return str(failure)
+    except OSError as failure:
+        raise ScenarioFailure(
+            f"{url} did not answer when its certificate was checked: {failure}", str(failure)
+        ) from failure
+    return ""
 
 
 def answers(url: str, *, timeout: float = 5) -> bool:
@@ -360,6 +506,39 @@ def answers(url: str, *, timeout: float = 5) -> bool:
             return True
     except OSError:
         return False
+
+
+# --- ownership of the one directory this scenario creates --------------------
+
+
+def run_owned_directory(prefix: str = "lane-host-names", base: Path | None = None) -> tuple[Path, Path]:
+    """A directory created exclusively for this run, and the directory it is a child of.
+
+    The returned pair is (directory, base): ``directory.parent`` is ``base``, which is
+    what ``cleanup_safety.remove_owned_directory`` proves before it deletes anything.
+    """
+    parent = Path(base) if base is not None else Path.home() / ".cache" / "apptheory-examples-local" / prefix
+    parent.mkdir(parents=True, exist_ok=True)
+    directory = parent / f"run-{os.getpid()}-{secrets.token_hex(3)}"
+    directory.mkdir(parents=True, exist_ok=False)
+    return directory, parent
+
+
+def remove_run_directory(directory: Path, base: Path, *, keep: bool = False) -> None:
+    """Remove the one directory this run created, through the repository's own proof."""
+    if keep:
+        return
+    sys.path.insert(0, str(HARNESS_DIR))
+    import cleanup_safety  # noqa: PLC0415 - the repository's one recursive-delete path
+
+    cleanup_safety.remove_owned_directory(directory, base, label="the two-lane run's own directory")
+
+
+def port_range() -> tuple[int, int]:
+    """The profile's port range: where a worker lane's slot lies without a harness."""
+    profile = json.loads(PROFILE.read_text(encoding="utf-8"))["profile"]
+    ports = profile["ports"]
+    return int(ports["first"]), int(ports["last"])
 
 
 # --- the scenario ------------------------------------------------------------
@@ -375,22 +554,6 @@ def _git_identity() -> tuple[str, str]:
     return read("rev-parse", "HEAD"), read("rev-parse", "HEAD^{tree}")
 
 
-def scratch_lane_root(prefix: str = "lane-host-names") -> Path:
-    """A uniquely named lane root under the cache directory this harness owns."""
-    parent = Path.home() / ".cache" / "apptheory-examples-local" / prefix
-    parent.mkdir(parents=True, exist_ok=True)
-    directory = parent / f"run-{os.getpid()}-{int(time.time() * 1000)}"
-    directory.mkdir(parents=True, exist_ok=False)
-    return directory
-
-
-def port_range() -> tuple[int, int]:
-    """The profile's port range: the block a lane asks for lies inside it."""
-    profile = json.loads(PROFILE.read_text(encoding="utf-8"))["profile"]
-    ports = profile["ports"]
-    return int(ports["first"]), int(ports["last"])
-
-
 def run_scenario(
     *,
     runner: Path,
@@ -398,52 +561,111 @@ def run_scenario(
     lane_root: Path | None = None,
     parts: str = "ab",
     verbose: bool = False,
+    port_span: tuple[int, int] | None = None,
+    owned_base: Path | None = None,
+    keep: bool = False,
 ) -> dict:
-    """Run the scenario and return what it proved; raises ScenarioFailure on a gap."""
+    """Run the scenario and return what it proved; raises ScenarioFailure on a gap.
+
+    ``lane_root`` names the lanes registry; None uses the runner's own default, which
+    is the one registry the daemon's engine has. ``port_span`` is the port range this
+    invocation may use - a worker lane's profile slot in the harness - and defaults to
+    the profile's whole range when the scenario is run alone.
+    """
     environment = dict(env if env is not None else os.environ)
-    root = Path(lane_root) if lane_root is not None else scratch_lane_root()
-    log_dir = root / "logs"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    control = Runner(runner, env=environment, lane_root=root / "lanes", verbose=verbose)
-    low, high = port_range()
+    directory, base = run_owned_directory(base=owned_base)
+    log_dir = directory / "logs"
+    log_dir.mkdir()
+    span = tuple(port_span) if port_span is not None else port_range()
+    control = Runner(runner, env=environment, lane_root=lane_root, verbose=verbose)
     commit, tree = _git_identity()
-    summary: dict = {"lane_root": str(root), "port_range": [low, high], "parts": [], "proved": []}
+    token = run_token()
+    summary: dict = {
+        "lane_root": str(control.lane_root) if control.lane_root is not None else "the runner's default lanes root",
+        "run_directory": str(directory),
+        "port_span": list(span),
+        "lane_token": token,
+        "parts": [],
+        "proved": [],
+    }
     started = time.monotonic()
+    failure: ScenarioFailure | None = None
     try:
         if "a" in parts:
             summary["parts"].append("a")
-            summary["part_a"] = _part_a(control, log_dir, low=low, high=high)
+            summary["part_a"] = _part_a(control, log_dir, span=span, token=token, directory=directory)
             summary["proved"].extend(summary["part_a"]["proved"])
         if "b" in parts:
             summary["parts"].append("b")
-            summary["part_b"] = _part_b(control, log_dir, low=low, high=high, commit=commit, tree=tree)
+            summary["part_b"] = _part_b(control, log_dir, span=span, token=token, commit=commit, tree=tree,
+                                        directory=directory)
             summary["proved"].extend(summary["part_b"]["proved"])
+    except ScenarioFailure as failed:
+        failure = failed
+        raise
     finally:
         summary["seconds"] = round(time.monotonic() - started, 1)
+        summary["admission_seconds"] = round(control.admission_ms / 1000.0, 3)
+        try:
+            remove_run_directory(directory, base, keep=keep)
+        except Exception as cleanup_failure:  # noqa: BLE001 - a cleanup failure is never swallowed
+            if failure is None:
+                raise ScenarioFailure(f"the run's own directory was not removed: {cleanup_failure}") from cleanup_failure
+            failure.message = f"{failure.message}; the run's own directory was not removed: {cleanup_failure}"
         summary["summary"] = (
             f"{len(summary['proved'])} assertions in {summary['seconds']:.0f}s "
-            f"(parts {', '.join(summary['parts']) or 'none'}): "
+            f"(parts {', '.join(summary['parts']) or 'none'}; registry {summary['lane_root']}; "
+            f"lanes {summary['lane_token']}): "
             + "; ".join(summary["proved"])
         )
     return summary
 
 
-def _part_a(control: Runner, log_dir: Path, *, low: int, high: int) -> dict:
+def _blocks(lanes: list[Lane], span: tuple[int, int], *, label: str) -> None:
+    """Every lane's block, as the runner returned it, inside the span and disjoint.
+
+    This validates the blocks the runner returned - not the configured range against
+    itself: a block outside the span would take another worker lane's ports, and two
+    blocks that overlap would put two listeners on one port.
+    """
+    blocks = [(lane.first, lane.last) for lane in lanes]
+    for lane, (first, last) in zip(lanes, blocks):
+        if first > last:
+            raise ScenarioFailure(f"{label}: lane {lane.lane_id} was given the empty block {first}-{last}")
+        if first < span[0] or last > span[1]:
+            raise ScenarioFailure(
+                f"{label}: lane {lane.lane_id} was given {first}-{last}, outside this row's ports {span[0]}-{span[1]}"
+            )
+    if not blocks_disjoint(blocks):
+        raise ScenarioFailure(f"{label}: the lane blocks overlap: {blocks}")
+
+
+def _served_inside(run: Run, lane: Lane, *, label: str) -> None:
+    """The listener a run actually bound, inside its own lane's block."""
+    if run.host != lane.host(run.role):
+        raise ScenarioFailure(f"{label}: the run reported the host {run.host!r}, want the lane's {lane.host(run.role)!r}")
+    if run.port < lane.first or run.port > lane.last:
+        raise ScenarioFailure(
+            f"{label}: the run bound port {run.port}, outside lane {lane.lane_id}'s block {lane.first}-{lane.last}"
+        )
+
+
+def _part_a(control: Runner, log_dir: Path, *, span: tuple[int, int], token: str, directory: Path) -> dict:
     """Two lanes at once, each serving at its own host names over its own CA."""
-    span = LANE_PORT_BLOCK + 1
-    first_base = free_span(low, high, span)
-    second_base = free_span(first_base + span, high, span)
-    first = control.up("lane-alpha", ["app"], port_base=first_base)
-    started: list[Run] = []
+    bases = port_blocks(span, LANE_PORT_BLOCK, 2)
+    lanes: list[Lane] = []
+    runs: list[Run] = []
+    cleanup = Unwinder()
+    failure: ScenarioFailure | None = None
     try:
-        second = control.up("lane-beta", ["app"], port_base=second_base)
-    except ScenarioFailure:
-        control.down(first)
-        raise
-    try:
-        # Disjoint: the two lanes share no port, no host name and no state directory.
-        if first.first <= second.last and second.first <= first.last:
-            raise ScenarioFailure(f"the two lane blocks overlap: {first.first}-{first.last} and {second.first}-{second.last}")
+        first = control.up(lane_identifier("lane-alpha", token), ["app"], port_base=bases[0])
+        lanes.append(first)
+        cleanup.add(f"lane {first.lane_id}", lambda lane=first: control.down(lane))
+        second = control.up(lane_identifier("lane-beta", token), ["app"], port_base=bases[1])
+        lanes.append(second)
+        cleanup.add(f"lane {second.lane_id}", lambda lane=second: control.down(lane))
+
+        _blocks(lanes, span, label="part a")
         if not disjoint([*first.hostnames, *second.hostnames]):
             raise ScenarioFailure(f"the two lanes share a host name: {first.hostnames} / {second.hostnames}")
         if first.state_dir == second.state_dir:
@@ -451,50 +673,73 @@ def _part_a(control: Runner, log_dir: Path, *, low: int, high: int) -> dict:
 
         control.admit(first)
         control.admit(second)
-        # plan previews, inside each lane, exactly what is then run.
-        control.plan(first, role="app")
-        control.plan(second, role="app")
 
-        runs = [
-            control.start(first, "app", log_dir=log_dir, tag="lane-alpha", port_base=first.port_base),
-            control.start(second, "app", log_dir=log_dir, tag="lane-beta", port_base=second.port_base),
-        ]
-        started.extend(runs)
+        # plan previews inside each lane exactly what is then run, TLS flags included:
+        # the joined lane's own host name is accepted, another lane's is refused, and
+        # the run that follows is refused for the same reason.
+        for lane, other in ((first, second), (second, first)):
+            preview = control.plan(lane, role="app", tls_host=lane.host("app"), data_dir=directory / "state")
+            _require(preview, f"plan in {lane.lane_id} with the lane's own host name")
+            refused = control.plan(lane, role="app", tls_host=other.host("app"))
+            if refused.returncode == 0:
+                raise ScenarioFailure(f"plan in {lane.lane_id} accepted {other.host('app')!r}, another lane's name")
+            refusal_text = (refused.stdout or "") + (refused.stderr or "")
+            for needle in (other.host("app"), other.lane_id, lane.lane_id):
+                if needle not in refusal_text:
+                    raise ScenarioFailure(f"plan's refusal in {lane.lane_id} does not name {needle!r}", refusal_text)
+        # The run refuses the same name plan refused, and the refusal names both lanes.
+        foreign = second.host("app")
+        refusal = control.expect_run_refused(
+            first, "app", tls_host=foreign, port_base=bases[0], log_dir=log_dir, tag="alpha-refused"
+        )
+        for needle in (foreign, second.lane_id, first.lane_id):
+            if needle not in refusal:
+                raise ScenarioFailure(f"the run's refusal does not name {needle!r}", refusal)
+
+        for lane in (first, second):
+            run = control.start(lane, "app", log_dir=log_dir, tag=lane.lane_id, port_base=lane.port_base)
+            runs.append(run)
+            cleanup.add(f"run {lane.lane_id}", lambda run=run: stop(run.process))
+            _served_inside(run, lane, label=f"part a {lane.lane_id}")
+
         answers_by_lane = {}
-        for run, lane in ((runs[0], first), (runs[1], second)):
-            if run.host != lane_host_name(lane.lane_id, "app"):
-                raise ScenarioFailure(f"the run reported {run.host!r}, want the lane host name")
-            try:
-                status, body = https_get(run.url, ca=lane.ca)
-            except (OSError, ssl.SSLError, urllib.error.URLError) as failure:
-                raise ScenarioFailure(f"{lane.lane_id} did not answer at {run.url}", str(failure)) from failure
+        # The other lane's CA does not verify this leaf - and this address is reachable
+        # under its own CA immediately before and after, so the refusal is the
+        # certificate's and not the connection's.
+        for run, lane, other in ((runs[0], first, second), (runs[1], second, first)):
+            status, body = https_get(run.url, ca=lane.ca)
             if status != 200 or json.loads(body).get("message") != "hello world":
-                raise ScenarioFailure(f"{lane.lane_id} did not answer at {run.url}", body)
+                raise ScenarioFailure(f"{lane.lane_id} did not answer at {run.url} over its own CA", body)
             answers_by_lane[lane.lane_id] = run.url
-        # Each lane's CA does not verify the other lane's leaf.
-        if not verify_fails(runs[0].url, ca=second.ca):
-            raise ScenarioFailure("lane beta's CA verified lane alpha's leaf")
-        if not verify_fails(runs[1].url, ca=first.ca):
-            raise ScenarioFailure("lane alpha's CA verified lane beta's leaf")
+            reason = certificate_refusal(run.url, ca=other.ca)
+            if not reason:
+                raise ScenarioFailure(f"{other.lane_id}'s CA verified {lane.lane_id}'s leaf")
+            status, body = https_get(run.url, ca=lane.ca)
+            if status != 200 or json.loads(body).get("message") != "hello world":
+                raise ScenarioFailure(
+                    f"{lane.lane_id} stopped answering over its own CA after the other lane's CA refused it", body
+                )
 
         # Taking lane alpha down leaves lane beta serving, and alpha's own name stops
         # answering: only alpha's run is stopped, then only alpha's lane is removed.
         alpha, beta = runs
         stop(alpha.process)
-        started.remove(alpha)
+        cleanup.settle(f"run {first.lane_id}")
         control.down(first)
+        cleanup.settle(f"lane {first.lane_id}")
         try:
             status, body = https_get(answers_by_lane[second.lane_id], ca=second.ca)
-        except (OSError, ssl.SSLError, urllib.error.URLError) as failure:
-            raise ScenarioFailure("lane beta stopped serving when lane alpha was taken down", str(failure)) from failure
+        except (OSError, ssl.SSLError, urllib.error.URLError) as failure_error:
+            raise ScenarioFailure("lane beta stopped serving when lane alpha was taken down", str(failure_error)) from failure_error
         if status != 200 or json.loads(body).get("message") != "hello world":
             raise ScenarioFailure("lane beta stopped serving when lane alpha was taken down", body)
         if answers(answers_by_lane[first.lane_id], timeout=2):
             raise ScenarioFailure("lane alpha's listener still answers after its lane was taken down")
         # Taking lane beta down leaves nothing serving.
         stop(beta.process)
-        started.remove(beta)
+        cleanup.settle(f"run {second.lane_id}")
         control.down(second)
+        cleanup.settle(f"lane {second.lane_id}")
         if answers(answers_by_lane[second.lane_id], timeout=2):
             raise ScenarioFailure("lane beta's listener still answers after its lane was taken down")
         return {
@@ -504,56 +749,69 @@ def _part_a(control: Runner, log_dir: Path, *, low: int, high: int) -> dict:
             "served": answers_by_lane,
             "proved": [
                 "two lanes served at their own host names over their own CA",
-                "each lane's CA refused the other lane's leaf",
+                "each lane's CA failed the other lane's certificate while its own CA answered before and after",
                 "the lanes' ports, host names and state directories are disjoint",
+                "plan previewed each lane's TLS run, accepting its own name and refusing the other lane's",
+                "the run was refused another lane's name with every lane named",
                 "taking one lane down left the other serving",
             ],
         }
+    except ScenarioFailure as failed:
+        failure = failed
+        raise
     finally:
-        for run in started:
-            stop(run.process)
-        for lane in (first,):
-            try:
-                control.down(lane)
-            except ScenarioFailure:
-                pass
+        teardown_failures = cleanup.unwind()
+        message = "; ".join(teardown_failures)
+        if message:
+            if failure is not None:
+                failure.message = f"{failure.message}; teardown: {message}"
+                failure.output = f"{failure.output}\n{message}".strip()
+            else:
+                raise ScenarioFailure(f"teardown failed: {message}")
 
 
-def _part_b(control: Runner, log_dir: Path, *, low: int, high: int, commit: str, tree: str) -> dict:
+def _part_b(control: Runner, log_dir: Path, *, span: tuple[int, int], token: str, commit: str, tree: str,
+            directory: Path) -> dict:
     """A joined peer: mapped into the lane's runs, published, reached, and withdrawn."""
-    span = LANE_PORT_BLOCK + 1
-    base = free_span(low, high, span)
-    lane = control.up("lane-gamma", ["first", "peer"], port_base=base)
+    base = port_blocks(span, TWO_ROLE_PORT_BLOCK, 1)[0]
+    lane: Lane | None = None
     peer: Run | None = None
     first_run: Run | None = None
+    cleanup = Unwinder()
+    failure: ScenarioFailure | None = None
     try:
+        lane = control.up(lane_identifier("lane-gamma", token), ["first", "peer"], port_base=base,
+                          block=TWO_ROLE_PORT_BLOCK)
+        cleanup.add(f"lane {lane.lane_id}", lambda lane=lane: control.down(lane))
+        _blocks([lane], span, label="part b")
         control.admit(lane)
-        # Two roles in one lane hold two listeners, so each run takes its own ports
-        # inside the lane's block: one role per port.
-        peer_port_base = lane.port_base
-        first_port_base = lane.port_base + 4
-        if first_port_base + 4 > lane.last:
-            raise ScenarioFailure(
-                f"the lane's block {lane.first}-{lane.last} cannot hold two listeners"
-            )
+        # Two roles in one lane hold two listeners, so each run takes its own block
+        # inside the lane's.
+        peer_port_base, first_port_base = lane.first, lane.first + LANE_PORT_BLOCK
+        if first_port_base + LANE_PORT_BLOCK - 1 > lane.last:
+            raise ScenarioFailure(f"the lane's block {lane.first}-{lane.last} cannot hold two listeners")
         # The peer joins the lane and publishes the address that names it.
         peer = control.start(lane, "peer", log_dir=log_dir, tag="peer", port_base=peer_port_base)
+        cleanup.add("run peer", lambda peer=peer: stop(peer.process))
+        _served_inside(peer, lane, label="part b peer")
         published_peer = control.publish(lane, "peer", peer.port, commit, tree)
         if published_peer["address"] != f"https://{lane.host('peer')}:{peer.port}":
-            raise ScenarioFailure(f"the peer's published address is {published_peer['address']!r}", json.dumps(published_peer))
+            raise ScenarioFailure(f"the peer's published address is {published_peer['address']!r}",
+                                  json.dumps(published_peer))
         # A run that joins the lane maps the lane's published host names into its
-        # function containers, so the peer is reached at the lane's own name.
-        control.plan(lane, role="first", port_base=first_port_base)
+        # function containers, so the peer's name is one the joined run resolves.
+        preview = control.plan(lane, role="first", port_base=first_port_base, tls_host=lane.host("first"),
+                               data_dir=directory / "state")
+        _require(preview, "plan for the joined run")
         first_run = control.start(lane, "first", log_dir=log_dir, tag="first", port_base=first_port_base)
+        cleanup.add("run first", lambda first_run=first_run: stop(first_run.process))
+        _served_inside(first_run, lane, label="part b first")
         mapped = first_run.log_path.read_text(encoding="utf-8", errors="replace")
         if lane.host("peer") not in mapped:
             raise ScenarioFailure(
-                f"the first run did not map the peer's lane host name {lane.host('peer')}", mapped
+                f"the joined run did not map the peer's lane host name {lane.host('peer')}", mapped
             )
-        try:
-            status, body = https_get(peer.url, ca=lane.ca)
-        except (OSError, ssl.SSLError, urllib.error.URLError) as failure:
-            raise ScenarioFailure("the peer did not answer at its lane host name", str(failure)) from failure
+        status, body = https_get(peer.url, ca=lane.ca)
         if status != 200 or json.loads(body).get("message") != "hello world":
             raise ScenarioFailure("the peer did not answer at its lane host name", body)
         published_first = control.publish(lane, "first", first_run.port, commit, tree)
@@ -561,7 +819,7 @@ def _part_b(control: Runner, log_dir: Path, *, low: int, high: int, commit: str,
         # The peer is stopped by what started it, and its address is withdrawn from a
         # separate process; the first role's address stands.
         stop(peer.process)
-        peer_stopped = True
+        cleanup.settle("run peer")
         withdrawn = _require(
             control.withdraw(lane, "peer", commit, tree),
             "lane role withdraw peer",
@@ -587,24 +845,30 @@ def _part_b(control: Runner, log_dir: Path, *, low: int, high: int, commit: str,
         return {
             "lane": lane.lane_id,
             "hostnames": lane.hostnames,
+            "block": f"{lane.first}-{lane.last}",
             "peer": {"address": published_peer["address"], "withdrawn": withdrawn.strip()},
             "first": {"address": published_first["address"]},
             "proved": [
-                "a joined peer was mapped into the lane's runs and reached at its lane host name",
+                "a joined peer published its address with the commit and tree that serve it",
+                "the joined run mapped the peer's lane host name into its function containers",
+                "the peer answered at its lane host name over the lane's CA",
                 "the peer's address was withdrawn from a separate process",
                 "the first role's address was still published afterwards",
                 "a withdrawal naming another tree was refused and printed the record",
             ],
         }
+    except ScenarioFailure as failed:
+        failure = failed
+        raise
     finally:
-        if peer is not None:
-            stop(peer.process)
-        if first_run is not None:
-            stop(first_run.process)
-        try:
-            control.down(lane)
-        except ScenarioFailure:
-            pass
+        teardown_failures = cleanup.unwind()
+        message = "; ".join(teardown_failures)
+        if message:
+            if failure is not None:
+                failure.message = f"{failure.message}; teardown: {message}"
+                failure.output = f"{failure.output}\n{message}".strip()
+            else:
+                raise ScenarioFailure(f"teardown failed: {message}")
 
 
 # --- entrypoints -------------------------------------------------------------
@@ -642,8 +906,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Two lanes, served at their own host names")
     parser.add_argument("--part", choices=("a", "b", "both"), default="both", help="which part to run")
     parser.add_argument("--runner", default=None, help="the apptheory-local binary (default: build from this checkout)")
-    parser.add_argument("--lane-root", default=None, help="the lane root to use (default: a new one under the cache)")
-    parser.add_argument("--keep", action="store_true", help="keep the lane root after the run")
+    parser.add_argument("--lane-root", default=None,
+                        help="the lanes registry to use (default: the runner's own, the daemon's one registry)")
+    parser.add_argument("--port-span", default=None,
+                        help="the ports this run may use, low-high (default: the profile's range)")
+    parser.add_argument("--keep", action="store_true", help="keep this run's own directory after the run")
     parser.add_argument("--verbose", action="store_true", help="print every runner command")
     parser.add_argument("--self-test", action="store_true", help="run this scenario's unit tests")
     args = parser.parse_args(argv)
@@ -651,22 +918,24 @@ def main(argv: list[str] | None = None) -> int:
         return self_test()
     runner = Path(args.runner) if args.runner else ensure_runner()
     ensure_app()
-    lane_root = Path(args.lane_root) if args.lane_root else scratch_lane_root()
+    lane_root = Path(args.lane_root) if args.lane_root else None
+    span = port_range()
+    if args.port_span:
+        low, high = args.port_span.split("-", 1)
+        span = (int(low), int(high))
     parts = "ab" if args.part == "both" else args.part
     try:
-        summary = run_scenario(runner=runner, lane_root=lane_root, parts=parts, verbose=args.verbose)
+        summary = run_scenario(runner=runner, lane_root=lane_root, parts=parts, verbose=args.verbose,
+                               port_span=span, keep=args.keep)
     except ScenarioFailure as failure:
         print(f"lane-host-names: FAIL ({failure.message})", file=sys.stderr)
         if failure.output.strip():
             for line in failure.output.strip().splitlines()[-40:]:
                 print(f"    | {line}", file=sys.stderr)
         return 1
-    finally:
-        if args.keep:
-            print(f"lane root kept at {lane_root}", file=sys.stderr)
-        else:
-            shutil.rmtree(lane_root, ignore_errors=True)
-    print(f"lane-host-names: PASS ({summary['seconds']:.0f}s)")
+    if args.keep:
+        print(f"run directory kept at {summary['run_directory']}", file=sys.stderr)
+    print(f"lane-host-names: PASS ({summary['seconds']:.0f}s, registry {summary['lane_root']})")
     for line in summary["proved"]:
         print(f"  - {line}")
     return 0
