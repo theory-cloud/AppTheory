@@ -1051,7 +1051,13 @@ def owned_project_prefix(checkout: str) -> str:
 
 
 def owns_project(checkout: str, project: str) -> bool:
-    return project.startswith(owned_project_prefix(checkout))
+    """Whether this checkout may stop this project.
+
+    Two shapes are this checkout's: the one shared profile container's project,
+    which is the checkout's own name with no suffix at all, and every per-run
+    project, whose name starts with the checkout's key.
+    """
+    return project == profile_project(checkout) or project.startswith(owned_project_prefix(checkout))
 
 
 def require_owned_project(checkout: str, project: str) -> str:
@@ -1060,8 +1066,8 @@ def require_owned_project(checkout: str, project: str) -> str:
         raise HarnessFailure("an owned project name is required")
     if not owns_project(checkout, project):
         raise HarnessFailure(
-            f"{project} is not this checkout's: every project this harness stops starts "
-            f"with {owned_project_prefix(checkout)}"
+            f"{project} is not this checkout's: every project this harness stops is "
+            f"{profile_project(checkout)} or starts with {owned_project_prefix(checkout)}"
         )
     return project
 
