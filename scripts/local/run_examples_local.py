@@ -1514,10 +1514,30 @@ def go_toolchain() -> str:
     return match.group(1) if match else ""
 
 
+def compose_label_variable(label: str) -> str:
+    """The environment variable one label reaches the compose file through."""
+    return "APPTHEORY_LOCAL_LABEL_" + re.sub(r"[^A-Za-z0-9]", "_", label).upper()
+
+
 def compose(
-    harness: Harness, lease: Lease, compose_file: Path, *args: str, timeout: int = 300
+    harness: Harness,
+    lease: Lease,
+    compose_file: Path,
+    *args: str,
+    timeout: int = 300,
+    labels: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess:
+    """One Compose command, with the labels everything this run creates carries.
+
+    The profile container and its network are the two objects the harness makes with
+    Compose, so both are labelled here: `scripts/local/docker-compose.yml` reads these
+    variables and puts them on the service and on the project's network, which is what
+    lets a later run prove whose they are - and, when their owner is gone, remove
+    exactly them.
+    """
     env = {"APPTHEORY_LOCAL_DDB_PORT": str(lease.port)}
+    for key, value in (labels or {}).items():
+        env[compose_label_variable(key)] = value
     return harness.run(
         ["docker", "compose", "-f", str(compose_file), "-p", lease.project, *args],
         env=env,
@@ -1526,7 +1546,9 @@ def compose(
     )
 
 
-def preflight(harness: Harness, profile: dict, compose_file: Path) -> None:
+def preflight(
+    harness: Harness, profile: dict, compose_file: Path, *, labels: dict[str, str] | None = None
+) -> None:
     lease = harness.lease
     endpoint = f"http://127.0.0.1:{lease.port}"
     # The architecture gate comes first: a host running the wrong architecture
@@ -1536,12 +1558,14 @@ def preflight(harness: Harness, profile: dict, compose_file: Path) -> None:
     docker_here = _docker_available()
 
     if docker_here and not lease.external:
-        existing = compose(harness, lease, compose_file, "ps", "-q", "dynamodb-local", timeout=60)
+        existing = compose(
+            harness, lease, compose_file, "ps", "-q", "dynamodb-local", timeout=60, labels=labels
+        )
         if existing.returncode == 0 and existing.stdout.strip():
             # The harness owns this container, so every run starts from an
             # empty in-memory database. Examples must not depend on state a
             # previous run (or another session) left behind.
-            compose(harness, lease, compose_file, "down", "-v", timeout=120)
+            compose(harness, lease, compose_file, "down", "-v", timeout=120, labels=labels)
             print("  PASS  recreated the profile container (clean database)")
 
     if not port_open("127.0.0.1", lease.port):
@@ -1556,7 +1580,7 @@ def preflight(harness: Harness, profile: dict, compose_file: Path) -> None:
                 "DynamoDB Local is not listening and Docker is unavailable; start Colima/Docker first"
             )
         else:
-            started = compose(harness, lease, compose_file, "up", "-d")
+            started = compose(harness, lease, compose_file, "up", "-d", labels=labels)
             if started.returncode != 0:
                 raise HarnessFailure(
                     f"docker compose up failed for {lease.project}",
@@ -9325,6 +9349,241 @@ def run_lambda_packaging(harness: Harness) -> str:
         stop_local_app(harness, run)
 
 
+# --- what the harness labels, and the proof it left nothing behind ------------
+#
+# Factory docs/168 (the host-hygiene standard): label what you create, tear it down
+# by that label, and end with a census that fails the run if anything of the
+# harness's remains. The runner labels its own containers and networks
+# `apptheory.local.*`; everything the harness itself creates with a plain `docker`
+# or Compose command - the profile container, its network, and the lambda-asset
+# proof's containers - carries the harness's own label and the owner marker the
+# rows already carry: the pid, the instant that process started, and the run's
+# marker. Ownership is that pair, exactly as a lane's is, so a resource whose owner
+# is gone can be told from one a session beside us is still using.
+HARNESS_LABEL = "theorycloud.harness"
+HARNESS_NAME = "apptheory-examples-local"
+OWNER_PID_LABEL = "theorycloud.owner-pid"
+OWNER_STARTED_LABEL = "theorycloud.owner-started-at"
+MARKER_LABEL = "theorycloud.marker"
+OWNER_LABEL_KEYS = (OWNER_PID_LABEL, OWNER_STARTED_LABEL)
+
+
+def process_start_instant(pid: int) -> str:
+    """The instant the operating system reports a process started, or "" if it cannot.
+
+    It is the reading the runner's own owner records carry (`ps -o lstart=` under a
+    fixed locale), so a harness label and a lane record mean the same thing by "the
+    process that owns this".
+    """
+    if pid <= 0:
+        return ""
+    result = subprocess.run(
+        ["ps", "-o", "lstart=", "-p", str(pid)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "LC_ALL": "C", "LANG": "C"},
+    )
+    if result.returncode != 0:
+        return ""
+    return result.stdout.strip()
+
+
+def harness_owner_labels(marker: str, pid: int | None = None) -> dict[str, str]:
+    """The labels every object this harness creates carries."""
+    owner = os.getpid() if pid is None else pid
+    return {
+        HARNESS_LABEL: HARNESS_NAME,
+        OWNER_PID_LABEL: str(owner),
+        OWNER_STARTED_LABEL: process_start_instant(owner),
+        MARKER_LABEL: marker,
+    }
+
+
+def label_arguments(labels: dict[str, str]) -> list[str]:
+    """One object's labels as `docker --label` arguments, in a stable order."""
+    argv: list[str] = []
+    for key in sorted(labels):
+        argv.extend(["--label", f"{key}={labels[key]}"])
+    return argv
+
+
+def label_filter(labels: dict[str, str]) -> list[str]:
+    """The `--filter label=...` arguments that select objects carrying those labels."""
+    argv: list[str] = []
+    for key in sorted(labels):
+        argv.extend(["--filter", f"label={key}={labels[key]}"])
+    return argv
+
+
+def owner_alive(pid_text: str, started: str) -> bool:
+    """Whether the process a label names is still the process it named.
+
+    L5's test, on the labels: a pid that does not answer is gone; a pid that answers
+    with another start instant is a reused pid and its owner is gone; a pid that
+    answers but whose start instant cannot be read is unknown, and an unknown owner
+    holds.
+    """
+    try:
+        pid = int(str(pid_text or "").strip())
+    except ValueError:
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    instant = process_start_instant(pid)
+    if not instant:
+        return True
+    return instant == str(started or "").strip()
+
+
+def labelled_objects(harness: Harness, labels: dict[str, str] | None = None) -> list[dict]:
+    """Every container, network and volume carrying this harness's label.
+
+    It is a reading: nothing is stopped, removed or rewritten here. A container is
+    listed whether it runs or not - a stopped one is exactly the debris the standard
+    exists for.
+    """
+    selector = dict(labels or {HARNESS_LABEL: HARNESS_NAME})
+    rows: list[dict] = []
+    listings = (
+        (
+            "container",
+            [
+                "docker", "ps", "-a", *label_filter(selector), "--format",
+                '{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Label "'
+                + OWNER_PID_LABEL + '"}}\t{{.Label "' + OWNER_STARTED_LABEL
+                + '"}}\t{{.Label "' + MARKER_LABEL + '"}}',
+            ],
+        ),
+        (
+            "network",
+            [
+                "docker", "network", "ls", *label_filter(selector), "--format",
+                '{{.ID}}\t{{.Name}}\t\t{{.Label "'
+                + OWNER_PID_LABEL + '"}}\t{{.Label "' + OWNER_STARTED_LABEL
+                + '"}}\t{{.Label "' + MARKER_LABEL + '"}}',
+            ],
+        ),
+        (
+            "volume",
+            [
+                "docker", "volume", "ls", *label_filter(selector), "--format",
+                '{{.Name}}\t{{.Name}}\t\t{{.Label "'
+                + OWNER_PID_LABEL + '"}}\t{{.Label "' + OWNER_STARTED_LABEL
+                + '"}}\t{{.Label "' + MARKER_LABEL + '"}}',
+            ],
+        ),
+    )
+    for kind, argv in listings:
+        result = harness.run(argv, check=False, timeout=120)
+        if result.returncode != 0:
+            raise HarnessFailure(
+                f"the engine could not list the {kind}(s) carrying {HARNESS_LABEL}={HARNESS_NAME}",
+                _combined_output(result),
+            )
+        for line in result.stdout.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            fields = (line.split("\t") + [""] * 6)[:6]
+            rows.append(
+                {
+                    "class": kind,
+                    "id": fields[0].strip(),
+                    "name": fields[1].strip(),
+                    "state": fields[2].strip(),
+                    "owner_pid": fields[3].strip(),
+                    "owner_started": fields[4].strip(),
+                    "marker": fields[5].strip(),
+                }
+            )
+    return rows
+
+
+def stray_harness_objects(harness: Harness, labels: dict[str, str] | None = None) -> list[dict]:
+    """The objects this harness labelled whose owner is gone.
+
+    An object carrying this harness's label and a *live* owner is another session's -
+    or this run's own - and is never touched: ownership is the pid and the instant it
+    started, and nothing here guesses past them.
+    """
+    return [
+        entry
+        for entry in labelled_objects(harness, labels)
+        if not owner_alive(entry["owner_pid"], entry["owner_started"])
+    ]
+
+
+def verify_left_nothing(harness: Harness) -> str:
+    """Prove the harness left nothing of its own, and name what it did leave.
+
+    It runs after the rows and the lane census, while this run's own process is
+    still the owner of everything it has not torn down, so this run's own objects
+    are live and pass. What fails the run is an object carrying the harness's label
+    whose owner is gone: that is residue nobody is going to remove on its own.
+    """
+    strays = stray_harness_objects(harness)
+    if strays:
+        lines = "\n".join(
+            f"  {entry['class']:<9} {entry['id']} {entry['name']}  owner pid {entry['owner_pid'] or 'none'} "
+            f"(gone), marker {entry['marker'] or 'none'}"
+            for entry in sorted(strays, key=lambda row: (row["class"], row["id"]))
+        )
+        raise HarnessFailure(
+            f"{len(strays)} object(s) carrying {HARNESS_LABEL}={HARNESS_NAME} have a dead owner and "
+            f"are still on the engine; remove them with that label before the next run:\n{lines}"
+        )
+    return (
+        f"nothing carrying {HARNESS_LABEL}={HARNESS_NAME} has a dead owner on this engine "
+        f"(containers, networks and volumes; a live owner's objects belong to the session using them)"
+    )
+
+
+def teardown_harness_objects(harness: Harness, *, marker_prefix: str | None = None) -> str:
+    """Remove exactly the labelled objects a dead owner left, and nothing else.
+
+    Only an object carrying the harness's label, a dead owner and - when a prefix is
+    given - a marker this checkout minted is addressed. A live owner's object is
+    reported and left alone, and an object without the label is never looked at.
+    """
+    removed: list[str] = []
+    kept: list[str] = []
+    for entry in sorted(labelled_objects(harness), key=lambda row: (row["class"], row["id"])):
+        if owner_alive(entry["owner_pid"], entry["owner_started"]):
+            kept.append(f"{entry['class']} {entry['name']} (owner still answers)")
+            continue
+        if marker_prefix is not None and not entry["marker"].startswith(marker_prefix):
+            kept.append(f"{entry['class']} {entry['name']} (another checkout's marker {entry['marker'] or 'none'})")
+            continue
+        if entry["class"] == "container":
+            command = ["docker", "rm", "-f", entry["id"]]
+        elif entry["class"] == "network":
+            command = ["docker", "network", "rm", entry["id"]]
+        else:
+            command = ["docker", "volume", "rm", entry["id"]]
+        result = harness.run(command, check=False, timeout=120)
+        if result.returncode != 0:
+            kept.append(f"{entry['class']} {entry['name']} (not removed: {_combined_output(result).strip()})")
+            continue
+        removed.append(f"{entry['class']} {entry['name']}")
+    summary = (
+        f"removed {len(removed)} labelled object(s) whose owner is gone: " + ", ".join(removed)
+        if removed
+        else "no labelled object with a dead owner was left to remove"
+    )
+    # Nothing is removed silently and nothing is kept silently: a live owner's
+    # object or another checkout's is named with the reason it was left alone.
+    if kept:
+        summary += "; kept " + ", ".join(kept)
+    return summary
+
+
 def census_after_rows(harness: Harness, marker: str, lane_root: Path | None = None) -> str:
     """The census this harness runs after its rows (L9's last sentence).
 
@@ -12590,6 +12849,27 @@ def run_down(profile: dict, compose_file: Path, args: argparse.Namespace) -> int
             print(result.stderr.strip(), file=sys.stderr)
             print("examples-local-down: FAIL", file=sys.stderr)
             return 1
+    # The harness's own label, and the objects a dead owner left behind it: a killed
+    # run's containers, networks and volumes carry the harness's label and an owner
+    # that no longer answers, which is what makes them removable and nothing else.
+    # A live session's objects are reported and left alone.
+    try:
+        marker_prefix = f"ex-{re.sub(r'[^a-z0-9]', '', checkout.lower())[:8]}-"
+        probe = Harness(
+            env={**os.environ, HARNESS_MARKER_ENV: harness_marker(checkout)},
+            lease=Lease(
+                checkout=checkout,
+                slot=0,
+                port=0,
+                project=profile_project(checkout),
+                http_port=0,
+                aux_port=0,
+            ),
+        )
+        print(f"examples-local-down: {teardown_harness_objects(probe, marker_prefix=marker_prefix)}")
+    except HarnessFailure as failure:
+        print(f"examples-local-down: FAIL ({failure.message})", file=sys.stderr)
+        return 1
     if recorded and recorded.get("profileLane"):
         result = _run_lane(_lane_argv("down", str(recorded["profileLane"]), args.lane_root))
         if result.returncode != 0:
@@ -12742,6 +13022,9 @@ def main(argv: list[str] | None = None) -> int:
     # The marker this run stands for its own book items. It reaches every row,
     # every process a row starts and the census that closes the run (L9).
     env[HARNESS_MARKER_ENV] = marker
+    # The labels every object the harness itself creates carries: its own name and
+    # the same owner marker a row's lane records (pid, start instant, run marker).
+    object_labels = harness_owner_labels(marker)
 
     # --- the pool ------------------------------------------------------------
     #
@@ -12875,7 +13158,7 @@ def main(argv: list[str] | None = None) -> int:
     print("preflight")
     preflight_started = time.monotonic()
     try:
-        preflight(harness, profile, compose_file)
+        preflight(harness, profile, compose_file, labels=object_labels)
         prepare(harness)
     except HarnessFailure as failure:
         release_profile_lane(lease, args.lane_root)
@@ -12953,6 +13236,22 @@ def main(argv: list[str] | None = None) -> int:
         print_failure("lane-census", failure)
     census_seconds = time.monotonic() - census_started
 
+    # docs/168's second half: what the harness itself created with a plain docker or
+    # Compose command - the profile container, its network, the lambda-asset proof's
+    # containers - carries its label and its owner marker, and this proves nothing
+    # of the harness's whose owner is gone is still on the engine. It reads and
+    # removes nothing here: a leftover is named and fails the run.
+    print()
+    print("what the harness created")
+    label_started = time.monotonic()
+    try:
+        print(f"  PASS  {verify_left_nothing(harness)}")
+    except HarnessFailure as failure:
+        failures.append((Entry(key="harness-labels", kind="suite", data={"class": "L9"}), failure))
+        print("  FAIL")
+        print_failure("harness-labels", failure)
+    label_seconds = time.monotonic() - label_started
+
     print()
     print("parity")
     parity_seconds = 0.0
@@ -13025,6 +13324,7 @@ def main(argv: list[str] | None = None) -> int:
         phases={
             "preflight_seconds": round(preflight_seconds, 3),
             "census_seconds": round(census_seconds, 3),
+            "harness_labels_seconds": round(label_seconds, 3),
             "parity_seconds": round(parity_seconds, 3),
             # Reporting is not measured. The document is written before the last
             # prints (the schedule summary and the RESULT line stay where their

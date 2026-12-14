@@ -55,6 +55,15 @@ or deprecation posture must add or update a section here before the release is p
     slot-derived worker lanes and the per-run slot claims are gone; the lease is the
     checkout lock and the one shared profile container, and the profile container is
     accounted in a lane of its own.
+  - **The harness labels what it creates and proves it left nothing behind.**
+    Everything it makes with a plain `docker` or Compose command — the profile
+    container, its network, the lambda-asset proof's containers — carries
+    `theorycloud.harness=apptheory-examples-local` and an owner marker (`pid`, start
+    instant, run marker), and the run fails after its rows and census if anything
+    carrying that label has a dead owner. `--down` removes exactly the objects
+    carrying this checkout's own marker whose owner is gone. No application, stage or
+    deployed resource changes; this is host hygiene for the local tooling (Factory
+    docs/168).
   - **The schedule document carries the pool's decisions**: each row's declared
     reserve, the runner's admission decision with every number it recorded, and the
     seconds it waited for admission; the summary adds the peak rows in flight, every

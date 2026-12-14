@@ -254,6 +254,34 @@ verdict rather than a hang. A row whose reserve alone exceeds what the fraction
 leaves can never be admitted, so the run stops before anything starts and prints
 the numbers instead.
 
+### What the harness labels, and the proof it left nothing behind
+
+Everything the harness itself creates with a plain `docker` or Compose command —
+the profile container, its network, and the lambda-asset proof's containers —
+carries the harness's own label and the owner marker the rows already carry:
+
+| Label | Value |
+| --- | --- |
+| `theorycloud.harness` | `apptheory-examples-local` |
+| `theorycloud.owner-pid` | the pid of the process that created it |
+| `theorycloud.owner-started-at` | the instant that process started (`ps -o lstart=`) |
+| `theorycloud.marker` | this run's marker, `ex-<checkout>-<pid>` |
+
+Ownership is the pid **and** that instant, exactly as a lane's owner is: a pid that
+answers with another start instant is a reused pid and its owner is gone, and a pid
+whose start instant cannot be read is unknown, so it holds. `scripts/local/docker-compose.yml`
+carries the four labels on the service and on the profile's network, and the harness
+passes their values to Compose.
+
+After the rows and the lane census the run proves its own: **no container, network
+or volume carrying this harness's label has a dead owner** — a leftover is named
+with its class, id, name, owner pid and marker, and the run fails. The proof reads
+and removes nothing. A live owner's objects belong to a session using them and are
+left alone, and an object without the label is never listed at all, because the
+listing is by label. `run_examples_local.py --down` removes exactly the objects
+carrying this checkout's own marker whose owner is gone and reports every object it
+keeps, with the reason.
+
 ### What each row's stack reserves
 
 Each harness declares what its stack reserves, in bytes, beside the rows in

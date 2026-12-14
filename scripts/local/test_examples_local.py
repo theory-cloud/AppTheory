@@ -3761,6 +3761,130 @@ class PortBookTests(unittest.TestCase):
             self.assertIsNone(harness.allocate_port_blocks(profile, [1]))
 
 
+class HarnessLabelTests(unittest.TestCase):
+    """What the harness creates carries its label and its owner, and is proved after.
+
+    Factory docs/168: label what you create, tear it down by that label, and fail the
+    run if anything of the harness's whose owner is gone remains.
+    """
+
+    def probe(self) -> harness.Harness:
+        return harness.Harness(
+            env={},
+            lease=harness.Lease(
+                checkout="t", slot=0, port=9000, project="p", http_port=9000, aux_port=9001
+            ),
+        )
+
+    def objects(self, *, live: bool, marker: str = "ex-abc1234-1f") -> list[dict]:
+        return [
+            {
+                "class": "container",
+                "id": "aaa",
+                "name": "apptheory-examples-local-abc-dynamodb-local-1",
+                "state": "running",
+                "owner_pid": str(os.getpid()) if live else "999999",
+                "owner_started": harness.process_start_instant(os.getpid()) if live else "gone",
+                "marker": marker,
+            },
+            {
+                "class": "network",
+                "id": "bbb",
+                "name": "apptheory-examples-local-abc_default",
+                "state": "",
+                "owner_pid": "999999",
+                "owner_started": "gone",
+                "marker": marker,
+            },
+        ]
+
+    def test_every_object_the_harness_creates_carries_its_label_and_owner(self) -> None:
+        labels = harness.harness_owner_labels("ex-abc1234-1f")
+        self.assertEqual(harness.HARNESS_NAME, labels[harness.HARNESS_LABEL])
+        self.assertEqual(str(os.getpid()), labels[harness.OWNER_PID_LABEL])
+        self.assertEqual(
+            harness.process_start_instant(os.getpid()), labels[harness.OWNER_STARTED_LABEL]
+        )
+        self.assertEqual("ex-abc1234-1f", labels[harness.MARKER_LABEL])
+        # The labels reach the compose file the profile container and its network are
+        # created from, and the lambda-asset proof's container carries the same ones.
+        compose_text = (harness.ROOT / "scripts/local/docker-compose.yml").read_text(encoding="utf-8")
+        for key in (harness.HARNESS_LABEL, harness.OWNER_PID_LABEL, harness.OWNER_STARTED_LABEL):
+            marker = key + ': "${' + harness.compose_label_variable(key)
+            self.assertIn(marker, compose_text)
+        assets = (harness.ROOT / "scripts/local/verify-lambda-assets.py").read_text(encoding="utf-8")
+        for key in (harness.HARNESS_LABEL, harness.OWNER_PID_LABEL, harness.OWNER_STARTED_LABEL):
+            self.assertIn(key, assets)
+        self.assertIn("*owner_labels(),", assets)
+
+    def test_a_labelled_object_with_a_dead_owner_fails_the_verification_by_name(self) -> None:
+        dead = [self.objects(live=False)[0]]
+        with mock.patch.object(harness, "labelled_objects", return_value=dead):
+            with self.assertRaises(harness.HarnessFailure) as raised:
+                harness.verify_left_nothing(self.probe())
+        self.assertIn("apptheory-examples-local-abc-dynamodb-local-1", raised.exception.message)
+        self.assertIn("dead owner", raised.exception.message)
+        self.assertIn("999999", raised.exception.message)
+        # Once it is gone the verification passes.
+        with mock.patch.object(harness, "labelled_objects", return_value=[]):
+            self.assertIn("nothing carrying", harness.verify_left_nothing(self.probe()))
+
+    def test_a_live_owners_object_is_never_touched(self) -> None:
+        live = [self.objects(live=True)[0]]
+        with mock.patch.object(harness, "labelled_objects", return_value=live):
+            self.assertIn("nothing carrying", harness.verify_left_nothing(self.probe()))
+        calls: list[list[str]] = []
+
+        def record(argv, **_kwargs):
+            calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        probe = self.probe()
+        with mock.patch.object(harness, "labelled_objects", return_value=live):
+            with mock.patch.object(harness.Harness, "run", lambda self, argv, **kw: record(argv, **kw)):
+                summary = harness.teardown_harness_objects(probe)
+        self.assertEqual([], calls, f"a live owner's object was addressed: {calls}")
+        self.assertIn("no labelled object with a dead owner", summary)
+
+    def test_teardown_removes_only_a_dead_owner_leftover_of_this_checkout(self) -> None:
+        objects = self.objects(live=False) + self.objects(live=False, marker="ex-other999-3c")
+        calls: list[list[str]] = []
+
+        def record(argv, **_kwargs):
+            calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with mock.patch.object(harness, "labelled_objects", return_value=objects):
+            with mock.patch.object(harness.Harness, "run", lambda self, argv, **kw: record(argv, **kw)):
+                summary = harness.teardown_harness_objects(self.probe(), marker_prefix="ex-abc1234-")
+        # The first entry is this checkout's and its owner is gone, so it is removed;
+        # the second carries another checkout's marker and is only reported.
+        self.assertEqual(
+            [["docker", "rm", "-f", "aaa"], ["docker", "network", "rm", "bbb"]],
+            calls,
+            "teardown addressed something other than this checkout's dead leftovers",
+        )
+        self.assertIn("container apptheory-examples-local-abc-dynamodb-local-1", summary)
+        self.assertIn("another checkout's marker", summary)
+
+    def test_an_unlabelled_resource_is_never_listed_or_addressed(self) -> None:
+        # The listing is by label, so an object without it is never in the answer: a
+        # foreign container, network or volume is untouched throughout.
+        calls: list[list[str]] = []
+
+        def record(argv, **_kwargs):
+            calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with mock.patch.object(harness.Harness, "run", lambda self, argv, **kw: record(argv, **kw)):
+            self.assertEqual([], harness.labelled_objects(self.probe()))
+        for argv in calls:
+            self.assertIn("--filter", argv)
+            self.assertIn(f"label={harness.HARNESS_LABEL}={harness.HARNESS_NAME}", argv)
+            self.assertNotIn("rm", argv)
+            self.assertNotIn("stop", argv)
+
+
 class ProfileLaneTests(unittest.TestCase):
     """The lease holds the profile container's lane, and nothing a row uses."""
 
@@ -3910,6 +4034,7 @@ class MainPoolTests(unittest.TestCase):
             "host_memory_reading": host or fake_host(),
             "holding_port_spans": (),
             "census_after_rows": "nothing carrying m remains",
+            "verify_left_nothing": "nothing carrying the harness's label has a dead owner",
             "verify_local_runner_parity": "the runner's own parity suite passed",
         }
         with tempfile.TemporaryDirectory(prefix="apptheory-pool-") as scratch:
