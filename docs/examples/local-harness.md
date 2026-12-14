@@ -848,11 +848,17 @@ or when the daemon's identity differs from the lane's.
 
 A run joined to a lane is **served at the lane's own host name**. `--tls-host`
 accepts `<role>.<lane>.localhost` for a role the lane declared, `--tls-aux`
-accepts another of them, `--origin` and a declared origin domain name may name
-one, and the public leaf names it — so an application whose issuer, portal, API
-base, redirect URIs and WebAuthn RP ID are `https` runs in a lane and is reached
-at the lane's name over the lane's CA. An auxiliary service gets its certificate
-from that same CA with `tls leaf --lane-id <id> --name <role>.<lane>.localhost`.
+accepts another of them, and `--origin` and a declared origin domain name may
+name one — so an application whose issuer, portal, API base, redirect URIs and
+WebAuthn RP ID are `https` runs in a lane and is reached at the lane's name over
+the lane's CA. The **public leaf names the `--tls-host` and the declared origin
+domains only**: a name given to `--tls-aux` is not in it, and connecting to an
+auxiliary name expecting the listener's certificate to verify fails. An auxiliary
+service's certificate comes from that same CA with `tls leaf --lane-id <id>
+--name <role>.<lane>.localhost`, and the container that must reach it loads that
+leaf. Measured — Autheory's harness found this by reading the leaf's names
+(`theory-cloud/Autheory` phase 2c) — so publish a role's address at the
+`--tls-host` or a declared origin domain, never at an auxiliary name.
 A name of another lane, or a role the lane never declared, is refused naming both;
 a multi-label `*.localhost` name outside a lane is refused exactly as before.
 `plan` joins the lane too, so step 3 can be previewed with the same arguments and
