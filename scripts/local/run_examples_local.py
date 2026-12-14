@@ -64,12 +64,15 @@ from typing import Callable
 from urllib.parse import urlencode, urlsplit
 
 # The one path this harness takes to delete a directory. Every scratch root it
-# creates is a strict descendant of STATE_DIR, and the guard proves that
-# containment before the delete instead of trusting a caller-controlled value
-# (Factory docs/162). `sys.path` already holds this directory because the
-# harness runs as a script and its tests insert it.
+# creates is a child of STATE_DIR that this harness made for that row alone, and
+# the guard proves that directory before the delete instead of trusting a
+# caller-controlled value (Factory docs/162). The proof covers the row's own
+# directory, never STATE_DIR itself: a state directory that has grown large, or
+# that another row is writing to, must not decide whether this row can clean up.
+# `sys.path` already holds this directory because the harness runs as a script
+# and its tests insert it.
 from private_files import copy_private_file  # noqa: E402  (a script sibling next to this file)
-from cleanup_safety import make_scratch, remove_tree  # noqa: E402
+from cleanup_safety import make_scratch, remove_owned_directory  # noqa: E402
 import docker_daemon  # noqa: E402  (a script sibling next to this file)
 
 try:  # The field-level encryption row decrypts with the real AWS Encryption SDK.
@@ -2762,7 +2765,7 @@ def _data_dir(harness: Harness, name: str) -> str:
 
 
 def _remove_data_dir(path: str) -> None:
-    remove_tree(path, STATE_DIR, label="examples-local data directory")
+    remove_owned_directory(path, STATE_DIR, label="examples-local data directory")
 
 
 def run_data_dir_dynamodb(harness: Harness) -> str:
@@ -8600,7 +8603,7 @@ def run_media_cdn_gateway(harness: Harness) -> str:
         finally:
             stop_local_session(harness, session)
     finally:
-        remove_tree(scratch, STATE_DIR, label="examples-local scratch")
+        remove_owned_directory(scratch, STATE_DIR, label="examples-local scratch")
 
 
 
@@ -8913,7 +8916,7 @@ def run_edge_gateway(harness: Harness) -> str:
     finally:
         origin_server.shutdown()
         origin_server.server_close()
-        remove_tree(scratch, STATE_DIR, label="examples-local scratch")
+        remove_owned_directory(scratch, STATE_DIR, label="examples-local scratch")
 
 
 def run_ssr_assets_manifest(harness: Harness) -> str:
@@ -8951,7 +8954,7 @@ def run_ssr_assets_manifest(harness: Harness) -> str:
         finally:
             stop_local_app(harness, run)
     finally:
-        remove_tree(staging, STATE_DIR, label="examples-local staging")
+        remove_owned_directory(staging, STATE_DIR, label="examples-local staging")
 
 
 def run_ssr_assets_upload(harness: Harness) -> str:
@@ -9032,7 +9035,7 @@ def run_ssr_assets_upload(harness: Harness) -> str:
         finally:
             stop_local_session(harness, session)
     finally:
-        remove_tree(staging, STATE_DIR, label="examples-local staging")
+        remove_owned_directory(staging, STATE_DIR, label="examples-local staging")
 
 
 def one_http_v2_url(spec: dict, run: LocalAppRun) -> str:
@@ -11634,7 +11637,7 @@ def run_local_iam_shared_plane(harness: Harness) -> str:
             stop_local_session(harness, session)
     finally:
         stop_local_session(harness, peer)
-        remove_tree(shared, STATE_DIR, label="examples-local shared scratch")
+        remove_owned_directory(shared, STATE_DIR, label="examples-local shared scratch")
 
 
 def _session_credentials(session: LocalSession, caller: str, role_arn: str) -> dict:
@@ -11886,7 +11889,7 @@ def run_local_co_residence_ca(harness: Harness) -> str:
             stop_local_session(harness, auth)
     finally:
         stop_local_session(harness, peer)
-        remove_tree(shared, STATE_DIR, label="examples-local shared scratch")
+        remove_owned_directory(shared, STATE_DIR, label="examples-local shared scratch")
 
 
 def run_local_co_residence_iam(harness: Harness) -> str:
@@ -11968,7 +11971,7 @@ def run_local_co_residence_iam(harness: Harness) -> str:
     finally:
         stop_local_session(harness, peer)
         _down_shared_network(harness, LOCAL_IAM_PEER_APP, network)
-        remove_tree(shared, STATE_DIR, label="examples-local shared scratch")
+        remove_owned_directory(shared, STATE_DIR, label="examples-local shared scratch")
 
 
 # --- LOCAL-W3-X6: S3 versioning and shared-network backend scoping --------

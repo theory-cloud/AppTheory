@@ -44,6 +44,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import run_examples_local as harness  # noqa: E402
+from cleanup_safety import UnsafeCleanup  # noqa: E402  (a script sibling next to this file)
 
 
 def write(root: Path, relative: str, content: str = "") -> Path:
@@ -4006,6 +4007,89 @@ class LambdaAssetInvokeRetryTests(unittest.TestCase):
         self.assertIn("runtime never answered", raised.exception.message)
         self.assertIn("RemoteDisconnected", raised.exception.message)
         self.assertIn("START RequestId: abc", raised.exception.output)
+
+
+class ScratchOwnershipScopeTests(unittest.TestCase):
+    """A row's cleanup proves the directory it made, not the state directory around it.
+
+    `remove_tree(row_scratch, STATE_DIR)` proved the whole state directory before
+    every delete, so each row walked every other row's work and every scratch an
+    earlier run left behind, and a sibling removed mid-walk made the row's own
+    cleanup fail. `remove_owned_directory(row_scratch, STATE_DIR)` proves the row's
+    own child instead. These cases prove the difference by consequence: a sibling
+    the proof must not read is made unreadable, so a proof that read it would
+    report an error, and a sibling carrying a `.git` is present, so a proof that
+    read it would refuse.
+    """
+
+    def setUp(self) -> None:
+        self.holder = tempfile.TemporaryDirectory(prefix="apptheory-scope-")
+        self.addCleanup(self.holder.cleanup)
+        self.state = Path(self.holder.name) / "state"
+        self.state.mkdir()
+        self.row = harness.make_scratch(self.state, "row-")
+        (self.row / "cdk.out").mkdir()
+        (self.row / "cdk.out" / "manifest.json").write_text("{}\n", encoding="utf-8")
+
+    def test_a_sibling_the_proof_must_not_read_is_unreadable_and_a_checkout(self) -> None:
+        sibling = harness.make_scratch(self.state, "sibling-")
+        unreadable = harness.make_scratch(self.state, "unreadable-")
+        for index in range(200):
+            (sibling / f"file-{index:03d}.txt").write_text("sibling\n", encoding="utf-8")
+        (unreadable / "keep.txt").write_text("survives\n", encoding="utf-8")
+        # Seeded after both scratches exist: `make_scratch` still proves the state
+        # directory it creates in, and a checkout there is refused outright.
+        (sibling / ".git").mkdir()
+        (sibling / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        unreadable.chmod(0o000)
+        self.addCleanup(unreadable.chmod, 0o700)
+
+        harness.remove_owned_directory(self.row, self.state, label="row scratch")
+
+        self.assertFalse(self.row.exists(), "the row's own directory was not removed")
+        self.assertTrue((sibling / ".git" / "HEAD").exists(), "the proof read and removed a sibling checkout")
+        remaining = [path.name for path in sibling.rglob("file-*.txt")]
+        self.assertEqual(200, len(remaining), "the proof altered a sibling")
+        # The unreadable sibling cannot be stat'd *through*, so its own entry is what
+        # says it survived: a proof that read the state directory would have failed
+        # on it instead.
+        self.assertTrue(unreadable.is_dir(), "the proof removed an unreadable sibling")
+
+    def test_a_checkout_inside_the_rows_own_directory_is_refused(self) -> None:
+        (self.row / ".git").mkdir()
+        with self.assertRaises(UnsafeCleanup) as raised:
+            harness.remove_owned_directory(self.row, self.state, label="row scratch")
+        self.assertIn("git checkout", str(raised.exception))
+        self.assertTrue((self.row / "cdk.out" / "manifest.json").exists(), "a refused delete removed the row's files")
+
+    def test_only_a_directory_of_the_named_root_is_removed(self) -> None:
+        nested = self.row / "nested"
+        nested.mkdir()
+        with self.assertRaises(UnsafeCleanup) as raised:
+            harness.remove_owned_directory(nested, self.state, label="row scratch")
+        self.assertIn("is not a directory of the owned root", str(raised.exception))
+        with self.assertRaises(UnsafeCleanup) as root_raised:
+            harness.remove_owned_directory(self.state, self.state, label="row scratch")
+        self.assertIn("is the owned root itself", str(root_raised.exception))
+        self.assertTrue(self.state.is_dir(), "the state directory was removed as a row scratch")
+
+    def test_removing_a_scratch_twice_is_a_no_op(self) -> None:
+        harness.remove_owned_directory(self.row, self.state, label="row scratch")
+        harness.remove_owned_directory(self.row, self.state, label="row scratch")
+        self.assertFalse(self.row.exists())
+
+    def test_the_harness_cleans_a_row_by_its_own_child(self) -> None:
+        source = (HERE / "run_examples_local.py").read_text(encoding="utf-8")
+        self.assertNotIn(
+            "remove_tree(path, STATE_DIR",
+            source,
+            "a row's cleanup must prove the row's own child, not the state directory",
+        )
+        self.assertNotIn(
+            "remove_tree(scratch, STATE_DIR",
+            source,
+            "a row's cleanup must prove the row's own child, not the state directory",
+        )
 
 
 if __name__ == "__main__":
