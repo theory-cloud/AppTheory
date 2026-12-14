@@ -11025,7 +11025,10 @@ def print_schedule_summary(document: dict, path: Path) -> None:
     if phases:
         print(
             "  outside the interval: "
-            + ", ".join(f"{name} {seconds:.1f}s" for name, seconds in phases.items())
+            + ", ".join(
+                f"{name} {value:.1f}s" if isinstance(value, (int, float)) else f"{name} {value}"
+                for name, value in phases.items()
+            )
         )
     for lane in document["lanes"]:
         print(
@@ -11341,7 +11344,6 @@ def main(argv: list[str] | None = None) -> int:
     # dispatch to the last teardown. Preflight happened before it and the parity
     # suite and this report happen after it, so they are recorded beside it.
     dispatch_seconds = (scheduler.finished_at or time.monotonic()) - scheduler.started_at
-    reporting_started = time.monotonic()
     print()
     print("parity")
     parity_seconds = 0.0
@@ -11414,7 +11416,14 @@ def main(argv: list[str] | None = None) -> int:
         phases={
             "preflight_seconds": round(preflight_seconds, 3),
             "parity_seconds": round(parity_seconds, 3),
-            "reporting_seconds": round(time.monotonic() - reporting_started, 3),
+            # Reporting is not measured. The document is written before the last
+            # prints (the schedule summary and the RESULT line stay where their
+            # readers expect them), so any number here would stop before the lines
+            # it claims to cover. 0.0 was that: not a measurement.
+            "reporting_seconds": (
+                "not measured: the document is written before the final prints, "
+                "so no number here can include them"
+            ),
         },
     )
     lease.release()
