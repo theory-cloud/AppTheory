@@ -7324,8 +7324,9 @@ def run_kinesis_signing(harness: Harness) -> str:
 
 def run_data_dir_kms(harness: Harness) -> str:
     """KMS material persistence: encrypt and sign in run 1, decrypt and verify
-    in run 2 with the same --data-dir. This is the Autheory restart failure:
-    a fresh moto key made persisted ciphertext undecryptable."""
+    in run 2 with the same --data-dir. A fresh moto key per process makes
+    persisted ciphertext undecryptable, which is the failure an application sees
+    as "encrypted records cannot be read after a restart"."""
     plan = plan_local_app(harness, KINESIS_APP)
     matches = [
         function for function in plan.get("functions") or []
