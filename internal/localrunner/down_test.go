@@ -568,3 +568,134 @@ func TestDownDoesNotCountAnImageItCouldNotRemove(t *testing.T) {
 		}
 	}
 }
+
+// ADV-1420-11, the engine half: a lane and a run whose identifiers are a prefix of
+// another's are still two identifiers. The run in `a-lane` goes and the run in
+// `a-lane-two` stays, containers and networks alike.
+func TestDownKeepsLanesAndRunsThatShareAPrefix(t *testing.T) {
+	base := testBase(t)
+	runner := newDownRunner(t, base, "a-lane", "lane:a-lane:1111")
+	daemon := newDownDaemon()
+	daemon.addRun("short", runner.appHash, "a-lane", "lane:a-lane:1111", 2)
+	daemon.addRun("long", runner.appHash, "a-lane-two", "lane:a-lane-two:2222", 2)
+	runner.docker = daemon.docker()
+
+	removed, err := runner.Down(context.Background())
+	if err != nil {
+		t.Fatalf("down in lane a-lane: %v", err)
+	}
+	if removed != 4 {
+		t.Fatalf("down removed %d object(s), want the short lane's four (%v)", removed, daemon.removals())
+	}
+	remaining := strings.Join(daemon.remaining(), " ")
+	for _, survivor := range []string{"long-ca", "long-cb", "long-net", "long-image:latest"} {
+		if !strings.Contains(remaining, survivor) {
+			t.Fatalf("down removed %s of the lane a-lane-two, whose id only shares a prefix: remaining %v", survivor, daemon.remaining())
+		}
+	}
+	if strings.Contains(remaining, "short-") {
+		t.Fatalf("down left the short lane's own objects behind: remaining %v", daemon.remaining())
+	}
+}
+
+// ADV-1420-11, the run-record half: two leftover run directories whose names share a
+// prefix are two runs. `down` names both and removes nothing; directed at one lane it
+// removes that lane's run and leaves the sibling's objects standing.
+func TestDownKeepsLeftoverRunDirectoriesThatShareAPrefix(t *testing.T) {
+	base := testBase(t)
+	runner := newDownRunner(t, base, "", "")
+	daemon := newDownDaemon()
+	daemon.addRun("short", runner.appHash, "a-lane", "lane:a-lane:1111", 1)
+	daemon.addRun("long", runner.appHash, "a-lane-two", "lane:a-lane-two:2222", 1)
+	runner.docker = daemon.docker()
+	runsRoot := filepath.Join(runner.options.ScratchDir, "runs")
+	for _, name := range []string{"a-lane", "a-lane-two"} {
+		directory := filepath.Join(runsRoot, runner.appHash+"-"+name)
+		record := &RunOwnerRecord{
+			Version:   LaneRecordVersion,
+			Kind:      RunOwnerKind,
+			RunID:     runner.appHash + "-" + name,
+			Root:      directory,
+			Owner:     LaneOwner{PID: testDeadPID, StartedAt: testOldInstant, Marker: "run:" + name + ":0011223344556677"},
+			CreatedAt: testOldInstant,
+		}
+		encoded, err := record.JSON()
+		if err != nil {
+			t.Fatalf("encode the leftover record for %s: %v", name, err)
+		}
+		writeBookFile(t, filepath.Join(directory, runOwnerFileName), encoded)
+	}
+
+	if _, err := runner.Down(context.Background()); err == nil ||
+		!strings.Contains(err.Error(), "a-lane") || !strings.Contains(err.Error(), "a-lane-two") {
+		t.Fatalf("down over two runs whose ids share a prefix did not name both: %v", err)
+	}
+	if removed := daemon.removals(); len(removed) != 0 {
+		t.Fatalf("a refused selection removed %v", removed)
+	}
+
+	// Directed at one lane, exactly that lane's run goes. The lane selection is the
+	// one this invocation was given, which is what `--lane` sets.
+	runner.options.Lane = "a-lane"
+	runner.options.LaneMarker = "lane:a-lane:1111"
+	if removed, err := runner.Down(context.Background()); err != nil || removed != 3 {
+		t.Fatalf("down --lane a-lane removed %d object(s): %v", removed, err)
+	}
+	remaining := strings.Join(daemon.remaining(), " ")
+	if !strings.Contains(remaining, "long-ca") || !strings.Contains(remaining, "long-net") || !strings.Contains(remaining, "long-image:latest") {
+		t.Fatalf("down --lane a-lane touched the run in lane a-lane-two: remaining %v", daemon.remaining())
+	}
+	// `down` never deletes run scratch: both records are still there to be read.
+	for _, name := range []string{"a-lane", "a-lane-two"} {
+		if _, err := os.Lstat(filepath.Join(runsRoot, runner.appHash+"-"+name, runOwnerFileName)); err != nil {
+			t.Fatalf("down removed the run record of %s: %v", name, err)
+		}
+	}
+}
+
+// ADV-1420-11, the directory half: a run whose id shares a prefix with a sibling's
+// removes its own directory and leaves the sibling's tree and its owner record exactly
+// as they were.
+func TestRunCleanupKeepsADirectoryWhoseIDSharesAPrefix(t *testing.T) {
+	base := testBase(t)
+	runner, log := newScopedTestRunner(t, base)
+	runsRoot := filepath.Dir(runner.scratchRoot)
+	sibling := seedScratchSibling(t, runsRoot, runner.appHash+"-a-lane", 40, false)
+	siblingRecord := filepath.Join(sibling, runOwnerFileName)
+	writeBookFile(t, siblingRecord, []byte("{\"run_id\":\"a-lane\",\"marker\":\"run:a-lane:0011223344556677\"}\n"))
+	siblingFiles := countFiles(t, sibling)
+
+	// The run's own directory is the one whose id shares the sibling's prefix.
+	runner.runID = "a-lane-two"
+	runner.scratchRoot = filepath.Join(runsRoot, runner.appHash+"-a-lane-two")
+	runner.scratch = filepath.Join(runner.scratchRoot, workDirName)
+	for _, directory := range []string{runner.scratchRoot, runner.scratch} {
+		if err := os.MkdirAll(directory, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(runner.scratch, "own.txt"), []byte("own\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.markOwnRunDirectory(); err != nil {
+		t.Fatalf("write the run's own owner record: %v", err)
+	}
+
+	runner.CleanScratch()
+
+	if message := log.String(); message != "" {
+		t.Fatalf("cleaning the run's own directory reported %q", message)
+	}
+	if _, err := os.Lstat(runner.scratchRoot); !os.IsNotExist(err) {
+		t.Fatalf("the run's own directory survived its cleanup: %v", err)
+	}
+	if _, err := os.Lstat(sibling); err != nil {
+		t.Fatalf("the sibling whose id shares the run's prefix was removed: %v", err)
+	}
+	if got := countFiles(t, sibling); got != siblingFiles {
+		t.Fatalf("the sibling holds %d file(s), want the %d it had", got, siblingFiles)
+	}
+	if body, err := os.ReadFile(siblingRecord); err != nil || !strings.Contains(string(body), "run:a-lane:0011223344556677") {
+		t.Fatalf("the sibling's owner record was rewritten or removed: %v (%q)", err, body)
+	}
+}
