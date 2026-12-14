@@ -17,6 +17,32 @@ or deprecation posture must add or update a section here before the release is p
 
 ### Unreleased
 
+- **A local run owns its own scratch directory, and no command's exit reads the
+  shared scratch base.** Since `v7.9.0` every `apptheory-local` invocation proved
+  the whole scratch base (`<user cache>/apptheory-local`) before it deleted its own
+  scratch, which walked every other run's directory on the host. On a host that
+  had accumulated leaked run directories that walk took tens of seconds per
+  command, so the cost of `plan`, `run`, `session` and `invoke` grew with state
+  the command does not own, and a run that deleted its own directory while another
+  proved the base made that other run's cleanup fail, which is how the directories
+  accumulated.
+
+  - **The run's owned root is now the run's own directory,**
+    `<scratch>/runs/<app>-<run>`, created exclusively, and the run's scratch is
+    `work` beneath it. Teardown proves and deletes `work`, then removes the empty
+    run directory without recursion.
+  - **`lane down` takes the same shape:** a lane's teardown proves the lane's own
+    directory and reads no sibling lane.
+  - **The examples harness cleans a row by the row's own child** of its state
+    directory (`cleanup_safety.remove_owned_directory`), not by the state directory.
+
+  What is not changed: what `--scratch` accepts (it must still be under `$HOME` or
+  the working directory), the strict-descendant proof, the symlink and git-checkout
+  refusals, and every existing cleanup error message. A `.git` inside a run's own
+  tree is still refused and the tree is left in place. Nothing is purged: the
+  directories earlier versions left in the scratch base are untouched, and no other
+  harness's files are read or removed. No exported SDK API changes.
+
 - **The local runner serves a lane at the lane's own host names, and a role
   address can be withdrawn.** A harness that runs a stack in a lane had no way to
   serve it: `apptheory-local` refused any `*.localhost` name with more than one

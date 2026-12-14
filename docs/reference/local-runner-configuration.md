@@ -49,7 +49,7 @@ function the CDK definition targets and reads one JSON command per line.
 | `--app DIR` | required | CDK app directory (contains `cdk.json`). |
 | `-c`, `--context key=value` | none | Passed to `cdk synth` unchanged. Repeatable. |
 | `--assembly DIR` | none | Read an existing cloud assembly instead of synthesizing. |
-| `--scratch DIR` | `<user cache>/apptheory-local` | Synthesis output and materialized inline code. Must be under `$HOME` or the working directory. Each run's subdirectory is `<scratch>/runs/<app>-<run>` and is removed when the command exits. |
+| `--scratch DIR` | `<user cache>/apptheory-local` | The scratch base, shared by every run on the host. Synthesis output and materialized inline code live in the run's own directory beneath it: `<scratch>/runs/<app>-<run>/work`. Must be under `$HOME` or the working directory. See [Run scratch ownership](#run-scratch-ownership) for exactly what is removed when a command exits. |
 | `--profile PATH` | none | Local execution profile with digest-pinned images and endpoint names. Required for `run`, `invoke` and `session`: the in-container preflight needs the Python pin. |
 | `--image class=ref` | profile | Override a runtime image pin (`go`, `node`, `python`). The reference must be `…@sha256:<64 hex>`. |
 | `--endpoint service=url` | none | Inject a local AWS endpoint for `service` (`dynamodb`, `sqs`, `s3`, …). Repeatable. |
@@ -2057,7 +2057,8 @@ every remaining difference between the two modes.
   provision buckets, keys, tables and queues and to serve a session's data
   operations; function containers reach the backend over the run network.
 - On success, failure or `SIGTERM`/`SIGINT`, the runner removes exactly its own
-  containers and network, then deletes `<scratch>/runs/<app>-<run>`. Shutdown
+  containers and network, then deletes the run's own scratch directory (see
+  [Run scratch ownership](#run-scratch-ownership)). Shutdown
   is ordered: close the listeners (stop accepting requests), force-remove every
   container labelled with the run id (including one whose start was
   interrupted), close any connections still in flight, then remove the network.
@@ -2068,6 +2069,43 @@ every remaining difference between the two modes.
   does not delete the stale run scratch directory, `<scratch>/runs/<app>-<run>`
   (`--scratch` defaults to `<user cache>/apptheory-local`); it is safe to delete
   by hand.
+
+## Run scratch ownership
+
+The scratch base is shared: every run of every app on this host writes beneath it,
+and so does every other harness that uses the local runner. A run's *ownership* is
+narrower than the base. Each command creates one directory for itself, exclusively:
+
+```
+<scratch base>/runs/<app>-<run>/          the run's own directory
+<scratch base>/runs/<app>-<run>/work/     the run's scratch
+```
+
+`<app>` is the app directory's hash and `<run>` is the run id; `work` is what
+`<scratch>` means everywhere else in this document (`<scratch>/cdk.out`,
+`<scratch>/inline/`, `<scratch>/codebuild/`, `<scratch>/cfn-shim/`,
+`<scratch>/iam/`, `<scratch>/elasticmq/`).
+
+When a command exits — on success, on failure, or on `SIGTERM`/`SIGINT` — it proves
+and removes only that:
+
+1. `work` is proved to sit strictly inside the run's own directory and to carry no
+   git checkout, and is then deleted recursively (the docs/162 R3 proof).
+2. The now-empty run directory is removed without recursion. Anything a run left
+   beside `work` therefore fails visibly (`remove the run's own scratch
+   directory …`) instead of being swept away.
+
+Nothing else is removed, and nothing else is read: the scratch base, its `runs/`
+container, another run's directory and any other harness's files are outside the
+proof. Their number, size and contents cannot slow a command's exit, and a run
+deleted at that moment cannot fail another run's proof. A `.git` planted inside a
+run's own tree still refuses its removal and leaves the whole tree in place for
+inspection.
+
+`--scratch` validation is unchanged: the base must be under `$HOME` or the working
+directory, and a base outside them is refused before anything is created. A killed
+run (`SIGKILL`) runs no cleanup at all; the directory it leaves behind is safe to
+delete by hand, and `down --app` cannot remove it.
 
 ## Harness inputs at a derived revision
 
@@ -2245,4 +2283,6 @@ record counts, and prints one remedy for one named record; it deletes nothing.
 `lane down` removes exactly what the lane started — the containers and networks
 carrying its marker, its published role addresses, its reservation record and its
 own directories — and nothing else. A sibling lane's resources, record and
-addresses are untouched.
+addresses are untouched. Its teardown proves the lane's own directory and reads no
+other: a lane directory carrying a git checkout is refused, and a sibling lane
+coming up or going down cannot fail the proof.

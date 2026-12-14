@@ -523,7 +523,8 @@ describes.
     delivery engine, then stops accepting requests by closing the listeners,
     force-removes the run's containers (which aborts an in-flight invocation),
     closes any connections still in flight, removes the network and deletes the
-    scratch directory. A `SIGKILL` cannot be caught: after one,
+    run's own scratch directory (`<scratch>/runs/<app>-<run>/work`, and then the
+    directory that held it). A `SIGKILL` cannot be caught: after one,
     `apptheory-local down --app <dir>` removes the containers and networks
     labelled with that app; it does not delete the stale run scratch directory.
     That directory is `<scratch>/runs/<app>-<run>`, where `--scratch` defaults to
