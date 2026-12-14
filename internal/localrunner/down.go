@@ -294,7 +294,14 @@ func (r *Runner) removeRunObjects(ctx context.Context, run *DownRun) (int, error
 		return removed, err
 	}
 	for _, image := range images {
-		r.docker.RemoveImage(ctx, image)
+		// An image another run still uses is not removed, and it is not counted: the
+		// count is what `down` reports it removed, and a refusal is reported by name
+		// instead (ADV-1420-10). The container and network loops above keep the same
+		// rule.
+		if removeErr := r.docker.RemoveImage(ctx, image); removeErr != nil {
+			r.logf("down: image %s of run %s was not removed: %v", image, run.Run, removeErr)
+			continue
+		}
 		removed++
 	}
 	return removed, nil

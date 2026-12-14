@@ -253,7 +253,10 @@ func (r *Runner) removeRunImages(deadline time.Time) {
 	}
 	for image := range removed {
 		removeCtx, removeCancel := cleanupOperationContext(deadline)
-		r.docker.RemoveImage(removeCtx, image)
+		// A run's own teardown counts nothing, so an image the daemon refuses to remove
+		// is not reported here: the sweep that counts what it removed is `down`, and it
+		// reads this error.
+		_ = r.docker.RemoveImage(removeCtx, image)
 		removeCancel()
 	}
 	r.builtImages = map[string]string{}

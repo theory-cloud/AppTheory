@@ -2,6 +2,7 @@ package localrunner
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,8 +123,7 @@ func (d *downDaemon) exec(_ context.Context, argv []string) (string, string, err
 		}
 		return renderIDs(matching), "", nil
 	case "rm":
-		d.remove(&d.containers, argv[len(argv)-1])
-		return "", "", nil
+		return "", "", d.remove(&d.containers, argv[len(argv)-1])
 	case "network":
 		if len(argv) < 3 {
 			return "", "", nil
@@ -136,8 +136,7 @@ func (d *downDaemon) exec(_ context.Context, argv []string) (string, string, err
 			}
 			return renderIDs(matching), "", nil
 		case "rm":
-			d.remove(&d.networks, argv[len(argv)-1])
-			return "", "", nil
+			return "", "", d.remove(&d.networks, argv[len(argv)-1])
 		}
 	case "image":
 		if len(argv) < 3 {
@@ -147,16 +146,17 @@ func (d *downDaemon) exec(_ context.Context, argv []string) (string, string, err
 		case "ls":
 			return renderIDs(matchingObjects(d.images, labels)), "", nil
 		case "rm":
-			d.remove(&d.images, argv[len(argv)-1])
-			return "", "", nil
+			return "", "", d.remove(&d.images, argv[len(argv)-1])
 		}
 	}
 	return "", "", nil
 }
 
-func (d *downDaemon) remove(objects *[]downObject, id string) {
+// remove removes one object, or reports the daemon's own refusal to: a removal that
+// fails is an error the caller reads, not a silent keep.
+func (d *downDaemon) remove(objects *[]downObject, id string) error {
 	if d.refuseRemoval[id] {
-		return
+		return errors.New("Error response from daemon: conflict: the object is in use")
 	}
 	kept := (*objects)[:0]
 	for _, object := range *objects {
@@ -165,6 +165,7 @@ func (d *downDaemon) remove(objects *[]downObject, id string) {
 		}
 	}
 	*objects = kept
+	return nil
 }
 
 func filterLabels(argv []string) []string {
@@ -531,5 +532,39 @@ func TestMissingResourceNamesTheObject(t *testing.T) {
 		// The verdict is not the last thing Docker said, so this invocation reports it
 		// instead of guessing: only the trailing form is Docker's "the object is gone".
 		t.Fatal("only the trailing verdict reads as gone")
+	}
+}
+
+// ADV-1420-10: a removal the daemon refuses is reported and not counted. `down`
+// reports what it removed, so an image it could not remove must not be added to that
+// number: the operator reads how much of the run is still on the engine from the
+// count, and the line names the image that is still there.
+func TestDownDoesNotCountAnImageItCouldNotRemove(t *testing.T) {
+	base := testBase(t)
+	runner := newDownRunner(t, base, "alpha", "lane:alpha:aaaa")
+	daemon, want := twoLaneRuns(runner)
+	runner.docker = daemon.docker()
+	daemon.refuseRemoval["lane-a-image:latest"] = true
+
+	removed, err := runner.Down(context.Background())
+	if err != nil {
+		t.Fatalf("down in lane alpha: %v", err)
+	}
+	if removed != len(want)-1 {
+		t.Fatalf("down counted %d object(s) removed; it removed %d and the daemon refused one (%v)", removed, len(want)-1, daemon.removals())
+	}
+	report := mustSyncBuffer(t, runner.options.Stdout).String()
+	if !strings.Contains(report, "image lane-a-image:latest of run run-a was not removed") {
+		t.Fatalf("down did not report the image it could not remove: %q", report)
+	}
+	remaining := strings.Join(daemon.remaining(), " ")
+	if !strings.Contains(remaining, "lane-a-image:latest") {
+		t.Fatalf("the image the daemon refused is gone from the engine: remaining %v", daemon.remaining())
+	}
+	// The rest of the run went: the refusal is one object, not a reason to stop.
+	for _, survivor := range []string{"lane-a-ca", "lane-a-cb", "lane-a-cc", "lane-a-net"} {
+		if strings.Contains(remaining, survivor) {
+			t.Fatalf("down left %s behind after one refused removal: remaining %v", survivor, daemon.remaining())
+		}
 	}
 }

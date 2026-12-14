@@ -723,8 +723,12 @@ func (d *Docker) TagImage(ctx context.Context, source, tag string) error {
 
 // RemoveImage removes an image the run built. A missing image is not an error:
 // cleanup runs after failures too.
-func (d *Docker) RemoveImage(ctx context.Context, tag string) {
-	_, _, _ = d.exec(ctx, []string{"docker", "image", "rm", "-f", tag}) //nolint:errcheck // best-effort cleanup
+func (d *Docker) RemoveImage(ctx context.Context, tag string) error {
+	stdout, stderr, err := d.exec(ctx, []string{"docker", "image", "rm", "-f", tag})
+	if err != nil {
+		return fmt.Errorf("remove image %s: %s", tag, firstNonEmpty(stderr, stdout, err.Error()))
+	}
+	return nil
 }
 
 // ImageReferences is what still names or uses an image: the repo tags and repo
