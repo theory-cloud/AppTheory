@@ -780,3 +780,44 @@ func TestFunctionRunOptionsKeepsAnImageFunctionTrusted(t *testing.T) {
 		}
 	}
 }
+
+// TestAPrivateKeyFileIsWrittenOwnerOnly states what `tls leaf` promises about the
+// file it writes: the key is 0600 from the moment it exists, it is written whole
+// through one temporary in its own directory, and the temporary is gone whether
+// the write succeeded or failed.
+func TestAPrivateKeyFileIsWrittenOwnerOnly(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "leaf.key")
+	if err := writePrivateFile(path, []byte("PRIVATE KEY MATERIAL")); err != nil {
+		t.Fatalf("write the private file: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat the private file: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("the private file is %04o, want 0600", mode)
+	}
+	body, err := os.ReadFile(path) //nolint:gosec // the path this test handed the writer
+	if err != nil {
+		t.Fatalf("read the private file: %v", err)
+	}
+	if string(body) != "PRIVATE KEY MATERIAL" {
+		t.Fatalf("the private file holds %q", body)
+	}
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		t.Fatalf("read the directory: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "leaf.key" {
+		t.Fatalf("the directory holds %d entrie(s), want only the leaf", len(entries))
+	}
+
+	// A directory that does not exist is refused by name, and nothing is left.
+	missing := filepath.Join(directory, "absent", "leaf.key")
+	if err := writePrivateFile(missing, []byte("x")); err == nil {
+		t.Fatal("writing into an absent directory succeeded")
+	} else if !strings.Contains(err.Error(), missing) {
+		t.Fatalf("the refusal %q does not name %q", err, missing)
+	}
+}

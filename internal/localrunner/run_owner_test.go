@@ -133,3 +133,63 @@ func TestRunCarriesItsMarkerIntoTheEnvironmentItBuilds(t *testing.T) {
 		t.Fatalf("a harness marker in the environment was not carried into the run's children: %q", got)
 	}
 }
+
+// TestAnOwnerRecordIsReadOnlyWhenItSaysWhatItIs states the four answers
+// ReadRunOwner has and the two the removal has: a record that is missing, is not
+// JSON, is another kind, or names no owner is refused with the reason, and only a
+// record carrying this run's own marker is removed - another run's is left exactly
+// where it is.
+func TestAnOwnerRecordIsReadOnlyWhenItSaysWhatItIs(t *testing.T) {
+	directory := t.TempDir()
+	if _, err := ReadRunOwner(directory); err == nil {
+		t.Fatal("a missing owner record was read")
+	}
+
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(directory, runOwnerFileName), []byte(body), 0o600); err != nil {
+			t.Fatalf("write the owner record: %v", err)
+		}
+	}
+	write(`{"kind":"not-a-run-owner"`)
+	if _, err := ReadRunOwner(directory); err == nil || !strings.Contains(err.Error(), "decode") {
+		t.Fatalf("a record that is not JSON was read: %v", err)
+	}
+	write(`{"version":"` + LaneRecordVersion + `","kind":"lane","runId":"r","root":"` + directory + `","owner":{"pid":42,"marker":"run:r:00"},"createdAt":"2026-01-01T00:00:00Z"}`)
+	if _, err := ReadRunOwner(directory); err == nil || !strings.Contains(err.Error(), "not") {
+		t.Fatalf("a record of another kind was read: %v", err)
+	}
+	write(`{"version":"` + LaneRecordVersion + `","kind":"` + RunOwnerKind + `","runId":"r","root":"` + directory + `","owner":{"pid":0,"marker":""},"createdAt":"2026-01-01T00:00:00Z"}`)
+	if _, err := ReadRunOwner(directory); err == nil || !strings.Contains(err.Error(), "no owner") {
+		t.Fatalf("a record carrying no owner was read: %v", err)
+	}
+
+	// A record this run wrote is read back whole.
+	write(`{"version":"` + LaneRecordVersion + `","kind":"` + RunOwnerKind + `","runId":"r","root":"` + directory + `","owner":{"pid":42,"marker":"run:r:00"},"createdAt":"2026-01-01T00:00:00Z"}`)
+	record, err := ReadRunOwner(directory)
+	if err != nil {
+		t.Fatalf("read this run's own record: %v", err)
+	}
+	if record.Owner.PID != 42 || record.Owner.Marker != "run:r:00" {
+		t.Fatalf("the record read back is %+v", record.Owner)
+	}
+
+	// Another run's record is refused and left in place.
+	if err := removeOwnRunOwner(directory, "run:someone-else:01"); err == nil {
+		t.Fatal("another run's owner record was removed")
+	}
+	if _, err := os.Lstat(filepath.Join(directory, runOwnerFileName)); err != nil {
+		t.Fatalf("the foreign record did not survive: %v", err)
+	}
+	// This run's own record is removed.
+	if err := removeOwnRunOwner(directory, "run:r:00"); err != nil {
+		t.Fatalf("remove this run's own record: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(directory, runOwnerFileName)); !os.IsNotExist(err) {
+		t.Fatalf("this run's record survived its removal: %v", err)
+	}
+	// A directory that already lost its record is not an error.
+	if err := removeOwnRunOwner(directory, "run:r:00"); err != nil {
+		t.Fatalf("remove an absent record: %v", err)
+	}
+}

@@ -667,3 +667,50 @@ func TestLoadLaneRefusesALaneIDThatIsNotALaneIdentifier(t *testing.T) {
 		t.Fatalf("loaded lane %q, not the lane asked for", loaded.LaneID)
 	}
 }
+
+// TestTheRoleVerbsRefuseWhatTheirLaneCannotAnswer states the refusals around the
+// role verbs: a role the lane never declared cannot be published, a role that was
+// never published cannot be resolved or withdrawn, and a lane identifier that is
+// not one is refused before it becomes a path.
+func TestTheRoleVerbsRefuseWhatTheirLaneCannotAnswer(t *testing.T) {
+	root := t.TempDir()
+	lane := laneScopeRecord(t, root, "role-lane", "alpha")
+
+	// A role the lane did not declare is refused by name.
+	if _, err := PublishRoleAddress(root, lane.LaneID, "beta", lane.Ports.First, "c0ffee", "t0ffee"); err == nil {
+		t.Fatal("a role the lane did not declare was published")
+	} else if !strings.Contains(err.Error(), "beta") {
+		t.Fatalf("the refusal %q does not name the role", err)
+	}
+	// A declared role that was never published resolves as nothing published.
+	if _, err := ResolveRoleAddress(root, lane.LaneID, "alpha"); err == nil {
+		t.Fatal("an unpublished role resolved to an address")
+	}
+	// Nothing is listed for a lane with no published address.
+	addresses, err := ListRoleAddresses(root, lane.LaneID)
+	if err != nil {
+		t.Fatalf("list a lane's addresses: %v", err)
+	}
+	if len(addresses) != 0 {
+		t.Fatalf("a lane with no published role listed %d address(es)", len(addresses))
+	}
+	// A lane identifier that is not one is refused before it becomes a path.
+	for _, invalid := range []string{"", "Not A Lane", "../escape"} {
+		if _, err := ResolveRoleAddress(root, invalid, "alpha"); err == nil {
+			t.Fatalf("the lane id %q resolved a role", invalid)
+		}
+	}
+	// Listing is a read of one directory, so an identifier that names no lane
+	// lists nothing rather than inventing a lane.
+	none, listErr := ListRoleAddresses(root, "")
+	if listErr != nil {
+		t.Fatalf("list for an empty lane id: %v", listErr)
+	}
+	if len(none) != 0 {
+		t.Fatalf("an empty lane id listed %d address(es)", len(none))
+	}
+	// Withdrawal of a role that was never published names what it could not find.
+	if _, err := WithdrawRoleAddress(root, lane.LaneID, "alpha", "c0ffee", "t0ffee"); err == nil {
+		t.Fatal("an unpublished role was withdrawn")
+	}
+}

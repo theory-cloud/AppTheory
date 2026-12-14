@@ -5,8 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1054,5 +1057,425 @@ func TestPruneAndCensusNameTheEngineOrAskForOne(t *testing.T) {
 	report := book.census(t, "")
 	if report.Engine != testEngine {
 		t.Fatalf("the census names %q", report.Engine)
+	}
+}
+
+// TestTheHostBootInstantIsAnInstantTheBookCanCompare states the one fact the prune
+// depends on about this host: the boot instant is read, it is an instant in the
+// book's own layout, and it is not in the future. A launch time earlier than it is
+// a launch from before the machine started, so the prune can call that owner dead.
+func TestTheHostBootInstantIsAnInstantTheBookCanCompare(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("the book's boot reading is defined for darwin and linux only")
+	}
+	instant, err := bootTime()
+	if err != nil {
+		t.Fatalf("read the host's boot instant: %v", err)
+	}
+	parsed, err := time.Parse(laneInstantLayout, instant)
+	if err != nil {
+		t.Fatalf("the boot instant %q is not in the book's layout: %v", instant, err)
+	}
+	if parsed.After(time.Now().Add(time.Minute)) {
+		t.Fatalf("the boot instant %q is in the future", instant)
+	}
+	if parsed.Year() < 2001 {
+		t.Fatalf("the boot instant %q predates every host this runner supports", instant)
+	}
+}
+
+// TestTheBookRootsSettleTheTwoRoots states how a prune names the book it reads: an
+// explicit lanes root is made absolute and its parent is the cache root (the
+// reservation registry's own directory), and an unnamed one comes from the
+// runner's own lane root.
+func TestTheBookRootsSettleTheTwoRoots(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	lanes, cache, err := bookRoots(filepath.Join(home, "cache", "apptheory-local", "lanes"))
+	if err != nil {
+		t.Fatalf("settle an explicit lanes root: %v", err)
+	}
+	if lanes != filepath.Join(home, "cache", "apptheory-local", "lanes") {
+		t.Fatalf("lanes root = %q", lanes)
+	}
+	if cache != filepath.Join(home, "cache", "apptheory-local") {
+		t.Fatalf("cache root = %q, want the lanes root's parent", cache)
+	}
+	// A relative root is made absolute, so a plan's lines name one path.
+	working, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("read the working directory: %v", err)
+	}
+	lanes, _, err = bookRoots("   ")
+	if err != nil {
+		t.Fatalf("settle the default lanes root: %v", err)
+	}
+	if !filepath.IsAbs(lanes) || !strings.HasPrefix(lanes, working) && !strings.HasPrefix(lanes, home) {
+		t.Fatalf("the default lanes root %q is not an absolute path under this host's cache or checkout", lanes)
+	}
+}
+
+// TestThePruneEngineIsNamedOrRead states the engine rule: a caller's name is the
+// book, otherwise the daemon's own identifier is read, an empty answer is refused
+// rather than turned into a book, and a failure to read is refused with the remedy.
+func TestThePruneEngineIsNamedOrRead(t *testing.T) {
+	named, err := resolvePruneEngine(context.Background(), &PruneRequest{EngineID: "named-engine", engine: func(context.Context) (string, error) {
+		t.Fatal("a named engine asked the daemon")
+		return "", nil
+	}})
+	if err != nil || named != "named-engine" {
+		t.Fatalf("named engine = %q, %v", named, err)
+	}
+	read, err := resolvePruneEngine(context.Background(), &PruneRequest{engine: func(context.Context) (string, error) {
+		return testEngine, nil
+	}})
+	if err != nil || read != testEngine {
+		t.Fatalf("read engine = %q, %v", read, err)
+	}
+	if _, err := resolvePruneEngine(context.Background(), &PruneRequest{engine: func(context.Context) (string, error) {
+		return "  ", nil
+	}}); err == nil || !strings.Contains(err.Error(), "no engine identifier") {
+		t.Fatalf("an empty engine identifier was accepted: %v", err)
+	}
+	if _, err := resolvePruneEngine(context.Background(), &PruneRequest{engine: func(context.Context) (string, error) {
+		return "", errors.New("no daemon")
+	}}); err == nil || !strings.Contains(err.Error(), "--engine") {
+		t.Fatalf("a failed engine read did not name its remedy: %v", err)
+	}
+}
+
+// TestAnOwnerIsLiveOnlyWhenItsProcessAnswers states what the book may conclude from
+// a pid: no pid and a pid the kernel has finished are dead, this process is live.
+func TestAnOwnerIsLiveOnlyWhenItsProcessAnswers(t *testing.T) {
+	if processExists(0) || processExists(-1) {
+		t.Fatal("a non-positive pid was read as a live owner")
+	}
+	if !processExists(os.Getpid()) {
+		t.Fatal("this process's own pid was read as dead")
+	}
+	if processExists(testDeadPID) {
+		t.Fatalf("the unreachable pid %d was read as live", testDeadPID)
+	}
+}
+
+// TestAPlanLineRoundsItsDurations states the one rendering rule the plan lines use:
+// nothing negative, milliseconds under a second, whole seconds above it.
+func TestAPlanLineRoundsItsDurations(t *testing.T) {
+	for _, item := range []struct {
+		in   time.Duration
+		want time.Duration
+	}{
+		{-5 * time.Second, 0},
+		{1500 * time.Microsecond, 2 * time.Millisecond},
+		{1500 * time.Millisecond, 2 * time.Second},
+		{90 * time.Minute, 90 * time.Minute},
+	} {
+		if got := roundDuration(item.in); got != item.want {
+			t.Fatalf("roundDuration(%v) = %v, want %v", item.in, got, item.want)
+		}
+	}
+}
+
+// TestACheckoutIsFoundOnlyContained states what a removal may conclude about a
+// tree: a directory carrying its own .git is that checkout, a directory holding one
+// beneath it is that inner checkout, and a tree that holds none is answered as
+// holding none rather than resolved to its ancestor.
+func TestACheckoutIsFoundOnlyContained(t *testing.T) {
+	root := t.TempDir()
+	inner := filepath.Join(root, "tree")
+	if mkdirErr := os.MkdirAll(filepath.Join(inner, ".git"), 0o750); mkdirErr != nil {
+		t.Fatalf("make the checkout: %v", mkdirErr)
+	}
+	found, err := containedCheckoutOrSelf(inner)
+	if err != nil {
+		t.Fatalf("find the checkout at its root: %v", err)
+	}
+	if found != inner {
+		t.Fatalf("the checkout at %q was found at %q", inner, found)
+	}
+	// A directory that holds a checkout below it names that inner checkout.
+	outer := t.TempDir()
+	nested := filepath.Join(outer, "trees", "one")
+	if mkdirErr := os.MkdirAll(filepath.Join(nested, ".git"), 0o750); mkdirErr != nil {
+		t.Fatalf("make the nested checkout: %v", mkdirErr)
+	}
+	found, err = containedCheckoutOrSelf(outer)
+	if err != nil {
+		t.Fatalf("find the nested checkout: %v", err)
+	}
+	if found != nested {
+		t.Fatalf("the nested checkout was found at %q, want %q", found, nested)
+	}
+	// A tree above a checkout is not that checkout: only what is below counts.
+	nestedUnder := filepath.Join(inner, "a", "b")
+	if mkdirErr := os.MkdirAll(nestedUnder, 0o750); mkdirErr != nil {
+		t.Fatalf("make the directory above no checkout: %v", mkdirErr)
+	}
+	found, err = containedCheckoutOrSelf(nestedUnder)
+	if err != nil {
+		t.Fatalf("walk a directory above no checkout: %v", err)
+	}
+	if found != "" {
+		t.Fatalf("a directory holding no checkout answered %q", found)
+	}
+}
+
+// TestReprovingAnItemSaysWhyItIsKeptOrRemoved states the second proof a prune makes
+// over every item before it removes anything: the item's own record is read again,
+// and an item whose owner record cannot be read is kept with the reason rather than
+// removed on the strength of the first reading.
+func TestReprovingAnItemSaysWhyItIsKeptOrRemoved(t *testing.T) {
+	book := newTestBook(t)
+	// A lane whose owner pid no host reaches is dead, and its own proof says which
+	// process it was.
+	book.lane(t, "dead-lane", testDeadPID, testOldInstant, testOldInstant, testEngine)
+	dead := &BookItem{
+		Class:  BookLane,
+		Path:   filepath.Join(book.lanes, "dead-lane"),
+		Reason: "admits a live reservation",
+	}
+	action, reason := reproveBookItem(dead, book.lanes, book.exists, book.now, time.Hour)
+	if action != PruneRemove {
+		t.Fatalf("a dead lane's own proof = %q %q, want it removed", action, reason)
+	}
+	if !strings.Contains(reason, fmt.Sprint(testDeadPID)) {
+		t.Fatalf("the reason %q does not name the owner pid", reason)
+	}
+	if dead.Owner == nil || dead.Owner.PID != testDeadPID {
+		t.Fatalf("the second reading did not carry the owner: %+v", dead.Owner)
+	}
+
+	// An item that is already gone is removable: there is nothing left to prove.
+	gone := &BookItem{Class: BookLane, Path: filepath.Join(book.lanes, "absent"), Reason: "was dead"}
+	action, reason = reproveBookItem(gone, book.lanes, book.exists, book.now, time.Hour)
+	if action != PruneRemove || !strings.Contains(reason, "already gone") {
+		t.Fatalf("an absent item's proof = %q %q", action, reason)
+	}
+
+	// A lane directory with no readable record is kept: the item cannot be proved
+	// dead, so it is not removed.
+	unreadable := filepath.Join(book.lanes, "no-record")
+	if err := os.MkdirAll(unreadable, 0o750); err != nil {
+		t.Fatalf("make the unreadable lane: %v", err)
+	}
+	item := &BookItem{Class: BookLane, Path: unreadable, Reason: "was dead"}
+	action, reason = reproveBookItem(item, book.lanes, book.exists, book.now, time.Hour)
+	if action != PruneKeep || !strings.Contains(reason, "no owner record") {
+		t.Fatalf("an unreadable record's proof = %q %q", action, reason)
+	}
+	if item.State != BookStateUnknown {
+		t.Fatalf("the item's state is %q after an unreadable record", item.State)
+	}
+
+	// A port-block claim names its lane; a claim whose lane has no record cannot
+	// be proved dead either.
+	book.claim(t, "41000-41063", "missing-lane")
+	claim := &BookItem{Class: BookPortClaim, Path: filepath.Join(book.lanes, laneClaimDirName, "41000-41063")}
+	action, reason = reproveBookItem(claim, book.lanes, book.exists, book.now, time.Hour)
+	if action != PruneKeep || !strings.Contains(reason, "cannot be read") {
+		t.Fatalf("a claim naming no lane's proof = %q %q", action, reason)
+	}
+
+	// A run directory whose owner record is absent is kept for the same reason.
+	loose := filepath.Join(book.cache, "runs", "unowned")
+	if err := os.MkdirAll(loose, 0o750); err != nil {
+		t.Fatalf("make the unowned run directory: %v", err)
+	}
+	action, reason = reproveBookItem(&BookItem{Class: BookRunDirectory, Path: loose}, book.lanes, book.exists, book.now, time.Hour)
+	if action != PruneKeep || !strings.Contains(reason, "no owner record") {
+		t.Fatalf("an unowned run directory's proof = %q %q", action, reason)
+	}
+
+	// A class this runner cannot read an owner record for is kept and named.
+	action, reason = reproveBookItem(&BookItem{Class: "mystery", Path: book.root}, book.lanes, book.exists, book.now, time.Hour)
+	if action != PruneKeep || !strings.Contains(reason, "no owner record") {
+		t.Fatalf("an unknown class's proof = %q %q", action, reason)
+	}
+}
+
+// TestRemovingOneItemSaysWhatItRemoved states the one removal path a prune has: a
+// file is removed not recursively, a directory through the owned-directory proof, a
+// link is refused outright because a link is not the item it points at, and an item
+// that is already gone is not an error.
+func TestRemovingOneItemSaysWhatItRemoved(t *testing.T) {
+	book := newTestBook(t)
+	book.claim(t, "41000-41063", "any-lane")
+	claim := &BookItem{Class: BookPortClaim, Path: filepath.Join(book.lanes, laneClaimDirName, "41000-41063")}
+	if err := removeBookItem(claim); err != nil {
+		t.Fatalf("remove a claim file: %v", err)
+	}
+	if !strings.HasPrefix(claim.Proof, "os.Remove") {
+		t.Fatalf("the claim's proof is %q", claim.Proof)
+	}
+	if _, err := os.Lstat(claim.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the claim survived its removal: %v", err)
+	}
+
+	// An item that is already gone is a no-op that says so.
+	gone := &BookItem{Class: BookPortClaim, Path: claim.Path}
+	if err := removeBookItem(gone); err != nil {
+		t.Fatalf("remove an absent item: %v", err)
+	}
+	if gone.Proof != "already gone" {
+		t.Fatalf("an absent item's proof is %q", gone.Proof)
+	}
+
+	// A link is refused: the prune removes what it proved, never what a link points
+	// at.
+	target := filepath.Join(book.root, "outside")
+	if err := os.MkdirAll(target, 0o750); err != nil {
+		t.Fatalf("make the link target: %v", err)
+	}
+	link := filepath.Join(book.lanes, "linked-claim")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatalf("make the link: %v", err)
+	}
+	if err := removeBookItem(&BookItem{Class: BookPortClaim, Path: link}); err == nil {
+		t.Fatal("a link was removed")
+	}
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatalf("the link did not survive its refusal: %v", err)
+	}
+}
+
+// TestAClaimDirectoryIsReadByWhatItHolds states how one claim directory is read: a
+// claim that is a link is reported as a link and never followed, a claim whose file
+// cannot be read is unknown with the reason, a claim naming a lane with no record is
+// unknown with that lane's name, and a claim naming a live lane carries that lane's
+// owner.
+func TestAClaimDirectoryIsReadByWhatItHolds(t *testing.T) {
+	book := newTestBook(t)
+	claims := filepath.Join(book.lanes, laneClaimDirName)
+	// A live lane and a claim naming it.
+	book.lane(t, "claim-lane", 4242, testOldInstant, testOldInstant, testEngine)
+	book.claim(t, "42000-42063", "claim-lane")
+	// A claim naming a lane with no record at all.
+	book.claim(t, "42100-42163", "no-such-lane")
+	// A claim that is a link, and a claim that is a directory (never a claim).
+	link := filepath.Join(claims, "42200-42263")
+	if err := os.Symlink(filepath.Join(book.root, "elsewhere"), link); err != nil {
+		t.Fatalf("make a linked claim: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(claims, "42300-42363"), 0o750); err != nil {
+		t.Fatalf("make a claim directory: %v", err)
+	}
+	// A dotted entry is not a claim either.
+	if err := os.WriteFile(filepath.Join(claims, ".lock"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("make the lock file: %v", err)
+	}
+
+	lanes := map[string]*LaneRecord{}
+	record, err := LoadLane(book.lanes, "claim-lane")
+	if err != nil {
+		t.Fatalf("read the lane's own record: %v", err)
+	}
+	lanes["claim-lane"] = record
+	items := readClaimItems(claims, book.lanes, lanes, func(pid int) bool { return pid == 4242 })
+	if len(items) != 3 {
+		t.Fatalf("the claim directory was read as %d item(s), want 3: %+v", len(items), items)
+	}
+	byIdentity := map[string]*BookItem{}
+	for _, item := range items {
+		byIdentity[item.Identity] = item
+	}
+	// The linked claim is a link, reported and not followed.
+	linked, ok := byIdentity[link]
+	if !ok || linked.State != BookStateUnknown || !strings.Contains(linked.Reason, "never followed") {
+		t.Fatalf("the linked claim was read as %+v", linked)
+	}
+	// The claim naming no lane is unknown and names it.
+	missing := byIdentity[filepath.Join(claims, "42100-42163")]
+	if missing == nil || missing.State != BookStateUnknown || !strings.Contains(missing.Reason, "no-such-lane") {
+		t.Fatalf("the claim naming no lane was read as %+v", missing)
+	}
+	// The claim naming the live lane carries that lane's owner.
+	held := byIdentity[filepath.Join(claims, "42000-42063")]
+	if held == nil || held.Owner == nil || held.Owner.PID != 4242 {
+		t.Fatalf("the claim naming a live lane was read as %+v", held)
+	}
+	if !strings.Contains(held.Reason, "held by lane claim-lane") {
+		t.Fatalf("the claim's reason is %q", held.Reason)
+	}
+}
+
+// TestThePruneKeepsWhatItCannotRemove states the apply's last safeguard: an item the
+// plan classed dead whose removal is then refused is kept with the refusal as its
+// reason, so a plan can never remove something the removal rules protect.
+func TestThePruneKeepsWhatItCannotRemove(t *testing.T) {
+	book := newTestBook(t)
+	// A run directory that holds a checkout: the single-checkout rule refuses to
+	// remove it.
+	directory := book.run(t, "locked-run", testDeadPID, testOldInstant, testOldInstant, "")
+	if err := os.MkdirAll(filepath.Join(directory, ".git"), 0o750); err != nil {
+		t.Fatalf("make the checkout inside the run directory: %v", err)
+	}
+	dry, err := Prune(&PruneRequest{
+		Context: context.Background(), LaneRoot: book.lanes, EngineID: testEngine,
+		OlderThan: defaultPruneWindow, Now: book.now, exists: book.exists,
+	})
+	if err != nil {
+		t.Fatalf("dry run: %v", err)
+	}
+	record := filepath.Join(book.root, "direction.txt")
+	if writeErr := os.WriteFile(record, []byte(dry.Digest), 0o600); writeErr != nil { //nolint:gosec // a test fixture
+		t.Fatalf("write the direction record: %v", writeErr)
+	}
+	applied, err := Prune(&PruneRequest{
+		Context: context.Background(), LaneRoot: book.lanes, EngineID: testEngine,
+		OlderThan: defaultPruneWindow, Now: book.now, Apply: true,
+		Direction: record + pruneDirectionDigest + dry.Digest, exists: book.exists,
+	})
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	kept := 0
+	for _, item := range applied.Items {
+		if item.Path == directory {
+			// The single-checkout rule keeps it, and the reason names the checkout.
+			if item.Action != PruneKeep || !strings.Contains(item.Reason, "checkout") {
+				t.Fatalf("the protected run directory was %q with reason %q", item.Action, item.Reason)
+			}
+			kept++
+		}
+	}
+	if kept != 1 {
+		t.Fatalf("the plan did not carry the protected run directory exactly once")
+	}
+	if _, err := os.Lstat(filepath.Join(directory, ".git")); err != nil {
+		t.Fatalf("the checkout did not survive the apply: %v", err)
+	}
+}
+
+// TestAClaimThatCannotBeReadIsUnknown states the claim reader's unreadable branch: a
+// claim whose file cannot be read is reported unknown with the reason, so it is
+// never classed dead on a reading that did not happen.
+func TestAClaimThatCannotBeReadIsUnknown(t *testing.T) {
+	book := newTestBook(t)
+	claims := filepath.Join(book.lanes, laneClaimDirName)
+	if err := os.MkdirAll(claims, 0o750); err != nil {
+		t.Fatalf("make the claims directory: %v", err)
+	}
+	unreadable := filepath.Join(claims, "43000-43063")
+	if err := os.WriteFile(unreadable, []byte("lane"), 0o000); err != nil {
+		t.Fatalf("make the unreadable claim: %v", err)
+	}
+	items := readClaimItems(claims, book.lanes, map[string]*LaneRecord{}, func(int) bool { return false })
+	if len(items) != 1 {
+		t.Fatalf("the claim directory was read as %d item(s)", len(items))
+	}
+	item := items[0]
+	if item.State != BookStateUnreadable || !strings.Contains(item.Reason, "could not be read") {
+		t.Fatalf("the unreadable claim was read as %+v", item)
+	}
+}
+
+// TestTheEngineIsReadFromTheDaemonWhenNoneIsNamed states the default engine reader:
+// with no name and no injected reader the daemon is asked, and an endpoint that
+// answers nothing is refused with the remedy rather than turned into a book name.
+func TestTheEngineIsReadFromTheDaemonWhenNoneIsNamed(t *testing.T) {
+	if _, err := resolvePruneEngine(context.Background(), &PruneRequest{DockerHost: "unix:///nonexistent/apptheory-prune-test.sock", Arch: "arm64"}); err == nil {
+		t.Fatal("an unreachable daemon produced an engine name")
+	} else if !strings.Contains(err.Error(), "--engine") {
+		t.Fatalf("the refusal %q does not name its remedy", err)
 	}
 }
