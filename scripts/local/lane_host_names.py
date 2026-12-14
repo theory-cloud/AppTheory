@@ -36,10 +36,13 @@ serving.
 
 Part B — a joined peer. In one lane a second role joins, publishes its address with a
 commit and tree, and a run that joins the lane maps that lane host name into its
-function containers. The peer answers at its lane host name over the lane's CA, and
-the joined run's own log carries the host mapping. The request itself is made from
-this host: the claim is the mapping the joined run applied plus the peer's published
-name, not a request made from inside the joined container. The peer is then stopped
+function containers. Three things are required and recorded: the joined run's log
+carries the host mapping; the run's containers were **created** with the peer's lane
+host name in their own configuration (`docker inspect`, `HostConfig.ExtraHosts`), which
+is what a process inside one resolves; and the peer answers at its lane host name over
+the lane's CA. The request itself is made from this host. What this part does not claim
+is a request made from inside a function container, and it says so in its own proved
+list rather than implying otherwise. The peer is then stopped
 by what started it, its address is withdrawn from a separate process, and the first
 role's address is still published.
 
@@ -424,6 +427,63 @@ class Runner:
         finally:
             log.close()
         return Run(process=process, log_path=log_path, url=url, lane=lane, role=role, name_prefix=name_prefix)
+
+    def container_mapping(self, run: "Run", host: str) -> str:
+        """How many of a run's containers were created with one host name mapped in.
+
+        A container's name resolution is decided when it is created: `--add-host`
+        becomes `HostConfig.ExtraHosts`, which is what every process inside it
+        resolves. Reading that back is the container-side evidence for a mapping - the
+        run's own log line says the runner applied it, and this says the containers
+        carry it (ADV-1420-03).
+
+        It returns one recorded line, ``n of m container(s) carry <host>:<entry>``, and
+        raises when no container carries it at all.
+        """
+        listed = _run(
+            ["docker", "ps", "-a", "--filter", f"name={run.name_prefix}", "--format", "{{.Names}}"],
+            env=self.env,
+            timeout=120,
+        )
+        if listed.returncode != 0:
+            raise ScenarioFailure(
+                f"docker ps could not list the run {run.name_prefix}'s containers",
+                listed.stderr or listed.stdout or "",
+            )
+        names = [line.strip() for line in (listed.stdout or "").splitlines() if line.strip()]
+        if not names:
+            raise ScenarioFailure(f"the run {run.name_prefix} holds no container to inspect")
+        wanted = host.lower()
+        carried: list[str] = []
+        for name in names:
+            inspected = _run(
+                ["docker", "inspect", "--format", "{{json .HostConfig.ExtraHosts}}", name],
+                env=self.env,
+                timeout=120,
+            )
+            if inspected.returncode != 0:
+                raise ScenarioFailure(
+                    f"docker inspect {name} exited {inspected.returncode}",
+                    inspected.stderr or inspected.stdout or "",
+                )
+            try:
+                entries = json.loads(inspected.stdout or "[]") or []
+            except json.JSONDecodeError as failure:
+                raise ScenarioFailure(
+                    f"docker inspect {name} printed no extra-host list: {failure}", inspected.stdout or ""
+                ) from failure
+            for entry in entries if isinstance(entries, list) else []:
+                entry_host = str(entry).split(":", 1)[0].lower()
+                if entry_host == wanted:
+                    carried.append(f"{name} {entry}")
+                    break
+        if not carried:
+            raise ScenarioFailure(
+                f"none of the run {run.name_prefix}'s {len(names)} container(s) carries "
+                f"{host} in its creation config",
+                json.dumps(carried),
+            )
+        return f"{len(carried)} of {len(names)} container(s) carry {host}: {carried[0]}"
 
     def _wait_ready(self, process: subprocess.Popen, log_path: Path, seconds: int = 600) -> str:
         deadline = time.monotonic() + seconds
@@ -846,6 +906,10 @@ def _part_b(control: Runner, log_dir: Path, *, span: tuple[int, int], token: str
             raise ScenarioFailure(
                 f"the joined run did not map the peer's lane host name {lane.host('peer')}", mapped
             )
+        # The log says the runner applied the mapping; the containers' own creation
+        # config says the mapping reached them, which is what a call from inside one
+        # would resolve. Both are required, and neither is a request made from inside.
+        container_evidence = control.container_mapping(first_run, lane.host("peer"))
         status, body = https_get(peer.url, ca=lane.ca)
         if status != 200 or json.loads(body).get("message") != "hello world":
             raise ScenarioFailure("the peer did not answer at its lane host name", body)
@@ -883,10 +947,14 @@ def _part_b(control: Runner, log_dir: Path, *, span: tuple[int, int], token: str
             "block": f"{lane.first}-{lane.last}",
             "peer": {"address": published_peer["address"], "withdrawn": withdrawn.strip()},
             "first": {"address": published_first["address"]},
+            "container_evidence": container_evidence,
             "proved": [
                 "a joined peer published its address with the commit and tree that serve it",
-                "the joined run mapped the peer's lane host name into its function containers",
-                "the peer answered at its lane host name over the lane's CA",
+                "the joined run's containers were created with the peer's lane host name mapped in "
+                f"({container_evidence}), which is what a call from inside one resolves",
+                "the peer answered at its lane host name over the lane's CA, requested from this host",
+                "no request was made from inside a function container: that is what this part does "
+                "not claim",
                 "the peer's address was withdrawn from a separate process",
                 "the first role's address was still published afterwards",
                 "a withdrawal naming another tree was refused and printed the record",

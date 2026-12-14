@@ -427,10 +427,15 @@ other serving.
 
 Part B joins a second role to one lane, publishes its address with a commit and
 tree, and runs a peer that joins the lane and maps that lane host name into its
-function containers. The peer answers at its lane host name over the lane's CA and
-the joined run's log carries the mapping; the peer is then stopped by what started
-it, its address is withdrawn from a separate process, and the first role's address
-is still published.
+function containers. Three things are required, and the part's proved list names
+them as what they are: the joined run's log carries the mapping; the joined run's
+containers were **created** with the peer's lane host name in their own
+configuration (`docker inspect`, `HostConfig.ExtraHosts`), which is what a process
+inside one resolves; and the peer answers at its lane host name over the lane's CA.
+The request itself is made from this host — a request made from inside a function
+container is not made and not claimed. The peer is then stopped by what started it,
+its address is withdrawn from a separate process, and the first role's address is
+still published.
 
 Two ownership rules bind it. The lanes registry is the daemon's unless the caller
 names `--lane-root`, so every admission counts every other live reservation on the

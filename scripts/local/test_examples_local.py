@@ -752,6 +752,8 @@ class FakeRunProcess:
         self.stopped = False
         self.terminated = False
         self.killed = False
+        # What `stop` reads back once the process is gone, exactly as a real one reports.
+        self.returncode: int | None = None
 
     def poll(self):
         return 0 if self.stopped else None
@@ -759,12 +761,15 @@ class FakeRunProcess:
     def terminate(self) -> None:
         self.stopped = True
         self.terminated = True
+        self.returncode = 0
 
     def kill(self) -> None:
         self.stopped = True
         self.killed = True
+        self.returncode = 0
 
     def wait(self, timeout=None) -> int:  # noqa: ARG002 - the subprocess signature
+        self.returncode = 0
         return 0
 
 
@@ -776,7 +781,7 @@ class FakeLaneControl:
     """
 
     def __init__(self, *, fail_admit: int = 0, fail_start: int = 0, interrupt_admit: int = 0,
-                 fail_publish: bool = False, fail_down: str = "") -> None:
+                 fail_publish: bool = False, fail_down: str = "", mapping_absent: bool = False) -> None:
         self.events: list[tuple] = []
         self.admission_ms = 0
         self.lane_root = None
@@ -785,6 +790,7 @@ class FakeLaneControl:
         self.interrupt_admit = interrupt_admit
         self.fail_publish = fail_publish
         self.fail_down = fail_down
+        self.mapping_absent = mapping_absent
         self.admits = 0
         self.starts = 0
         self.processes: list[FakeRunProcess] = []
@@ -863,6 +869,15 @@ class FakeLaneControl:
             f"apptheory-local: the local TLS host {tls_host!r} is a host name of lane {owner}, "
             f"but this invocation joined lane {lane.lane_id}\n"
         )
+
+    def container_mapping(self, run, host: str) -> str:
+        self.events.append(("containers", run.name_prefix, host))
+        scenario = __import__("lane_host_names")
+        if self.mapping_absent:
+            raise scenario.ScenarioFailure(
+                f"none of the run {run.name_prefix}'s 2 container(s) carries {host} in its creation config"
+            )
+        return f"2 of 2 container(s) carry {host}: {run.name_prefix}-fn {host}:host-gateway"
 
     def publish(self, lane, role: str, port: int, commit: str, tree: str) -> dict:
         self.events.append(("publish", lane.lane_id, role))
@@ -4305,6 +4320,130 @@ def build_scheduler(
     scheduler.retry_seconds = 0
     scheduler.allocator = allocator
     return scheduler
+
+
+class PartBContainerEvidenceTests(unittest.TestCase):
+    """ADV-1420-03: Part B's container-side evidence is the containers' own config.
+
+    A container's resolution is decided when it is created, so `HostConfig.ExtraHosts`
+    is what a process inside it resolves. Before this control the only container-side
+    evidence was one substring check of the joined run's log: a run that printed the
+    mapping but whose containers were created without it would have passed.
+    """
+
+    def control(self):
+        scenario = __import__("lane_host_names")
+        return scenario, scenario.Runner(Path("/nonexistent/apptheory-local"), env={}, lane_root=None)
+
+    def test_a_mapping_in_one_container_is_one_of_many_and_is_recorded(self) -> None:
+        scenario, runner = self.control()
+        names = ["run-1-fn", "run-1-bucket"]
+
+        def fake_run(argv, *, env=None, timeout=None, cwd=None):  # noqa: ARG001 - the real signature
+            if argv[:2] == ["docker", "ps"]:
+                return subprocess.CompletedProcess(args=argv, returncode=0, stdout="\n".join(names) + "\n", stderr="")
+            if argv[:2] == ["docker", "inspect"]:
+                carried = '["peer.lane-x.localhost:host-gateway"]' if argv[-1] == "run-1-fn" else "[]"
+                return subprocess.CompletedProcess(args=argv, returncode=0, stdout=carried, stderr="")
+            raise AssertionError(f"unexpected command {argv}")
+
+        with mock.patch.object(scenario, "_run", fake_run):
+            evidence = runner.container_mapping(
+                scenario.Run(process=None, log_path=Path("."), url="", lane=None, role="first", name_prefix="run-1"),
+                "peer.lane-x.localhost",
+            )
+        self.assertIn("1 of 2 container(s) carry peer.lane-x.localhost", evidence)
+        self.assertIn("run-1-fn", evidence)
+
+    def test_no_container_carrying_the_mapping_fails_the_evidence(self) -> None:
+        scenario, runner = self.control()
+
+        def fake_run(argv, *, env=None, timeout=None, cwd=None):  # noqa: ARG001 - the real signature
+            if argv[:2] == ["docker", "ps"]:
+                return subprocess.CompletedProcess(args=argv, returncode=0, stdout="run-1-fn\n", stderr="")
+            return subprocess.CompletedProcess(args=argv, returncode=0, stdout='["other.localhost:host-gateway"]', stderr="")
+
+        with mock.patch.object(scenario, "_run", fake_run):
+            with self.assertRaises(scenario.ScenarioFailure) as raised:
+                runner.container_mapping(
+                    scenario.Run(process=None, log_path=Path("."), url="", lane=None, role="first", name_prefix="run-1"),
+                    "peer.lane-x.localhost",
+                )
+        self.assertIn("in its creation config", raised.exception.message)
+
+    def test_the_proved_list_does_not_claim_a_request_from_inside_a_container(self) -> None:
+        # The claim is narrowed to what is shown: the mapping the containers carry, the
+        # peer's answer over the lane's CA, and - stated as a non-claim - no request
+        # made from inside a function container.
+        control = FakeLaneControl()
+        log_dir = Path(tempfile.mkdtemp(prefix="lane-host-names-logs-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(log_dir, ignore_errors=True))
+        scenario = __import__("lane_host_names")
+        # Two things the fake does not do by itself, and both are the runner's own
+        # behaviour rather than the control's subject: the joined run's log carries the
+        # mapping the runner applied, and a withdrawal naming another tree is refused
+        # and prints the record.
+        original_start = control.start
+
+        def start_with_mapped_names(lane, role, **kwargs):
+            run = original_start(lane, role, **kwargs)
+            if kwargs.get("tag") == "first":
+                with run.log_path.open("a", encoding="utf-8") as log:
+                    log.write(
+                        "local TLS: co-resident host names mapped into function containers: "
+                        f"{lane.host('peer')}\n"
+                    )
+            return run
+
+        control.start = start_with_mapped_names
+
+        def withdraw(lane, role, commit, tree):
+            control.events.append(("withdraw", lane.lane_id, role))
+            if tree != "b" * 40:
+                # The runner's own refusal prints the commit and the tree it recorded.
+                return subprocess.CompletedProcess(
+                    args=["withdraw"],
+                    returncode=1,
+                    stdout=f"recorded commit {commit} tree {'b' * 40}\n",
+                    stderr="",
+                )
+            return subprocess.CompletedProcess(args=["withdraw"], returncode=0, stdout="withdrawn\n", stderr="")
+
+        published_roles: set[str] = set()
+
+        def publish(lane, role, port, commit, tree):
+            control.events.append(("publish", lane.lane_id, role))
+            published_roles.add(role)
+            return {"address": f"https://{lane.host(role)}:{port}"}
+
+        def resolve(lane, role):
+            if role in published_roles:
+                return subprocess.CompletedProcess(
+                    args=["resolve"], returncode=0, stdout=json.dumps({"address": f"https://{lane.host(role)}"}), stderr=""
+                )
+            return subprocess.CompletedProcess(args=["resolve"], returncode=1, stdout="", stderr="not published\n")
+
+        def withdraw_refusing_wrong_tree(lane, role, commit, tree):
+            if tree == "b" * 40:
+                published_roles.discard(role)
+            return withdraw(lane, role, commit, tree)
+
+        control.publish = publish
+        control.resolve = resolve
+        control.withdraw = withdraw_refusing_wrong_tree
+        with mock.patch.object(scenario, "https_get", lambda *args, **kwargs: (200, json.dumps({"message": "hello world"}))):
+            summary = scenario._part_b(
+                control, log_dir, span=(8131, 8139), token="abc123",
+                commit="a" * 40, tree="b" * 40,
+                directory=Path(tempfile.mkdtemp(prefix="lane-host-names-state-")),
+            )
+        self.assertIn("container_evidence", summary)
+        proved = " ".join(summary["proved"])
+        self.assertIn("no request was made from inside a function container", proved)
+        self.assertTrue(
+            any(event[0] == "containers" for event in control.events),
+            "part B recorded no container-side evidence",
+        )
 
 
 class WorkerSchedulerTests(unittest.TestCase):
