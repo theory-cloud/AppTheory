@@ -2210,6 +2210,17 @@ One role per port: a port in a lane's block serves one role at a time, so a
 product whose front door and API share a listener gives one of them another port
 in the block rather than publishing two roles on one address.
 
+Publication, its port-uniqueness check and withdrawal are one step, under one
+advisory file lock per lane (`<lane>/.lock`). The lock is a file lock, so it
+serialises processes and not only threads — a stop command is never the process
+that started the run — and a publication that carries another tree can no longer
+land between a withdrawal's comparison of the record and its removal. Taking a
+port block is one step for the same reason: `<lanes root>/.claims/.lock` covers
+the scan of the claims already made and the creation of this lane's claim, so two
+lanes whose requested blocks overlap at different alignments (8200–8211 and
+8206–8217, which a claim file per exact block alone would both accept) never share
+a port.
+
 ### Admit the lane against the engine's memory
 
 ```

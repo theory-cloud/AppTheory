@@ -73,12 +73,33 @@ or deprecation posture must add or update a section here before the release is p
     allocated stops its own run and withdraws its own address instead of taking the
     lane down. A role address is one role per port; withdrawing frees the port for
     another role.
+  - **`plan` accepts the flags a TLS run takes** — `--tls`, `--tls-host`,
+    `--tls-aux`, `--mail`, `--mail-host` and `--data-dir` — and reaches the run's
+    verdict from one shared validator, so a plan accepts the joined lane's declared
+    names and refuses another lane's with the same message a run prints. A plan
+    creates no CA, opens no listener and starts no container. `down` still refuses
+    those flags and the lane selection.
+  - **A declared CloudFront origin that is another lane's host name is refused by
+    name** instead of being served through its mapped target. A declared origin of
+    the joined lane, and a single-label declared origin, still pass.
+  - **`lane role publish` and `lane role withdraw` take one advisory lock per lane**
+    (`<lane>/.lock`), so a publication cannot land between a withdrawal's
+    comparison and its removal, and **port-block claims take one lock over the
+    claims directory** (`<lanes root>/.claims/.lock`), so two lanes whose requested
+    blocks overlap at different alignments never share a port.
   - **The examples harness writes one schedule document per run** to
     `~/.cache/apptheory-examples-local/schedule/` (never committed) and prints busy
     and idle seconds per lane, the five longest rows and the five longest
     serialized chains before its `RESULT` line. How rows run is unchanged: the
     dispatch order, the worker count and its maximum, the row set and the resource
-    keys are exactly as they were.
+    keys are exactly as they were. The document now measures one interval, from the
+    start of dispatch to the last teardown, and reports each lane's idle seconds as
+    that interval minus its busy seconds — so a lane busy for ten of 150 seconds
+    reports 140 and an unused lane reports 150; preflight, the parity suite and
+    reporting are recorded beside the interval, and every row records its wait for a
+    resource key, for the primary worker, for a free worker and for the runner's
+    admission, and its own setup, execution and cleanup. Resource totals overlap
+    across workers and are never summed.
 
   No exported SDK API changes: `api-snapshots/` and `ts/dist/` are untouched. The
   additions are on the `apptheory-local` command line, which is the surface a
