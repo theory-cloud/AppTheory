@@ -3517,6 +3517,26 @@ class PortBookTests(unittest.TestCase):
         # owner's reservation.
         self.assertEqual(((9000, 9009), (9020, 9029), (9030, 9039)), spans)
 
+    def test_the_reading_leaves_out_this_runs_own_lanes(self) -> None:
+        # The book reports the profile container's lane as its record and its claim,
+        # and every row's lane by the run's own marker: neither is "another lane",
+        # and counting them would charge one span twice.
+        book = self.book(
+            claims=[
+                (9000, 9049, "live", True, "checkout-pabc123"),
+                (9050, 9059, "live", True, "ex-000000-1-4"),
+                (9060, 9069, "live", True, "foreign-lane"),
+            ],
+            lanes=[(9000, 9049, "live", True, "checkout-pabc123")],
+        )
+        lease = harness.Lease(
+            checkout="t", slot=0, port=9000, project="p", http_port=9000, aux_port=9001,
+            profile_lane="checkout-pabc123",
+        )
+        probe = harness.Harness(env={harness.HARNESS_MARKER_ENV: "ex-000000-1"}, lease=lease)
+        with mock.patch.object(harness, "read_port_book", return_value=book):
+            self.assertEqual(((9060, 9069),), harness.holding_port_spans(probe))
+
     def test_a_dead_lanes_claim_neither_shrinks_the_bound_nor_makes_a_row_wait(self) -> None:
         profile = pool_profile(first=9000, last=9099, block=50)
         open_ = lambda _port: False  # noqa: E731 - a probe that answers nothing

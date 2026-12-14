@@ -11445,12 +11445,24 @@ def read_port_book(harness: Harness) -> dict:
 
 
 def holding_port_spans(harness: Harness) -> tuple[tuple[int, int], ...]:
-    """Every span another lane still holds, as the runner classes it."""
+    """Every span *another* lane still holds, as the runner classes it.
+
+    This run's own lanes are left out - the profile container's lane and every lane
+    carrying this run's marker - because their spans are what this run holds and not
+    what a neighbour asks it to leave alone. The book reports a lane's record and its
+    claim as two entries of one span, so leaving the run's own out is also what keeps
+    the printed count of another lane's spans honest.
+    """
     book = read_port_book(harness)
+    marker = str(harness.env.get(HARNESS_MARKER_ENV) or "")
+    own = str(harness.lease.profile_lane or "")
     spans: list[tuple[int, int]] = []
     for key in ("lanes", "claims"):
         for entry in book.get(key) or []:
             if not entry.get("holds"):
+                continue
+            lane_id = str(entry.get("lane_id") or "")
+            if lane_id and (lane_id == own or (marker and lane_id.startswith(marker))):
                 continue
             first, last = int(entry.get("first", 0)), int(entry.get("last", 0))
             if first <= 0 or last < first:
