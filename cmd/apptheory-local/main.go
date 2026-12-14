@@ -640,6 +640,11 @@ func (c *commandConfig) serve(ctx context.Context, runner *localrunner.Runner) i
 }
 
 func (c *commandConfig) down(ctx context.Context, runner *localrunner.Runner) int {
+	// A run owns a directory of its own and the runner creates it when it is
+	// built, so every command that builds a runner releases it - including one
+	// that starts no run at all. `down` removes containers and networks, never
+	// scratch, so it releases only the directory it created and empty.
+	defer runner.CleanScratch()
 	removed, err := runner.Down(ctx)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "apptheory-local: %v\n", err)

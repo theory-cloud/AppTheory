@@ -298,6 +298,30 @@ func TestLaneTeardownRefusesACheckoutInItsOwnDirectory(t *testing.T) {
 	}
 }
 
+// A runner releases the directory it created even when it ran nothing: `down`
+// builds a runner to find a killed run's containers and starts no run at all, so
+// a directory that only the run would have used is still the runner's to remove.
+func TestAFreshRunnerReleasesTheDirectoryItCreated(t *testing.T) {
+	base := testBase(t)
+	runner, log := newScopedTestRunner(t, base)
+	runRoot := runner.scratchRoot
+	if _, err := os.Lstat(runRoot); err != nil {
+		t.Fatalf("a runner owns its directory from the moment it is built: %v", err)
+	}
+	if _, err := os.Lstat(runner.Scratch()); !os.IsNotExist(err) {
+		t.Fatalf("a runner that ran nothing must not have written its work tree: %v", err)
+	}
+
+	runner.CleanScratch()
+
+	if message := log.String(); message != "" {
+		t.Fatalf("releasing an unused directory reported %q", message)
+	}
+	if _, err := os.Lstat(runRoot); !os.IsNotExist(err) {
+		t.Fatalf("the directory the runner created survived: %v", err)
+	}
+}
+
 // The shared base is never a delete target: the paths the run and the lane own
 // are the ones their teardown may remove, and a caller cannot widen that by
 // naming the base.
