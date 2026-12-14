@@ -3407,6 +3407,10 @@ class WorkerFlagTests(unittest.TestCase):
                                                                 harness, "select_container_daemon"
                                                             ):
                                                                 with mock.patch.object(
+                                                                    harness,
+                                                                    "census_after_rows",
+                                                                    return_value="nothing carrying m remains",
+                                                                ), mock.patch.object(
                                                                     harness, "RowScheduler", FakeScheduler
                                                                 ):
                                                                     out = io.StringIO()
@@ -3418,6 +3422,9 @@ class WorkerFlagTests(unittest.TestCase):
         self.assertEqual([("only-row", "only-row")], seen["tasks"])
         self.assertIn("filter:     only-row", out.getvalue())
         self.assertIn("only-row", out.getvalue())
+        # The census closes the run after its rows, and it is the harness's own.
+        self.assertIn("census", out.getvalue())
+        self.assertIn("nothing carrying m remains", out.getvalue())
 
     def test_bad_workers_is_rejected_before_any_lease_or_container(self) -> None:
         def must_not_run(*_args, **_kwargs):
@@ -4488,6 +4495,131 @@ class ScratchOwnershipScopeTests(unittest.TestCase):
             source,
             "a row's cleanup must prove the row's own child, not the state directory",
         )
+
+
+class _StubRow:
+    """A row that answers a census invocation instead of running the runner."""
+
+    def __init__(self, stdout: str, returncode: int) -> None:
+        self.stdout = stdout
+        self.returncode = returncode
+        self.calls: list[list[str]] = []
+
+    def run(self, argv, *, check=True):
+        self.calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, self.returncode, self.stdout, "")
+
+
+class HarnessCensusTests(unittest.TestCase):
+    """L9's last sentence: the census the harness runs after its rows."""
+
+    def test_the_marker_is_the_lane_token_its_rows_build_identifiers_from(self) -> None:
+        marker = harness.harness_marker("abcdef12deadbeef")
+        self.assertRegex(marker, r"^[a-z0-9][a-z0-9-]{5,40}$")
+        self.assertEqual(marker, f"ex-abcdef12-{os.getpid():x}")
+
+        import lane_host_names  # noqa: PLC0415 - the scenario is imported where it is used
+
+        previous = os.environ.get(harness.HARNESS_MARKER_ENV)
+        os.environ[harness.HARNESS_MARKER_ENV] = marker
+        try:
+            self.assertEqual(lane_host_names.run_token(), marker)
+            lane_id = lane_host_names.lane_identifier("lane-alpha", lane_host_names.run_token())
+            self.assertIn(marker, lane_id, "a leftover lane does not carry the harness's marker")
+            self.assertLessEqual(len(lane_id), 41, "the marker pushed the lane identifier past the contract")
+        finally:
+            if previous is None:
+                os.environ.pop(harness.HARNESS_MARKER_ENV, None)
+            else:
+                os.environ[harness.HARNESS_MARKER_ENV] = previous
+
+    def test_a_census_report_with_a_leftover_fails_the_step(self) -> None:
+        report = {
+            "engine": "test-engine-0001",
+            "marked": [
+                {"identity": "/book/runs/aaaa1111-deadbeef", "class": "run-directory", "state": "dead"}
+            ],
+        }
+        row = _StubRow(json.dumps(report), 1)
+        with tempfile.NamedTemporaryFile(suffix="-runner") as binary:
+            previous = harness.LOCAL_RUNNER_BIN
+            harness.LOCAL_RUNNER_BIN = Path(binary.name)
+            try:
+                with self.assertRaises(harness.HarnessFailure) as raised:
+                    harness.census_after_rows(row, "ex-abcdef12-9f")
+            finally:
+                harness.LOCAL_RUNNER_BIN = previous
+        self.assertIn("1 item(s) of this run remain in the book", str(raised.exception))
+        self.assertIn("aaaa1111-deadbeef", str(raised.exception))
+        self.assertEqual(row.calls, [[str(Path(binary.name)), "census", "--marker", "ex-abcdef12-9f", "--json"]])
+
+    def test_a_census_report_with_nothing_marked_passes(self) -> None:
+        row = _StubRow(json.dumps({"engine": "test-engine-0001", "marked": []}), 0)
+        with tempfile.NamedTemporaryFile(suffix="-runner") as binary:
+            previous = harness.LOCAL_RUNNER_BIN
+            harness.LOCAL_RUNNER_BIN = Path(binary.name)
+            try:
+                note = harness.census_after_rows(row, "ex-abcdef12-9f")
+            finally:
+                harness.LOCAL_RUNNER_BIN = previous
+        self.assertIn("nothing carrying ex-abcdef12-9f remains", note)
+        self.assertIn("test-engine-0001", note)
+
+    def test_the_real_census_fails_on_a_planted_leftover_and_passes_once_it_is_gone(self) -> None:
+        binary = harness.LOCAL_RUNNER_BIN
+        if not binary.exists():
+            self.skipTest(f"the local runner is not built in this harness's cache ({binary})")
+        # The harness rebuilds the runner before every run; a cached binary from
+        # before this command existed cannot answer it, and saying so is better than
+        # reporting a failure this case is not about.
+        probe = subprocess.run(
+            [str(binary), "census", "--help"], capture_output=True, text=True, check=False
+        )
+        if probe.returncode != 0:
+            self.skipTest(f"the cached local runner predates the census command ({binary})")
+
+        root = Path(tempfile.mkdtemp(prefix="apptheory-census-book-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        cache = root / "apptheory-local"
+        lanes = cache / "lanes"
+        lanes.mkdir(parents=True)
+        runs = cache / "runs"
+        marker = "ex-planted-9f"
+        leftover = runs / "aaaa1111-planted0"
+        leftover.mkdir(parents=True)
+        (leftover / "owner.json").write_text(
+            json.dumps(
+                {
+                    "version": "0.1",
+                    "kind": "run_owner",
+                    "run_id": "aaaa1111-planted0",
+                    "root": str(leftover),
+                    "owner": {"pid": 999999, "started_at": "2026-01-01T00:00:00Z", "marker": "run:planted:00"},
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "harness": marker,
+                }
+            ),
+            encoding="utf-8",
+        )
+        row = harness.Harness(
+            env={**os.environ, harness.HARNESS_MARKER_ENV: marker},
+            lease=object(),
+            port_base=1,
+            aux_port=2,
+            workers=1,
+        )
+        try:
+            with self.assertRaises(harness.HarnessFailure) as raised:
+                harness.census_after_rows(row, marker, lane_root=lanes)
+            self.assertIn(str(leftover), str(raised.exception))
+
+            shutil.rmtree(leftover)
+            note = harness.census_after_rows(row, marker, lane_root=lanes)
+            self.assertIn(f"nothing carrying {marker} remains", note)
+        finally:
+            # Nothing of this test outlives it.
+            if cache.exists():
+                shutil.rmtree(cache, True)
 
 
 if __name__ == "__main__":
