@@ -158,12 +158,19 @@ type PruneRequest struct {
 
 // PruneResult is what one invocation did.
 type PruneResult struct {
-	Engine      string
-	Window      time.Duration
-	LanesRoot   string
-	CacheRoot   string
-	Digest      string
-	Lines       []string
+	Engine    string
+	Window    time.Duration
+	LanesRoot string
+	CacheRoot string
+	Digest    string
+	// Lines are the lines the digest covers: the window, the engine, and one line per
+	// item carrying its identity, class, state and action. Nothing here is read from
+	// the clock.
+	Lines []string
+	// Printed are the lines the operator reads: the same window and engine, and one
+	// line per item carrying the hashed fields and, after planCommentarySep, why the
+	// item is in that state.
+	Printed     []string
 	Items       []*BookItem
 	Applied     bool
 	Direction   string
@@ -541,10 +548,33 @@ func treeBytes(path string) int64 {
 }
 
 // planLine is one line of the plan as it is hashed: the item's identity, its class,
-// its state and its reason.
+// its owner state and the action the prune takes.
+//
+// None of those four is read from the clock, and that is deliberate. The apply's
+// direction gate compares this plan's digest with the one the operator recorded, so a
+// digest that moved with the clock would refuse a plan of an unchanged book the
+// moment the operator looked away: two dry runs of one book, seconds apart, would
+// never agree. Fixed at one second's resolution, every age in the plan did exactly
+// that (ADV-1420-01). The action is hashed with the rest because it is what the gate
+// protects - the set of items the apply would remove, not only their names.
 func planLine(item *BookItem) string {
-	return fmt.Sprintf("%s class=%s state=%s reason=%s", item.Identity, item.Class, item.State, item.Reason)
+	return fmt.Sprintf("%s class=%s state=%s action=%s", item.Identity, item.Class, item.State, item.Action)
 }
+
+// planCommentary is the line an operator reads: the hashed line, then why the item is
+// in that state, which is commentary and is not hashed.
+//
+// The reason carries the item's age at one second's resolution on purpose - that is
+// how a plan says why something would go - so it stays outside the digest. The
+// printed plan still says why each item would go; it is only the digest that does not
+// read the clock.
+func planCommentary(item *BookItem) string {
+	return planLine(item) + planCommentarySep + item.Reason
+}
+
+// planCommentarySep separates a hashed plan line from the commentary printed after
+// it. It never appears inside a line the digest covers.
+const planCommentarySep = "  # "
 
 // pruneReasonFor decides what the prune does with one item and says why, in the
 // words the plan prints and the receipt keeps.
@@ -670,6 +700,7 @@ func Prune(request *PruneRequest) (*PruneResult, error) {
 	}
 
 	lines := planLines(items, window, engine)
+	printed := planPrintedLines(items, window, engine)
 	digest := digestOf(lines)
 
 	result := &PruneResult{
@@ -679,6 +710,7 @@ func Prune(request *PruneRequest) (*PruneResult, error) {
 		CacheRoot: cacheRoot,
 		Digest:    digest,
 		Lines:     lines,
+		Printed:   printed,
 		Items:     items,
 		Applied:   request.Apply,
 	}
@@ -848,17 +880,35 @@ func countAction(items []*BookItem, action string) int {
 }
 
 // planLines is the plan as text: the window once, the engine once, one line per
-// item, and nothing else. The digest covers exactly these lines, in this order.
+// item, and nothing else. The digest covers exactly these lines, in this order, and
+// nothing the clock decides.
 func planLines(items []*BookItem, window time.Duration, engine string) []string {
 	lines := make([]string, 0, len(items)+2)
-	lines = append(lines,
-		fmt.Sprintf("window: %s", window),
-		fmt.Sprintf("engine: %s (lanes and reservation records for this engine; run directories and port-block claims are the host's)", engine),
-	)
+	lines = append(lines, planHeaderLines(window, engine)...)
 	for _, item := range items {
 		lines = append(lines, planLine(item))
 	}
 	return lines
+}
+
+// planPrintedLines is the plan as the operator reads it: the same header and the same
+// item lines, each item line followed by the reason it carries. The digest covers
+// planLines, so the commentary is printed outside it.
+func planPrintedLines(items []*BookItem, window time.Duration, engine string) []string {
+	lines := make([]string, 0, len(items)+2)
+	lines = append(lines, planHeaderLines(window, engine)...)
+	for _, item := range items {
+		lines = append(lines, planCommentary(item))
+	}
+	return lines
+}
+
+// planHeaderLines are the two lines both the hashed and the printed plan start with.
+func planHeaderLines(window time.Duration, engine string) []string {
+	return []string{
+		fmt.Sprintf("window: %s", window),
+		fmt.Sprintf("engine: %s (lanes and reservation records for this engine; run directories and port-block claims are the host's)", engine),
+	}
 }
 
 // digestOf is the SHA-256 of the plan lines in the order printed.
@@ -872,9 +922,10 @@ func digestOf(lines []string) string {
 }
 
 // Print writes the plan, with the direction appended to every line when there is
-// one, and the digest last.
+// one, and the digest last. A refused apply prints its plan too: the operator reads
+// the line that changed instead of a digest they cannot invert.
 func (result *PruneResult) Print(out io.Writer) {
-	for _, line := range result.Lines {
+	for _, line := range result.printedLines() {
 		if result.Direction != "" {
 			fmt.Fprintf(out, "%s direction=%s\n", line, result.Direction) //nolint:errcheck // the plan is the command's own output
 			continue
@@ -882,13 +933,23 @@ func (result *PruneResult) Print(out io.Writer) {
 		fmt.Fprintln(out, line) //nolint:errcheck // the plan is the command's own output
 	}
 	label := "plan digest"
-	if result.Applied {
+	applied := result.Applied && result.Refusal == ""
+	if applied {
 		label = "applied plan digest"
 	}
 	fmt.Fprintf(out, "%s: %s\n", label, result.Digest) //nolint:errcheck // the plan is the command's own output
-	if result.Applied {
+	if applied {
 		fmt.Fprintf(out, "receipt: %s\n", result.ReceiptPath) //nolint:errcheck // the plan is the command's own output
 	}
+}
+
+// printedLines is what Print writes per line: the commentary when the plan carries it,
+// and the hashed lines alone for a result built without it.
+func (result *PruneResult) printedLines() []string {
+	if len(result.Printed) > 0 {
+		return result.Printed
+	}
+	return result.Lines
 }
 
 // PruneDirection is one operator direction: a record, and the plan digest that

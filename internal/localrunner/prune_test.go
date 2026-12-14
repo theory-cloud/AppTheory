@@ -1019,15 +1019,43 @@ func TestPlanDigestIsStableAndTracksTheBook(t *testing.T) {
 	if want := hex.EncodeToString(sum.Sum(nil)); want != first.Digest {
 		t.Fatalf("the digest is %q, the sha256 of the printed lines is %q", first.Digest, want)
 	}
-	// Every line names its item, its class and its reason.
-	for _, line := range first.Lines[2:] {
-		if !strings.Contains(line, " class=") || !strings.Contains(line, " state=") || !strings.Contains(line, " reason=") {
-			t.Fatalf("a plan line does not identify its item, class and reason: %q", line)
+	// Every hashed line names its item, its class, its state and the action the prune
+	// takes, and carries no commentary: the reason is printed after the line and is
+	// outside the digest (ADV-1420-01).
+	if len(first.Printed) != len(first.Lines) {
+		t.Fatalf("the plan prints %d line(s) and hashes %d", len(first.Printed), len(first.Lines))
+	}
+	for index, line := range first.Lines[2:] {
+		if !strings.Contains(line, " class=") || !strings.Contains(line, " state=") || !strings.Contains(line, " action=") {
+			t.Fatalf("a plan line does not identify its item, class, state and action: %q", line)
+		}
+		if strings.Contains(line, planCommentarySep) || strings.Contains(line, "reason=") {
+			t.Fatalf("a hashed plan line carries commentary the digest would cover: %q", line)
+		}
+		printed := first.Printed[index+2]
+		if !strings.HasPrefix(printed, line+planCommentarySep) {
+			t.Fatalf("the printed line does not begin with the hashed line: %q then %q", line, printed)
+		}
+		if reason := strings.TrimPrefix(printed, line+planCommentarySep); strings.TrimSpace(reason) == "" {
+			t.Fatalf("the printed line drops why the item is in that state: %q", printed)
 		}
 	}
 	// Another window.
 	if other := book.prune(t, time.Hour, nil); other.Digest == first.Digest {
 		t.Fatal("another window printed the same digest")
+	}
+	// The clock does not reach the digest: the same book, read six seconds later, hashes
+	// to the same digest while its reason moves by those six seconds. The command-level
+	// form of this control - a dry run, its recorded digest, and an apply on the wall
+	// clock - is TestPruneDryRunThenApplyUnfrozen.
+	later := book.prune(t, defaultPruneWindow, func(request *PruneRequest) {
+		request.Now = book.now.Add(6 * time.Second)
+	})
+	if later.Digest != first.Digest {
+		t.Fatalf("the same book read six seconds later printed %q and %q", first.Digest, later.Digest)
+	}
+	if later.Items[0].Reason == first.Items[0].Reason {
+		t.Fatalf("six seconds later the reason is byte-identical, so this case never moved the clock: %q", later.Items[0].Reason)
 	}
 	// Another engine.
 	if other := book.prune(t, defaultPruneWindow, func(request *PruneRequest) {

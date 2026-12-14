@@ -2337,10 +2337,15 @@ apptheory-local prune --lane-root DIR --apply --direction RECORD#DIGEST
 ```
 
 A dry run is the plan. It names the window and the engine in force once, prints one
-line per item — the item's identity (its path, or for a reservation record its
-engine and key), its class, its owner state and its reason — in a stable order, and
-prints last the **plan digest**: the SHA-256 of exactly those lines, in the order
-printed. It removes nothing.
+line per item in a stable order, and prints last the **plan digest**. An item's line
+is the fields the digest covers — the item's identity (its path, or for a reservation
+record its engine and key), its class, its owner state and the action the prune takes
+— and then, after `  # `, why the item is in that state. That reason is commentary
+and is **outside** the digest: the digest is the SHA-256 of the window line, the
+engine line and the item lines without it, in the order printed. No field of it is
+read from the clock, so a dry run of an unchanged book hashes to one digest however
+long the operator waits before directing the apply; the ages appear only in the
+commentary. A dry run removes nothing.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |

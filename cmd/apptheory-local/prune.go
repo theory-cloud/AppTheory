@@ -23,10 +23,15 @@ whose owner record is the record of the lane it names), a reservation record
 (arbiter/<engine>/<lane>.json), and a run directory (<runs>/<app>-<run>/owner.json).
 
 A dry run is the plan. It names the window and the engine in force once, prints one
-line per item - the item's identity (its path, or for a reservation record its engine
-and key), its class, its owner state and its reason - in a stable order, and prints
-last the plan digest: the SHA-256 of exactly those lines, in the order printed. It
-removes nothing.
+line per item in a stable order, and prints last the plan digest. An item's line is
+the fields the digest covers - the item's identity (its path, or for a reservation
+record its engine and key), its class, its owner state and the action the prune takes
+- and then, after "  # ", why the item is in that state, which is commentary the
+digest does not cover. The digest is the SHA-256 of the window line, the engine line
+and the item lines without their commentary, in the order printed. No field of it is
+read from the clock: a dry run of an unchanged book hashes to one digest however long
+the operator waits before directing the apply. Ages appear in the commentary only. A
+dry run removes nothing.
 
 An apply needs --direction <record>#<plan digest>. The record is a file this process
 can read, its text must carry that digest, and the plan the apply would make now must
@@ -154,10 +159,7 @@ func runPruneCommand(args []string) int {
 		// the book moved - prints the plan it saw, so the operator reads the line that
 		// changed instead of a digest they cannot invert.
 		if result != nil && len(result.Lines) > 0 {
-			for _, line := range result.Lines {
-				fmt.Fprintln(os.Stdout, line) //nolint:errcheck // the command's own output
-			}
-			fmt.Fprintf(os.Stdout, "plan digest: %s\n", result.Digest) //nolint:errcheck // the command's own output
+			result.Print(os.Stdout)
 		}
 		fmt.Fprintf(os.Stderr, "apptheory-local prune: %v\n", err)
 		return 1
