@@ -181,9 +181,13 @@ or deprecation posture must add or update a section here before the release is p
   - **The examples harness writes one schedule document per run** to
     `~/.cache/apptheory-examples-local/schedule/` (never committed) and prints busy
     and idle seconds per lane, the five longest rows and the five longest
-    serialized chains before its `RESULT` line. How rows run is unchanged: the
-    dispatch order, the worker count and its maximum, the row set and the resource
-    keys are exactly as they were. The document now measures one interval, from the
+    serialized chains before its `RESULT` line. Writing the document changes
+    nothing about which rows run or what each proves: the row set and the resource
+    keys are unchanged. The dispatch order and the worker count are the pool's,
+    described above — a row starts only in a lane the runner admitted for it, the
+    pool is what the bounds allow at that moment, and the longest-chain-first
+    dispatch is the one the manifest's recorded typical seconds decide. The
+    document measures one interval, from the
     start of dispatch to the last teardown, and reports each lane's idle seconds as
     that interval minus its busy seconds — so a lane busy for ten of 150 seconds
     reports 140 and an unused lane reports 150; preflight, the parity suite and
