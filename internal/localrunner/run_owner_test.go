@@ -44,11 +44,11 @@ func TestRunDirectoryCarriesItsOwnerRecordFromCreation(t *testing.T) {
 
 	// The creation instant is written once and never rewritten: work inside the
 	// directory changes the record not at all.
-	if err := os.MkdirAll(runner.scratch, 0o750); err != nil {
-		t.Fatal(err)
+	if mkErr := os.MkdirAll(runner.scratch, 0o750); mkErr != nil {
+		t.Fatal(mkErr)
 	}
-	if err := os.WriteFile(filepath.Join(runner.scratch, "later.txt"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
+	if writeErr := os.WriteFile(filepath.Join(runner.scratch, "later.txt"), []byte("x"), 0o600); writeErr != nil {
+		t.Fatal(writeErr)
 	}
 	again, err := ReadRunOwner(runner.scratchRoot)
 	if err != nil {

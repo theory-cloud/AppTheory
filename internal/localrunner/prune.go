@@ -70,6 +70,9 @@ const (
 	pruneDigestPrefixLen  = 12
 	pruneDirectionDigest  = "#"
 	pruneBootTimeFallback = "unknown"
+	// pruneCommandTimeout bounds the one host command the prune reads: the boot time
+	// its receipt records.
+	pruneCommandTimeout = 10 * time.Second
 )
 
 // BookItem is one item of the book, with everything the plan line, the receipt and
@@ -236,10 +239,6 @@ func ReadBook(request *PruneRequest, lanesRoot, cacheRoot, engine string) ([]*Bo
 		exists = processExists
 	}
 	items := []*BookItem{}
-	now := request.Now
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
 
 	// Lanes, and the claims they hold.
 	laneRecords := map[string]*LaneRecord{}
@@ -521,10 +520,11 @@ func fileBytes(path string) int64 {
 // entries they are and never followed.
 func treeBytes(path string) int64 {
 	var total int64
-	_ = filepath.WalkDir(path, func(current string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			// An entry this process may not read is reported as zero rather than
-			// failing the census: the counts are a report, not a proof.
+	// An entry this process may not read is reported as zero rather than failing the
+	// census: the counts are a report, not a proof, and a tree that shrank under the
+	// walk is not an error either.
+	if err := filepath.WalkDir(path, func(_ string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
 			return nil
 		}
 		if entry.IsDir() {
@@ -534,7 +534,9 @@ func treeBytes(path string) int64 {
 			total += info.Size()
 		}
 		return nil
-	})
+	}); err != nil {
+		return total
+	}
 	return total
 }
 
@@ -605,8 +607,19 @@ func roundDuration(d time.Duration) time.Duration {
 	return d.Round(time.Second)
 }
 
-// Prune plans the book and, when the caller asks, removes the plan's dead items.
-func Prune(request *PruneRequest) (*PruneResult, error) {
+// prunePreparation is everything a prune settles before it reads the book: the
+// window, the two roots, the direction and the engine.
+type prunePreparation struct {
+	window    time.Duration
+	lanesRoot string
+	cacheRoot string
+	engine    string
+	direction *PruneDirection
+}
+
+// preparePrune answers those questions, and refuses where the caller may not prune at
+// all before anything of the book is read.
+func preparePrune(request *PruneRequest) (*prunePreparation, error) {
 	if request.Context == nil {
 		request.Context = context.Background()
 	}
@@ -634,6 +647,16 @@ func Prune(request *PruneRequest) (*PruneResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	return &prunePreparation{window: window, lanesRoot: lanesRoot, cacheRoot: cacheRoot, engine: engine, direction: direction}, nil
+}
+
+// Prune plans the book and, when the caller asks, removes the plan's dead items.
+func Prune(request *PruneRequest) (*PruneResult, error) {
+	prepared, err := preparePrune(request)
+	if err != nil {
+		return nil, err
+	}
+	window, lanesRoot, cacheRoot, engine, direction := prepared.window, prepared.lanesRoot, prepared.cacheRoot, prepared.engine, prepared.direction
 	items, err := ReadBook(request, lanesRoot, cacheRoot, engine)
 	if err != nil {
 		return nil, err
@@ -680,45 +703,46 @@ func Prune(request *PruneRequest) (*PruneResult, error) {
 	}
 
 	if request.Apply {
-		remove := request.removeItem
-		if remove == nil {
-			remove = removeBookItem
-		}
-		exists := request.exists
-		if exists == nil {
-			exists = processExists
-		}
-		// Only the plan's dead items, each re-proved immediately before its removal:
-		// the owner record is read again from disk, the pid is asked again, and the
-		// window, the link and the checkout tests run again. An item that is no longer
-		// dead is kept, and the line says why.
-		//
-		// The order is the one removal needs, not the one the plan prints: a port-block
-		// claim's owner record is the record of the lane it names, so the claims go
-		// before the lanes they belong to. The receipt keeps the plan's own order.
-		for _, item := range removalOrder(items) {
-			if item.Action != PruneRemove {
-				continue
-			}
-			action, reason := reproveBookItem(item, lanesRoot, exists, time.Now().UTC(), window)
-			item.Reason = reason
-			if action != PruneRemove {
-				item.Action = PruneKeep
-				continue
-			}
-			if removeErr := remove(item); removeErr != nil {
-				item.Action = PruneKeep
-				item.Reason = fmt.Sprintf("%s; its removal was refused: %v", item.Reason, removeErr)
-				continue
-			}
-			item.Action = PruneRemoved
-		}
+		applyPlan(items, lanesRoot, window, request)
 	}
 	result.ReceiptPath, err = writePruneReceipt(result, request, direction)
 	if err != nil {
 		return result, err
 	}
 	return result, nil
+}
+
+// applyPlan removes the plan's dead items, each re-proved immediately before its
+// removal: the owner record is read again from disk, the pid is asked again, and the
+// window, the link and the checkout tests run again. An item that is no longer dead
+// is kept, and the line says why.
+//
+// The order is the one removal needs, not the one the plan prints: a port-block
+// claim's owner record is the record of the lane it names, so the claims go before
+// the lanes they belong to. The receipt keeps the plan's own order.
+func applyPlan(items []*BookItem, lanesRoot string, window time.Duration, request *PruneRequest) {
+	remove := request.removeItem
+	if remove == nil {
+		remove = removeBookItem
+	}
+	exists := request.exists
+	if exists == nil {
+		exists = processExists
+	}
+	for _, item := range removalOrder(items) {
+		action, reason := reproveBookItem(item, lanesRoot, exists, time.Now().UTC(), window)
+		item.Reason = reason
+		if action != PruneRemove {
+			item.Action = PruneKeep
+			continue
+		}
+		if removeErr := remove(item); removeErr != nil {
+			item.Action = PruneKeep
+			item.Reason = fmt.Sprintf("%s; its removal was refused: %v", item.Reason, removeErr)
+			continue
+		}
+		item.Action = PruneRemoved
+	}
 }
 
 // removalOrder is the plan's dead items in the order they are removed: claims first,
@@ -826,10 +850,11 @@ func countAction(items []*BookItem, action string) int {
 // planLines is the plan as text: the window once, the engine once, one line per
 // item, and nothing else. The digest covers exactly these lines, in this order.
 func planLines(items []*BookItem, window time.Duration, engine string) []string {
-	lines := []string{
+	lines := make([]string, 0, len(items)+2)
+	lines = append(lines,
 		fmt.Sprintf("window: %s", window),
 		fmt.Sprintf("engine: %s (lanes and reservation records for this engine; run directories and port-block claims are the host's)", engine),
-	}
+	)
 	for _, item := range items {
 		lines = append(lines, planLine(item))
 	}
@@ -984,7 +1009,9 @@ func observeCaller() PruneCaller {
 func bootTime() (string, error) {
 	switch runtime.GOOS {
 	case "darwin":
-		out, err := exec.Command("sysctl", "-n", "kern.boottime").Output() //nolint:gosec // a fixed command with fixed arguments
+		ctx, cancel := context.WithTimeout(context.Background(), pruneCommandTimeout)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "sysctl", "-n", "kern.boottime").Output() //nolint:gosec // a fixed command with fixed arguments
 		if err != nil {
 			return "", err
 		}
@@ -1055,6 +1082,31 @@ type PruneRemoval struct {
 	At       string        `json:"at"`
 }
 
+// createReceiptFile creates one receipt's file.
+//
+// One receipt per prune, even when two prunes of one book finish in the same second:
+// the name is the instant and the plan digest, and a second one of those takes the
+// next free suffix rather than overwriting the first. The prune never removes a
+// receipt, so nothing else ever frees a name.
+func createReceiptFile(dir string, now time.Time, digest string) (string, *os.File, error) {
+	base := fmt.Sprintf("%s-%s", now.UTC().Format("20060102T150405Z"), digest[:pruneDigestPrefixLen])
+	for attempt := 1; attempt <= 100; attempt++ {
+		name := base + ".json"
+		if attempt > 1 {
+			name = fmt.Sprintf("%s-%d.json", base, attempt)
+		}
+		path := filepath.Join(dir, name)
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // a path this package built under its own cache root
+		if err == nil {
+			return path, file, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", nil, fmt.Errorf("create the receipt %s: %w", path, err)
+		}
+	}
+	return "", nil, fmt.Errorf("create a receipt for the plan under %s: every name it tried is taken", dir)
+}
+
 // writePruneReceipt writes the receipt under `<cache root>/prune-receipts/`. It is
 // written for every prune, dry or applied, and the prune never removes one.
 func writePruneReceipt(result *PruneResult, request *PruneRequest, direction *PruneDirection) (string, error) {
@@ -1103,29 +1155,9 @@ func writePruneReceipt(result *PruneResult, request *PruneRequest, direction *Pr
 	if err != nil {
 		return "", fmt.Errorf("encode the receipt: %w", err)
 	}
-	// One receipt per prune, even when two prunes of one book finish in the same
-	// second: the name is the instant and the plan digest, and a second one of those
-	// takes the next free suffix rather than overwriting the first. The prune never
-	// removes a receipt, so nothing else ever frees a name.
-	base := fmt.Sprintf("%s-%s", now.UTC().Format("20060102T150405Z"), result.Digest[:pruneDigestPrefixLen])
-	path := ""
-	var file *os.File
-	for attempt := 1; attempt <= 100; attempt++ {
-		name := base + ".json"
-		if attempt > 1 {
-			name = fmt.Sprintf("%s-%d.json", base, attempt)
-		}
-		path = filepath.Join(dir, name)
-		file, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // a path this package built under its own cache root
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return "", fmt.Errorf("create the receipt %s: %w", path, err)
-		}
-	}
+	path, file, err := createReceiptFile(dir, now, result.Digest)
 	if err != nil {
-		return "", fmt.Errorf("create a receipt for the plan under %s: %w", dir, err)
+		return "", err
 	}
 	if _, err := file.Write(encoded); err != nil {
 		_ = file.Close() //nolint:errcheck // the write already failed

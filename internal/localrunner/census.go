@@ -108,6 +108,13 @@ func Census(request *CensusRequest) (*CensusReport, error) {
 		Removes:    "nothing",
 		EngineNote: "lanes and reservation records for this engine; run directories and port-block claims are the host's",
 	}
+	report.fill(book)
+	return report, nil
+}
+
+// fill counts the book into the report, class by class and state by state, and
+// collects what carries the marker.
+func (report *CensusReport) fill(book []*BookItem) {
 	for _, class := range censusOrder {
 		entry := CensusClass{Class: class}
 		for _, state := range censusStates {
@@ -152,7 +159,6 @@ func Census(request *CensusRequest) (*CensusReport, error) {
 	sort.SliceStable(report.Marked, func(i, j int) bool {
 		return report.Marked[i].Identity < report.Marked[j].Identity
 	})
-	return report, nil
 }
 
 // itemCarriesMarker reports whether one item carries a harness's marker: in its own

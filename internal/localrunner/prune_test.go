@@ -13,7 +13,7 @@ import (
 )
 
 // The prune and the census, held to contract local-harness-lane v0.2 L9's
-// behavioural table.
+// behavioral table.
 //
 // Every case here builds a private book under its own temporary home - nothing
 // reads or writes the host's cache - and hands the prune its own answers about
@@ -879,7 +879,7 @@ func TestPruneWritesAReceiptAndNeverRemovesOne(t *testing.T) {
 		t.Fatalf("apply: %v", err)
 	}
 	// The dry run's receipt and the apply's are both there.
-	var receipts []string
+	receipts := make([]string, 0, 2)
 	for _, path := range []string{dry.ReceiptPath, applied.ReceiptPath} {
 		if path == "" {
 			t.Fatal("a prune wrote no receipt")

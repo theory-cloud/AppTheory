@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -231,18 +230,4 @@ func writeCensusJSON(out io.Writer, report *localrunner.CensusReport) error {
 		return err
 	}
 	return nil
-}
-
-// bookCommandWords are the two words this file answers, so main's switch and its
-// usage text name them in one place.
-var bookCommandWords = []string{commandPrune, commandCensus}
-
-// isBookCommand reports whether one word is one of the book's commands.
-func isBookCommand(word string) bool {
-	for _, name := range bookCommandWords {
-		if strings.TrimSpace(word) == name {
-			return true
-		}
-	}
-	return false
 }

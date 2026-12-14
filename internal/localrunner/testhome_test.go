@@ -31,7 +31,9 @@ func ownHome(t *testing.T) string {
 	// in effect at the time. Moving the home on the second call would make the first
 	// directory unshared and the case fail for a reason it is not about.
 	if home, ok := testHomes.Load(t); ok {
-		return home.(string)
+		if named, isName := home.(string); isName {
+			return named
+		}
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)

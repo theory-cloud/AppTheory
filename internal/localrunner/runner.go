@@ -386,6 +386,8 @@ func dockerSelectionFor(options Options) DockerSelection {
 
 // NewRunner validates the options and prepares the run. It contacts no Docker
 // and synthesizes nothing yet.
+//
+//nolint:gocyclo // the constructor validates each group of options in the order a caller reads them.
 func NewRunner(options Options) (*Runner, error) {
 	options, err := normalizeOptions(options)
 	if err != nil {
@@ -456,11 +458,7 @@ func NewRunner(options Options) (*Runner, error) {
 	// construction that fails releases what it created instead of leaving an item
 	// of the book behind with nobody to attribute it.
 	constructed := false
-	defer func() {
-		if !constructed {
-			runner.cleanRunScratch()
-		}
-	}()
+	defer runner.releaseUnbuilt(&constructed)
 	if err := runner.markOwnRunDirectory(); err != nil {
 		return nil, err
 	}
@@ -546,6 +544,15 @@ func NewRunner(options Options) (*Runner, error) {
 	})
 	constructed = true
 	return runner, nil
+}
+
+// releaseUnbuilt releases a run's own directory when its construction failed after
+// creating it, so a failed construction leaves no item of the book behind.
+func (r *Runner) releaseUnbuilt(constructed *bool) {
+	if *constructed {
+		return
+	}
+	r.cleanRunScratch()
 }
 
 // markOwnRunDirectory mints the run's marker and writes its owner record into the
