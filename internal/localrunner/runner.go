@@ -29,14 +29,23 @@ const (
 	defaultMaxConcurrent = maxConcurrency
 	// cleanupTimeout bounds the run-wide container listing. Each removal has its
 	// own cleanupStepTimeout so one slow Docker call cannot starve the rest.
-	cleanupTimeout      = 10 * time.Second
-	cleanupStepTimeout  = 5 * time.Second
-	labelRun            = "apptheory.local.run"
-	labelApp            = "apptheory.local.app"
-	labelManaged        = "apptheory.local.managed"
-	labelSharedNetwork  = "apptheory.local.shared"
-	backendDynamoDB     = "dynamodb"
-	backendDynamoDBName = "dynamodb-local"
+	cleanupTimeout     = 10 * time.Second
+	cleanupStepTimeout = 5 * time.Second
+	// cleanupRetryPause is how long a sweep that removed nothing waits before it
+	// lists the run's containers again, so a container Docker will not release
+	// is retried at a readable pace instead of in a hot loop.
+	cleanupRetryPause = 25 * time.Millisecond
+	// cleanupWaitLogPrefix is the line the teardown prints when it waits for the
+	// container starts a stop interrupted. It is a constant because it is also
+	// how a test and a harness read the teardown's order: the line comes before
+	// the first listing, and no listing happens while a start is still in flight.
+	cleanupWaitLogPrefix = "cleanup: waiting for "
+	labelRun             = "apptheory.local.run"
+	labelApp             = "apptheory.local.app"
+	labelManaged         = "apptheory.local.managed"
+	labelSharedNetwork   = "apptheory.local.shared"
+	backendDynamoDB      = "dynamodb"
+	backendDynamoDBName  = "dynamodb-local"
 )
 
 // Options configure one local run.
@@ -220,7 +229,12 @@ type Runner struct {
 	profileEndpointServices map[string]bool
 	invokers                map[string]*FunctionProcess
 	backends                map[string]backendProcess
-	resourceValues          resourceValues
+	// starts is the ledger of container starts in flight. The teardown waits on
+	// it, so a start the stop interrupted is finished before the run's
+	// containers are swept, and a start that would begin after that wait is
+	// refused.
+	starts         *startLedger
+	resourceValues resourceValues
 	// sqsStartupPlans are the queues a --data-dir run wrote into ElasticMQ's
 	// startup configuration, and sqsStartupQueues is the same set by name.
 	// Provisioning waits for each member instead of creating it through the API
@@ -405,6 +419,7 @@ func NewRunner(options Options) (*Runner, error) {
 		runID:                   shortID(),
 		invokers:                map[string]*FunctionProcess{},
 		backends:                map[string]backendProcess{},
+		starts:                  newStartLedger(),
 		tables:                  map[string]tableInfo{},
 		localSecrets:            map[string]string{},
 		apiURLs:                 map[string]string{},
@@ -1192,16 +1207,23 @@ func (r *Runner) runtimeFunctions(spec *Spec) ([]string, error) {
 	return out, nil
 }
 
-// cleanupFunc removes everything the run created. It drains and stops the
-// delivery engine first, while the containers can still accept a delivery that
-// is in flight; then it stops accepting requests, then force-removes the
-// containers (which also aborts an in-flight RIE invocation), then closes any
-// transport connections that are still open. The order matters: waiting for a
-// graceful HTTP shutdown before touching Docker can consume the whole cleanup
-// budget and leave containers and the network behind when a handler is still
-// running.
+// cleanupFunc removes everything the run created. It closes the start ledger
+// first, so no new container is started while the teardown runs and every start
+// already in flight is waited for instead of raced. It then drains and stops the
+// delivery engine while the containers can still accept a delivery that is in
+// flight; then it stops accepting requests, then force-removes the containers
+// (which also aborts an in-flight RIE invocation), then closes any transport
+// connections that are still open. The order matters: waiting for a graceful
+// HTTP shutdown before touching Docker can consume the whole cleanup budget and
+// leave containers and the network behind when a handler is still running.
 func (r *Runner) cleanupFunc() func() {
 	return func() {
+		// A stop that lands while a `docker run` is with the daemon must wait
+		// for that start: the daemon finishes the create on its own schedule,
+		// after the client's context was canceled, and a sweep that ran
+		// earlier would list the run before the container existed and then
+		// leave it running with the network it is attached to (THE-3878).
+		r.closeStarts()
 		if r.delivery != nil {
 			stopCtx, cancel := context.WithTimeout(context.Background(), cleanupStepTimeout)
 			if err := r.delivery.Stop(stopCtx); err != nil {
@@ -1220,55 +1242,68 @@ func (r *Runner) cleanupFunc() func() {
 			_ = server.Close() //nolint:errcheck // abort connections whose containers are gone
 		}
 		if !r.sharedNetwork {
-			networkCtx, cancel := context.WithTimeout(context.Background(), cleanupStepTimeout)
-			r.docker.RemoveNetwork(networkCtx, r.network)
-			cancel()
+			r.removeRunNetwork()
 		}
 		r.stopIAMPlane()
 		r.cleanRunScratch()
 	}
 }
 
-// removeRunContainers removes every container the run created. It lists by the
-// run label instead of trusting the tracked map, because a `docker run` that
-// was interrupted by the signal can create the container before the runner has
-// finished registering it. A second listing catches a container the daemon
-// created while the first sweep was running. Tracked names are attempted too,
-// so a failed listing cannot leak a known container.
+// removeRunContainers removes every container the run created.
+//
+// It waits for the starts the stop interrupted first, because a `docker run`
+// whose client context was canceled can still create its container: the daemon
+// had already been asked. The sweep then lists by the run label, removes what it
+// found, and lists again until a listing returns nothing of the run's, so a
+// container the daemon created while the sweep was running is caught by the
+// listing after it. Tracked names are attempted once each, so a failed listing
+// cannot leak a known container; a container without the run's label is never
+// named by either source and is therefore never touched.
+//
+// Whatever survives the cleanup deadline is reported with the last failure; it
+// is never swallowed.
 func (r *Runner) removeRunContainers() {
 	deadline := time.Now().Add(cleanupTimeout)
-	removed := map[string]struct{}{}
-	for pass := 0; pass < 2; pass++ {
-		pending := map[string]struct{}{}
-		listCtx, cancel := cleanupOperationContext(deadline)
-		names, err := r.docker.ListContainers(listCtx, labelRun+"="+r.runID)
-		cancel()
-		if err == nil {
-			for _, name := range names {
-				pending[name] = struct{}{}
-			}
+	r.awaitInterruptedStarts(deadline)
+	attempted := map[string]struct{}{}
+	var lastFailure error
+	var lastListFailure error
+	var remaining []string
+	for {
+		listed, listErr := r.listRunContainers(deadline)
+		switch {
+		case listErr != nil:
+			lastListFailure = listErr
+		default:
+			lastListFailure = nil
+			remaining = listed
 		}
-		for _, process := range r.invokers {
-			pending[process.Container] = struct{}{}
+		attempts := r.containerRemovalAttempts(listed, attempted)
+		if len(attempts) == 0 {
+			break
 		}
-		for _, backend := range r.backends {
-			pending[backend.Container] = struct{}{}
+		removed, failure := r.removeContainersNamed(attempts, attempted, deadline)
+		if failure != nil {
+			lastFailure = failure
 		}
-		var wait sync.WaitGroup
-		for name := range pending {
-			if _, alreadyRemoved := removed[name]; alreadyRemoved {
-				continue
-			}
-			removed[name] = struct{}{}
-			wait.Add(1)
-			go func(name string) {
-				defer wait.Done()
-				removeCtx, removeCancel := cleanupOperationContext(deadline)
-				defer removeCancel()
-				r.docker.RemoveContainer(removeCtx, name)
-			}(name)
+		if len(listed) > 0 && removed == 0 {
+			// Nothing this pass removed: give Docker a moment instead of asking
+			// again immediately, and stop at the deadline rather than spin.
+			time.Sleep(cleanupRetryPause)
 		}
-		wait.Wait()
+		if time.Until(deadline) <= 0 {
+			break
+		}
+	}
+	if len(remaining) > 0 {
+		r.logf("cleanup: %d container(s) of the run survived the cleanup deadline: %s (last failure: %v)",
+			len(remaining), joinNames(remaining), lastFailure)
+	}
+	if lastListFailure != nil {
+		// A listing that failed is never read as a clean run: the sweep removed
+		// every container the run's own records named, and that is all it can
+		// claim.
+		r.logf("cleanup: the run's containers could not be listed: %v", lastListFailure)
 	}
 	for _, process := range r.invokers {
 		process.closeRuntimeAPI()
@@ -1276,6 +1311,122 @@ func (r *Runner) removeRunContainers() {
 	r.removeRunImages(deadline)
 	r.invokers = map[string]*FunctionProcess{}
 	r.backends = map[string]backendProcess{}
+}
+
+// listRunContainers names the containers carrying this run's label.
+func (r *Runner) listRunContainers(deadline time.Time) ([]string, error) {
+	listCtx, cancel := cleanupOperationContext(deadline)
+	defer cancel()
+	return r.docker.ListContainers(listCtx, labelRun+"="+r.runID)
+}
+
+// trackedContainerNames names the containers the run's own maps remember.
+func (r *Runner) trackedContainerNames() []string {
+	names := make([]string, 0, len(r.invokers)+len(r.backends))
+	for _, process := range r.invokers {
+		if process == nil || process.Container == "" {
+			continue
+		}
+		names = append(names, process.Container)
+	}
+	for _, backend := range r.backends {
+		if backend.Container == "" {
+			continue
+		}
+		names = append(names, backend.Container)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// containerRemovalAttempts decides which containers this pass removes: every
+// name a listing returned - a listing is proof the container exists now - and
+// each tracked name once, so a tracking map that outlived the container cannot
+// keep the sweep running.
+func (r *Runner) containerRemovalAttempts(listed []string, attempted map[string]struct{}) []string {
+	attempts := make([]string, 0, len(listed)+len(r.invokers)+len(r.backends))
+	seen := map[string]struct{}{}
+	for _, name := range listed {
+		if name == "" {
+			continue
+		}
+		if _, duplicate := seen[name]; duplicate {
+			continue
+		}
+		seen[name] = struct{}{}
+		attempts = append(attempts, name)
+	}
+	for _, name := range r.trackedContainerNames() {
+		if _, duplicate := seen[name]; duplicate {
+			continue
+		}
+		if _, done := attempted[name]; done {
+			continue
+		}
+		seen[name] = struct{}{}
+		attempts = append(attempts, name)
+	}
+	sort.Strings(attempts)
+	return attempts
+}
+
+// removeContainersNamed force-removes the given containers and reports how many
+// removals succeeded and the last failure.
+func (r *Runner) removeContainersNamed(names []string, attempted map[string]struct{}, deadline time.Time) (int, error) {
+	var removed int
+	var removedMu sync.Mutex
+	var failure error
+	var failureMu sync.Mutex
+	var wait sync.WaitGroup
+	for _, name := range names {
+		attempted[name] = struct{}{}
+		wait.Add(1)
+		go func(name string) {
+			defer wait.Done()
+			removeCtx, cancel := cleanupOperationContext(deadline)
+			defer cancel()
+			if err := r.docker.RemoveContainer(removeCtx, name); err != nil {
+				failureMu.Lock()
+				failure = err
+				failureMu.Unlock()
+				return
+			}
+			removedMu.Lock()
+			removed++
+			removedMu.Unlock()
+		}(name)
+	}
+	wait.Wait()
+	return removed, failure
+}
+
+// removeRunNetwork removes the run's own network, once every container of the
+// run is gone. Docker refuses to remove a network that still has an endpoint,
+// and that refusal is reported with the containers still attached, because it is
+// the evidence that a container of the run survived the sweep.
+func (r *Runner) removeRunNetwork() {
+	networkCtx, cancel := context.WithTimeout(context.Background(), cleanupStepTimeout)
+	defer cancel()
+	if err := r.docker.RemoveNetwork(networkCtx, r.network); err != nil {
+		attached, listErr := r.attachedRunContainers()
+		if listErr != nil {
+			r.logf("cleanup: network %s was not removed: %v; the containers still attached could not be listed: %v", r.network, err, listErr)
+			return
+		}
+		if len(attached) > 0 {
+			r.logf("cleanup: network %s was not removed: container(s) of the run are still attached: %s (%v)",
+				r.network, joinNames(attached), err)
+			return
+		}
+		r.logf("cleanup: network %s was not removed: %v", r.network, err)
+	}
+}
+
+// attachedRunContainers names the containers carrying this run's label.
+func (r *Runner) attachedRunContainers() ([]string, error) {
+	listCtx, cancel := context.WithTimeout(context.Background(), cleanupStepTimeout)
+	defer cancel()
+	return r.docker.ListContainers(listCtx, labelRun+"="+r.runID)
 }
 
 // removeRunImages removes every image the run built for a container-image
@@ -1857,14 +2008,14 @@ func (r *Runner) Down(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	for _, container := range containers {
-		r.docker.RemoveContainer(ctx, container)
+		_ = r.docker.RemoveContainer(ctx, container) //nolint:errcheck // down removes what it can and reports the count
 	}
 	networks, err := r.docker.ListNetworks(ctx, labelApp+"="+r.appHash)
 	if err != nil {
 		return 0, err
 	}
 	for _, network := range networks {
-		r.docker.RemoveNetwork(ctx, network)
+		_ = r.docker.RemoveNetwork(ctx, network) //nolint:errcheck // down removes what it can and reports the count
 	}
 	images, err := r.docker.ListImages(ctx, labelApp+"="+r.appHash)
 	if err != nil {
@@ -1878,7 +2029,7 @@ func (r *Runner) Down(ctx context.Context) (int, error) {
 		// the explicit last step once every co-resident run has stopped. Docker
 		// refuses while any container is still attached.
 		removeCtx, cancel := context.WithTimeout(ctx, cleanupStepTimeout)
-		r.docker.RemoveNetwork(removeCtx, r.network)
+		_ = r.docker.RemoveNetwork(removeCtx, r.network) //nolint:errcheck // down --shared-network removes what it can and reports the count
 		cancel()
 	}
 	return len(containers) + len(networks) + len(images), nil

@@ -35,7 +35,7 @@ func TestDockerWrapperCommands(t *testing.T) {
 	if err = docker.CreateNetwork(ctx, "net-a", map[string]string{labelRun: "abc"}); err != nil {
 		t.Fatalf("create network: %v", err)
 	}
-	docker.RemoveNetwork(ctx, "net-a")
+	_ = docker.RemoveNetwork(ctx, "net-a") //nolint:errcheck // the call is what this test exercises
 	id, err := docker.StartContainer(ctx, ContainerOptions{
 		Name: "fn", Network: "net-a", Image: "image", Command: []string{"handler"}, Detach: true,
 	})
@@ -46,7 +46,7 @@ func TestDockerWrapperCommands(t *testing.T) {
 	if err != nil || !strings.Contains(output, "ok") {
 		t.Fatalf("run once: %q %v", output, err)
 	}
-	docker.RemoveContainer(ctx, "fn")
+	_ = docker.RemoveContainer(ctx, "fn") //nolint:errcheck // the call is what this test exercises
 	networks, err := docker.ListNetworks(ctx, "app=abc")
 	if err != nil || len(networks) != 2 {
 		t.Fatalf("networks: %v %v", networks, err)

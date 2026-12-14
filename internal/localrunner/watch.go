@@ -857,7 +857,7 @@ func (r *Runner) stopFunction(ctx context.Context, process *FunctionProcess) {
 	if process == nil {
 		return
 	}
-	r.docker.RemoveContainer(ctx, process.Container)
+	_ = r.docker.RemoveContainer(ctx, process.Container) //nolint:errcheck // the replacement start reports a container that is still there
 	process.closeRuntimeAPI()
 }
 
@@ -1051,7 +1051,15 @@ func (r *Runner) replaceFunctionEnvironment(ctx context.Context, process *Functi
 	if err != nil {
 		return err
 	}
-	r.docker.RemoveContainer(ctx, process.Container)
+	// A reload replaces the container it removes with the one it starts, and
+	// both are the run's: the start joins the run's ledger so the teardown waits
+	// for it and sweeps both.
+	finishStart, startErr := r.recordStart(process.Container)
+	if startErr != nil {
+		return fmt.Errorf("function %s: %w", function.LogicalID, startErr)
+	}
+	defer finishStart()
+	_ = r.docker.RemoveContainer(ctx, process.Container) //nolint:errcheck // the replacement start reports a container that is still there
 	process.closeRuntimeAPI()
 	process.Function = function
 	process.Image = image

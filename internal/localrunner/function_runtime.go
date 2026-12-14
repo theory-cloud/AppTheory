@@ -118,6 +118,14 @@ func (r *Runner) startFunction(ctx context.Context, function FunctionSpec, image
 		return err
 	}
 	name := options.Name
+	// Record the start before anything else happens, so the teardown waits for
+	// a container the daemon may still be creating and refuses a start that
+	// would begin after it has swept.
+	finishStart, err := r.recordStart(name)
+	if err != nil {
+		return fmt.Errorf("function %s: %w", function.LogicalID, err)
+	}
+	defer finishStart()
 	// Register the container before starting it, so a signal that lands while
 	// the runtime image is still starting or waiting to accept connections
 	// still removes it.
@@ -199,8 +207,15 @@ func (p *FunctionProcess) awaitReady(ctx context.Context, docker *Docker) error 
 // FunctionProcess keeps its identity, so every caller's handle stays valid.
 // https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html
 func (r *Runner) resetFunction(ctx context.Context, process *FunctionProcess) error {
+	// A replacement is a start: both the container it removes and the one it
+	// asks for are the run's, so the teardown waits for it and sweeps both.
+	finishStart, err := r.recordStart(process.Container)
+	if err != nil {
+		return err
+	}
+	defer finishStart()
 	r.logf("function %s: replacing the execution environment", process.Function.LogicalID)
-	r.docker.RemoveContainer(ctx, process.Container)
+	_ = r.docker.RemoveContainer(ctx, process.Container) //nolint:errcheck // the replacement start reports a container that is still there
 	gateway := ""
 	if process.api != nil {
 		gateway = process.api.gatewayBound()

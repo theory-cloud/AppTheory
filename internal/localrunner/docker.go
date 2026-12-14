@@ -200,9 +200,18 @@ func (d *Docker) NetworkExists(ctx context.Context, name string) (bool, error) {
 }
 
 // RemoveNetwork removes a network the runner created. A missing network is not
-// an error: cleanup runs after failures too.
-func (d *Docker) RemoveNetwork(ctx context.Context, name string) {
-	_, _, _ = d.exec(ctx, []string{"docker", "network", "rm", name}) //nolint:errcheck // best-effort cleanup
+// an error: cleanup runs after failures too. Any other refusal is reported,
+// because the teardown's caller says what still holds the network.
+func (d *Docker) RemoveNetwork(ctx context.Context, name string) error {
+	stdout, stderr, err := d.exec(ctx, []string{"docker", "network", "rm", name})
+	if err == nil {
+		return nil
+	}
+	message := firstNonEmpty(stderr, stdout, err.Error())
+	if missingResource(message, "network") {
+		return nil
+	}
+	return fmt.Errorf("remove network %s: %s", name, message)
 }
 
 // ContainerOptions describes one function or probe container.
@@ -405,9 +414,29 @@ func (d *Docker) Logs(ctx context.Context, name string) string {
 	return strings.TrimSpace(stdout + stderr)
 }
 
-// RemoveContainer force-removes one container.
-func (d *Docker) RemoveContainer(ctx context.Context, name string) {
-	_, _, _ = d.exec(ctx, []string{"docker", "rm", "-f", name}) //nolint:errcheck // best-effort cleanup
+// RemoveContainer force-removes one container. A container that is already gone
+// is not an error: a teardown sweeps the same names more than once, and the
+// removal that arrives before the daemon finished creating the container is
+// expected. Every other refusal is reported, so a container that survives is
+// never mistaken for one that was removed.
+func (d *Docker) RemoveContainer(ctx context.Context, name string) error {
+	stdout, stderr, err := d.exec(ctx, []string{"docker", "rm", "-f", name})
+	if err == nil {
+		return nil
+	}
+	message := firstNonEmpty(stderr, stdout, err.Error())
+	if missingResource(message, "container") {
+		return nil
+	}
+	return fmt.Errorf("remove container %s: %s", name, message)
+}
+
+// missingResource reports whether Docker's answer says the named object does not
+// exist, which a teardown treats as the object being gone rather than as a
+// failure.
+func missingResource(message, kind string) bool {
+	lowered := strings.ToLower(message)
+	return strings.Contains(lowered, "no such "+kind) || strings.Contains(lowered, kind+" not found")
 }
 
 // ListContainers returns container ids carrying a label.
