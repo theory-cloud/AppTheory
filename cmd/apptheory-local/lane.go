@@ -35,6 +35,7 @@ Usage:
   apptheory-local lane admit --lane-id <id> [--reserve-bytes <n>] [--wait <duration>] [flags]
   apptheory-local lane check --lane-id <id> [flags]
   apptheory-local lane arbiter [--json] [flags]
+  apptheory-local lane ports [--json] [flags]
   apptheory-local lane down --lane-id <id>
 
 "admit" reserves the stack's claim on the engine, re-reads every live record and
@@ -44,6 +45,10 @@ refused. Every decision is printed as the contract's record, with every number.
 "check" compares the daemon's identity with the lane's and refuses the command
 when the engine changed under the lane. "arbiter" reports the registry and prints
 one manual remedy for one named record it could not read; it deletes nothing.
+"ports" reports the port book - every lane's block and every block claim, with the
+state of its owner and whether it still holds its span - classed the way the
+allocation classes it, so a harness reads one answer and not an approximation of
+it. It deletes nothing either.
 
 "up" prints the lane record. "down" removes exactly what the lane started: the
 containers and networks carrying its marker, its published role addresses and its
@@ -83,6 +88,8 @@ func runLaneCommand(args []string) int {
 		return runLaneCheck(args[1:])
 	case "arbiter":
 		return runLaneArbiter(args[1:])
+	case "ports":
+		return runLanePorts(args[1:])
 	case commandHelpWord, "-h", commandHelp:
 		fmt.Print(laneUsageText)
 		return 0
@@ -363,6 +370,52 @@ func printAdmissionDecision(asJSON bool, decision *localrunner.AdmissionDecision
 	for _, note := range decision.Notes {
 		fmt.Printf("  %s\n", note)
 	}
+}
+
+// runLanePorts implements `apptheory-local lane ports`: the port book, as the
+// allocation reads it.
+func runLanePorts(args []string) int {
+	flags := flag.NewFlagSet("apptheory-local lane ports", flag.ContinueOnError)
+	flags.SetOutput(os.Stderr)
+	flags.Usage = func() {
+		fmt.Print(laneUsageText)
+		flags.PrintDefaults()
+	}
+	lane := &laneFlags{}
+	registerLaneFlags(flags, lane, false)
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	book, err := localrunner.ReadPortBook(lane.root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "apptheory-local lane ports: %v\n", err)
+		return 1
+	}
+	if lane.json {
+		document, jsonErr := json.MarshalIndent(book, "", "  ")
+		if jsonErr != nil {
+			fmt.Fprintf(os.Stderr, "apptheory-local lane ports: %v\n", jsonErr)
+			return 1
+		}
+		fmt.Println(string(document))
+		return 0
+	}
+	fmt.Printf("lane root: %s\n", book.LaneRoot)
+	for _, entry := range book.Lanes {
+		fmt.Printf("  lane   %-32s %d-%d %-10s %s\n", entry.LaneID, entry.First, entry.Last, entry.State, heldLine(entry.Holds))
+	}
+	for _, entry := range book.Claims {
+		fmt.Printf("  claim  %-32s %d-%d %-10s %s\n", entry.LaneID, entry.First, entry.Last, entry.State, heldLine(entry.Holds))
+	}
+	return 0
+}
+
+// heldLine says what one book entry means for the allocation.
+func heldLine(holds bool) string {
+	if holds {
+		return "held"
+	}
+	return "ignored (dead owner)"
 }
 
 func runLaneDown(args []string) int {

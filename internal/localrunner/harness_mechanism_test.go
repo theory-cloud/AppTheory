@@ -232,11 +232,16 @@ func TestLanePortAllocationBoundsAndRefusals(t *testing.T) {
 	}
 }
 
-// A record left behind by a lane that is gone still holds its block, and a record
-// that cannot be read is skipped rather than crashing the scan.
-func TestLiveLanePortsHoldsDeadLanesAndSkipsUnreadableRecords(t *testing.T) {
+// L5 applied to ports: a record left behind by a lane whose owner is gone does not
+// hold its block, a record whose owner is live does, and a record that cannot be
+// read is skipped rather than crashing the scan.
+func TestLiveLanePortsReleasesDeadLanesAndHoldsLiveOnes(t *testing.T) {
 	root := t.TempDir()
+	live := laneTestUp(t, root, "synthetic-lane-live", "alpha")
 	dead := laneTestUp(t, root, "synthetic-lane-dead", "alpha")
+	// The record is made dead the way a lane that died leaves it: the owner names a
+	// pid and a start instant no process has.
+	rewriteLaneOwner(t, root, dead.LaneID, LaneOwner{PID: 999999, StartedAt: "2020-01-01T00:00:00Z", Marker: dead.Owner.Marker})
 	if err := os.MkdirAll(filepath.Join(root, "synthetic-lane-broken"), 0o750); err != nil {
 		t.Fatalf("create a broken lane directory: %v", err)
 	}
@@ -247,11 +252,120 @@ func TestLiveLanePortsHoldsDeadLanesAndSkipsUnreadableRecords(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collect the declared ports: %v", err)
 	}
-	if owner, ok := taken[dead.Ports.First]; !ok || owner != "synthetic-lane-dead" {
-		t.Fatalf("a dead lane's block is not held: %v", taken)
+	if owner, ok := taken[live.Ports.First]; !ok || owner != "synthetic-lane-live" {
+		t.Fatalf("a live lane's block is not held: %v", taken)
+	}
+	if _, ok := taken[dead.Ports.First]; ok {
+		t.Fatalf("a dead lane's block is still held: %v", taken)
 	}
 	if missing, err := liveLanePorts(filepath.Join(root, "does-not-exist"), ""); err != nil || len(missing) != 0 {
 		t.Fatalf("a missing root = %v, %v", missing, err)
+	}
+}
+
+// The claim book, as the allocation scans it: a live lane's claim holds its span, a
+// claim whose holder cannot be tested holds, and a dead holder's claim is ignored.
+// The null owner is what a legacy record with no owner field looks like: it is dead,
+// because a lane's lifetime is the pair of pid and start instant.
+func TestClaimScanHoldsLiveAndUnknownClaimsAndIgnoresDeadOnes(t *testing.T) {
+	root := t.TempDir()
+	live := laneTestUp(t, root, "synthetic-lane-live", "alpha")
+	dead := laneTestUp(t, root, "synthetic-lane-dead", "alpha")
+	rewriteLaneOwner(t, root, dead.LaneID, LaneOwner{PID: 999999, StartedAt: "2020-01-01T00:00:00Z", Marker: dead.Owner.Marker})
+	claims := filepath.Join(root, laneClaimDirName)
+	if err := os.MkdirAll(claims, 0o750); err != nil {
+		t.Fatalf("create the claims directory: %v", err)
+	}
+	unknown := LanePorts{First: 52000, Last: 52009}
+	if err := os.WriteFile(laneBlockClaimPath(root, unknown), []byte("synthetic-lane-unknown\n"), 0o600); err != nil {
+		t.Fatalf("write an unknown holder's claim: %v", err)
+	}
+	cases := []struct {
+		name  string
+		ports LanePorts
+		hold  bool
+	}{
+		{"a live lane's claim", LanePorts{First: live.Ports.First + 1, Last: live.Ports.First + 1}, true},
+		{"a dead lane's claim", LanePorts{First: dead.Ports.First + 1, Last: dead.Ports.First + 1}, false},
+		{"a claim with no owner record", LanePorts{First: 52002, Last: 52003}, true},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			holder, claim, err := overlappingLaneClaim(root, testCase.ports, "synthetic-lane-other")
+			if err != nil {
+				t.Fatalf("read the claims: %v", err)
+			}
+			if held := holder != "" || claim != ""; held != testCase.hold {
+				t.Fatalf("the claim %+v held = %v, want %v (holder %q, claim %q)", testCase.ports, held, testCase.hold, holder, claim)
+			}
+		})
+	}
+	// A dead lane's block is handed out again, and the block it claimed is not.
+	reused, err := allocateLanePorts(context.Background(), root, "synthetic-lane-next", dead.Ports.First, dead.Ports.Last-dead.Ports.First+1)
+	if err != nil {
+		t.Fatalf("allocate beside a dead lane: %v", err)
+	}
+	if reused.First != dead.Ports.First {
+		t.Fatalf("the allocator skipped a dead lane's block: got %+v, want %d", reused, dead.Ports.First)
+	}
+	// A live lane's block is not.
+	if _, err := allocateLanePorts(context.Background(), root, "synthetic-lane-again", live.Ports.First, live.Ports.Last-live.Ports.First+1); err != nil {
+		t.Fatalf("allocate beside a live lane: %v", err)
+	}
+}
+
+// The book the harness reads: every lane and every claim, with the state of its
+// owner, and nothing removed.
+func TestPortBookReportsDeadClaimsAndKeepsThem(t *testing.T) {
+	root := t.TempDir()
+	live := laneTestUp(t, root, "synthetic-lane-live", "alpha")
+	dead := laneTestUp(t, root, "synthetic-lane-dead", "alpha")
+	rewriteLaneOwner(t, root, dead.LaneID, LaneOwner{PID: 999999, StartedAt: "2020-01-01T00:00:00Z", Marker: dead.Owner.Marker})
+	book, err := ReadPortBook(root)
+	if err != nil {
+		t.Fatalf("read the port book: %v", err)
+	}
+	if len(book.Lanes) != 2 || len(book.Claims) != 2 {
+		t.Fatalf("book = %+v", book)
+	}
+	for _, entry := range book.Claims {
+		switch entry.LaneID {
+		case live.LaneID:
+			if entry.State != BookStateLive || !entry.Holds {
+				t.Fatalf("the live lane's claim = %+v", entry)
+			}
+		case dead.LaneID:
+			if entry.State != BookStateDead || entry.Holds {
+				t.Fatalf("the dead lane's claim = %+v", entry)
+			}
+		default:
+			t.Fatalf("an unexpected claim holder: %+v", entry)
+		}
+	}
+	// Reading the book removes nothing: the dead lane's claim and record are there.
+	if _, statErr := os.Stat(laneBlockClaimPath(root, dead.Ports)); statErr != nil {
+		t.Fatalf("reading the book removed a claim: %v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, dead.LaneID, laneRecordFileName)); statErr != nil {
+		t.Fatalf("reading the book removed a record: %v", statErr)
+	}
+}
+
+// rewriteLaneOwner replaces one lane record's owner, which is how a lane that died
+// leaves its record behind.
+func rewriteLaneOwner(t *testing.T, root, laneID string, owner LaneOwner) {
+	t.Helper()
+	record, err := LoadLane(root, laneID)
+	if err != nil {
+		t.Fatalf("load lane %s: %v", laneID, err)
+	}
+	record.Owner = owner
+	encoded, err := record.JSON()
+	if err != nil {
+		t.Fatalf("render lane %s: %v", laneID, err)
+	}
+	if err := os.WriteFile(filepath.Join(root, laneID, laneRecordFileName), encoded, 0o600); err != nil {
+		t.Fatalf("write lane %s: %v", laneID, err)
 	}
 }
 

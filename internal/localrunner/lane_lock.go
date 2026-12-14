@@ -92,7 +92,15 @@ func withFileLock(path, label string, fn func() error) error {
 // differ but whose ranges overlap are two claims on the same listeners, so a
 // block is free only when no claim overlaps it at all - not only when no claim
 // is spelled with the same bounds.
-func overlappingLaneClaim(dir string, ports LanePorts, laneID string) (string, string, error) {
+//
+// A claim holds its span while its lane is live or cannot be tested, which is
+// L5's rule for a reservation applied to a block: a dead owner's claim is
+// ignored, so a lane that died without taking its namespaces down does not hold a
+// block for ever. It stays in the book until the operator's prune removes it, and
+// the listener probe in laneBlockAvailable is what still refuses a port a
+// leftover container answers on.
+func overlappingLaneClaim(root string, ports LanePorts, laneID string) (string, string, error) {
+	dir := filepath.Join(root, laneClaimDirName)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -120,9 +128,19 @@ func overlappingLaneClaim(dir string, ports LanePorts, laneID string) (string, s
 		if holder == laneID {
 			continue
 		}
+		if readErr == nil && !claimHolderHolds(root, holder) {
+			// A dead owner's claim is ignored; an unreadable one holds.
+			continue
+		}
 		return holder, name, nil
 	}
 	return "", "", nil
+}
+
+// claimHolderHolds reports whether the lane a claim names still holds its block.
+func claimHolderHolds(root, laneID string) bool {
+	holds, _ := laneHolderState(root, laneID)
+	return holds
 }
 
 // parseLaneClaimName splits a claim file's name back into the block it names.

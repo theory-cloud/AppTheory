@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -350,4 +351,104 @@ func writeLaneTestRecord(t *testing.T, root, laneID string, roles ...string) *lo
 		t.Fatalf("write the lane record: %v", err)
 	}
 	return record
+}
+
+// `lane ports` is the reading a harness takes of the port book: every lane's block
+// and every block claim, with the owner's state and whether the span is still held.
+// It removes nothing, and it classes a dead holder exactly as the allocation does.
+func TestLanePortsReportsTheBookItAllocatesAgainst(t *testing.T) {
+	home := newTestHome(t)
+	binary := buildLocalRunner(t)
+	laneRoot := t.TempDir()
+	live := writeLaneTestRecord(t, laneRoot, "synthetic-lane-live", "alpha")
+	dead := writeLaneTestRecord(t, laneRoot, "synthetic-lane-dead", "alpha")
+	// The live lane is this process; the dead one names a pid no process has, and a
+	// span of its own so its claim is a claim on another block.
+	live.Owner = localrunner.LaneOwner{PID: os.Getpid(), StartedAt: startedAtOrFail(t), Marker: live.Owner.Marker}
+	rewriteRecord(t, laneRoot, live)
+	dead.Ports = localrunner.LanePorts{First: dead.Ports.Last + 1, Last: dead.Ports.Last + 64}
+	rewriteRecord(t, laneRoot, dead)
+	claims := filepath.Join(laneRoot, ".claims")
+	if err := os.MkdirAll(claims, 0o750); err != nil {
+		t.Fatalf("create the claims directory: %v", err)
+	}
+	writeClaimFile(t, claims, live)
+	writeClaimFile(t, claims, dead)
+
+	output, code := runLocalRunner(t, home, binary, "lane", "ports", "--lane-root", laneRoot, "--json")
+	if code != 0 {
+		t.Fatalf("lane ports failed (exit %d): %s", code, output)
+	}
+	var book localrunner.PortBook
+	if err := json.Unmarshal([]byte(output), &book); err != nil {
+		t.Fatalf("lane ports printed no book: %v (%s)", err, output)
+	}
+	if len(book.Claims) != 2 {
+		t.Fatalf("the book reported %d claim(s): %s", len(book.Claims), output)
+	}
+	for _, entry := range book.Claims {
+		switch entry.LaneID {
+		case "synthetic-lane-live":
+			if entry.State != "live" || !entry.Holds {
+				t.Fatalf("the live lane's claim = %+v", entry)
+			}
+		case "synthetic-lane-dead":
+			if entry.State != "dead" || entry.Holds {
+				t.Fatalf("the dead lane's claim = %+v", entry)
+			}
+		default:
+			t.Fatalf("an unexpected claim holder: %+v", entry)
+		}
+	}
+	// Reading the book removes nothing.
+	for _, lane := range []*localrunner.LaneRecord{live, dead} {
+		if _, statErr := os.Stat(filepath.Join(laneRoot, lane.LaneID, "lane.json")); statErr != nil {
+			t.Fatalf("lane ports removed lane %s: %v", lane.LaneID, statErr)
+		}
+		if _, statErr := os.Stat(filepath.Join(claims, claimName(lane.Ports))); statErr != nil {
+			t.Fatalf("lane ports removed the claim on %d-%d: %v", lane.Ports.First, lane.Ports.Last, statErr)
+		}
+	}
+	// The plain form says the same thing in words, and names the reason.
+	text, textCode := runLocalRunner(t, home, binary, "lane", "ports", "--lane-root", laneRoot)
+	if textCode != 0 || !strings.Contains(text, "ignored (dead owner)") || !strings.Contains(text, "held") {
+		t.Fatalf("lane ports printed no reading (exit %d): %s", textCode, text)
+	}
+}
+
+// startedAtOrFail is this process's start instant, in the record's layout.
+func startedAtOrFail(t *testing.T) string {
+	t.Helper()
+	instant, err := localrunner.ProcessStartInstant(os.Getpid())
+	if err != nil {
+		t.Fatalf("read this process's start instant: %v", err)
+	}
+	return instant
+}
+
+// rewriteRecord writes one lane record back, which is how a test makes its owner the
+// live one or the dead one.
+func rewriteRecord(t *testing.T, root string, record *localrunner.LaneRecord) {
+	t.Helper()
+	document, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		t.Fatalf("encode the lane record: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, record.LaneID, "lane.json"), document, 0o600); err != nil {
+		t.Fatalf("write the lane record: %v", err)
+	}
+}
+
+// writeClaimFile writes one block claim, whose content is the lane that holds it.
+func writeClaimFile(t *testing.T, dir string, lane *localrunner.LaneRecord) {
+	t.Helper()
+	path := filepath.Join(dir, claimName(lane.Ports))
+	if err := os.WriteFile(path, []byte(lane.LaneID+"\n"), 0o600); err != nil {
+		t.Fatalf("write the claim %s: %v", path, err)
+	}
+}
+
+// claimName is a claim file's name: the block's own bounds.
+func claimName(ports localrunner.LanePorts) string {
+	return fmt.Sprintf("%d-%d", ports.First, ports.Last)
 }

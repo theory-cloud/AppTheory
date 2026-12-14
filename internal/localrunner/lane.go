@@ -19,6 +19,12 @@ package localrunner
 //   - **L8 (teardown removes exactly what the lane started).** Ownership is the
 //     lane's marker: containers and networks the lane's runs created are labeled
 //     with it, and nothing else is stopped, removed or rewritten.
+//   - **L5, applied to ports.** A lane holds its block only while a process with
+//     its recorded pid, start instant and marker exists. A dead owner's block is
+//     not held: the allocation may hand it to another lane, whose own listener
+//     probe is what still refuses a port a leftover container answers on. The
+//     claim stays in the book until the operator's prune removes it, and
+//     `apptheory-local lane ports` reports a dead claim for what it is.
 //
 // Every record here is the contract's shape, written where the contract says it
 // lives, so a harness in any language reads the same documents.
@@ -862,9 +868,11 @@ func laneBlockClaimPath(root string, ports LanePorts) string {
 
 // claimLanePortBlock takes one block for one lane in a single step: the claim file
 // is created exclusively, so a block is never handed to two lanes, whatever runs
-// beside this allocation. A claim is never taken over: the lane that made it may be
-// between its claim and its record, and a block this runner cannot vouch for is a
-// block it does not hand out.
+// beside this allocation. A claim a live lane made is never taken over, and neither
+// is one whose holder cannot be tested: the lane that made it may be between its
+// claim and its record, and a block this runner cannot vouch for is a block it does
+// not hand out. A claim whose holder is dead is taken over in place, which is L5
+// applied to ports.
 //
 // A claim file's name is the block's own bounds, so two blocks that overlap at
 // different alignments carry different names and the exclusive create alone would
@@ -872,10 +880,9 @@ func laneBlockClaimPath(root string, ports LanePorts) string {
 // under one cross-process lock over the claims directory: a candidate block is
 // taken only when no claim on the directory overlaps it at all.
 func claimLanePortBlock(root, laneID string, ports LanePorts) (bool, error) {
-	dir := filepath.Join(root, laneClaimDirName)
 	claimed := false
 	err := withClaimsLock(root, func() error {
-		_, claim, overlapErr := overlappingLaneClaim(dir, ports, laneID)
+		_, claim, overlapErr := overlappingLaneClaim(root, ports, laneID)
 		if overlapErr != nil {
 			return overlapErr
 		}
@@ -899,12 +906,29 @@ func claimLanePortBlock(root, laneID string, ports LanePorts) (bool, error) {
 		if !errors.Is(err, os.ErrExist) {
 			return fmt.Errorf("claim port block %d-%d for lane %s: %w", ports.First, ports.Last, laneID, err)
 		}
-		// The block is already claimed. It is this lane's only when the claim names
-		// it; otherwise the allocation scans on.
+		// The block is already claimed. It is this lane's when the claim names it, and
+		// it is this lane's to take when the holder is dead: L5 applies to ports as it
+		// does to a reservation, so a dead owner's claim holds nothing and its block
+		// is allocatable again. The claim file keeps its name - its span - and its
+		// holder is re-proved dead under this lock and written in one truncating
+		// write: nothing here removes a record it did not start, and a claim whose
+		// holder cannot be tested is left alone, so the allocation scans on.
 		held, readErr := os.ReadFile(path) //nolint:gosec // a path this package built under its own root
-		if readErr == nil && strings.TrimSpace(string(held)) == laneID {
-			claimed = true
+		holder := ""
+		if readErr == nil {
+			holder = strings.TrimSpace(string(held))
 		}
+		if holder == laneID {
+			claimed = true
+			return nil
+		}
+		if readErr != nil || claimHolderHolds(root, holder) {
+			return nil
+		}
+		if writeErr := os.WriteFile(path, []byte(laneID+"\n"), 0o640); writeErr != nil { //nolint:gosec // a path this package built under its own root
+			return fmt.Errorf("take over port block %d-%d from the dead lane %q for lane %s: %w", ports.First, ports.Last, holder, laneID, writeErr)
+		}
+		claimed = true
 		return nil
 	})
 	if err != nil {
@@ -946,9 +970,12 @@ func laneBlockAvailable(ctx context.Context, start, block int, taken map[int]str
 	return true
 }
 
-// liveLanePorts collects the ports every other lane's record declares. A record
-// whose owner is gone still holds its block: a lane that died left its namespaces
-// behind, and reusing them would collide with what it left running.
+// liveLanePorts collects the ports every other lane's record declares. L5 applies:
+// a record whose owner is gone holds nothing, so its block is allocatable again,
+// while a record whose owner cannot be tested (no record, or a pid whose start
+// instant cannot be read) holds its block - a block this runner cannot vouch for is
+// a block it does not hand out. A dead lane's leftover containers, if it left any,
+// still answer the listener probe in laneBlockAvailable.
 func liveLanePorts(root, exceptLaneID string) (map[int]string, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -970,9 +997,145 @@ func liveLanePorts(root, exceptLaneID string) (map[int]string, error) {
 		if decodeErr := json.Unmarshal(encoded, record); decodeErr != nil {
 			continue
 		}
+		if !laneRecordHoldsPorts(record) {
+			continue
+		}
 		for port := record.Ports.First; port <= record.Ports.Last; port++ {
 			taken[port] = record.LaneID
 		}
 	}
 	return taken, nil
+}
+
+// laneRecordHoldsPorts reports whether a lane's record still holds its port block.
+//
+// It is L5's test, the one admission applies to a reservation, applied to ports: a
+// lane is live only while a process exists with the recorded pid and start time. A
+// lane that died without taking its namespaces down therefore stops holding its
+// block, exactly as a dead lane's reservation stops counting toward the engine's
+// memory - and the claim on the block stays in the book until the operator's prune
+// removes it. A record whose pid answers but whose start time cannot be read is not
+// dead: it holds, the same way such a reservation counts conservatively.
+func laneRecordHoldsPorts(record *LaneRecord) bool {
+	if record == nil {
+		return true
+	}
+	live, _ := processIsLive(record.Owner)
+	return live
+}
+
+// laneHolderState reports whether the lane a book entry names still holds its
+// ports, and the state its owner is in. A lane with no readable record is unknown,
+// and an unknown holder holds: the entry may be a lane between its claim and its
+// record, which is a lane this allocation cannot vouch for either way.
+func laneHolderState(root, laneID string) (bool, string) {
+	if strings.TrimSpace(laneID) == "" {
+		return true, BookStateUnknown
+	}
+	record, err := LoadLane(root, laneID)
+	if err != nil || record == nil {
+		return true, BookStateUnknown
+	}
+	if laneRecordHoldsPorts(record) {
+		return true, BookStateLive
+	}
+	return false, BookStateDead
+}
+
+// PortBookEntry is one span the port book knows about, as the allocator reads it.
+type PortBookEntry struct {
+	First  int    `json:"first"`
+	Last   int    `json:"last"`
+	LaneID string `json:"lane_id"`
+	State  string `json:"state"`
+	// Holds is whether the span is still this entry's: true for a live owner and
+	// for one that cannot be tested, false for a dead one.
+	Holds bool   `json:"holds"`
+	Path  string `json:"path,omitempty"`
+}
+
+// PortBook is every port block this host's book knows about: the lanes' own blocks
+// and the block claims, each with the state of its owner. It is a reading, not a
+// decision: nothing here removes, takes over or rewrites an entry.
+type PortBook struct {
+	LaneRoot string          `json:"lane_root"`
+	Lanes    []PortBookEntry `json:"lanes"`
+	Claims   []PortBookEntry `json:"claims"`
+}
+
+// ReadPortBook reports the port book, classed the way the allocation classes it.
+//
+// It is the one place a harness reads the book from: the liveness test is this
+// package's - the same pair of pid and start instant admission applies - so a
+// harness never reimplements it.
+func ReadPortBook(root string) (*PortBook, error) {
+	resolved, err := laneRootOr(root)
+	if err != nil {
+		return nil, err
+	}
+	book := &PortBook{LaneRoot: resolved, Lanes: []PortBookEntry{}, Claims: []PortBookEntry{}}
+	entries, err := os.ReadDir(resolved)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("list the lanes under %s: %w", resolved, err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || entry.Name() == laneClaimDirName {
+			continue
+		}
+		record, recordErr := LoadLane(resolved, entry.Name())
+		if recordErr != nil || record == nil {
+			book.Lanes = append(book.Lanes, PortBookEntry{
+				LaneID: entry.Name(),
+				State:  BookStateUnknown,
+				Holds:  true,
+				Path:   filepath.Join(resolved, entry.Name()),
+			})
+			continue
+		}
+		holds, state := laneHolderState(resolved, record.LaneID)
+		book.Lanes = append(book.Lanes, PortBookEntry{
+			First:  record.Ports.First,
+			Last:   record.Ports.Last,
+			LaneID: record.LaneID,
+			State:  state,
+			Holds:  holds,
+			Path:   filepath.Join(resolved, record.LaneID),
+		})
+	}
+	claims, err := os.ReadDir(filepath.Join(resolved, laneClaimDirName))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("read the port claim directory under %s: %w", resolved, err)
+	}
+	for _, claim := range claims {
+		if claim.IsDir() || strings.HasPrefix(claim.Name(), ".") {
+			continue
+		}
+		first, last, ok := parseLaneClaimName(claim.Name())
+		if !ok {
+			continue
+		}
+		path := filepath.Join(resolved, laneClaimDirName, claim.Name())
+		held, readErr := os.ReadFile(path) //nolint:gosec // a file this package wrote
+		laneID := ""
+		if readErr == nil {
+			laneID = strings.TrimSpace(string(held))
+		}
+		holds, state := laneHolderState(resolved, laneID)
+		if readErr != nil {
+			// L6: an unreadable record is never deleted and is reported; here it is
+			// unreadable, so it holds.
+			holds, state = true, BookStateUnreadable
+		}
+		book.Claims = append(book.Claims, PortBookEntry{
+			First:  first,
+			Last:   last,
+			LaneID: laneID,
+			State:  state,
+			Holds:  holds,
+			Path:   path,
+		})
+	}
+	sort.SliceStable(book.Lanes, func(i, j int) bool { return book.Lanes[i].First < book.Lanes[j].First })
+	sort.SliceStable(book.Claims, func(i, j int) bool { return book.Claims[i].First < book.Claims[j].First })
+	return book, nil
 }

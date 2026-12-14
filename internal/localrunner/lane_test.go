@@ -30,15 +30,34 @@ func laneTestEngine(id string) func(context.Context) (LaneEngine, error) {
 	}
 }
 
+// laneTestOwner is a live owner for a lane a test allocates: this test process and
+// the instant it started. L5's test decides whether a lane still holds its ports, so
+// a lane a test expects to hold a block must have an owner the operating system can
+// still find.
+func laneTestOwner(t *testing.T) (int, string) {
+	t.Helper()
+	startedAt, err := ProcessStartInstant(os.Getpid())
+	if err != nil {
+		t.Fatalf("read this process's start instant: %v", err)
+	}
+	return os.Getpid(), startedAt
+}
+
 // laneTestUp allocates one lane under a fresh root.
 func laneTestUp(t *testing.T, root, laneID string, roles ...string) *LaneRecord {
 	t.Helper()
+	// The owner is this test process and the instant it started, so the lane is
+	// live: L5's test is applied to a lane's port block too, which means a record
+	// whose owner no process can be found for does not hold its block any more. A
+	// test that needs a lane left behind by a dead owner rewrites the record's owner
+	// with rewriteLaneOwner.
+	ownerPID, ownerStartedAt := laneTestOwner(t)
 	record, err := AllocateLane(context.Background(), LaneUpRequest{
 		LaneID:         laneID,
 		Roles:          roles,
 		Root:           root,
-		OwnerPID:       4242,
-		OwnerStartedAt: "2026-01-01T00:00:00Z",
+		OwnerPID:       ownerPID,
+		OwnerStartedAt: ownerStartedAt,
 		engine:         laneTestEngine(laneTestEngineID),
 	})
 	if err != nil {
@@ -92,7 +111,7 @@ func TestLaneOwnsEveryNamespaceTwoLanesCouldShare(t *testing.T) {
 		}
 	}
 	// Owner: pid, start instant and a marker of this lane's own.
-	if first.Owner.PID != 4242 || first.Owner.StartedAt != "2026-01-01T00:00:00Z" {
+	if first.Owner.PID != os.Getpid() || first.Owner.StartedAt == "" {
 		t.Fatalf("owner = %+v", first.Owner)
 	}
 	if !strings.HasPrefix(first.Owner.Marker, "lane:synthetic-lane-a:") || len(first.Owner.Marker) != len("lane:synthetic-lane-a:")+16 {
@@ -418,6 +437,7 @@ func TestRoleAddressRefusesARoleThatIsNotARoleName(t *testing.T) {
 // claim names the lane that holds it.
 func TestConcurrentAllocationsClaimDistinctBlocks(t *testing.T) {
 	const lanes = 8
+	ownerPID, ownerStartedAt := laneTestOwner(t)
 	for round := 0; round < 3; round++ {
 		root := t.TempDir()
 		base := 41200
@@ -438,8 +458,8 @@ func TestConcurrentAllocationsClaimDistinctBlocks(t *testing.T) {
 					Root:           root,
 					PortBlock:      4,
 					PortBase:       base,
-					OwnerPID:       4242,
-					OwnerStartedAt: "2026-01-01T00:00:00Z",
+					OwnerPID:       ownerPID,
+					OwnerStartedAt: ownerStartedAt,
 					engine:         laneTestEngine(laneTestEngineID),
 				})
 				results[index] = struct {
@@ -480,6 +500,7 @@ func TestConcurrentAllocationsClaimDistinctBlocks(t *testing.T) {
 // block back and leaves a sibling's claim alone, and an allocation that cannot finish
 // gives its own claim back instead of holding a block the runner cannot attribute.
 func TestPortBlockClaimIsGivenBackOnlyByTheLaneThatMadeIt(t *testing.T) {
+	ownerPID, ownerStartedAt := laneTestOwner(t)
 	root := t.TempDir()
 	lane := laneTestUp(t, root, "synthetic-lane-a", "alpha")
 	sibling := laneTestUp(t, root, "synthetic-lane-b", "alpha")
@@ -511,8 +532,8 @@ func TestPortBlockClaimIsGivenBackOnlyByTheLaneThatMadeIt(t *testing.T) {
 		Root:           root,
 		PortBlock:      4,
 		PortBase:       sibling.Ports.Last + 1,
-		OwnerPID:       4242,
-		OwnerStartedAt: "2026-01-01T00:00:00Z",
+		OwnerPID:       ownerPID,
+		OwnerStartedAt: ownerStartedAt,
 		engine:         laneTestEngine(laneTestEngineID),
 	})
 	if err == nil {
