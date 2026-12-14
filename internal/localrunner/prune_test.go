@@ -998,6 +998,36 @@ func TestPruneRefusesADirectionForAnotherRun(t *testing.T) {
 	}
 }
 
+// ADV-1420-09: a lanes root whose cache root would be the filesystem root is refused
+// by name, before any of the book is read. Without the refusal `--lane-root /tmp`
+// derived `/` as the cache root, so the plan listed every entry of `/tmp` as an
+// unknown lane, read `/arbiter/<engine>` and `/runs`, and wrote its receipts in
+// `/prune-receipts` - the scan and the write were both operator input's to aim at the
+// root.
+func TestBookRootsRefusesALanesRootUnderTheFilesystemRoot(t *testing.T) {
+	root := string(filepath.Separator)
+	for _, laneRoot := range []string{root, filepath.Join(root, "tmp"), filepath.Join(root, "tmp") + string(filepath.Separator) + "."} {
+		_, cache, err := bookRoots(laneRoot)
+		if err == nil {
+			t.Fatalf("%q derived the cache root %q instead of refusing", laneRoot, cache)
+		}
+		if !strings.Contains(err.Error(), "filesystem root") {
+			t.Fatalf("%q was refused for another reason: %v", laneRoot, err)
+		}
+	}
+
+	// A lanes root with a directory of its own above it still derives that directory as
+	// the cache root: the refusal is about the root, not about depth for its own sake.
+	holder := t.TempDir()
+	lanes, cache, err := bookRoots(filepath.Join(holder, "lanes"))
+	if err != nil {
+		t.Fatalf("a lanes root with its own cache directory was refused: %v", err)
+	}
+	if lanes != filepath.Join(holder, "lanes") || cache != holder {
+		t.Fatalf("the derived roots are %q and %q, want %q and %q", lanes, cache, filepath.Join(holder, "lanes"), holder)
+	}
+}
+
 // LN-P20: every plan line identifies its item, its class and its reason; two dry runs
 // over different books, or one book with another window or engine, differ; the same
 // book, window and engine agree.

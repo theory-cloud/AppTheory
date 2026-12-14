@@ -193,6 +193,13 @@ func refuse(format string, args ...any) error {
 // bookRoots derives the two directories the book lives under from the lanes root,
 // exactly as the lane commands derive them: `<lanes>` and its parent, the cache
 // root.
+//
+// A lanes root whose parent is the filesystem root is refused by name. The cache root
+// is where the book's run directories, reservation records and receipts live, so
+// `--lane-root /tmp` would put them in `/` and the plan would list every entry of `/tmp`
+// as an unknown lane (ADV-1420-09). The parent is not optional: it is the root the
+// book's other two classes and the prune's own receipts are written under, so a lanes
+// root at that depth leaves the prune nowhere to write that is its own.
 func bookRoots(laneRoot string) (lanesRoot, cacheRoot string, err error) {
 	resolved := strings.TrimSpace(laneRoot)
 	if resolved == "" {
@@ -204,7 +211,12 @@ func bookRoots(laneRoot string) (lanesRoot, cacheRoot string, err error) {
 	if err != nil {
 		return "", "", fmt.Errorf("resolve the lanes root %s: %w", resolved, err)
 	}
-	return absolute, filepath.Dir(absolute), nil
+	cacheRoot = filepath.Dir(absolute)
+	if filepath.Dir(cacheRoot) == cacheRoot {
+		return "", "", refuse("the lanes root %s has the filesystem root %s as its cache root: the book's run directories, reservation records and receipts would be written in %s itself, and a plan would list every entry under %s; name a lanes root with a directory of its own above it, for example %s",
+			absolute, cacheRoot, cacheRoot, absolute, filepath.Join(absolute, "lanes"))
+	}
+	return absolute, cacheRoot, nil
 }
 
 // resolvePruneEngine answers which engine the book belongs to: the one the caller

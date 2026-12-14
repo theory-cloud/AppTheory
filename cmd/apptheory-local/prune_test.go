@@ -312,3 +312,20 @@ func TestPruneRefusesAnApplyTheBookMovedPast(t *testing.T) {
 		}
 	}
 }
+
+// ADV-1420-09's operator face: a lanes root whose cache root would be the filesystem
+// root is refused by name and before the book is read, so nothing under the root is
+// listed and no receipt is aimed at it.
+func TestPruneRefusesALanesRootAtTheFilesystemRoot(t *testing.T) {
+	home := newTestHome(t)
+	binary := buildLocalRunner(t)
+	for _, laneRoot := range []string{"/", "/tmp"} {
+		output, code := runPruneAsOperator(t, home, binary, "prune", "--lane-root", laneRoot, "--engine", pruneTestEngine, "--older-than", "1h")
+		if code != 1 || !strings.Contains(output, "filesystem root") {
+			t.Fatalf("prune --lane-root %s exited %d: %s", laneRoot, code, output)
+		}
+		if strings.Contains(output, "window: ") {
+			t.Fatalf("prune --lane-root %s printed a plan, so it read the book it was refused: %s", laneRoot, output)
+		}
+	}
+}
