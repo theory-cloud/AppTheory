@@ -1131,6 +1131,29 @@ def port_open(host: str, port: int, timeout: float = 0.5) -> bool:
         return False
 
 
+def port_free(port: int, timeout: float = 0.5) -> bool:
+    """Whether nothing holds a loopback port: a connection to it is refused.
+
+    It is stricter than `port_open` on purpose, and it is the reading the port
+    allocator uses. The runner refuses a block by *binding* every port, so anything
+    that holds one - a listener, a forwarder with nothing behind it, a socket that
+    never answers - makes the block unusable. A connect that succeeds, or that hangs
+    until the timeout, is therefore not free either: only a refusal is proof.
+    """
+    probe = socket.socket()
+    try:
+        probe.settimeout(timeout)
+        try:
+            probe.connect(("127.0.0.1", port))
+        except ConnectionRefusedError:
+            return True
+        except OSError:
+            return False
+        return False
+    finally:
+        probe.close()
+
+
 def wait_for_port(port: int, *, host: str = "127.0.0.1", seconds: int = 180) -> None:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -10806,6 +10829,11 @@ def row_block_ports(profile: dict, resources: frozenset[str] | Iterable[str]) ->
     return row_slot_count(profile, resources) * stride_ports(profile)
 
 
+def port_taken(port: int) -> bool:
+    """Whether a port is held: the allocator's own probe, in its own direction."""
+    return not port_free(port)
+
+
 def free_slot_starts(
     profile: dict,
     *,
@@ -10821,7 +10849,7 @@ def free_slot_starts(
     harness' service - takes its slot out, which is what the runner's allocation
     finds when it probes.
     """
-    probe = open_port or (lambda port: port_open("127.0.0.1", port))
+    probe = open_port or port_taken
     free: list[int] = []
     for slot in range(port_slot_count(profile)):
         span = slot_span(profile, slot)
@@ -11731,12 +11759,12 @@ class RowScheduler:
         self.typical = dataset_typical_seconds(profile)
         self.lane_block = lane_block_ports(profile)
         self.lane_first, self.lane_last = lane_port_range(profile)
-        # The profile container's own span: the 50-port block its lane claims. Every
-        # row's block is placed beside it.
-        self.profile_span = (
-            self.lane_first,
-            self.lane_first + self.lane_block - 1,
-        )
+        # The profile container's own span: the block its lane actually claimed. The
+        # runner may place that block above the range's first port - the first port
+        # is taken whenever a predecessor's container is still published on it - so
+        # the span is the lease's own, and every row's block is placed beside it.
+        profile_port = int(self.harnesses[0].lease.port) if self.harnesses else self.lane_first
+        self.profile_span = (profile_port, profile_port + self.lane_block - 1)
         # A refusal is a wait, but not an unbounded one: after this many refusals the
         # row is recorded as a failure naming the numbers, so a shortage stops the
         # run with a verdict instead of waiting forever. Both are attributes so a
@@ -11748,7 +11776,7 @@ class RowScheduler:
         # the loopback probe. Both are attributes so a test drives them without a
         # runner and without a listener.
         self.port_book = holding_port_spans
-        self.open_port: Callable[[int], bool] = lambda port: port_open("127.0.0.1", port)
+        self.open_port: Callable[[int], bool] = port_taken
 
     def run(self) -> tuple[dict[str, tuple[str, str]], list[tuple[Entry, HarnessFailure]]]:
         # Every row's reserve is read before any row starts: a row whose key has no

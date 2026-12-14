@@ -3462,7 +3462,9 @@ class PoolBoundTests(unittest.TestCase):
                 profile, holding=((9100, 9149),), open_port=lambda _port: False
             ),
         )
-        with mock.patch.object(harness, "port_open", return_value=True):
+        # And the default probe is the strict one: a port the runner could not bind
+        # is not free, whatever a connect to it does.
+        with mock.patch.object(harness, "port_taken", return_value=True):
             self.assertEqual([], harness.free_slot_starts(profile))
 
     def test_a_row_that_can_never_fit_is_named(self) -> None:
@@ -3590,6 +3592,55 @@ class PortBookTests(unittest.TestCase):
         self.assertNotIn("WAIT", out.getvalue(), "a dead lane's claim made a row wait")
         self.assertEqual({"a1": ("PASS", "fine")}, results)
 
+    def test_a_rows_blocks_are_placed_beside_the_profiles_own_span(self) -> None:
+        # The runner places the profile container's block where it can, and the
+        # harness's lease carries the block it took. A row's block is placed beside
+        # that span, not beside the range's first port.
+        allocator = FakeLanes()
+        scheduler = build_scheduler(
+            [("a1", {"app:a"})], 1, runners={"a1": lambda _h: "fine"}, lanes=allocator
+        )
+        self.assertEqual((9000, 9049), scheduler.profile_span)
+
+        def run(_row: harness.Harness) -> str:
+            return "fine"
+
+        lease = harness.Lease(
+            checkout="t", slot=1, port=9050, project="p", http_port=9050, aux_port=9051,
+            profile_lane="t-pabcdef",
+        )
+        lanes, harnesses = worker_harnesses(1)
+        harnesses = [harness.Harness(env=harnesses[0].env, lease=lease, workers=1)]
+        moved = harness.RowScheduler(
+            harnesses,
+            lanes,
+            worker_tasks([("a1", {"app:a"})]),
+            harness.RowReport(workers=1),
+            {"a1": run},
+            profile=pool_profile(reserves={"app:a": 268435456}),
+            lane_root="",
+        )
+        moved.port_book = lambda _harness: ()
+        moved.open_port = lambda _port: False
+        moved._lane_up = allocator.up
+        moved._admit = allocator.admit
+        moved._lane_down = allocator.down
+        moved.retry_seconds = 0
+        self.assertEqual((9050, 9099), moved.profile_span)
+        with contextlib.redirect_stdout(io.StringIO()):
+            _, failures = moved.run()
+        self.assertEqual([], failures)
+        # The profile container holds 9050-9099, so the row takes the first block the
+        # range still offers. Were the profile's span read from the range's first port
+        # (9000-9049) the row would have been sent to 9050, into the container's own
+        # block, and the runner would have refused it - which is the wait this pins.
+        ups = [call for call in allocator.calls if call[0] == "up"]
+        self.assertEqual(
+            [(9000, 9009)],
+            [(call[2], call[2] + call[3] - 1) for call in ups],
+            "the block was not placed beside the profile container's span",
+        )
+
     def test_a_row_refused_for_ports_stays_pending(self) -> None:
         # The first attempt finds nothing free; the second finds the range empty.
         attempts = {"count": 0}
@@ -3677,6 +3728,26 @@ class PortBookTests(unittest.TestCase):
             ),
         )
 
+    def test_a_port_is_free_only_when_a_connection_to_it_is_refused(self) -> None:
+        # The runner refuses a block by binding every port, so a port a listener
+        # answers on - or one a forwarder holds with nothing behind it, where a
+        # connect simply hangs - is not free. Only a refusal is proof.
+        def probe(raisable):
+            handle = mock.MagicMock()
+            handle.connect.side_effect = raisable
+            return handle
+
+        cases = [
+            (ConnectionRefusedError(), True),
+            (TimeoutError("nothing answered"), False),
+            (OSError("no route"), False),
+            (None, False),
+        ]
+        for side_effect, free in cases:
+            with mock.patch.object(harness.socket, "socket", return_value=probe(side_effect)):
+                self.assertEqual(free, harness.port_free(9000), f"{side_effect!r}")
+                self.assertEqual(not free, harness.port_taken(9000), f"{side_effect!r}")
+
     def test_a_row_whose_slot_has_a_listener_waits_for_another(self) -> None:
         profile = pool_profile(first=9000, last=9029, block=50)
         # Something answers on the first slot: the row is placed on the next one.
@@ -3686,7 +3757,7 @@ class PortBookTests(unittest.TestCase):
                 profile, [1], open_port=lambda port: port == 9004
             ),
         )
-        with mock.patch.object(harness, "port_open", return_value=True):
+        with mock.patch.object(harness, "port_taken", return_value=True):
             self.assertIsNone(harness.allocate_port_blocks(profile, [1]))
 
 

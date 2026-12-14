@@ -210,8 +210,11 @@ marked:
   run prints is a number the run can start, and a row it cannot place is a wait,
   not a failure. A slot is free when no span this run holds covers it (the profile
   container's, the blocks of the rows in flight, a nested row's second slot), no
-  span another lane holds covers it, and nothing answers on any of its ports. The
-  reading of *another lane* is the runner's own (`apptheory-local lane ports`):
+  span another lane holds covers it, and nothing holds any of its ports. A port is
+  free only when a connection to it is **refused**: a listener that answers, and a
+  forwarder with nothing behind it, both hold the port the runner would refuse to
+  bind. The reading of *another lane* is the runner's own (`apptheory-local lane
+  ports`):
   a claim whose lane is live or cannot be tested holds its span, and a dead lane's
   claim is ignored — the same rule admission applies to a dead owner's reservation
   (L5) — so a lane that died without taking its namespaces down neither shrinks
