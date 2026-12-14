@@ -68,7 +68,6 @@ type pruneBook struct {
 	lanes  string
 	remove []string
 	keep   []string
-	env    []string
 }
 
 // fabricatePruneBook builds a book under the test's own home: a dead lane with its port

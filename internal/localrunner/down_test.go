@@ -695,7 +695,7 @@ func TestRunCleanupKeepsADirectoryWhoseIDSharesAPrefix(t *testing.T) {
 	if got := countFiles(t, sibling); got != siblingFiles {
 		t.Fatalf("the sibling holds %d file(s), want the %d it had", got, siblingFiles)
 	}
-	if body, err := os.ReadFile(siblingRecord); err != nil || !strings.Contains(string(body), "run:a-lane:0011223344556677") {
+	if body, err := os.ReadFile(siblingRecord); err != nil || !strings.Contains(string(body), "run:a-lane:0011223344556677") { //nolint:gosec // the path is the sibling this test just wrote under its own home
 		t.Fatalf("the sibling's owner record was rewritten or removed: %v (%q)", err, body)
 	}
 }
