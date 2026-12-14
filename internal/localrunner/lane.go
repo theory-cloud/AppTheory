@@ -850,6 +850,12 @@ func allocateLanePorts(ctx context.Context, root, laneID string, requestedBase, 
 
 // laneBlockClaimPath is where one block's claim lives: the block's own bounds name
 // the file, so two lanes asking for the same block ask for the same file.
+//
+// A claim carries its owner record by naming it: the file's content is the lane
+// identifier, and that lane's own record (`<lanes>/<lane>/lane.json`) carries the
+// owner and the creation instant - the same pair a lane, a reservation record and
+// a run directory carry. A claim is therefore never an item with no owner it can
+// be tested against, and its age is the age of the lane that holds it.
 func laneBlockClaimPath(root string, ports LanePorts) string {
 	return filepath.Join(root, laneClaimDirName, fmt.Sprintf("%d-%d", ports.First, ports.Last))
 }

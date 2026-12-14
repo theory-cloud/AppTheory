@@ -203,7 +203,10 @@ type Runner struct {
 	// state is proved to sit inside it (docs/162), so no proof reads a tree beside
 	// it and no sibling's deletion can fail it.
 	scratchRoot string
-	images      map[string]string
+	// marker is this run's ownership marker, minted with its owner record and
+	// carried in the environment of every process it starts.
+	marker string
+	images map[string]string
 	// imageEnvs caches the environment each runtime image declares, so layer
 	// paths can be prepended to the image's own PATH and LD_LIBRARY_PATH.
 	imageEnvs map[string]map[string]string
@@ -449,6 +452,18 @@ func NewRunner(options Options) (*Runner, error) {
 	if err := os.Mkdir(runner.scratchRoot, 0o750); err != nil {
 		return nil, fmt.Errorf("create the run's own scratch directory %s: %w", runner.scratchRoot, err)
 	}
+	// From here the run owns a directory, so it carries its owner record (L9) and a
+	// construction that fails releases what it created instead of leaving an item
+	// of the book behind with nobody to attribute it.
+	constructed := false
+	defer func() {
+		if !constructed {
+			runner.cleanRunScratch()
+		}
+	}()
+	if err := runner.markOwnRunDirectory(); err != nil {
+		return nil, err
+	}
 	runner.scratch = filepath.Join(runner.scratchRoot, workDirName)
 	if err := runner.loadProfile(); err != nil {
 		return nil, err
@@ -529,7 +544,19 @@ func NewRunner(options Options) (*Runner, error) {
 	runner.delivery.RegisterDeliverer(DeliveryKindS3Notification, func(source DeliverySource) (Deliverer, error) {
 		return NewS3NotificationDeliverer(source, runner.s3Notifications)
 	})
+	constructed = true
 	return runner, nil
+}
+
+// markOwnRunDirectory mints the run's marker and writes its owner record into the
+// directory it owns, before anything else is built inside it.
+func (r *Runner) markOwnRunDirectory() error {
+	marker, err := runMarker(r.appHash + "-" + r.runID)
+	if err != nil {
+		return err
+	}
+	r.marker = marker
+	return r.writeRunOwner()
 }
 
 // deliveryS3Client builds the host-side S3 client the notification watcher
@@ -814,12 +841,17 @@ func (r *Runner) CleanScratch() {
 // cleanRunScratch removes the run's work tree and then the run's own directory.
 //
 // The proof is the unchanged docs/162 R3 one (`removeOwnedTree`), run over the
-// run's own tree only. Once that tree is gone the directory that held it is
-// removed without recursion, so anything a run left beside its work tree is
-// reported instead of swept away.
+// run's own tree only. The run's owner record (L9) is removed next - non
+// recursively, and only when it carries this run's own marker - and then the
+// directory that held them is removed without recursion, so anything a run left
+// beside its work tree or its record is reported instead of swept away.
 func (r *Runner) cleanRunScratch() {
 	if err := removeOwnedTree(r.scratchRoot, r.scratch); err != nil {
 		r.logf("clean the run scratch directory: %v", err)
+		return
+	}
+	if err := removeOwnRunOwner(r.scratchRoot, r.marker); err != nil {
+		r.logf("clean the run's owner record: %v", err)
 		return
 	}
 	if err := os.Remove(r.scratchRoot); err != nil && !os.IsNotExist(err) {
