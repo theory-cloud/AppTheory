@@ -371,7 +371,33 @@ func laneRootOr(root string) (string, error) {
 
 // PublishRoleAddress publishes one role's address in one lane, carrying the commit
 // and tree of what serves it.
+//
+// The whole publication - the lane record it validates against, the check that no
+// other role already serves the port, and the write - runs under the lane's lock,
+// so a withdrawal of another role of the same lane can never read the record
+// between this publication's port check and its write.
 func PublishRoleAddress(root string, laneID, role string, port int, commit, tree string) (*RoleAddress, error) {
+	resolvedRoot, err := laneRootOr(root)
+	if err != nil {
+		return nil, err
+	}
+	var address *RoleAddress
+	err = withLaneLock(resolvedRoot, laneID, func() error {
+		published, publishErr := publishRoleAddressLocked(resolvedRoot, laneID, role, port, commit, tree)
+		if publishErr != nil {
+			return publishErr
+		}
+		address = published
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return address, nil
+}
+
+// publishRoleAddressLocked is one publication, with the lane's lock already held.
+func publishRoleAddressLocked(root string, laneID, role string, port int, commit, tree string) (*RoleAddress, error) {
 	lane, err := LoadLane(root, laneID)
 	if err != nil {
 		return nil, err
@@ -423,14 +449,38 @@ func PublishRoleAddress(root string, laneID, role string, port int, commit, tree
 // address. It compares no pid, because a harness's stop command is a later
 // process than the one that published. After it, a role is not published, `lane
 // role list` omits it, and the port a lane's block gave it can serve another role.
+//
+// The read, the comparison and the removal run under the lane's lock, which is
+// the same lock `lane role publish` holds across its port-uniqueness check and
+// its write. A publication that carries another tree therefore cannot land
+// between this withdrawal's comparison and its removal: it either completes
+// before the comparison, which then refuses it by name, or it waits until the
+// record it would replace is gone.
 func WithdrawRoleAddress(root, laneID, role, commit, tree string) (*RoleAddress, error) {
 	resolvedRoot, err := laneRootOr(root)
 	if err != nil {
 		return nil, err
 	}
+	var address *RoleAddress
+	err = withLaneLock(resolvedRoot, laneID, func() error {
+		withdrawn, withdrawErr := withdrawRoleAddressLocked(resolvedRoot, laneID, role, commit, tree)
+		if withdrawErr != nil {
+			return withdrawErr
+		}
+		address = withdrawn
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return address, nil
+}
+
+// withdrawRoleAddressLocked is one withdrawal, with the lane's lock already held.
+func withdrawRoleAddressLocked(root, laneID, role, commit, tree string) (*RoleAddress, error) {
 	// The lane record is read first: withdrawal is a change to one lane, and a
 	// lane that does not exist has no address to withdraw.
-	if _, loadErr := LoadLane(resolvedRoot, laneID); loadErr != nil {
+	if _, loadErr := LoadLane(root, laneID); loadErr != nil {
 		return nil, loadErr
 	}
 	role = strings.TrimSpace(role)
@@ -442,7 +492,7 @@ func WithdrawRoleAddress(root, laneID, role, commit, tree string) (*RoleAddress,
 	if !harnessInputCommitPattern.MatchString(commit) || !harnessInputCommitPattern.MatchString(tree) {
 		return nil, errors.New("a role address carries the full 40-hex commit and tree of what serves it")
 	}
-	address, err := ResolveRoleAddress(resolvedRoot, laneID, role)
+	address, err := ResolveRoleAddress(root, laneID, role)
 	if err != nil {
 		return nil, err
 	}
@@ -451,7 +501,10 @@ func WithdrawRoleAddress(root, laneID, role, commit, tree string) (*RoleAddress,
 			"lane %s records role %q at %s for commit %s tree %s, not commit %s tree %s: a withdrawal names exactly what was published, and what is recorded stands",
 			laneID, role, address.Address, address.Commit, address.Tree, commit, tree)
 	}
-	path := filepath.Join(laneDirectory(resolvedRoot, laneID), laneRolesDirName, role+".json")
+	if hook := laneLockTestHook; hook != nil {
+		hook(laneID, "withdraw-compared")
+	}
+	path := filepath.Join(laneDirectory(root, laneID), laneRolesDirName, role+".json")
 	if err := os.Remove(path); err != nil { //nolint:gosec // a validated lane id and role resolve to one record
 		return nil, fmt.Errorf("withdraw role %q in lane %s: %w", role, laneID, err)
 	}
@@ -806,32 +859,52 @@ func laneBlockClaimPath(root string, ports LanePorts) string {
 // beside this allocation. A claim is never taken over: the lane that made it may be
 // between its claim and its record, and a block this runner cannot vouch for is a
 // block it does not hand out.
+//
+// A claim file's name is the block's own bounds, so two blocks that overlap at
+// different alignments carry different names and the exclusive create alone would
+// hand both out. The scan for an overlapping claim and the create therefore run
+// under one cross-process lock over the claims directory: a candidate block is
+// taken only when no claim on the directory overlaps it at all.
 func claimLanePortBlock(root, laneID string, ports LanePorts) (bool, error) {
 	dir := filepath.Join(root, laneClaimDirName)
-	if mkdirErr := os.MkdirAll(dir, 0o750); mkdirErr != nil {
-		return false, fmt.Errorf("create the port claim directory %s: %w", dir, mkdirErr)
-	}
-	path := laneBlockClaimPath(root, ports)
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640) //nolint:gosec // a path this package built under its own root
-	if err == nil {
-		_, writeErr := file.WriteString(laneID + "\n")
-		closeErr := file.Close()
-		if writeErr != nil || closeErr != nil {
-			_ = os.Remove(path) //nolint:errcheck // the claim could not be written, so it is not this lane's
-			return false, fmt.Errorf("claim port block %d-%d for lane %s: %w", ports.First, ports.Last, laneID, errors.Join(writeErr, closeErr))
+	claimed := false
+	err := withClaimsLock(root, func() error {
+		_, claim, overlapErr := overlappingLaneClaim(dir, ports, laneID)
+		if overlapErr != nil {
+			return overlapErr
 		}
-		return true, nil
+		if claim != "" {
+			// Another lane already holds a block this one would share, so the
+			// allocation scans on to the next candidate.
+			return nil
+		}
+		path := laneBlockClaimPath(root, ports)
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640) //nolint:gosec // a path this package built under its own root
+		if err == nil {
+			_, writeErr := file.WriteString(laneID + "\n")
+			closeErr := file.Close()
+			if writeErr != nil || closeErr != nil {
+				_ = os.Remove(path) //nolint:errcheck // the claim could not be written, so it is not this lane's
+				return fmt.Errorf("claim port block %d-%d for lane %s: %w", ports.First, ports.Last, laneID, errors.Join(writeErr, closeErr))
+			}
+			claimed = true
+			return nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("claim port block %d-%d for lane %s: %w", ports.First, ports.Last, laneID, err)
+		}
+		// The block is already claimed. It is this lane's only when the claim names
+		// it; otherwise the allocation scans on.
+		held, readErr := os.ReadFile(path) //nolint:gosec // a path this package built under its own root
+		if readErr == nil && strings.TrimSpace(string(held)) == laneID {
+			claimed = true
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
 	}
-	if !errors.Is(err, os.ErrExist) {
-		return false, fmt.Errorf("claim port block %d-%d for lane %s: %w", ports.First, ports.Last, laneID, err)
-	}
-	// The block is already claimed. It is this lane's only when the claim names it;
-	// otherwise the allocation scans on.
-	held, readErr := os.ReadFile(path) //nolint:gosec // a path this package built under its own root
-	if readErr == nil && strings.TrimSpace(string(held)) == laneID {
-		return true, nil
-	}
-	return false, nil
+	return claimed, nil
 }
 
 // releaseLanePortBlock gives one block back, and only when the claim on it is still
