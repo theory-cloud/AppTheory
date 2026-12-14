@@ -20,7 +20,7 @@ import (
 // was already told to create a container completes the create after the
 // client's context was canceled.
 //
-// The double models the sequence the Autheory harness caught (THE-3878):
+// The double models the sequence a lane harness caught (THE-3878):
 //
 //   - a start whose `docker run` has not answered yet is held; its container
 //     does not exist in any listing while it is held;

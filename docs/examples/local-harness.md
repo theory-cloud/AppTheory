@@ -928,9 +928,11 @@ domains only**: a name given to `--tls-aux` is not in it, and connecting to an
 auxiliary name expecting the listener's certificate to verify fails. An auxiliary
 service's certificate comes from that same CA with `tls leaf --lane-id <id>
 --name <role>.<lane>.localhost`, and the container that must reach it loads that
-leaf. Measured — Autheory's harness found this by reading the leaf's names
-(`theory-cloud/Autheory` phase 2c) — so publish a role's address at the
-`--tls-host` or a declared origin domain, never at an auxiliary name.
+leaf. This is measured, not assumed: a harness that published a role address at
+an auxiliary name found its clients refusing the listener's certificate while the
+same address answered under the auxiliary service's own leaf. So publish a role's
+address at the `--tls-host` or a declared origin domain, never at an auxiliary
+name.
 A name of another lane, or a role the lane never declared, is refused naming both;
 a multi-label `*.localhost` name outside a lane is refused exactly as before.
 `plan` joins the lane too, so step 3 can be previewed with the same arguments and

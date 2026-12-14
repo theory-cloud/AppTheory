@@ -21,9 +21,9 @@ import (
 //
 // Lanes end that. Two lanes can hold two runs of the same application on one engine,
 // and a verb that selects by the application removes the other lane's copy: six
-// containers and their network, while its peers keep standing (the observation the
-// TheoryCloud.ai harness recorded against contract `local-harness-lane` v0.2 rule
-// L1, "a lane owns every namespace two lanes could otherwise share", applied to
+// containers and their network, while its peers keep standing (the observation a
+// two-lane harness recorded against contract `local-harness-lane` v0.2 rule L1, "a
+// lane owns every namespace two lanes could otherwise share", applied to
 // teardown). So the selection is the run's own identity:
 //
 //   - the run label every object the run created carries (`apptheory.local.run`),
