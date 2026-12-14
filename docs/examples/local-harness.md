@@ -174,7 +174,9 @@ marked:
 
 - **memory** — the contract's arithmetic (`local-harness-lane` v0.2, L4): the
   engine's memory limit, its usage when the run started, the live reservations of
-  lanes that are not this run's, and the reserves of the rows pending. The
+  lanes that are not this run's, this run's own profile stack, and the reserves of
+  the rows pending. The runner counts every live reservation including the run's
+  own profile lane, so the rows' share is what the fraction leaves after it. The
   fraction is `0.75` and it is not configurable; no flag, environment variable or
   argument lets a row past it.
 - **processors** — the **engine's** processor count as the daemon reports it
@@ -195,7 +197,12 @@ marked:
   and no two lanes can be handed overlapping ports. The range is loopback,
   unprivileged and outside the operating system's ephemeral range; widening it is
   what removed the pin, and it is why `MAX_EXAMPLES_WORKERS` and the slot claims
-  are gone.
+  are gone. A row that starts lanes of its own (`lane-host-names`) holds a second
+  block while it runs — a nested lane cannot be allocated inside the row's own
+  claim — so the port bound is charged one block for it and says so.
+
+  If any bound leaves no row at all, the run stops before anything starts, prints
+  every bound and the reason it applied, and exits non-zero.
 
 Every row gets its own **lane**, created for it and taken down with it:
 

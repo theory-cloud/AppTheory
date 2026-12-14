@@ -3315,6 +3315,8 @@ class PoolBoundTests(unittest.TestCase):
         limit=12_000_000_000,
         rows=8,
         measuring: bool = False,
+        nested_blocks: int = 0,
+        resources: set[str] | None = None,
     ):
         """Every bound over a fabricated run of `rows` cheap rows.
 
@@ -3323,6 +3325,9 @@ class PoolBoundTests(unittest.TestCase):
         """
         reserves = {f"app:r{index}": 268435456 for index in range(rows)}
         specs = [(f"r{index}", {f"app:r{index}"}) for index in range(rows)]
+        if resources:
+            specs = specs[:-1] + [("nested", set(resources))]
+            reserves.update({key: 268435456 for key in resources})
         return harness.pool_bounds(
             profile or pool_profile(reserves=reserves),
             worker_tasks(specs),
@@ -3333,6 +3338,7 @@ class PoolBoundTests(unittest.TestCase):
             free_blocks=blocks,
             requested=requested,
             measuring=measuring,
+            nested_blocks=nested_blocks,
         )
 
     def named(self, bounds: list[harness.PoolBound]) -> dict[str, harness.PoolBound]:
@@ -3412,6 +3418,17 @@ class PoolBoundTests(unittest.TestCase):
         self.assertGreater(
             [bound for bound in declared if bound.name == "memory"][0].limit, 1
         )
+
+    def test_the_port_bound_is_charged_for_a_row_that_starts_lanes_of_its_own(self) -> None:
+        # Seven blocks, one of them the profile's, so six rows fit on ports alone -
+        # and five when a row of the run needs a second block for the lanes it starts.
+        plain = self.named(self.bounds(blocks=6))
+        self.assertEqual(6, plain["ports"].limit)
+        self.assertNotIn("lanes a row of this run starts", plain["ports"].reason)
+        charged = self.named(self.bounds(blocks=6, nested_blocks=1, resources={"lanes:host-names"}))
+        self.assertEqual(5, charged["ports"].limit)
+        self.assertIn("lanes a row of this run starts", charged["ports"].reason)
+        self.assertIn("lanes:host-names", charged["ports"].reason)
 
     def test_free_lane_blocks_counts_whole_blocks_only(self) -> None:
         profile = pool_profile(first=9000, last=9149, block=50)
@@ -4006,6 +4023,30 @@ class WorkerSchedulerTests(unittest.TestCase):
         # And every reservation was released with the row that made it: the lane ids
         # that came up are exactly the lane ids that were taken down.
         self.assertEqual({call[1] for call in ups}, {call[1] for call in downs})
+
+    def test_a_row_that_starts_its_own_lanes_is_given_a_second_block(self) -> None:
+        """Its own lane claims its block, so the lanes it starts need one beside it."""
+        seen: dict[str, tuple[int, int] | None] = {}
+
+        def run(row: harness.Harness) -> str:
+            seen["span"] = row.nested_port_span
+            return "fine"
+
+        specs = [("host-names", {"lanes:host-names"})]
+        scheduler = build_scheduler(specs, 1, runners={"host-names": run})
+        with mock.patch.object(harness, "free_lane_block_starts", return_value=[9100, 9150]):
+            with contextlib.redirect_stdout(io.StringIO()):
+                _, failures = scheduler.run()
+        self.assertEqual([], failures)
+        # The span is a whole block's worth of ports, and it is not the row's own.
+        self.assertIsNotNone(seen["span"], "the row that starts lanes of its own was given none")
+        first, last = seen["span"]
+        self.assertEqual(9100, first)
+        self.assertEqual(9100 + 9 - 1, last)
+        self.assertNotEqual(scheduler.lane_blocks, None)
+        # And it is given back with the row: nothing is held afterwards.
+        self.assertEqual({}, scheduler.nested_spans)
+        self.assertEqual({}, scheduler.lane_blocks)
 
     def test_no_two_in_flight_rows_share_a_port(self) -> None:
         seen: list[tuple[int, int, float, float]] = []

@@ -337,6 +337,15 @@ class Harness:
     # attributable to the row that started it - which is what the reserve
     # measurement reads and what a teardown proves.
     name_prefix: str = ""
+    # ``nested_port_span`` is the block a row that starts lanes of its own may use
+    # for them. A row's own lane claims its whole block, so a nested lane cannot be
+    # allocated inside it: the scheduler hands such a row a second, free block for
+    # the duration of its row, and the pool counts that block against the run.
+    nested_port_span: tuple[int, int] | None = None
+    # ``lane_shared_dir`` is the lane's own state directory, which is where the CA
+    # a run joined to the lane loads lives: an auxiliary service the row starts has
+    # to be signed by that CA, so the row hands this to `tls leaf --shared-dir`.
+    lane_shared_dir: str = ""
 
     def __post_init__(self) -> None:
         if not self.port_base:
@@ -9360,16 +9369,26 @@ def run_lane_host_names(harness: Harness) -> str:
         )
     profile, _ = load_manifest(MANIFEST_PATH)
     stride = int(profile["ports"]["stride"])
-    # This worker's slot: the ports this checkout's lease covers for this row. The
-    # first port of the slot is the harness's DynamoDB endpoint, so the row's own
-    # listeners start one above it and end one below the next stride.
-    span = (harness.port_base, harness.port_base + stride - 2)
-    second_block = harness.port_base + SECOND_BLOCK_OFFSET
-    if span[1] >= second_block:
-        raise HarnessFailure(
-            f"this row's ports {span[0]}-{span[1]} reach the ports:second-block range at "
-            f"{second_block}: the two must never overlap"
-        )
+    # The ports the lanes this row starts may use. The row's own lane claims its
+    # whole block, so a nested lane cannot be allocated inside it: the scheduler
+    # hands this row a second, free block for the length of the row, and the
+    # scenario validates the blocks the runner returns against that block. When it
+    # runs alone, outside a run that handed it one, it validates against its own.
+    if harness.nested_port_span is not None:
+        # The scheduler handed this row its own block for the lanes it starts, so
+        # the span is that block and no part of it is inside another row's block.
+        span = tuple(harness.nested_port_span)
+        second_block = None
+    else:
+        # Run alone, inside its own lane's block: the span is the row's own ports and
+        # it has to stay below the range a `ports:second-block` row takes at +40.
+        span = (harness.port_base, harness.port_base + stride - 2)
+        second_block = harness.port_base + SECOND_BLOCK_OFFSET
+        if span[1] >= second_block:
+            raise HarnessFailure(
+                f"this row's ports {span[0]}-{span[1]} reach the ports:second-block range at "
+                f"{second_block}: the two must never overlap"
+            )
     summary = lane_host_names.run_scenario(
         runner=binary,
         env=harness.env,
@@ -9384,22 +9403,27 @@ def run_lane_host_names(harness: Harness) -> str:
         )
     part_a = [tuple(int(value) for value in block.split("-")) for block in summary["part_a"]["blocks"]]
     for first, last in part_a:
-        if first < span[0] or last > span[1] or last >= second_block:
+        if first < span[0] or last > span[1] or (second_block is not None and last >= second_block):
             raise HarnessFailure(
                 f"the runner returned the block {first}-{last}, outside this row's ports {span[0]}-{span[1]}"
             )
     if not lane_host_names.blocks_disjoint(part_a):
         raise HarnessFailure(f"the two lanes share a port: {part_a}")
     first, last = (int(value) for value in summary["part_b"]["block"].split("-"))
-    if first < span[0] or last > span[1] or last >= second_block:
+    if first < span[0] or last > span[1] or (second_block is not None and last >= second_block):
         raise HarnessFailure(
             f"the runner returned the block {first}-{last} for the joined lane, outside this row's ports "
             f"{span[0]}-{span[1]}"
         )
+    where = (
+        f"its own block {span[0]}-{span[1]}"
+        if second_block is None
+        else f"this row's {span[0]}-{span[1]} (next worker from {span[1] + 2}, "
+        f"ports:second-block from {second_block})"
+    )
     return (
         f"{summary['summary']}; blocks {summary['part_a']['blocks']} and {summary['part_b']['block']} "
-        f"inside this row's {span[0]}-{span[1]} (next worker from {span[1] + 2}, "
-        f"ports:second-block from {second_block})"
+        f"inside {where}"
     )
 
 
@@ -9536,21 +9560,19 @@ def _tls_leaf_spki(url: str, context: ssl.SSLContext) -> str:
 
 
 def _issue_aux_leaf(harness: Harness, data_dir: str, name: str, out_dir: str) -> tuple[str, str]:
-    """Issue one auxiliary-service leaf from the run CA and return its paths."""
-    leaf = harness.run(
-        [
-            str(LOCAL_RUNNER_BIN),
-            "tls",
-            "leaf",
-            "--data-dir",
-            data_dir,
-            "--name",
-            name,
-            "--out",
-            out_dir,
-        ],
-        timeout=120,
-    )
+    """Issue one auxiliary-service leaf from the run CA and return its paths.
+
+    The run's CA is the lane's when the row runs in a lane: a run joined to a lane
+    loads `<lane>/shared/ca`, so the auxiliary service has to be signed by that same
+    CA. `--shared-dir` names it, and the name stays the row's own (`idp.localhost`),
+    which is what a host client and the row's containers verify against.
+    """
+    shared = harness.lane_shared_dir or None
+    argv = [str(LOCAL_RUNNER_BIN), "tls", "leaf", "--data-dir", data_dir]
+    if shared is not None:
+        argv.extend(["--shared-dir", str(shared)])
+    argv.extend(["--name", name, "--out", out_dir])
+    leaf = harness.run(argv, timeout=120)
     cert_path = ""
     key_path = ""
     for line in leaf.stdout.splitlines():
@@ -10691,8 +10713,8 @@ def lane_block_capacity(profile: dict) -> int:
     return (last - first + 1) // lane_block_ports(profile)
 
 
-def free_lane_blocks(profile: dict, *, held: tuple[tuple[int, int], ...] = ()) -> int:
-    """How many lane blocks are free right now, inside the profile's range.
+def free_lane_block_starts(profile: dict, *, held: tuple[tuple[int, int], ...] = ()) -> list[int]:
+    """The first port of every lane block that is free right now.
 
     A block is free when none of its ports answers and it does not overlap a block
     this run already holds (the profile container's). The reading is the honest one:
@@ -10702,14 +10724,26 @@ def free_lane_blocks(profile: dict, *, held: tuple[tuple[int, int], ...] = ()) -
     """
     first, last = lane_port_range(profile)
     block = lane_block_ports(profile)
-    free = 0
+    free: list[int] = []
     for start in range(first, last + 2 - block, block):
         end = start + block - 1
         if any(not (end < low or start > high) for low, high in held):
             continue
         if all(not port_open("127.0.0.1", port) for port in range(start, end + 1)):
-            free += 1
+            free.append(start)
     return free
+
+
+def free_lane_blocks(profile: dict, *, held: tuple[tuple[int, int], ...] = ()) -> int:
+    """How many lane blocks are free right now, inside the profile's range."""
+    return len(free_lane_block_starts(profile, held=held))
+
+
+# The rows that start lanes of their own. Their row's lane claims its whole block,
+# so the lanes they start need a second block: the scheduler hands it to them for
+# the length of the row, and the port bound counts it, because a run that holds two
+# blocks can start one fewer row than a run that holds one.
+NESTED_LANE_ROWS = frozenset({"lanes:host-names"})
 
 
 # --- the bounds the pool is sized by ------------------------------------------
@@ -10814,6 +10848,8 @@ def pool_bounds(
     free_blocks: int,
     requested: int | None,
     measuring: bool = False,
+    nested_blocks: int = 0,
+    own_profile_reserve: int = 0,
 ) -> list[PoolBound]:
     """Every bound on the pool, with the numbers each used.
 
@@ -10830,7 +10866,11 @@ def pool_bounds(
         [] if measuring else sorted(row_reserve(profile, task.entry.runner) for task in tasks)
     )
     limit = int(LANE_ADMISSION_FRACTION * engine["memoryLimitBytes"])
-    spent = usage_bytes + reserved_by_others
+    # The runner counts every live reservation, including this run's own profile
+    # lane, so the rows a run may hold are what the fraction leaves after its own
+    # profile stack: the rows' own reservations are what the multiplication below
+    # accounts for.
+    spent = usage_bytes + reserved_by_others + own_profile_reserve
     fits = 0
     for reserve in reserves:
         if spent + reserve > limit:
@@ -10844,8 +10884,10 @@ def pool_bounds(
         else (
             f"floor({LANE_ADMISSION_FRACTION:.2f} x {engine['memoryLimitBytes']}) = {limit} bytes; "
             f"usage when the run started {usage_bytes} + live reservations of lanes that are not this "
-            f"run's {reserved_by_others} leaves {max(0, limit - usage_bytes - reserved_by_others)}; "
-            f"{fits} of the {len(reserves)} pending reserves fit it ({spent - usage_bytes - reserved_by_others} bytes)"
+            f"run's {reserved_by_others} + this run's own profile stack {own_profile_reserve} leaves "
+            f"{max(0, limit - usage_bytes - reserved_by_others - own_profile_reserve)}; "
+            f"{fits} of the {len(reserves)} pending reserves fit it "
+            f"({max(0, spent - usage_bytes - reserved_by_others - own_profile_reserve)} bytes)"
         )
     )
     memory = PoolBound(name="memory", limit=max(1, fits) if measuring else fits, reason=reason)
@@ -10857,14 +10899,21 @@ def pool_bounds(
             "the engine, not on the host, so the engine's count is the one that bounds the pool"
         ),
     )
+    nested_note = (
+        f"; {nested_blocks} block is kept for the lanes a row of this run starts itself "
+        f"({', '.join(sorted(NESTED_LANE_ROWS & {key for task in tasks for key in task.resources}) )}), "
+        f"so the port bound is {free_blocks - nested_blocks}"
+        if nested_blocks
+        else ""
+    )
     ports = PoolBound(
         name="ports",
-        limit=int(free_blocks),
+        limit=int(free_blocks - nested_blocks),
         reason=(
             f"the profile's range {lane_port_range(profile)[0]}-{lane_port_range(profile)[1]} holds "
             f"{lane_block_capacity(profile)} blocks of {lane_block_ports(profile)} ports, one of them this "
             f"run's profile container's; {free_blocks} are free now, and a block covers its own "
-            f"ports:second-block range at +{SECOND_BLOCK_OFFSET}"
+            f"ports:second-block range at +{SECOND_BLOCK_OFFSET}{nested_note}"
         ),
     )
     bounds = [memory, processors, host_bound(host), ports]
@@ -10886,6 +10935,7 @@ def unfittable_rows(
     engine: dict,
     usage_bytes: int,
     reserved_by_others: int,
+    own_profile_reserve: int = 0,
 ) -> list[tuple[RowTask, int, int]]:
     """The rows whose reserve alone exceeds what the fraction leaves.
 
@@ -10898,7 +10948,7 @@ def unfittable_rows(
     unfittable: list[tuple[RowTask, int, int]] = []
     for task in tasks:
         reserve = row_reserve(profile, task.entry.runner)
-        if usage_bytes + reserved_by_others + reserve > limit:
+        if usage_bytes + reserved_by_others + own_profile_reserve + reserve > limit:
             unfittable.append((task, reserve, limit))
     return unfittable
 
@@ -11452,6 +11502,11 @@ class RowScheduler:
         self.held: dict[str, int] = {}
         self.active = 0
         self.stopping = False
+        # The block each row in flight holds, and the second block a row that starts
+        # its own lanes has been handed: both are what the next row's port pick and
+        # the port bound must see.
+        self.lane_blocks: dict[str, tuple[int, int]] = {}
+        self.nested_spans: dict[str, tuple[int, int]] = {}
         self.results: dict[str, tuple[str, str]] = {}
         self.failed: dict[str, HarnessFailure] = {}
         self.tasks = list(tasks)
@@ -11736,6 +11791,31 @@ class RowScheduler:
             return self._refused(task, lane, _decision_line(decision), decision)
         admission_wait = round(time.monotonic() - admitted_at, 3)
 
+        # A row that starts lanes of its own gets a second block for them: its own
+        # lane's claim covers its whole block, so a nested lane can only be
+        # allocated beside it. The block is chosen from what is free now, held for
+        # the length of the row, and given back with it.
+        nested_span: tuple[int, int] | None = None
+        if task.resources & NESTED_LANE_ROWS:
+            with self.cond:
+                held = (
+                    tuple(self.lane_blocks.values())
+                    + tuple(self.nested_spans.values())
+                    # This row's own lane has been created but not yet recorded, and
+                    # its block is claimed already: a nested lane may not land in it.
+                    + ((first, last),)
+                )
+            held = held + ((self.harnesses[0].lease.port, self.harnesses[0].lease.port + self.lane_block - 1),)
+            starts = free_lane_block_starts(self.profile, held=held)
+            if not starts:
+                self._lane_down(harness, lane_id)
+                return self._refused(
+                    task,
+                    lane,
+                    "no free block is left for the lanes this row starts beside the row's own",
+                )
+            nested_span = (starts[0], starts[0] + int(self.profile["ports"]["stride"]) - 2)
+
         waits = self.waits_for(task, lane.index, dispatched_at)
         waits["lane_seconds"] = admission_wait
         phase = RowPhase()
@@ -11749,8 +11829,17 @@ class RowScheduler:
             lane=lane_id,
             lane_root=self.lane_root,
             name_prefix=lane_id,
+            nested_port_span=nested_span,
+            lane_shared_dir=str(record.get("state_dir") or ""),
             workers=len(self.harnesses),
         )
+        with self.cond:
+            self.lane_blocks[lane_id] = (first, last)
+            if nested_span is not None:
+                self.nested_spans[lane_id] = (
+                    nested_span[0],
+                    nested_span[0] + self.lane_block - 1,
+                )
         self.report.start(task, lane)
         status = "PASS"
         detail = ""
@@ -11774,6 +11863,9 @@ class RowScheduler:
                 self.peaks[task.entry.key] = sampler.peak
                 self.samples[task.entry.key] = sampler.samples
             _ROW_PHASE.current = None
+            with self.cond:
+                self.lane_blocks.pop(lane_id, None)
+                self.nested_spans.pop(lane_id, None)
             self._lane_down(harness, lane_id)
         ended_at = time.monotonic()
         seconds = ended_at - started
@@ -12420,6 +12512,12 @@ def main(argv: list[str] | None = None) -> int:
     requested = 1 if args.measure_reserves else (
         parse_workers(args.workers) if args.workers is not None else None
     )
+    # A row that starts lanes of its own holds two blocks while it runs, so the port
+    # bound is charged for the second one before anything starts.
+    nested_blocks = 1 if any(task.resources & NESTED_LANE_ROWS for task in tasks) else 0
+    # The profile lane is this run's own reservation and the runner counts it, so the
+    # rows' share is what is left after it.
+    own_profile_reserve = 0 if args.measure_reserves else int(declared.get("profile", 0))
     bounds = pool_bounds(
         profile,
         tasks,
@@ -12430,7 +12528,24 @@ def main(argv: list[str] | None = None) -> int:
         free_blocks=free_blocks,
         requested=requested,
         measuring=args.measure_reserves,
+        nested_blocks=nested_blocks,
+        own_profile_reserve=own_profile_reserve,
     )
+    # No bound may leave zero rows: a run that cannot hold even one row beside its
+    # own profile stack stops here, with every number printed, instead of starting
+    # rows whose every admission would be refused.
+    empty = [bound for bound in bounds if bound.limit <= 0]
+    if empty:
+        release_profile_lane(lease, args.lane_root)
+        lease.release()
+        print_pool(bounds, 0)
+        for bound in empty:
+            print(
+                f"examples-local: the {bound.name} bound leaves no row at all: {bound.reason}",
+                file=sys.stderr,
+            )
+        print("RESULT: FAIL (admission)")
+        return 1
     pool = pool_size(bounds)
     # A row whose reserve alone exceeds what the fraction leaves can never be
     # admitted: the run stops before anything else starts and prints the numbers.
@@ -12443,6 +12558,7 @@ def main(argv: list[str] | None = None) -> int:
             engine=engine,
             usage_bytes=usage_bytes,
             reserved_by_others=reserved_by_others,
+            own_profile_reserve=own_profile_reserve,
         )
     )
     if unfittable:
