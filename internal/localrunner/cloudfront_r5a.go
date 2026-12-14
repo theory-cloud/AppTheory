@@ -138,6 +138,34 @@ func validateOriginOverrides(origins map[string]string, scope *laneHostScope) er
 	return nil
 }
 
+// laneHostNameLane reports the lane a `<role>.<lane>.localhost` name belongs to.
+// It is the lane form and nothing else: a single-label name, `localhost` itself
+// and a real domain are all reported as no lane's.
+func laneHostNameLane(domain string) (string, bool) {
+	name := strings.ToLower(strings.TrimSpace(domain))
+	if !strings.HasSuffix(name, ".localhost") {
+		return "", false
+	}
+	label := strings.TrimSuffix(name, ".localhost")
+	if !strings.Contains(label, ".") {
+		return "", false
+	}
+	_, laneID, shaped := splitLaneHostName(label)
+	if !shaped {
+		return "", false
+	}
+	return laneID, true
+}
+
+// laneJoinPhrase says which lane this invocation joined, for a refusal that has to
+// name both sides: the lane the name belongs to and the lane the run is in.
+func laneJoinPhrase(scope *laneHostScope) string {
+	if scope == nil {
+		return "this invocation joined no lane"
+	}
+	return "this invocation joined lane " + scope.lane
+}
+
 // tlsOriginNames is every custom-origin domain name a distribution declares,
 // mapped to a loopback URL and valid as a local TLS name. The run certificate
 // names them so the origin hop can verify the declared origin domain, which is
@@ -184,12 +212,30 @@ func originServerName(origin *localcloudfront.DistributionOrigin, base *url.URL,
 // and refuses a distribution whose external origin has no mapping. It runs at
 // plan time, before any listener or container starts.
 func (r *Runner) applyOriginOverrides(spec *Spec) error {
+	// The lane this run joined, read once: the refusals below name it beside the
+	// lane a declared origin domain belongs to.
+	scope := r.options.localHostScope()
+	joinedLane := ""
+	if scope != nil {
+		joinedLane = scope.lane
+	}
 	for _, distribution := range spec.CloudFront {
 		servableBefore := distribution.Servable()
 		for _, origin := range distribution.Origins {
 			// An S3 bucket or a Function URL is a resource in the assembly even
 			// when CloudFormation models it as a custom origin.
 			if origin.Kind != localcloudfront.OriginCustom || origin.FunctionURL != "" || origin.Bucket != "" {
+				continue
+			}
+			// A declared origin domain that names another lane is refused by
+			// name. It used to be dropped from the certificate and its mapped
+			// target used instead, which served a request under a name no other
+			// lane's certificate can carry: the run reported a distribution it
+			// had not actually reached at the declared name.
+			if laneID, isLaneName := laneHostNameLane(origin.DomainName); isLaneName && laneID != joinedLane {
+				distribution.Refusals = append(distribution.Refusals, fmt.Sprintf(
+					"origin %q declares %q, a host name of lane %s, and %s: a lane's host names belong to that lane, so it is refused here instead of being mapped to its target",
+					origin.ID, origin.DomainName, laneID, laneJoinPhrase(scope)))
 				continue
 			}
 			mapped, ok := r.options.Origins[origin.DomainName]
