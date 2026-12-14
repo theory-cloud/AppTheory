@@ -11977,7 +11977,9 @@ def measurement_document(
         "method": (
             "one row at a time, each row's own containers read by name prefix "
             f"(`docker stats --no-stream`, one sample every {MEMORY_SAMPLE_SECONDS:g}s); a key's "
-            "figure is the largest peak among the rows holding it"
+            "figure is the largest peak among the rows holding it, plus the nested-lane "
+            "admission a key whose row starts lanes hands out - containers a nested lane "
+            "started carry that lane's prefix and are not read here"
         ),
         "headroom": (
             f"{RESERVE_HEADROOM} x the measured peak, rounded up to {RESERVE_GRANULE_BYTES} bytes, "
