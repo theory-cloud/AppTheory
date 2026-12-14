@@ -198,14 +198,18 @@ HARNESS_MARKER_ENV = "APPTHEORY_LOCAL_HARNESS_MARKER"
 LANE_TOKEN_MAX = 29
 
 
-def run_token() -> str:
+def run_token(environment: dict | None = None) -> str:
     """A per-run token: lane identifiers carry it, so a shared registry stays unique.
 
     A harness's own marker is the token when one is set, which is what makes a
     leftover lane attributable to the harness that ran it; otherwise the token is
-    fresh, and the only requirement is that no two runs share it.
+    fresh, and the only requirement is that no two runs share it. The environment
+    named is the one the rows run in - the harness hands it in, so this module never
+    has to guess at the caller's own - and the process's own is read when there is
+    none.
     """
-    marker = re.sub(r"[^a-z0-9-]", "", (os.environ.get(HARNESS_MARKER_ENV) or "").lower())
+    source = environment if environment is not None else os.environ
+    marker = re.sub(r"[^a-z0-9-]", "", (source.get(HARNESS_MARKER_ENV) or "").lower())
     marker = marker.strip("-")[:LANE_TOKEN_MAX].strip("-")
     if len(marker) >= 6:
         return marker
@@ -599,7 +603,7 @@ def run_scenario(
     span = tuple(port_span) if port_span is not None else port_range()
     control = Runner(runner, env=environment, lane_root=lane_root, verbose=verbose)
     commit, tree = _git_identity()
-    token = run_token()
+    token = run_token(environment)
     summary: dict = {
         "lane_root": str(control.lane_root) if control.lane_root is not None else "the runner's default lanes root",
         "run_directory": str(directory),
