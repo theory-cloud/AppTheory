@@ -1074,17 +1074,33 @@ func ReadPortBook(root string) (*PortBook, error) {
 		return nil, err
 	}
 	book := &PortBook{LaneRoot: resolved, Lanes: []PortBookEntry{}, Claims: []PortBookEntry{}}
+	if book.Lanes, err = readPortBookLanes(resolved); err != nil {
+		return nil, err
+	}
+	if book.Claims, err = readPortBookClaims(resolved); err != nil {
+		return nil, err
+	}
+	sort.SliceStable(book.Lanes, func(i, j int) bool { return book.Lanes[i].First < book.Lanes[j].First })
+	sort.SliceStable(book.Claims, func(i, j int) bool { return book.Claims[i].First < book.Claims[j].First })
+	return book, nil
+}
+
+// readPortBookLanes reads every lane's own record as the allocation reads it.
+func readPortBookLanes(resolved string) ([]PortBookEntry, error) {
 	entries, err := os.ReadDir(resolved)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("list the lanes under %s: %w", resolved, err)
 	}
+	lanes := make([]PortBookEntry, 0, len(entries))
 	for _, entry := range entries {
 		if !entry.IsDir() || entry.Name() == laneClaimDirName {
 			continue
 		}
 		record, recordErr := LoadLane(resolved, entry.Name())
 		if recordErr != nil || record == nil {
-			book.Lanes = append(book.Lanes, PortBookEntry{
+			// A directory with no readable record names no span this allocation can
+			// place: it is reported as unknown and holds nothing.
+			lanes = append(lanes, PortBookEntry{
 				LaneID: entry.Name(),
 				State:  BookStateUnknown,
 				Holds:  true,
@@ -1093,7 +1109,7 @@ func ReadPortBook(root string) (*PortBook, error) {
 			continue
 		}
 		holds, state := laneHolderState(resolved, record.LaneID)
-		book.Lanes = append(book.Lanes, PortBookEntry{
+		lanes = append(lanes, PortBookEntry{
 			First:  record.Ports.First,
 			Last:   record.Ports.Last,
 			LaneID: record.LaneID,
@@ -1102,10 +1118,16 @@ func ReadPortBook(root string) (*PortBook, error) {
 			Path:   filepath.Join(resolved, record.LaneID),
 		})
 	}
+	return lanes, nil
+}
+
+// readPortBookClaims reads every block claim, whose owner is the lane it names.
+func readPortBookClaims(resolved string) ([]PortBookEntry, error) {
 	claims, err := os.ReadDir(filepath.Join(resolved, laneClaimDirName))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("read the port claim directory under %s: %w", resolved, err)
 	}
+	entries := make([]PortBookEntry, 0, len(claims))
 	for _, claim := range claims {
 		if claim.IsDir() || strings.HasPrefix(claim.Name(), ".") {
 			continue
@@ -1126,7 +1148,7 @@ func ReadPortBook(root string) (*PortBook, error) {
 			// unreadable, so it holds.
 			holds, state = true, BookStateUnreadable
 		}
-		book.Claims = append(book.Claims, PortBookEntry{
+		entries = append(entries, PortBookEntry{
 			First:  first,
 			Last:   last,
 			LaneID: laneID,
@@ -1135,7 +1157,5 @@ func ReadPortBook(root string) (*PortBook, error) {
 			Path:   path,
 		})
 	}
-	sort.SliceStable(book.Lanes, func(i, j int) bool { return book.Lanes[i].First < book.Lanes[j].First })
-	sort.SliceStable(book.Claims, func(i, j int) bool { return book.Claims[i].First < book.Claims[j].First })
-	return book, nil
+	return entries, nil
 }
