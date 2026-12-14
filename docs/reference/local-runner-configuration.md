@@ -17,7 +17,8 @@ apptheory-local plan   --app <cdk-app-dir> [flags]   synthesize and print the de
 apptheory-local invoke --app <cdk-app-dir> --function <id> [flags]
 apptheory-local invoke --handler-dir <dir> --runtime <runtime> --handler <name> [flags]
 apptheory-local session --app <cdk-app-dir> [flags]   run every target with a JSON command channel
-apptheory-local down   --app <cdk-app-dir> [flags]   remove this app's leftover containers and networks
+apptheory-local down   --app <cdk-app-dir> [flags]   remove one run's leftover containers, networks and images
+                                                       (--all-runs lists every run of the app and needs --direction)
 apptheory-local docker-profile [--arch arm64|amd64] [--docker-host ENDPOINT] [--format json|env]
                                                        print the container daemon every docker command uses
 apptheory-local input resolve --repository OWNER/NAME --into DIR [--base-branch BRANCH | --tag VERSION]
@@ -79,6 +80,8 @@ function the CDK definition targets and reads one JSON command per line.
 | `--timeout SECONDS` | 3 | `invoke --handler-dir`: function timeout. |
 | `--watch` | off | `run`/`session`: follow `cdk.json`'s `watch` include/exclude (or the app directory), re-synthesize on a change and apply the new surface without restarting the listeners. See [Dev loop](#dev-loop). |
 | `--lane ID` | none | `run`/`session`/`plan`/`invoke`: join this admitted lane — take its name prefix, state directory, host names, host mappings and ownership marker, after comparing the daemon's identity with the lane's. The lane must hold a live reservation (`lane admit`). Without `--lane` the run is a lane of its own and reserves the runner's default reserve before it starts. `plan` joins it too, so a harness previews inside its lane exactly what it then runs, and both reach the same verdict on the same names. `invoke` joins it for the same reason: a harness hands every command a row makes the lane it admitted for that row, so no command reserves the runner's default a second time. |
+| `--all-runs` | off | `down`: remove every run of the application, in every lane. It prints the runs it would remove - one line per run, with the lane and what the run left - and the digest of exactly those lines, and removes nothing until `--direction` names that digest. |
+| `--direction RECORD#DIGEST` | none | `down --all-runs`: the confirmation of the list the sweep printed. The record must be readable and its text must carry the digest, and the runs of the application must still hash to it; anything else is refused and nothing is removed. It is the shape `prune --apply` uses, for the same reason. |
 | `--lane-root DIR` | `<user cache>/apptheory-local/lanes` | `run`/`session`/`plan`/`invoke` and `tls leaf --lane-id`: the directory lanes live under. The reservation registry is one level above it, at `<cache root>/arbiter/<engine identifier>/`. |
 | `--data-dir DIR` | none (ephemeral) | `run`/`session`/`plan`/`invoke`: keep DynamoDB Local, s3proxy and ElasticMQ state under `DIR`, plus the runner's KMS key material, S3 SSE-S3 records and the versioned buckets' version log; the declared SQS queues are created by ElasticMQ's restore and their attributes and redrive policy are reconciled on the next start; moto stays in memory. See [Dev loop](#dev-loop). |
 | `--seed COMMAND` | none | `run`/`session`: run `sh -c COMMAND` after provisioning and before `local-run: ready`. See [Dev loop](#dev-loop). |
@@ -2065,10 +2068,20 @@ every remaining difference between the two modes.
   It never waits for a handler before removing containers, so a request that is
   still running cannot hold cleanup past its budget.
 - `SIGKILL` cannot run cleanup. `apptheory-local down --app <dir>` is the
-  recovery path: it removes containers and networks labelled with that app. It
-  does not delete the stale run scratch directory, `<scratch>/runs/<app>-<run>`
-  (`--scratch` defaults to `<user cache>/apptheory-local`); it is safe to delete
-  by hand.
+  recovery path, and it removes **one run's** objects: the containers, networks
+  and images carrying that run's `apptheory.local.run` label, plus the lane's
+  `apptheory.local.lane` marker when the run is in a lane. A caller names its run
+  with `--lane <id>` (the lane the run joined) or through the data directory the
+  run used, whose leftover `runs/<app>-<run>/owner.json` attributes a run whose
+  owner died. A `down` that names neither acts only when the engine holds exactly
+  one run of the application and that run is in no lane: it is the quiet host a
+  caller that knows nothing of lanes sees. With more than one run it refuses,
+  names each run and its lane, and removes nothing; the app-wide sweep is the
+  explicit `down --all-runs`, which prints every run of the application across
+  runs and lanes with the plan's digest and removes nothing until `--direction
+  <record>#<plan digest>` names a record carrying that digest. It does not delete
+  the stale run scratch directory, `<scratch>/runs/<app>-<run>` (`--scratch`
+  defaults to `<user cache>/apptheory-local`); it is safe to delete by hand.
 
 ## Run scratch ownership
 

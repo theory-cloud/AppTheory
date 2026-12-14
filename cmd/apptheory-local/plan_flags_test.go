@@ -62,8 +62,9 @@ func TestPlanTakesTheTLSFlagsAndAgreesWithRun(t *testing.T) {
 			planCode, planOutput, runCode, runOutput)
 	}
 
-	// down starts nothing and joins no lane, so it still refuses the lane
-	// selection and the TLS flags.
+	// down starts nothing, so it still refuses the TLS flags and --data-dir. It takes
+	// the lane selection, which names the run it removes, and nothing of a run it
+	// does not start.
 	downOutput, downCode := runLocalRunner(t, home, binary, "down", "--app", appDir, "--tls")
 	if downCode != 2 || !strings.Contains(downOutput, "--tls, --tls-host and --tls-aux are only valid on run, session and plan") {
 		t.Fatalf("down accepted --tls (exit %d): %s", downCode, downOutput)

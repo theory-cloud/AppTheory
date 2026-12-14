@@ -742,15 +742,22 @@ func (c *commandConfig) applyLane(options *localrunner.Options, command string) 
 	if strings.TrimSpace(c.sharedDir) == "" {
 		options.SharedDir = lane.StateDir
 	}
-	held, err := localrunner.AdmissionHeld(context.Background(), c.laneRoot, lane.LaneID, options.DockerHost, lane.Engine.Architecture)
-	if err != nil {
-		return err
+	if command != commandDown {
+		// `down` is the recovery path for a run that died inside its lane, so it is
+		// the one command a lane's record names a run for without the lane's
+		// reservation having to be live: a killed harness leaves a dead reservation,
+		// and the objects its run left are exactly what a caller runs `down` for.
+		// Every command that starts something still needs the live reservation.
+		held, heldErr := localrunner.AdmissionHeld(context.Background(), c.laneRoot, lane.LaneID, options.DockerHost, lane.Engine.Architecture)
+		if heldErr != nil {
+			return heldErr
+		}
+		if !held {
+			return fmt.Errorf("lane %s holds no live reservation on this engine: admit it first with `apptheory-local lane admit --lane-id %s` (a run outside a lane reserves the runner's default itself)",
+				lane.LaneID, lane.LaneID)
+		}
 	}
-	if !held {
-		return fmt.Errorf("lane %s holds no live reservation on this engine: admit it first with `apptheory-local lane admit --lane-id %s` (a run outside a lane reserves the runner's default itself)",
-			lane.LaneID, lane.LaneID)
-	}
-	if command != commandPlan && len(c.peerHosts) == 0 {
+	if command != commandPlan && command != commandDown && len(c.peerHosts) == 0 {
 		// The lane's own host names are the mapping the processes it starts need.
 		// A plan starts no container, so the lane's published addresses are not a
 		// mapping it has to give: it previews the run without inventing one, and the

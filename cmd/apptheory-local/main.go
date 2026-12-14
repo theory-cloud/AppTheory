@@ -46,7 +46,8 @@ Usage:
   apptheory-local invoke --app <cdk-app-dir> --function <id> --event <file> [flags]
   apptheory-local invoke --handler-dir <dir> --runtime <runtime> --handler <name> [flags]
   apptheory-local session --app <cdk-app-dir> [flags]   run every target with a JSON command channel on stdin/stdout
-  apptheory-local down   --app <cdk-app-dir> [flags]   remove this app's leftover containers and networks
+  apptheory-local down   --app <cdk-app-dir> [flags]   remove one run's leftover containers and networks
+                                                       (--all-runs lists them and needs --direction)
   apptheory-local tls ca   --data-dir <dir>            create or report the local CA the --tls opt-in uses
   apptheory-local tls leaf --data-dir <dir> --name <host> --out <dir>
                                                        issue an auxiliary service's certificate from that CA
@@ -71,9 +72,13 @@ What each command takes:
   invoke         the handler, image and event flags, and the lane selection
                  (--lane, --lane-root): a harness's invoke runs inside the lane it
                  admitted for the row, exactly as its run does.
-  down           --app and the flags that locate the run's resources; it takes no
-                 --lane, --lane-root, --tls, --mail or --data-dir, because it
-                 starts nothing and joins no lane.
+  down           --app, the flags that locate the run's resources, and the lane
+                 selection (--lane, --lane-root), which names the run it removes:
+                 a down in a lane removes that lane's copy of the application and
+                 nothing of another lane's. It takes no --tls, --mail or --data-dir,
+                 because it starts nothing. Without a lane selection it removes what
+                 one run started, when the engine holds exactly one run of the app;
+                 --all-runs is the explicit sweep, and it needs --direction.
   prune, census  --lane-root, --engine, --docker-host and --arch only, plus
                  --older-than, --apply and --direction for the prune and --marker
                  and --json for the census. Both read the book and create no run
@@ -149,11 +154,18 @@ func run(args []string) int {
 	// runs, so the preview reaches the same verdict on the same names. invoke joins
 	// one for the same reason: a harness that admitted a lane for a row hands every
 	// command that row makes the lane, so no command reserves the runner's default
-	// a second time under an admission the harness already made.
-	if (config.lane != "" || config.laneRoot != "") &&
-		command != commandRun && command != commandSession && command != commandPlan && command != commandInvoke {
-		fmt.Fprintln(os.Stderr, "apptheory-local: --lane and --lane-root are only valid on run, session, plan and invoke")
-		return 2
+	// a second time under an admission the harness already made. down takes the lane
+	// selection to name the run it removes: a caller in a lane removes that lane's
+	// copy of the application, and never another lane's.
+	// The commands that take the lane selection are named here, so a command added
+	// later has to decide: it refuses the selection until it is listed.
+	switch command {
+	case commandRun, commandSession, commandPlan, commandInvoke, commandDown:
+	default:
+		if config.lane != "" || config.laneRoot != "" {
+			fmt.Fprintln(os.Stderr, "apptheory-local: --lane and --lane-root are only valid on run, session, plan, invoke and down")
+			return 2
+		}
 	}
 	// plan previews a TLS run, so it takes the flags that decide one: the same
 	// arguments must reach the same verdict through plan and through run.
@@ -262,6 +274,8 @@ type commandConfig struct {
 	dockerHost          string
 	lane                string
 	laneRoot            string
+	allRuns             bool
+	direction           string
 }
 
 func (c *commandConfig) register(flags *flag.FlagSet) {
@@ -312,6 +326,8 @@ func (c *commandConfig) register(flags *flag.FlagSet) {
 	flags.StringVar(&c.dockerHost, "docker-host", "", "select this container daemon endpoint explicitly (verified against the architecture the run needs; the default discovers the one native daemon)")
 	flags.StringVar(&c.lane, "lane", "", "run (or plan) inside this admitted lane: take its name prefix, state directory, host names, host mappings and ownership marker (default: the run is a lane of its own)")
 	flags.StringVar(&c.laneRoot, "lane-root", "", "the directory lanes live under (default: the user cache directory)")
+	flags.BoolVar(&c.allRuns, "all-runs", false, "down: remove every run of this application, in every lane; it prints the runs it would remove and needs --direction")
+	flags.StringVar(&c.direction, "direction", "", "down --all-runs: a record that carries the plan's digest, and that digest")
 }
 
 func (c *commandConfig) execute(command string) int {
@@ -683,12 +699,41 @@ func (c *commandConfig) down(ctx context.Context, runner *localrunner.Runner) in
 	// that starts no run at all. `down` removes containers and networks, never
 	// scratch, so it releases only the directory it created and empty.
 	defer runner.CleanScratch()
+	if c.allRuns {
+		return c.downEveryRun(ctx, runner)
+	}
+	if strings.TrimSpace(c.direction) != "" {
+		fmt.Fprintln(os.Stderr, "apptheory-local: --direction names the list the sweep removes, so it is only meaningful with --all-runs")
+		return 2
+	}
 	removed, err := runner.Down(ctx)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "apptheory-local: %v\n", err)
 		return 1
 	}
 	fmt.Printf("apptheory-local: removed %d container(s) and network(s)\n", removed)
+	return 0
+}
+
+// downEveryRun is the app-wide sweep: the one verb that removes every run of the
+// application, in every lane. It is gated on the list - it prints the runs it would
+// remove and needs a direction that carries that list's digest - so a caller reads
+// what it is about to remove, lane by lane, instead of naming one flag and losing
+// another lane's copy.
+func (c *commandConfig) downEveryRun(ctx context.Context, runner *localrunner.Runner) int {
+	plan, removed, err := runner.DownEveryRun(ctx, c.direction)
+	if err != nil {
+		if plan != nil && len(plan.Lines) > 0 {
+			// A refusal that still has a plan - the gate refusing an apply because
+			// the list moved - prints the plan it saw, so a caller reads the line
+			// that changed instead of a digest it cannot invert.
+			plan.Print(os.Stdout)
+		}
+		fmt.Fprintf(os.Stderr, "apptheory-local: %v\n", err)
+		return 1
+	}
+	plan.Print(os.Stdout)
+	fmt.Printf("apptheory-local: removed %d container(s) and network(s) of %d run(s)\n", removed, len(plan.Runs))
 	return 0
 }
 

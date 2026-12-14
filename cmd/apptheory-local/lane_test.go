@@ -279,10 +279,22 @@ func TestPlanAcceptsTheLaneSelection(t *testing.T) {
 	if runCode != code || runOutput != output {
 		t.Fatalf("plan and run disagree:\nplan (%d): %s\nrun (%d): %s", code, output, runCode, runOutput)
 	}
-	// A lane selection on a command that joins no lane is still refused.
-	downOutput, downCode := runLocalRunner(t, home, binary, "down", "--app", appDir, "--lane", "synthetic-lane-a")
-	if downCode != 2 || !strings.Contains(downOutput, "only valid on run, session, plan and invoke") {
-		t.Fatalf("down accepted the lane selection (exit %d): %s", downCode, downOutput)
+	// down takes the lane selection too, and for a reason of its own: the lane names
+	// the run it removes, so a caller in a lane removes that lane's copy of the
+	// application and never another lane's. It reaches the lane record exactly as
+	// plan does.
+	downOutput, downCode := runLocalRunner(t, home, binary, "down", "--app", appDir, "--lane", "synthetic-lane-a", "--lane-root", laneRoot)
+	if strings.Contains(downOutput, "only valid on run, session") {
+		t.Fatalf("down still refuses the lane selection: %s", downOutput)
+	}
+	if !strings.Contains(downOutput, "does not exist") && !strings.Contains(downOutput, "not a lane identifier") {
+		t.Fatalf("down did not reach the lane record at all (exit %d): %s", downCode, downOutput)
+	}
+
+	// A command with its own flag set still refuses it, by name.
+	tlsOutput, tlsCode := runLocalRunner(t, home, binary, "prune", "--lane", "synthetic-lane-a")
+	if tlsCode != 2 || !strings.Contains(tlsOutput, "flag provided but not defined: -lane") {
+		t.Fatalf("prune accepted the lane selection (exit %d): %s", tlsCode, tlsOutput)
 	}
 }
 

@@ -306,8 +306,17 @@ func TestRunnerDownRemovesLabelledResources(t *testing.T) {
 		case "version":
 			return "arm64\n", "", nil
 		case "ps":
-			return "container-1\ncontainer-2\n", "", nil
+			// The listing a `down` reads carries the run and lane label of every
+			// object, so the selection is the run's own identity and not the
+			// application's.
+			if !strings.Contains(strings.Join(argv, " "), "--format") {
+				return "container-1\ncontainer-2\n", "", nil
+			}
+			return "container-1\t" + runner.runID + "\t\ncontainer-2\t" + runner.runID + "\t\n", "", nil
 		case "network":
+			if len(argv) > 2 && argv[2] == "ls" && strings.Contains(strings.Join(argv, " "), "--format") {
+				return "network-1\t" + runner.runID + "\t\n", "", nil
+			}
 			return "network-1\n", "", nil
 		}
 		return "", "", nil
@@ -324,6 +333,9 @@ func TestRunnerDownRemovesLabelledResources(t *testing.T) {
 		if !strings.Contains(joined, command) {
 			t.Fatalf("down calls missing %q:\n%s", command, joined)
 		}
+	}
+	if !strings.Contains(joined, labelRun+"="+runner.runID) {
+		t.Fatalf("the removal is not scoped to the run label:\n%s", joined)
 	}
 }
 

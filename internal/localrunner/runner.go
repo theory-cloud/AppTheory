@@ -1998,43 +1998,6 @@ func (r *Runner) serve(ctx context.Context) error {
 	return nil
 }
 
-// Down removes containers and networks a previous run of this app left behind.
-func (r *Runner) Down(ctx context.Context) (int, error) {
-	if err := r.docker.Available(ctx); err != nil {
-		return 0, err
-	}
-	containers, err := r.docker.ListContainers(ctx, labelApp+"="+r.appHash)
-	if err != nil {
-		return 0, err
-	}
-	for _, container := range containers {
-		_ = r.docker.RemoveContainer(ctx, container) //nolint:errcheck // down removes what it can and reports the count
-	}
-	networks, err := r.docker.ListNetworks(ctx, labelApp+"="+r.appHash)
-	if err != nil {
-		return 0, err
-	}
-	for _, network := range networks {
-		_ = r.docker.RemoveNetwork(ctx, network) //nolint:errcheck // down removes what it can and reports the count
-	}
-	images, err := r.docker.ListImages(ctx, labelApp+"="+r.appHash)
-	if err != nil {
-		return 0, err
-	}
-	for _, image := range images {
-		r.docker.RemoveImage(ctx, image)
-	}
-	if r.sharedNetwork {
-		// A cleanup never removes a shared network; `down --shared-network` is
-		// the explicit last step once every co-resident run has stopped. Docker
-		// refuses while any container is still attached.
-		removeCtx, cancel := context.WithTimeout(ctx, cleanupStepTimeout)
-		_ = r.docker.RemoveNetwork(removeCtx, r.network) //nolint:errcheck // down --shared-network removes what it can and reports the count
-		cancel()
-	}
-	return len(containers) + len(networks) + len(images), nil
-}
-
 // PlanJSON renders the derived surface for machines (the examples harness and
 // future tooling).
 //

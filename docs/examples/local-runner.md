@@ -539,10 +539,14 @@ describes.
     container that survives the ten-second cleanup deadline is reported with the
     last failure rather than passed over. A container without the run's label is
     never named by the label listing and is never removed. A `SIGKILL` cannot be
-    caught: after one, `apptheory-local down --app <dir>` removes the containers
-    and networks labelled with that app; it does not delete the stale run scratch
-    directory. That directory is `<scratch>/runs/<app>-<run>`, where `--scratch`
-    defaults to `<user cache>/apptheory-local`; it is safe to delete by hand.
+    caught: after one, `apptheory-local down --app <dir>` removes what one run
+    left - the containers, networks and images carrying that run's own
+    `apptheory.local.run` label, and in a lane the lane's marker too - and never
+    every run of the application on the engine. With more than one run and no
+    `--lane` to name one, it refuses, lists the runs and lanes it sees, and
+    removes nothing. It does not delete the stale run scratch directory. That
+    directory is `<scratch>/runs/<app>-<run>`, where `--scratch` defaults to
+    `<user cache>/apptheory-local`; it is safe to delete by hand.
 
 ### Stage-prefixed URLs
 
@@ -3745,9 +3749,10 @@ function. See [Requirements](#requirements).
 
 The engine drains in-flight deliveries for up to five seconds, then cancels the
 deliverers and stops them. `Ctrl-C`/`SIGTERM` take that path, as does the
-`shutdown` session command. `apptheory-local down` removes containers and
-networks left by a killed process; it cannot drain a process that is already
-gone.
+`shutdown` session command. `apptheory-local down` removes one run's
+containers, networks and images - the run a caller names with `--lane`, or the
+one run the engine holds on a quiet host - and nothing of another run's; it
+cannot drain a process that is already gone.
 
 ## Capability matrix
 

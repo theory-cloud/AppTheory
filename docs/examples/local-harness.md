@@ -818,6 +818,20 @@ admit --reserve-bytes <the row's declared reserve>`, the row with `--lane`, `lan
 down` — so a reservation lasts exactly its row and an idle lane holds none (see
 [Worker concurrency](#worker-concurrency)).
 
+A run that died before it could tear itself down is removed by **the run's own
+identity, never by the application's**: `apptheory-local down --app <cdk-app-dir>
+--lane <id>` removes that lane's copy of the application — the containers,
+networks and images carrying that run's `apptheory.local.run` label and the
+lane's `apptheory.local.lane` marker — and reports the other runs it left alone.
+`down` without a lane selection removes one run only when the engine holds
+exactly one run of the application and that run is in no lane; with more than one
+run it refuses by name, listing the runs and lanes it sees, and removes nothing,
+because a lane owns every namespace two lanes could otherwise share (L1) and
+teardown is one of them. The app-wide sweep is explicit: `down --all-runs` prints
+every run of the application, lane by lane, with the plan's digest, and removes
+nothing until `--direction <record>#<plan digest>` names a record carrying that
+digest.
+
 What the lane gives each run:
 
 - one contiguous **port block**, so two lanes never bind the same listener;
@@ -884,8 +898,11 @@ decision is printed with every number.
 
 A `run` that is not part of an admitted lane reserves the runner's default before
 it starts, because admission holds for every process that goes through the runner.
-Every other invocation behaves as it did before; `plan`, `invoke`, `session`,
-`down`, `tls` and `docker-profile` take no lane.
+`plan`, `invoke` and `session` join the lane the run does. `down` takes the lane
+selection to name the run it removes (see [Joining a lane](#joining-a-lane)), and
+needs no live reservation to do it: a killed harness leaves a dead one, and the
+objects its run left are exactly what `down` is for. `tls` and `docker-profile`
+take no lane.
 
 ### Running a dependency at its derived revision
 

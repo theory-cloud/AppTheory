@@ -4635,7 +4635,8 @@ class WorkerSchedulerTests(unittest.TestCase):
             self.assertEqual("lane-alpha", argv[argv.index("--lane") + 1])
             self.assertEqual("/tmp/lanes", argv[argv.index("--lane-root") + 1])
             self.assertEqual("lane-alpha", argv[argv.index("--name-prefix") + 1])
-        # A command that starts nothing joins no lane, and takes no lane flag.
+        # A command that removes no run joins no lane: `down` can name one, and this
+        # harness names none because what it removes is the shared network.
         down = row.joining_argv([str(harness.LOCAL_RUNNER_BIN), "down", "--app", "x"])
         self.assertNotIn("--lane", down)
         self.assertIn("--name-prefix", down)

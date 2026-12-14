@@ -146,8 +146,11 @@ LOCAL_RUNNER_APP = "examples/cdk/hello-world"
 # daemon selection answers from: one path, one binary, one selection.
 LOCAL_RUNNER_BIN = docker_daemon.LOCAL_RUNNER_BIN
 # The runner commands a row makes that can start a container, and therefore join
-# the row's lane: `down` starts nothing and joins no lane, and `plan` joins one so
-# a preview reaches the same verdict as the run it previews.
+# the row's lane: `plan` joins one so a preview reaches the same verdict as the run
+# it previews. `down` takes a lane selection to name the run it removes, and this
+# harness hands it none: the `down` a row makes removes a shared network, which
+# belongs to no run, so there is no run for it to name - and a `down` that names no
+# run removes nothing at all when the engine holds more than one.
 LANE_JOINING_COMMANDS = frozenset({"run", "session", "plan", "invoke"})
 # The runner commands that name the containers and networks they create. A row's
 # own name prefix is what makes what it started attributable to it.
