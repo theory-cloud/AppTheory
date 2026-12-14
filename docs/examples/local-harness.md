@@ -121,10 +121,11 @@ recreate each other's DynamoDB. The harness therefore derives, per checkout:
 
 - a **checkout identifier** from the absolute checkout path (SHA-256, 8 hex
   characters);
-- a **compose project** `apptheory-examples-local-<id>-s<slot>`;
-- a **port slot** from the dedicated `8130–8199` range (`stride` 10: DynamoDB
-  plus the example HTTP and auxiliary ports), never `:8000` and never
-  TableTheory's `:8123`;
+- a **compose project** `apptheory-examples-local-<id>`, one per checkout: the
+  profile container is the thing the lease alone serves;
+- a **lane** for the profile container, `<id>-p<lease>`, which holds a whole
+  block of ports from the dedicated `8130–8479` range and is admitted for what
+  the profile stack declares it reserves;
 - an exclusive `flock` under `~/.cache/apptheory-examples-local/`, so the same
   checkout cannot run twice at once.
 
@@ -136,66 +137,144 @@ container that would fight for it.
 
 ## Worker concurrency
 
-An ordinary run uses four workers. `make examples-local` and
-`python3 scripts/local/run_examples_local.py` are both that four-worker run; the
-Makefile only forwards `EXAMPLES_WORKERS=N` when a developer selects another
-count. A smaller station can use one or two without weakening any assertion:
+A row starts only in a lane the runner admitted for that row's reserve. The run
+asks the engine what it can carry, prints every bound it computed with the reason
+it applied, and sizes the pool as the smallest of them:
 
 ```bash
-make examples-local                       # four workers
-make examples-local EXAMPLES_WORKERS=2    # two workers
+make examples-local                       # the pool the bounds allow
+make examples-local EXAMPLES_WORKERS=4    # four rows in flight at most
 make examples-local EXAMPLES_WORKERS=1    # serial reference
 python3 scripts/local/run_examples_local.py --workers 2
 ```
 
 `EXAMPLES_WORKERS` is harness-only. It is not an operator environment variable
 for deploys, no example reads it, and the Makefile only forwards it to this
-harness as `--workers`. The harness refuses anything that is not a whole number
-from 1 to 4 before it takes a lease, creates a container or claims a port.
+harness as `--workers`. `--workers N` is an **upper bound**: it never lets a row
+past admission, and the pool is what the four bounds allow when it is absent. The
+harness refuses anything that is not a whole number of at least 1 before it takes
+a lease or creates a lane. `--workers 1` stays serial.
 
-The run never silently lowers the count: the header prints `N requested, M
-effective`. If fewer than N free lanes are available — the profile has fewer
-adjacent slots left, a slot belongs to a container another run left behind, or a
-port already answers — the run exits 2 before it writes a lease, starts a
-container or claims a port, and names the slot or port. Run
-`make examples-local-down` (or lower `EXAMPLES_WORKERS`) and retry; a partial or
-serial run is never reported as N-way execution.
+The header prints the pool and one line per bound, with the binding bound
+marked:
 
-Each worker is one **lane**, and a lane is one port slot: a multi-worker run
-reserves a contiguous span of free slots from the profile range (`8130–8199` by
-default), lane 1 takes the first slot of that span, and each extra lane takes
-the next one. The availability decision preflights every port a lane's rows can
-bind, not just the DynamoDB/HTTP/aux triple: the primary HTTP listener, the
-auxiliary listener, and the next port for an unpinned Function URL
-(`port_base + 2`, for example `8193` on a lane whose port base is `8191`). A
-listener on any of them makes the slot unavailable.
+```
+  pool:       6 row(s) in flight, within 5 bound(s)
+    * memory      4 rows  floor(0.75 x 12514787328) = 9386090496 bytes; usage when the run started ...
+      processors  6 rows  the engine reports 6 processors (NCPU); the rows' containers run on the
+                           engine, not on the host, so the engine's count is the one that bounds the pool
+      host       37 rows  the host reports ... bytes available (vm_stat free + inactive + speculative
+                           pages) against ... total; 15% of it (...) is kept as pressure headroom ...
+      ports       6 rows  the profile's range 8130-8479 holds 7 blocks of 50 ports, one of them this
+                           run's profile container's; 6 are free now, and a block covers its own
+                           ports:second-block range at +40
+      workers     4 rows  --workers 4 is an upper bound on rows in flight, whatever the other bounds allow
+  binding:    memory
+```
 
-A multi-worker run never reclaims a slot whose container is already running, so
-a fixture another run left behind is left alone. That rule includes the
-**primary** lane when `--slot` pins it: `--slot 2 --workers 4` is refused before
-a lease is written or preflight can run `compose down -v` when s2 still owns a
-fixture. The supported reuse paths are unchanged: `--workers 1` keeps the
-historical serial behavior and may reclaim this checkout's own profile
-container, and `--external` reuses the externally supplied DynamoDB Local on the
-pinned slot without starting or tearing down a compose project. A pinned
-multi-worker slot whose extra lanes are occupied, or whose primary is busy, is
-refused with the lane, slot and port named.
+- **memory** — the contract's arithmetic (`local-harness-lane` v0.2, L4): the
+  engine's memory limit, its usage when the run started, the live reservations of
+  lanes that are not this run's, and the reserves of the rows pending. The
+  fraction is `0.75` and it is not configurable; no flag, environment variable or
+  argument lets a row past it.
+- **processors** — the **engine's** processor count as the daemon reports it
+  (`NCPU`), not the host's: the rows' containers run on the engine.
+- **host** — the builds run on the host (`npm ci`, TypeScript, the CDK synth,
+  `go build`), so the host's own memory is read too. The reading is `vm_stat`'s
+  free, inactive and speculative pages on macOS and `MemAvailable` on Linux; 15%
+  of the host's total is kept as pressure headroom, one row is charged 512 MiB,
+  and no new row starts while the reading is under the headroom. Rows already in
+  flight finish, and the seconds the reading held a dispatch back are recorded
+  against the host bound.
+- **ports** — a row's ports are its lane's block, taken from the runner's
+  allocator inside the range this checkout's lease covers. The profile is
+  `8130–8479` with a block of `50` ports (`ports.laneBlock`): seven blocks, one of
+  them the profile container's, so six rows can be in flight on ports alone. A
+  `ports:second-block` row starts its second run at `port_base + 40`, which is
+  inside its own block by construction, so no row is pinned to a particular lane
+  and no two lanes can be handed overlapping ports. The range is loopback,
+  unprivileged and outside the operating system's ephemeral range; widening it is
+  what removed the pin, and it is why `MAX_EXAMPLES_WORKERS` and the slot claims
+  are gone.
 
-A run binds its listeners from its lane's port base upward, so two rows never
+Every row gets its own **lane**, created for it and taken down with it:
+
+```
+apptheory-local lane up     --lane-id <id> --role app --port-base 8130 --port-block 50 --json
+apptheory-local lane admit  --lane-id <id> --reserve-bytes <reserve> --wait 20s --json
+  ... the row runs, every sub-invocation it makes passing --lane <id> ...
+apptheory-local lane down   --lane-id <id>
+```
+
+So a reservation never covers more than what is running in it, an idle lane holds
+no reservation at all, and a row that leaves a container behind is cleaned by the
+lane it started it in. The id starts with this run's marker, so the census that
+closes the run finds anything a row left behind.
+
+**A refusal is a wait, not a failure.** When the runner refuses a lane after its
+bounded wait (20 s), or the allocator finds no free block, the row goes back to
+the pending set and is offered again after a 2 s backoff; the run continues, and
+the wait is recorded in the schedule document. After 60 refusals a row is
+recorded as a failure that names the numbers, so a permanent shortage is a
+verdict rather than a hang. A row whose reserve alone exceeds what the fraction
+leaves can never be admitted, so the run stops before anything starts and prints
+the numbers instead.
+
+### What each row's stack reserves
+
+Each harness declares what its stack reserves, in bytes, beside the rows in
+`scripts/local/examples-local.json` (`reserves.bytes`): one figure per resource
+key a row can hold, plus the profile stack's own. The figure is the family's
+measured peak with three times the headroom, in whole 64 MiB granules, never
+below 256 MiB, and the conditions it was measured under are in
+`scripts/local/reserves.md`. A row that holds two keys is admitted on the largest
+of them. A key with no declared reserve fails closed before anything starts, and
+an explicit zero is refused: a stack that reserves nothing is a stack nobody
+measured.
+
+To re-measure, from a quiet engine:
+
+```bash
+python3 scripts/local/run_examples_local.py --measure-reserves
+```
+
+It runs the rows one at a time, reads the peak each row's own containers reached
+on the engine (identified by the row's lane marker, so a lane another harness is
+running at the same time is not counted), and prints the block the manifest
+carries: per resource key its peak, its sample count and the reserve it suggests,
+then the same figures as a paste-ready `reserves.bytes` fragment. It writes the
+measurement to `~/.cache/apptheory-examples-local/reserves/measured-<timestamp>.json`
+so a reviewer can see what the figures came from. The run it needs is a serial
+one on a machine holding no other lane; record the engine identifier, its memory
+limit, its processor count and the date beside the figures.
+
+### Dispatch order
+
+Among the rows a lane may take, the one whose chain has the most **unfinished
+typical seconds** goes first, ties broken by manifest index. A chain is every
+pending row that shares a resource key with this one, this row included: rows
+that share an example serialize, so the lane that starts the longest chain keeps
+the whole run short. The figures are `typicalSeconds` in the manifest, carried
+from one recorded measurement and used for order only — never to decide whether
+a row runs, and never learned from a previous run, so two runs of one head
+dispatch in the same order. No row can be starved: the chain figure changes only
+as rows finish, every row's figure is positive, and a row that is the last of its
+chain is still the head of that chain, so each pending row is reached in turn
+until the set is empty. Rows still report in manifest order with stable ids.
+
+A run binds its listeners from its lane's port block upward, so two rows never
 bind the same listener, and the outer Docker-validation and checkout locks stay
 where they were — outside this harness, held once per run, never per worker.
-The extra lanes are ports only: they start no container and leave nothing behind
-when they exit.
 
 To retry one failed row without running the full harness, pass `--only` with its
-runner name and `--workers 1`:
+runner name:
 
 ```bash
 python3 scripts/local/run_examples_local.py --only examples/cdk/local-iam/scripts/port-pinning.sh --workers 1
 ```
 
-The filter selects the row set; it is kept separate from the integer lane
-count, so the selected row is still reported and dispatched exactly once.
+The filter selects the row set; it is kept separate from the integer upper bound,
+so the selected row is still reported and dispatched exactly once.
 
 Rows are allowed to overlap only when they hold no common resource:
 
@@ -204,22 +283,19 @@ Rows are allowed to overlap only when they hold no common resource:
 | `app:<example>` | every row that drives that CDK example: its DynamoDB tables, queues, buckets, `node_modules` and CDK staging tree |
 | `synth:all` | `cdk-synth-all`, which works on its own copy of the tree: one install per example, and it synthesizes there |
 | `host:sns-18120` | `sqs-sns-targets`, which binds the fixed SNS capture port |
-| `ports:second-block` | the four co-residence rows that start a second run at `port_base + 40`; they run only on lane 1, so the extra block stays outside every other lane |
+| `ports:second-block` | the four co-residence rows that start a second run at `port_base + 40`: every lane's block is 50 ports, so the second block is inside the block that lane claimed |
 | `mcp:*`, `testkit:*`, `microvm:workloads`, `table:rate-limits`, `runtime:conformance` | the standalone rows that use that surface |
 
-Dispatch order is the manifest order: a lane takes the lowest-index pending row
-whose resources are free, so rows that share an example run one at a time and
-the row set is exactly the manifest's rows, each once. `cdk-synth-all` installs
-and synthesizes each example on a copy of the tree it creates under the harness
-state directory and removes when the row ends, so it touches no tree of the
-checkout and holds only its own `synth:all` key: a lane may run it while another
-lane runs an app row, and no app row ever finds a dependency tree removed
-underneath it. A row without a declared resource set fails closed before the run
-starts, so a new example cannot become concurrent by accident. The header reports
-the requested and effective worker count, and every row line ends with its own
-elapsed seconds (plus the lane when more than one is active), so a developer can
-see which rows overlap and where the time goes. The summary, `counts:` line and
-exit code are the same as a serial run.
+`cdk-synth-all` installs and synthesizes each example on a copy of the tree it
+creates under the harness state directory and removes when the row ends, so it
+touches no tree of the checkout and holds only its own `synth:all` key: a lane may
+run it while another lane runs an app row, and no app row ever finds a dependency
+tree removed underneath it. A row without a declared resource set fails closed
+before the run starts, so a new example cannot become concurrent by accident. The
+header reports the pool and every bound, and every row line ends with its own
+elapsed seconds and the lane it ran in, so a developer can see which rows overlap
+and where the time goes. The summary, `counts:` line, schedule document and exit
+code are the same as a serial run.
 
 ## Discovery and the manifest
 
@@ -674,6 +750,11 @@ apptheory-local lane check --lane-id <id>
 # 8. Take the lane down: exactly what it started, and nothing else.
 apptheory-local lane down --lane-id <id>
 ```
+
+This is the sequence the examples harness runs for every row — `lane up`, `lane
+admit --reserve-bytes <the row's declared reserve>`, the row with `--lane`, `lane
+down` — so a reservation lasts exactly its row and an idle lane holds none (see
+[Worker concurrency](#worker-concurrency)).
 
 What the lane gives each run:
 

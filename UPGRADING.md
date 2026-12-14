@@ -17,6 +17,52 @@ or deprecation posture must add or update a section here before the release is p
 
 ### Unreleased
 
+- **The examples harness sizes its worker pool from admission, and every row's stack
+  declares what it reserves.** Nothing published changes: this is the local runner
+  and the local examples harness, no runtime API, import path or deployed resource
+  moves, and no consumer has to act. What an operator sees is that the harness no
+  longer runs "four workers because four slots exist" — it asks the engine what it
+  can carry and runs as many rows as the bounds allow.
+
+  - **A row starts only in a lane the runner admitted for it.** Each row gets its
+    own lane: `apptheory-local lane up`, then `apptheory-local lane admit
+    --reserve-bytes <n>`, then the row runs with `--lane <id>`, then
+    `apptheory-local lane down` takes the lane down with the row. A reservation
+    therefore never outlives its row, an idle lane holds none, and a row that
+    leaves a container behind is cleaned by the lane it started it in.
+  - **The pool is the smallest of four bounds and the caller's**, each printed with
+    the numbers it used: the engine's memory limit at the contract's `0.75`
+    fraction (contract `local-harness-lane` v0.2, L4), the engine's processor count
+    (`NCPU`, not the host's), the host's available memory against a 15% pressure
+    headroom, and the free lane blocks inside the profile's port range. `--workers
+    N` is an upper bound now, never a way past admission, and `--workers 1` stays
+    serial.
+  - **Each harness declares what its stack reserves**, in bytes, beside the rows in
+    `scripts/local/examples-local.json`; `python3
+    scripts/local/run_examples_local.py --measure-reserves` re-measures them and
+    prints the figures, and `scripts/local/reserves.md` records the conditions. A
+    row whose key has no declared reserve fails closed before anything starts, and
+    an explicit zero is refused.
+  - **`invoke` accepts `--lane` and `--lane-root`**, like `plan`, so no sub-command
+    a row makes admits itself again through a default reservation.
+  - **The profile's port range widens from `8130–8199` to `8130–8479`** with a
+    lane block of 50 ports (`ports.laneBlock`), so a lane's block covers its own
+    `ports:second-block` range at `+40`. `MAX_EXAMPLES_WORKERS`, the slot-derived
+    worker lanes and the per-run slot claims are gone; the lease is the checkout
+    lock and the one shared profile container, and the profile container is
+    accounted in a lane of its own.
+  - **The schedule document carries the pool's decisions**: each row's declared
+    reserve, the runner's admission decision with every number it recorded, and the
+    seconds it waited for admission; the summary adds the peak rows in flight, every
+    bound with the reason it applied, and the seconds each bound left idle. Rows are
+    dispatched longest-chain-first by the manifest's recorded typical seconds, so
+    two runs of one head dispatch in the same order, and they still report in
+    manifest order.
+
+  What this does not change: the row set, what each row verifies, the resource keys
+  that serialize rows sharing an example, the evidence record and its schema, or
+  the `0.75` fraction.
+
 - **`apptheory-local` gains `prune` and `census`: the local runner's book, and the
   one command that removes a dead owner's item.** Nothing existing changes — no
   command, flag, record shape, environment variable or cleanup behaviour of any
