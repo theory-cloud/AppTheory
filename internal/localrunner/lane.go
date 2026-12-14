@@ -611,9 +611,12 @@ func removeLaneWith(ctx context.Context, root, laneID string, docker laneResourc
 	removeLaneReservation(root, lane)
 	// The lane's claim on its port block, again only when it is still this lane's.
 	releaseLanePortBlock(root, lane.LaneID, lane.Ports)
-	// The lane's own files, confined to the lane directory this package owns.
+	// The lane's own files, confined to the lane directory this package owns. The
+	// proof runs over that directory alone: no lane's teardown reads a sibling
+	// lane's tree, so a sibling coming up or going down cannot stall this one and
+	// cannot make its proof fail mid-walk.
 	directory := laneDirectory(root, laneID)
-	if err := removeOwnedTree(root, directory); err != nil {
+	if err := removeOwnedDirectory(directory); err != nil {
 		return removed, err
 	}
 	return removed, nil

@@ -198,8 +198,10 @@ type Runner struct {
 	appHash    string
 	namePrefix string
 	scratch    string
-	// scratchRoot is the owned root the run scratch is created under. Every
-	// recursive delete of run state is proved to sit inside it (docs/162).
+	// scratchRoot is the directory this run owns - `<scratch base>/runs/<app>-<run>`
+	// - and `scratch` is the work tree inside it. Every recursive delete of run
+	// state is proved to sit inside it (docs/162), so no proof reads a tree beside
+	// it and no sibling's deletion can fail it.
 	scratchRoot string
 	images      map[string]string
 	// imageEnvs caches the environment each runtime image declares, so layer
@@ -428,11 +430,26 @@ func NewRunner(options Options) (*Runner, error) {
 	} else {
 		runner.network = runner.namePrefix + "-net"
 	}
-	runner.scratchRoot = options.ScratchDir
-	runner.scratch = filepath.Join(options.ScratchDir, "runs", runner.appHash+"-"+runner.runID)
-	if err := ensureSharedPath(runner.scratch); err != nil {
+	// A run owns one directory of its own - `<scratch>/runs/<app>-<run>` - and
+	// keeps every tree it writes in `work` beneath it. Ownership is therefore the
+	// run's own directory, not the scratch base: the teardown proof reads that
+	// directory and nothing beside it. Proving the base instead meant every
+	// invocation walked every other run's tree (3,157 of them, 77 GB on this host),
+	// which made the exit dominate the harness, and it let one run's deletion make
+	// a concurrent run's proof fail mid-walk, which is how runs leaked.
+	if err := ensureSharedPath(options.ScratchDir); err != nil {
 		return nil, err
 	}
+	runner.scratchRoot = filepath.Join(options.ScratchDir, "runs", runner.appHash+"-"+runner.runID)
+	if err := os.MkdirAll(filepath.Dir(runner.scratchRoot), 0o750); err != nil {
+		return nil, fmt.Errorf("create the run scratch parent %s: %w", filepath.Dir(runner.scratchRoot), err)
+	}
+	// Created exclusively, so no two runs ever share an owned root and no teardown
+	// can reach a tree another run is still using.
+	if err := os.Mkdir(runner.scratchRoot, 0o750); err != nil {
+		return nil, fmt.Errorf("create the run's own scratch directory %s: %w", runner.scratchRoot, err)
+	}
+	runner.scratch = filepath.Join(runner.scratchRoot, workDirName)
 	if err := runner.loadProfile(); err != nil {
 		return nil, err
 	}
@@ -780,14 +797,33 @@ func (r *Runner) Scratch() string {
 	return r.scratch
 }
 
-// CleanScratch removes the run's scratch directory. It is safe to call more than
-// once and never touches containers or the network.
+// workDirName is the single tree a run keeps inside the directory it owns.
+const workDirName = "work"
+
+// CleanScratch removes the run's own scratch directory. It is safe to call more
+// than once and never touches containers or the network.
 //
-// The delete is proved to sit inside the configured scratch root before it runs,
-// so an unsafe target is reported instead of removed (docs/162).
+// The delete is proved to sit inside the run's own directory before it runs, so
+// an unsafe target is reported instead of removed (docs/162). Nothing beside that
+// directory is read: the shared scratch base, which every run and every other
+// harness on the host writes to, is never walked.
 func (r *Runner) CleanScratch() {
+	r.cleanRunScratch()
+}
+
+// cleanRunScratch removes the run's work tree and then the run's own directory.
+//
+// The proof is the unchanged docs/162 R3 one (`removeOwnedTree`), run over the
+// run's own tree only. Once that tree is gone the directory that held it is
+// removed without recursion, so anything a run left beside its work tree is
+// reported instead of swept away.
+func (r *Runner) cleanRunScratch() {
 	if err := removeOwnedTree(r.scratchRoot, r.scratch); err != nil {
 		r.logf("clean the run scratch directory: %v", err)
+		return
+	}
+	if err := os.Remove(r.scratchRoot); err != nil && !os.IsNotExist(err) {
+		r.logf("remove the run's own scratch directory %s: %v", r.scratchRoot, err)
 	}
 }
 
@@ -1143,9 +1179,7 @@ func (r *Runner) cleanupFunc() func() {
 			cancel()
 		}
 		r.stopIAMPlane()
-		if err := removeOwnedTree(r.scratchRoot, r.scratch); err != nil {
-			r.logf("clean the run scratch directory: %v", err)
-		}
+		r.cleanRunScratch()
 	}
 }
 
