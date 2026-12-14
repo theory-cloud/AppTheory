@@ -3626,30 +3626,29 @@ class WorkerSchedulerTests(unittest.TestCase):
         self.assertEqual({"slow": ("PASS", "slow")}, results)
         self.assertEqual([], failures)
 
-    def test_a_wide_row_is_not_starved_by_a_stream_of_app_rows(self) -> None:
+    def test_the_synth_row_runs_beside_an_app_row(self) -> None:
+        # The synth row works on its own copy of the tree, so it holds no app
+        # family and needs no rule to keep it from being starved: a lane may
+        # dispatch it while another lane is running an app row of any example.
         specs = [
             ("app1", {"app:a"}),
-            ("wide", {"app:a", "app:b", "synth:all"}),
+            ("synth", {"synth:all"}),
             ("app2", {"app:b"}),
-            ("standalone", {"mcp:x"}),
         ]
         lanes, harnesses = worker_harnesses(2)
         scheduler = harness.RowScheduler(
             harnesses, lanes, worker_tasks(specs), harness.RowReport(workers=2), runners={}
         )
         with scheduler.cond:
-            wide = scheduler._pick(0)
-            standalone = scheduler._pick(1)
-            self.assertEqual(("wide", "standalone"), (wide.entry.key, standalone.entry.key))
-            # App rows conflict with the wide row, so they wait for it instead
-            # of building a stream that would push it to the end of the run.
-            self.assertIsNone(scheduler._pick(1))
-            for key in wide.resources:
-                scheduler.held.pop(key, None)
-            scheduler.active -= 1
             first = scheduler._pick(0)
             second = scheduler._pick(1)
-        self.assertEqual(("app1", "app2"), (first.entry.key, second.entry.key))
+            self.assertEqual(("app1", "synth"), (first.entry.key, second.entry.key))
+            for task in (first, second):
+                for key in task.resources:
+                    scheduler.held.pop(key, None)
+                scheduler.active -= 1
+            third = scheduler._pick(0)
+        self.assertEqual("app2", third.entry.key)
 
     def test_second_block_rows_stay_on_the_primary_lane(self) -> None:
         for name in (
@@ -3675,9 +3674,12 @@ class WorkerSchedulerTests(unittest.TestCase):
         self.assertIsNotNone(picked)
         self.assertEqual("second", picked.entry.key)
 
-    def test_the_synth_row_holds_every_app_family(self) -> None:
+    def test_the_synth_row_holds_only_its_own_key(self) -> None:
+        # One install per example and the proof on the row's own copy of the tree
+        # are what let the row run beside an app row: it must hold no app family.
         app_keys = {f"app:{app}" for app in harness.APP_RUNNERS}
-        self.assertTrue(app_keys <= harness.ROW_RESOURCES["cdk-synth-all"])
+        self.assertEqual(frozenset({"synth:all"}), harness.ROW_RESOURCES["cdk-synth-all"])
+        self.assertEqual(set(), app_keys & harness.ROW_RESOURCES["cdk-synth-all"])
         for app, names in harness.APP_RUNNERS.items():
             for name in names:
                 self.assertIn(f"app:{app}", harness.ROW_RESOURCES[name])

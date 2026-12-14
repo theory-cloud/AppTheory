@@ -299,6 +299,10 @@ class Harness:
     env: dict
     lease: Lease
     timeout: int = DEFAULT_TIMEOUT
+    # The number of worker lanes this run dispatches, so a row that can do its own
+    # work in parallel never asks for more concurrency than the run itself has: the
+    # synth row installs and synthesizes its examples with this many workers.
+    workers: int = 1
     # ``port_base`` is the first port this lane may bind and ``aux_port`` the
     # per-lane auxiliary port. The serial harness (and the primary worker lane)
     # keeps today's slot ports; each extra worker lane takes the next slot in
@@ -1703,14 +1707,99 @@ def run_mcp_tools_only_py(harness: Harness) -> str:
     return "MCP initialize, tools/list, tools/call and Lambda entry assertions"
 
 
-def run_cdk_synth_all(harness: Harness) -> str:
-    result = harness.run(["bash", "scripts/verify-cdk-synth.sh"], timeout=3600)
-    expect_output(result.stdout, ["cdk-synth: PASS"], "CDK synth")
-    proof = harness.run(
-        [sys.executable, "scripts/local/verify-lambda-assets.py"],
-        timeout=3600,
+# The synth row works on a copy of the tree, under the harness state directory, and
+# removes it when the row ends. Nothing the row does can then reach the checkout's
+# examples/, cdk/ or ts/, and no app row can find a dependency tree missing because
+# the synth row removed it.
+CDK_SYNTH_TREE_PREFIX = "cdk-synth-tree-"
+CDK_SYNTH_PHASES = re.compile(
+    r"cdk-synth: phases install=(?P<install>\d+)s synth=(?P<synth>\d+)s "
+    r"jobs=(?P<jobs>\d+) groups=(?P<groups>\d+) entries=(?P<entries>\d+)"
+)
+
+
+def checkout_commit_epoch(harness: Harness) -> str:
+    """The checkout's HEAD commit time: the epoch the pinned hashes were made under.
+
+    A copy carries no `.git`, so the synth script's own fallback (`git show -s
+    --format=%ct HEAD`) cannot apply there. Passing it explicitly keeps every pinned
+    template hash compared under the same epoch it was pinned under.
+    """
+    result = harness.run(["git", "show", "-s", "--format=%ct", "HEAD"], timeout=120)
+    epoch = result.stdout.strip()
+    if not epoch.isdigit():
+        raise HarnessFailure(f"the checkout's HEAD commit time is not an epoch: {epoch!r}")
+    return epoch
+
+
+def copy_cdk_synth_tree(harness: Harness, destination: Path) -> float:
+    """Copy the checkout's source tree into `destination`; return the seconds it took."""
+    started = time.monotonic()
+    harness.run(
+        ["bash", "scripts/lib/copy-synth-tree.sh", str(destination)],
+        timeout=1800,
     )
-    expect_output(proof.stdout, ["lambda-assets: PASS"], "Lambda asset runtime proof")
+    return time.monotonic() - started
+
+
+def run_cdk_synth_all(harness: Harness) -> str:
+    """Synthesize every example on the row's own copy of the tree, then prove the assets.
+
+    The copy is a directory this row creates under the harness state root and removes
+    through cleanup_safety on every path, success or failure. Because the row touches
+    no tree of the checkout, it holds no app family: an app row may run beside it.
+    """
+    copy_root = make_scratch(STATE_DIR, CDK_SYNTH_TREE_PREFIX)
+    epoch = checkout_commit_epoch(harness)
+    child_env = {"SOURCE_DATE_EPOCH": epoch}
+    copy_seconds = 0.0
+    synth_seconds = 0.0
+    install_seconds = 0
+    inner_synth_seconds = 0
+    assets_seconds = 0.0
+    try:
+        copy_seconds = copy_cdk_synth_tree(harness, copy_root)
+        started = time.monotonic()
+        result = harness.run(
+            ["bash", "scripts/verify-cdk-synth.sh", "--jobs", str(harness.workers)],
+            cwd=copy_root,
+            env=child_env,
+            timeout=3600,
+        )
+        synth_seconds = time.monotonic() - started
+        expect_output(result.stdout, ["cdk-synth: PASS"], "CDK synth")
+        phases = CDK_SYNTH_PHASES.search(result.stderr)
+        if phases is None:
+            raise HarnessFailure(
+                "the synth script did not report its phases: "
+                + _tail(_combined_output(result))
+            )
+        install_seconds = int(phases.group("install"))
+        inner_synth_seconds = int(phases.group("synth"))
+        started = time.monotonic()
+        proof = harness.run(
+            [sys.executable, "scripts/local/verify-lambda-assets.py"],
+            cwd=copy_root,
+            env=child_env,
+            timeout=3600,
+        )
+        assets_seconds = time.monotonic() - started
+        expect_output(proof.stdout, ["lambda-assets: PASS"], "Lambda asset runtime proof")
+    finally:
+        remove_owned_directory(copy_root, STATE_DIR, label="cdk synth tree copy")
+    # What the row's own seconds went to. Install and synth seconds are summed across
+    # the script's groups and entries, so with more than one worker they are not
+    # wall-clock seconds; the row's own duration is the line the harness prints.
+    print(
+        "        cdk-synth phases:"
+        f" copy {copy_seconds:.1f}s,"
+        f" install {install_seconds}s (summed over"
+        f" {phases.group('groups')} groups),"
+        f" synth {inner_synth_seconds}s (summed over {phases.group('entries')} entries),"
+        f" assets {assets_seconds:.1f}s,"
+        f" jobs {phases.group('jobs')};"
+        f" the script's own run {synth_seconds:.1f}s"
+    )
     return (
         "synthesized every CDK example and matched its pinned template hash; "
         "loaded the staged TypeScript and Python assets in the official Lambda runtime images"
@@ -10376,15 +10465,6 @@ PRIMARY_LANE_ONLY: frozenset[str] = frozenset({"ports:second-block"})
 # own span (one stride) or the span a lane-allocating row uses.
 SECOND_BLOCK_OFFSET = 40
 
-# A row that holds every app family (`cdk-synth-all`) can only start when no
-# app row is in flight. Without a rule it is starved behind a continuous stream
-# of single-app rows and runs last, leaving the other lanes idle once the stream
-# drains. While such a row is pending, lanes may still start rows whose
-# resources are disjoint from it (standalone rows) but must not start a
-# conflicting one, so the wide row begins as soon as the in-flight rows finish.
-WIDE_TASK_KEYS: frozenset[str] = frozenset({"synth:all"})
-
-
 def _row_resources() -> dict[str, frozenset[str]]:
     table: dict[str, frozenset[str]] = {}
     for app, names in APP_RUNNERS.items():
@@ -10395,10 +10475,10 @@ def _row_resources() -> dict[str, frozenset[str]]:
             table[name] = frozenset({key})
     for name, extras in EXTRA_RESOURCES.items():
         table[name] = table[name] | frozenset(extras)
-    # The synth row runs `npm ci` in every example and removes each app's
-    # node_modules afterwards, and it restages the shared TypeScript runtime
-    # closure, so it holds every app family at once instead of one key.
-    table["cdk-synth-all"] = frozenset({f"app:{app}" for app in APP_RUNNERS} | {"synth:all"})
+    # The synth row works on a copy of the tree under the harness state directory:
+    # it installs, synthesizes and stages assets there, never in the checkout. It
+    # therefore holds no app family, and an app row may run beside it.
+    table["cdk-synth-all"] = frozenset({"synth:all"})
     return table
 
 
@@ -10753,19 +10833,7 @@ class RowScheduler:
                 self.cond.notify_all()
 
     def _pick(self, lane_index: int) -> RowTask | None:
-        wide = next(
-            (task for task in self.pending if not task.resources.isdisjoint(WIDE_TASK_KEYS)),
-            None,
-        )
         for task in self.pending:
-            if wide is not None:
-                if task is wide:
-                    if self.active:
-                        continue
-                elif not task.resources.isdisjoint(wide.resources):
-                    # Do not starve the wide row behind a stream of rows it
-                    # will have to wait for anyway.
-                    continue
             if any(key in self.held for key in task.resources):
                 continue
             if lane_index != 0 and not task.resources.isdisjoint(PRIMARY_LANE_ONLY):
@@ -11268,7 +11336,13 @@ def main(argv: list[str] | None = None) -> int:
 
     env = build_env(lease)
     harnesses = [
-        Harness(env=env, lease=lease, port_base=lane.port_base, aux_port=lane.aux_port)
+        Harness(
+            env=env,
+            lease=lease,
+            port_base=lane.port_base,
+            aux_port=lane.aux_port,
+            workers=len(lanes),
+        )
         for lane in lanes
     ]
     harness = harnesses[0]
