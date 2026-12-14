@@ -480,11 +480,24 @@ def stop(process: subprocess.Popen, seconds: float = 120) -> int:
 # --- HTTP, with one lane's CA and nothing else -------------------------------
 
 
-def https_get(url: str, *, ca: Path, timeout: float = 30) -> tuple[int, str]:
-    """GET one lane URL trusting exactly one CA file, verifying the name."""
+def lane_tls_context(ca: Path) -> ssl.SSLContext:
+    """A client context that trusts exactly one CA file, with the floor stated.
+
+    ``create_default_context`` already selects client mode, checks the name and
+    refuses anything below TLS 1.2; both facts are stated here as well so the
+    intent is visible in the code and to a reader of the analyser's report rather
+    than implied by a standard-library default.
+    """
     context = ssl.create_default_context(cafile=str(ca))
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.check_hostname = True
     context.verify_mode = ssl.CERT_REQUIRED
+    return context
+
+
+def https_get(url: str, *, ca: Path, timeout: float = 30) -> tuple[int, str]:
+    """GET one lane URL trusting exactly one CA file, verifying the name."""
+    context = lane_tls_context(ca)
     request = urllib.request.Request(url, method="GET")
     with urllib.request.urlopen(request, context=context, timeout=timeout) as response:
         return response.status, response.read().decode("utf-8", "replace")
@@ -504,11 +517,9 @@ def certificate_refusal(url: str, *, ca: Path, timeout: float = 30) -> str:
     # A CA that cannot even be loaded is a scenario failure, not a certificate the
     # other lane's leaf failed to verify.
     try:
-        context = ssl.create_default_context(cafile=str(ca))
+        context = lane_tls_context(ca)
     except (OSError, ssl.SSLError) as failure:
         raise ScenarioFailure(f"the CA {ca} could not be loaded: {failure}") from failure
-    context.check_hostname = True
-    context.verify_mode = ssl.CERT_REQUIRED
     try:
         with socket.create_connection((host, port), timeout=timeout) as raw:
             with context.wrap_socket(raw, server_hostname=host):
