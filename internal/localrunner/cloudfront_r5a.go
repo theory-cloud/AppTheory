@@ -166,6 +166,18 @@ func laneJoinPhrase(scope *laneHostScope) string {
 	return "this invocation joined lane " + scope.lane
 }
 
+// foreignLaneOriginRefusal is the refusal for a declared origin domain that names
+// another lane, or "" when the name is this run's own or is not a lane name at all.
+func foreignLaneOriginRefusal(origin *localcloudfront.DistributionOrigin, scope *laneHostScope, joinedLane string) string {
+	laneID, isLaneName := laneHostNameLane(origin.DomainName)
+	if !isLaneName || laneID == joinedLane {
+		return ""
+	}
+	return fmt.Sprintf(
+		"origin %q declares %q, a host name of lane %s, and %s: a lane's host names belong to that lane, so it is refused here instead of being mapped to its target",
+		origin.ID, origin.DomainName, laneID, laneJoinPhrase(scope))
+}
+
 // tlsOriginNames is every custom-origin domain name a distribution declares,
 // mapped to a loopback URL and valid as a local TLS name. The run certificate
 // names them so the origin hop can verify the declared origin domain, which is
@@ -232,10 +244,8 @@ func (r *Runner) applyOriginOverrides(spec *Spec) error {
 			// target used instead, which served a request under a name no other
 			// lane's certificate can carry: the run reported a distribution it
 			// had not actually reached at the declared name.
-			if laneID, isLaneName := laneHostNameLane(origin.DomainName); isLaneName && laneID != joinedLane {
-				distribution.Refusals = append(distribution.Refusals, fmt.Sprintf(
-					"origin %q declares %q, a host name of lane %s, and %s: a lane's host names belong to that lane, so it is refused here instead of being mapped to its target",
-					origin.ID, origin.DomainName, laneID, laneJoinPhrase(scope)))
+			if refusal := foreignLaneOriginRefusal(origin, scope, joinedLane); refusal != "" {
+				distribution.Refusals = append(distribution.Refusals, refusal)
 				continue
 			}
 			mapped, ok := r.options.Origins[origin.DomainName]

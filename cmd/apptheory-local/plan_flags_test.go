@@ -17,8 +17,8 @@ func sharedTempDir(t *testing.T) string {
 		t.Fatalf("resolve the home directory: %v", err)
 	}
 	parent := filepath.Join(home, ".cache", "apptheory-local-plan-flag-tests")
-	if err := os.MkdirAll(parent, 0o700); err != nil {
-		t.Fatalf("create %s: %v", parent, err)
+	if mkdirErr := os.MkdirAll(parent, 0o700); mkdirErr != nil {
+		t.Fatalf("create %s: %v", parent, mkdirErr)
 	}
 	directory, err := os.MkdirTemp(parent, "state-")
 	if err != nil {
