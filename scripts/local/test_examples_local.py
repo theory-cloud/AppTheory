@@ -331,7 +331,7 @@ class ManifestFailureTests(unittest.TestCase):
         self.profile = {
             "composeFile": "scripts/local/docker-compose.yml",
             "dynamodbLocal": {"image": self.image, "port": 8130},
-            "ports": {"first": 8130, "last": 8199, "stride": 10},
+            "ports": {"first": 8130, "last": 8479, "stride": 10, "laneBlock": 50},
             "lambda": {
                 "images": {
                     "go": {"tag": "public.ecr.aws/lambda/provided:al2023", "digest": f"sha256:{'b' * 64}"},
@@ -600,8 +600,9 @@ class ScheduleDocumentTests(unittest.TestCase):
         self.assertEqual(150.0, document["seconds"])
         for row, expected in zip(document["rows"], self.rows()):
             self.assertEqual(
-                {"index", "label", "runner", "resources", "lane", "start", "end", "seconds", "status",
-                 "waits", "work"},
+                {"index", "label", "runner", "resources", "lane", "lane_id", "reserve_bytes",
+                 "start", "end", "seconds", "status", "waits", "work", "admission",
+                 "admission_wait_seconds"},
                 set(row),
             )
             self.assertEqual(expected.index, row["index"])
@@ -633,7 +634,7 @@ class ScheduleDocumentTests(unittest.TestCase):
             workers_effective=3,
             started_at="2026-01-01T00:00:00.000+00:00",
             ended_at="2026-01-01T00:02:30.000+00:00",
-            lanes=[harness.WorkerLane(index=index, slot=-1, port_base=18000 + 10 * index, aux_port=18000 + 10 * index)
+            lanes=[harness.WorkerLane(index=index, port_base=18000 + 50 * index, aux_port=18000 + 50 * index)
                    for index in range(3)],
             rows_expected=3,
         )
@@ -684,9 +685,12 @@ class ScheduleDocumentTests(unittest.TestCase):
             index=1, label="row", runner="runner", resources=["app:one"], lane=1,
             start="2026-01-01T00:00:00.000+00:00", end="2026-01-01T00:01:00.000+00:00",
             seconds=60.0, status="PASS",
-            waits={"resource_seconds": 5.0, "primary_worker_seconds": 0.0, "worker_seconds": 2.0,
-                   "admission_seconds": 1.5},
+            waits={"resource_seconds": 5.0, "worker_seconds": 2.0, "lane_seconds": 1.5},
             work={"setup_seconds": 20.0, "execution_seconds": 35.0, "cleanup_seconds": 5.0},
+            reserve_bytes=268435456,
+            lane_id="lane-alpha",
+            admission={"decision": "admitted", "own_reserve_bytes": 268435456},
+            admission_wait_seconds=1.5,
         )
         document = harness.schedule_document(
             [timing], workers_requested=1, workers_effective=1,
@@ -694,41 +698,13 @@ class ScheduleDocumentTests(unittest.TestCase):
         )
         row = document["rows"][0]
         self.assertEqual(5.0, row["waits"]["resource_seconds"])
-        self.assertEqual(1.5, row["waits"]["admission_seconds"])
+        self.assertEqual(1.5, row["waits"]["lane_seconds"])
+        self.assertEqual(1.5, row["admission_wait_seconds"])
+        self.assertEqual(268435456, row["reserve_bytes"])
+        self.assertEqual("lane-alpha", row["lane_id"])
+        self.assertEqual("admitted", row["admission"]["decision"])
         self.assertAlmostEqual(60.0, sum(row["work"].values()), places=3)
         self.assertIn("never summed", document["overlap_note"])
-
-    def test_the_scheduler_attributes_each_wait_to_its_reason(self) -> None:
-        # Two hundred seconds of dispatch, of which one key was held for 10 (105-115)
-        # and the primary worker was busy from 105 to 140.
-        scheduler = harness.RowScheduler([], [], [], harness.RowReport(workers=1), {})
-        scheduler.started_at = 100.0
-        scheduler.holds = {"app:one": [(105.0, 115.0)]}
-        scheduler.lane_spans = {0: [(105.0, 140.0)]}
-        entry = harness.Entry(key="row", kind="suite", data={"class": "L1"})
-        any_worker = harness.RowTask(index=1, total=1, entry=entry, resources=frozenset({"app:one"}))
-        waits = scheduler.waits_for(any_worker, 0, 120.0)
-        # Its key was held for ten of the twenty seconds it waited; the other ten it
-        # waited for a free worker, which is not a key's fault.
-        self.assertEqual(10.0, waits["resource_seconds"])
-        self.assertEqual(0.0, waits["primary_worker_seconds"])
-        self.assertEqual(10.0, waits["worker_seconds"])
-        self.assertEqual(0.0, waits["admission_seconds"])
-        # A row only the primary worker may take: the 35 seconds the primary was busy
-        # are its wait for that worker, and the rest is a free-worker wait.
-        primary_only = harness.RowTask(
-            index=2, total=2, entry=entry, resources=frozenset({"ports:second-block"})
-        )
-        waits = scheduler.waits_for(primary_only, 0, 145.0)
-        self.assertEqual(0.0, waits["resource_seconds"])
-        self.assertEqual(35.0, waits["primary_worker_seconds"])
-        self.assertEqual(10.0, waits["worker_seconds"])
-        # The three reasons always account for exactly the wait.
-        self.assertAlmostEqual(
-            45.0,
-            waits["resource_seconds"] + waits["primary_worker_seconds"] + waits["worker_seconds"],
-            places=3,
-        )
 
     def test_the_longest_rows_and_chains_are_reported(self) -> None:
         document = self.document()
@@ -752,8 +728,8 @@ class ScheduleDocumentTests(unittest.TestCase):
 
     def test_the_runner_keeps_one_record_per_row(self) -> None:
         report = harness.RowReport(workers=2)
-        lane = harness.WorkerLane(index=0, slot=-1, port_base=18000, aux_port=18000)
-        other = harness.WorkerLane(index=1, slot=-1, port_base=18010, aux_port=18010)
+        lane = harness.WorkerLane(index=0, port_base=18000, aux_port=18000)
+        other = harness.WorkerLane(index=1, port_base=18050, aux_port=18051)
         entry = harness.Entry(key="row", kind="suite", data={"class": "L1"})
         task = harness.RowTask(index=1, total=1, entry=entry, resources=frozenset({"app:one"}))
         report.start(task, lane)
@@ -3157,349 +3133,640 @@ class DockerImageStoreTests(unittest.TestCase):
             shutil.rmtree(scratch, ignore_errors=True)
 
 
-class WorkerFlagTests(unittest.TestCase):
-    """``--workers``/``EXAMPLES_WORKERS`` is validated before anything is allocated."""
+def pool_profile(
+    *,
+    typical: dict | None = None,
+    reserves: dict | None = None,
+    block: int = 50,
+    first: int = 9000,
+    last: int = 9349,
+) -> dict:
+    """A profile with fabricated ports, reserves and dispatch figures.
 
-    def test_ordinary_runs_use_four_workers(self) -> None:
-        self.assertEqual(4, harness.DEFAULT_EXAMPLES_WORKERS)
-        self.assertEqual(
-            harness.DEFAULT_EXAMPLES_WORKERS,
-            harness.parse_workers(str(harness.DEFAULT_EXAMPLES_WORKERS)),
-        )
-        self.assertEqual("4", harness.build_parser().parse_args([]).workers)
+    It is the shape a real manifest has, with numbers a test can reason about: four
+    lane blocks of ``block`` ports, and only the reserves a test declares.
+    """
+    return {
+        "composeFile": "scripts/local/docker-compose.yml",
+        "dynamodbLocal": {"image": "amazon/dynamodb-local@sha256:" + "0" * 64, "port": first},
+        "ports": {"first": first, "last": last, "stride": 10, "laneBlock": block},
+        "reserves": {"bytes": dict(reserves or {})},
+        "typicalSeconds": dict(typical or {}),
+    }
+
+
+def fake_engine(*, limit: int = 12_000_000_000, processors: int = 6) -> dict:
+    return {
+        "id": "engine-for-tests",
+        "memoryLimitBytes": limit,
+        "processors": processors,
+        "architecture": "arm64",
+    }
+
+
+def fake_host(*, available: int = 20_000_000_000, total: int = 48_000_000_000) -> dict:
+    return {"totalBytes": total, "availableBytes": available, "source": "fabricated"}
+
+
+class WorkerFlagTests(unittest.TestCase):
+    """``--workers`` is an upper bound, and nothing else about it is a limit."""
+
+    def test_workers_is_an_upper_bound_without_a_maximum(self) -> None:
+        for value in ("1", "2", " 7 ", "64"):
+            self.assertEqual(int(value), harness.parse_workers(value))
+        parsed = harness.build_parser().parse_args([])
+        # Without --workers the pool is what the bounds allow, so no number is assumed.
+        self.assertIsNone(parsed.workers)
         self.assertEqual("2", harness.build_parser().parse_args(["--workers", "2"]).workers)
 
-    def test_auto_lease_reserves_a_span_that_leaves_existing_fixtures_alone(self) -> None:
-        profile, _ = harness.load_manifest(harness.MANIFEST_PATH)
-        occupied = {0, 2}
-
-        def project_owns(project: str) -> bool:
-            return any(project.endswith(f"-s{slot}") for slot in occupied)
-
-        def port_open(_host: str, port: int, timeout: float = 0.5) -> bool:
-            return any(port in harness.slot_ports(profile, slot) for slot in occupied)
-
-        with mock.patch.object(harness, "port_open", side_effect=port_open):
-            with mock.patch.object(harness, "_project_owns", side_effect=project_owns):
-                lease = harness.acquire_lease(profile, "00000000", slot=None, port=None, span=4)
-
-        # The only free four-slot span is s3..s6; the occupied fixtures stay put.
-        self.assertEqual(3, lease.slot)
-        self.assertEqual(harness.slot_ports(profile, 3)[1], lease.http_port)
-        self.assertTrue(lease.project.endswith("-s3"))
-
-    def test_auto_lease_refuses_a_missing_span_without_falling_back(self) -> None:
-        profile, _ = harness.load_manifest(harness.MANIFEST_PATH)
-        with mock.patch.object(harness, "port_open", return_value=True):
-            with mock.patch.object(harness, "_project_owns", return_value=False):
-                with self.assertRaises(harness.HarnessFailure) as raised:
-                    harness.acquire_lease(profile, "00000000", slot=None, port=None, span=4)
-        self.assertIn("no free span of 4", str(raised.exception))
-        self.assertIn("EXAMPLES_WORKERS", str(raised.exception))
-
-    def test_default_main_reserves_four_lanes_before_any_state_change(self) -> None:
-        seen: dict[str, int] = {}
-
-        def must_not_run(*_args, **_kwargs):
-            raise AssertionError("a missing four-lane span must not write a lease or preflight")
-
-        def fail_lease(_profile, _checkout, *, slot, port, span=1, external=False):
-            seen["span"] = span
-            raise harness.HarnessFailure("no free span of 4 adjacent local-profile slots")
-
-        with tempfile.TemporaryDirectory(prefix="apptheory-workers-") as scratch:
-            with mock.patch.object(harness, "STATE_DIR", Path(scratch)):
-                with mock.patch.object(harness, "discover", return_value={}):
-                    with mock.patch.object(harness, "validate_manifest", return_value=[]):
-                        with mock.patch.object(harness, "acquire_lease", side_effect=fail_lease):
-                            with mock.patch.object(harness, "write_lease", side_effect=must_not_run):
-                                with mock.patch.object(harness, "preflight", side_effect=must_not_run):
-                                    stderr = io.StringIO()
-                                    with contextlib.redirect_stderr(stderr):
-                                        self.assertEqual(2, harness.main([]))
-        self.assertEqual(4, seen["span"])
-        self.assertIn("no free span of 4", stderr.getvalue())
-
-    def test_parse_workers_accepts_the_supported_range(self) -> None:
-        for value in ("1", "2", str(harness.MAX_EXAMPLES_WORKERS), " 3 "):
-            self.assertEqual(int(value), harness.parse_workers(value))
-
-    def test_parse_workers_rejects_non_numbers_and_out_of_range(self) -> None:
-        for value, needle in (
-            ("0", "at least 1"),
-            ("-1", "at least 1"),
-            ("two", "whole number"),
-            (str(harness.MAX_EXAMPLES_WORKERS + 1), "above the harness maximum"),
-        ):
+    def test_parse_workers_rejects_a_non_number_and_zero(self) -> None:
+        for value, needle in (("0", "at least 1"), ("-1", "at least 1"), ("two", "whole number")):
             with self.assertRaises(harness.HarnessFailure) as raised:
                 harness.parse_workers(value)
             self.assertIn(needle, str(raised.exception))
 
-    def test_worker_lanes_need_distinct_free_blocks(self) -> None:
-        profile, _ = harness.load_manifest(harness.MANIFEST_PATH)
-        base, http, aux = harness.slot_ports(profile, 0)
-        lease = harness.Lease(
-            checkout="t", slot=0, port=base, project="p", http_port=http, aux_port=aux
-        )
-        with mock.patch.object(harness, "port_open", return_value=False):
-            with mock.patch.object(harness, "_project_owns", return_value=False):
-                lanes = harness.plan_worker_lanes(profile, lease, harness.MAX_EXAMPLES_WORKERS)
-        bases = [lane.port_base for lane in lanes]
-        self.assertEqual(harness.MAX_EXAMPLES_WORKERS, len(set(bases)))
-        self.assertEqual(http, lanes[0].port_base)
-        # The co-resident rows put their second run at port_base + 40; that block
-        # must stay outside every lane this run reserved.
-        for lane in lanes:
-            for other in lanes:
-                self.assertFalse(other.port_base <= lane.port_base + 40 < other.port_base + 10)
 
-    def test_worker_lanes_refuse_over_capacity_before_preflight(self) -> None:
-        profile, _ = harness.load_manifest(harness.MANIFEST_PATH)
-        last = harness.slot_count(profile) - 1
-        base, http, aux = harness.slot_ports(profile, last)
-        lease = harness.Lease(
-            checkout="t", slot=last, port=base, project="p", http_port=http, aux_port=aux
-        )
-        with mock.patch.object(harness, "_project_owns", return_value=False):
+class ReserveDeclarationTests(unittest.TestCase):
+    """Every stack a row can put on the engine declares what it reserves."""
+
+    def test_a_declared_zero_is_refused(self) -> None:
+        for figure in (0, -1):
+            profile = pool_profile(reserves={"app:a": figure})
             with self.assertRaises(harness.HarnessFailure) as raised:
-                harness.plan_worker_lanes(profile, lease, 2)
-        self.assertIn("last usable one", str(raised.exception))
+                harness.declared_reserves(profile)
+            self.assertIn("explicit zero is not a declaration", str(raised.exception))
 
-    def test_worker_lanes_refuse_a_busy_or_owned_slot(self) -> None:
-        profile, _ = harness.load_manifest(harness.MANIFEST_PATH)
-        base, http, aux = harness.slot_ports(profile, 0)
-        lease = harness.Lease(
-            checkout="t", slot=0, port=base, project="p", http_port=http, aux_port=aux
+    def test_a_row_with_no_declared_reserve_fails_closed(self) -> None:
+        worker_tasks([("a1", {"app:a"}), ("b1", {"app:b"})])
+        profile = pool_profile(reserves={"app:a": 268435456})
+        self.assertEqual(268435456, harness.row_reserve(profile, "a1"))
+        with self.assertRaises(harness.HarnessFailure) as raised:
+            harness.row_reserve(profile, "b1")
+        self.assertIn("no declared reserve for app:b", str(raised.exception))
+
+    def test_a_row_is_admitted_on_its_largest_declaration(self) -> None:
+        # The row holds two stacks' keys and is admitted on the larger: a declaration
+        # is already a measured peak with its headroom, and one row's stack is one.
+        profile = pool_profile(
+            reserves={"app:a": 268435456, "lanes:host-names": 1073741824}
         )
+        # The real two-lane row holds its own key and the app it drives.
+        self.assertEqual(1073741824, harness.row_reserve(profile, "lane-host-names"))
+        self.assertIn("lanes:host-names", harness.ROW_RESOURCES["lane-host-names"])
+
+    def test_every_row_in_the_manifest_declares_a_reserve(self) -> None:
+        profile, entries = harness.load_manifest(harness.MANIFEST_PATH)
+        declared = harness.declared_reserves(profile)
+        self.assertGreater(declared.get("profile", 0), 0, "the profile stack declares no reserve")
+        for entry in entries:
+            if entry.pending or not entry.runner or entry.covered_by:
+                continue
+            keys = harness.worker_resources(entry.runner)
+            self.assertTrue(
+                keys & set(declared),
+                f"{entry.key} ({entry.runner}) declares no reserve for {sorted(keys)}",
+            )
+            self.assertGreater(harness.row_reserve(profile, entry.runner), 0)
+
+    def test_every_stack_key_declares_a_reserve_and_no_other_key_does(self) -> None:
+        profile, _ = harness.load_manifest(harness.MANIFEST_PATH)
+        declared = set(harness.declared_reserves(profile))
+        stacks = {f"app:{app}" for app in harness.APP_RUNNERS} | set(harness.STANDALONE_ROWS) | {
+            "synth:all"
+        }
+        self.assertEqual(stacks, declared - {"profile"})
+        # A port key reserves a port, which the port bound covers: it declares no
+        # memory, and declaring one would make the arithmetic count it twice.
+        for key in ("ports:second-block", "host:sns-18120"):
+            self.assertNotIn(key, declared)
+
+    def test_every_row_carries_the_typical_seconds_its_order_reads(self) -> None:
+        profile, entries = harness.load_manifest(harness.MANIFEST_PATH)
+        typical = harness.dataset_typical_seconds(profile)
+        for entry in entries:
+            if entry.pending or not entry.runner or entry.covered_by:
+                continue
+            self.assertIn(entry.runner, typical, f"{entry.key} carries no typical figure")
+            self.assertGreater(typical[entry.runner], 0)
+
+
+class ReserveMeasurementTests(unittest.TestCase):
+    """The measuring mode's arithmetic: a peak becomes a declared reserve."""
+
+    def test_a_peak_becomes_a_reserve_with_headroom(self) -> None:
+        mib = 1024 * 1024
+        # Three times the peak, in whole 64 MiB granules, never below the floor.
+        self.assertEqual(256 * mib, harness.suggested_reserve(0))
+        self.assertEqual(256 * mib, harness.suggested_reserve(10 * mib))
+        self.assertEqual(320 * mib, harness.suggested_reserve(100 * mib))
+        # 173 MiB x 3 = 519 MiB, rounded up to nine 64 MiB granules.
+        self.assertEqual(576 * mib, harness.suggested_reserve(173 * mib))
+        self.assertEqual(960 * mib, harness.suggested_reserve(300 * mib))
+
+    def test_parse_memory_bytes_reads_the_engines_own_units(self) -> None:
+        self.assertEqual(212 * 1024**2, harness.parse_memory_bytes("212MiB"))
+        self.assertEqual(int(round(1.5 * 1024**3)), harness.parse_memory_bytes("1.5GiB"))
+        for reading in ("--", "12", "12XB"):
+            with self.assertRaises(harness.HarnessFailure):
+                harness.parse_memory_bytes(reading)
+
+    def test_a_key_is_measured_from_the_heaviest_row_holding_it(self) -> None:
+        mib = 1024 * 1024
+        profile = pool_profile(reserves={})
+        specs = [("a1", {"app:a"}), ("a2", {"app:a"}), ("b1", {"app:b"})]
+        tasks = worker_tasks(specs)
+        peaks = {"a1": 40 * mib, "a2": 120 * mib, "b1": 0}
+        samples = {"a1": 5, "a2": 5, "b1": 3}
+        document = harness.measurement_document(
+            profile,
+            tasks,
+            peaks,
+            samples,
+            engine=fake_engine(),
+            profile_peak=200 * mib,
+            started_at="2026-01-01T00:00:00.000+00:00",
+            ended_at="2026-01-01T01:00:00.000+00:00",
+        )
+        self.assertEqual(120 * mib, document["keys"]["app:a"]["peakBytes"])
+        self.assertEqual(harness.suggested_reserve(120 * mib), document["keys"]["app:a"]["reserveBytes"])
+        self.assertEqual(2, len(document["keys"]["app:a"]["rows"]))
+        # A row that started nothing is a reading, not a zero: its reserve is the
+        # floor, and the sample count says what was read.
+        self.assertEqual(harness.RESERVE_FLOOR_BYTES, document["keys"]["app:b"]["reserveBytes"])
+        self.assertEqual(3, document["keys"]["app:b"]["samples"])
+        self.assertEqual(
+            harness.suggested_reserve(200 * mib), document["profile"]["reserveBytes"]
+        )
+
+
+class PoolBoundTests(unittest.TestCase):
+    """Each bound caps the pool on its own, and the smallest one wins."""
+
+    def bounds(
+        self,
+        *,
+        profile=None,
+        usage=0,
+        others=0,
+        host=None,
+        blocks=4,
+        requested=None,
+        processors=6,
+        limit=12_000_000_000,
+        rows=8,
+        measuring: bool = False,
+    ):
+        """Every bound over a fabricated run of `rows` cheap rows.
+
+        Eight 256 MiB reserves fit the fraction of a 12 GB engine with room to spare,
+        so a test that wants one bound to decide says so with its own number.
+        """
+        reserves = {f"app:r{index}": 268435456 for index in range(rows)}
+        specs = [(f"r{index}", {f"app:r{index}"}) for index in range(rows)]
+        return harness.pool_bounds(
+            profile or pool_profile(reserves=reserves),
+            worker_tasks(specs),
+            engine=fake_engine(limit=limit, processors=processors),
+            usage_bytes=usage,
+            reserved_by_others=others,
+            host=host or fake_host(),
+            free_blocks=blocks,
+            requested=requested,
+            measuring=measuring,
+        )
+
+    def named(self, bounds: list[harness.PoolBound]) -> dict[str, harness.PoolBound]:
+        return {bound.name: bound for bound in bounds}
+
+    def test_memory_is_the_contracts_arithmetic(self) -> None:
+        # floor(0.75 x 12 GB) = 9 GB; 8.3 GB of usage leaves 700 MB, which holds two
+        # 256 MiB reserves and not the third.
+        reserves = {f"app:{name}": 268435456 for name in "abcd"}
+        profile = pool_profile(reserves=reserves)
+        bounds = harness.pool_bounds(
+            profile,
+            worker_tasks([(f"{name}1", {f"app:{name}"}) for name in "abcd"]),
+            engine=fake_engine(limit=12_000_000_000),
+            usage_bytes=8_300_000_000,
+            reserved_by_others=0,
+            host=fake_host(),
+            free_blocks=4,
+            requested=None,
+        )
+        memory = self.named(bounds)["memory"]
+        self.assertIn("0.75", memory.reason)
+        self.assertIn("9000000000", memory.reason)
+        self.assertEqual(2, memory.limit)
+
+    def test_the_processors_bound_is_the_engines(self) -> None:
+        memory, processors = self.named(self.bounds(processors=6))["memory"], self.named(self.bounds(processors=6))["processors"]
+        self.assertEqual(6, processors.limit)
+        self.assertIn("NCPU", processors.reason)
+        self.assertIn("not on the host", processors.reason)
+
+    def test_the_host_bound_is_its_pressure_headroom(self) -> None:
+        # 48 GB host, 20 GB available: 15% (7.2 GB) is pressure headroom, so 12.8 GB
+        # is left, which is 23 rows at 512 MiB - more than anything else allows.
+        host = self.named(self.bounds())["host"]
+        self.assertEqual(23, host.limit)
+        self.assertIn("15%", host.reason)
+        # A host with almost nothing available allows no row at all.
+        tight = harness.host_bound(fake_host(available=1_000_000, total=48_000_000_000))
+        self.assertEqual(0, tight.limit)
+
+    def test_the_ports_bound_counts_free_blocks(self) -> None:
+        ports = self.named(self.bounds(blocks=2))["ports"]
+        self.assertEqual(2, ports.limit)
+        self.assertIn("blocks of 50 ports", ports.reason)
+        self.assertIn("second-block", ports.reason)
+
+    def test_workers_is_an_upper_bound(self) -> None:
+        bounds = self.bounds(requested=2, processors=6, blocks=4)
+        workers = self.named(bounds)["workers"]
+        self.assertEqual(2, workers.limit)
+        self.assertIn("upper bound", workers.reason)
+        self.assertEqual(2, harness.pool_size(bounds))
+        # Without it, the smallest of the other bounds decides.
+        self.assertEqual(4, harness.pool_size(self.bounds(processors=6, blocks=4)))
+        self.assertEqual(1, harness.pool_size(self.bounds(processors=1)))
+
+    def test_the_smallest_bound_wins_and_is_named(self) -> None:
+        bounds = self.bounds(processors=3, blocks=5, requested=4)
+        self.assertEqual(3, harness.pool_size(bounds))
+        binding = [bound.name for bound in bounds if bound.limit == 3]
+        self.assertEqual(["processors"], binding)
+
+    def test_the_pool_is_never_fewer_than_one_row(self) -> None:
+        self.assertEqual(1, harness.pool_size(self.bounds(processors=1, blocks=0)))
+
+    def test_the_measuring_mode_consults_no_reserve(self) -> None:
+        # The figures the measuring run is about to produce are what the reserves
+        # become, so it cannot be bounded by them: its memory bound is one row, with
+        # the reason printed, and a key with no declaration yet is not a failure.
+        bounds = self.bounds(profile=pool_profile(reserves={}), measuring=True)
+        memory = [bound for bound in bounds if bound.name == "memory"][0]
+        self.assertEqual(1, memory.limit)
+        self.assertIn("measuring", memory.reason)
+        # And the admission arithmetic is untouched once a key is declared.
+        declared = self.bounds()
+        self.assertGreater(
+            [bound for bound in declared if bound.name == "memory"][0].limit, 1
+        )
+
+    def test_free_lane_blocks_counts_whole_blocks_only(self) -> None:
+        profile = pool_profile(first=9000, last=9149, block=50)
+        # One port of the second block answers, so that block is not free.
+        with mock.patch.object(harness, "port_open", side_effect=lambda _h, port, timeout=0.5: port == 9100):
+            self.assertEqual(2, harness.free_lane_blocks(profile))
+            # The block this run's profile container holds is not counted either.
+            self.assertEqual(1, harness.free_lane_blocks(profile, held=((9000, 9049),)))
         with mock.patch.object(harness, "port_open", return_value=True):
-            with mock.patch.object(harness, "_project_owns", return_value=False):
-                with self.assertRaises(harness.HarnessFailure) as raised:
-                    harness.plan_worker_lanes(profile, lease, 2)
-        self.assertIn("already answered", str(raised.exception))
-        with mock.patch.object(harness, "port_open", return_value=False):
-            with mock.patch.object(harness, "_project_owns", return_value=True):
-                with self.assertRaises(harness.HarnessFailure) as owned:
-                    harness.plan_worker_lanes(profile, lease, 2)
-        self.assertIn("already owns", str(owned.exception))
+            self.assertEqual(0, harness.free_lane_blocks(profile))
 
-    def test_pinned_occupied_primary_is_refused_before_lease_or_teardown(self) -> None:
-        profile, _ = harness.load_manifest(harness.MANIFEST_PATH)
-
-        def project_owns(project: str) -> bool:
-            # The recorded post-cleanup state: s2 still holds a fixture, s3-s5 free.
-            return project.endswith("-s2")
-
-        with mock.patch.object(harness, "port_open", return_value=False):
-            with mock.patch.object(harness, "_project_owns", side_effect=project_owns):
-                with self.assertRaises(harness.HarnessFailure) as raised:
-                    harness.acquire_lease(profile, "00000000", slot=2, port=None, span=4)
-        self.assertIn("worker lane 1 needs slot s2", str(raised.exception))
-        self.assertIn("already owns", str(raised.exception))
-
-        def must_not_run(*_args, **_kwargs):
-            raise AssertionError("an occupied pinned primary must not write a lease or preflight")
-
-        with tempfile.TemporaryDirectory(prefix="apptheory-workers-") as scratch:
-            with mock.patch.object(harness, "STATE_DIR", Path(scratch)):
-                with mock.patch.object(harness, "discover", return_value={}):
-                    with mock.patch.object(harness, "validate_manifest", return_value=[]):
-                        with mock.patch.object(harness, "_project_owns", side_effect=project_owns):
-                            with mock.patch.object(harness, "port_open", return_value=False):
-                                with mock.patch.object(harness, "write_lease", side_effect=must_not_run):
-                                    with mock.patch.object(harness, "preflight", side_effect=must_not_run):
-                                        stderr = io.StringIO()
-                                        with contextlib.redirect_stderr(stderr):
-                                            self.assertEqual(
-                                                2, harness.main(["--slot", "2", "--workers", "4"])
-                                            )
-                                        self.assertIn("worker lane 1 needs slot s2", stderr.getvalue())
-                                        self.assertFalse(list(Path(scratch).glob("lease-*.json")))
-
-        # The supported reuse paths stay intact: a serial run may reclaim this
-        # checkout's own s2 container, and an external service on the pinned
-        # slot is reused instead of refused.
-        with mock.patch.object(harness, "port_open", return_value=False):
-            with mock.patch.object(harness, "_project_owns", side_effect=project_owns):
-                serial = harness.acquire_lease(profile, "00000000", slot=2, port=None, span=1)
-                external = harness.acquire_lease(
-                    profile, "00000000", slot=2, port=None, span=4, external=True
-                )
-        self.assertEqual(2, serial.slot)
-        self.assertEqual(2, external.slot)
-
-    def test_lane_availability_includes_the_function_url_port(self) -> None:
-        profile, _ = harness.load_manifest(harness.MANIFEST_PATH)
-        base, http, aux = harness.slot_ports(profile, 2)
-        function_url = http + 2
-
-        def port_open(_host: str, port: int, timeout: float = 0.5) -> bool:
-            return port == function_url
-
-        with mock.patch.object(harness, "port_open", side_effect=port_open):
-            with mock.patch.object(harness, "_project_owns", return_value=False):
-                self.assertFalse(
-                    harness._slot_available(profile, "00000000", 2, reclaim_owned=False)
-                )
-                # Only s2's Function URL port is occupied, so the four-lane
-                # allocation must skip that slot and take the s3 span.
-                lease = harness.acquire_lease(profile, "00000000", slot=None, port=None, span=4)
-        self.assertEqual(3, lease.slot)
-
-        # A selected span preflights the same port for its extra lanes.
-        extra_function_url = harness.slot_ports(profile, 3)[1] + 2
-
-        def extra_open(_host: str, port: int, timeout: float = 0.5) -> bool:
-            return port == extra_function_url
-
-        lane0 = harness.Lease(
-            checkout="t", slot=2, port=base, project="p", http_port=http, aux_port=aux
+    def test_a_row_that_can_never_fit_is_named(self) -> None:
+        # 0.75 x 1 GiB leaves 805306368 bytes; a 1 GiB reserve can never fit.
+        profile = pool_profile(reserves={"app:a": 1073741824})
+        unfittable = harness.unfittable_rows(
+            profile,
+            worker_tasks([("a1", {"app:a"})]),
+            engine=fake_engine(limit=1073741824),
+            usage_bytes=0,
+            reserved_by_others=0,
         )
-        with mock.patch.object(harness, "port_open", side_effect=extra_open):
-            with mock.patch.object(harness, "_project_owns", return_value=False):
-                with self.assertRaises(harness.HarnessFailure) as raised:
-                    harness.plan_worker_lanes(profile, lane0, 2)
-        self.assertIn("worker lane 2", str(raised.exception))
-        self.assertIn(str(extra_function_url), str(raised.exception))
+        self.assertEqual(1, len(unfittable))
+        task, reserve, limit = unfittable[0]
+        self.assertEqual("a1", task.entry.key)
+        self.assertEqual(1073741824, reserve)
+        self.assertEqual(805306368, limit)
 
-    def test_only_filter_keeps_the_selected_row_through_dispatch(self) -> None:
-        profile, _ = harness.load_manifest(harness.MANIFEST_PATH)
-        base, http, aux = harness.slot_ports(profile, 0)
-        lease = harness.Lease(checkout="t", slot=0, port=base, project="p", http_port=http, aux_port=aux)
-        lane = harness.WorkerLane(index=0, slot=0, port_base=http, aux_port=aux)
-        entry = harness.Entry(
-            key="only-row", kind="entrypoint", data={"class": "L1", "run": "only-row"}
+
+class ProfileLaneTests(unittest.TestCase):
+    """The lease holds the profile container's lane, and nothing a row uses."""
+
+    def lanes(self, *, ports=(9000, 9049), admit="admitted"):
+        """A `lane` command that answers with one record, and records what it was asked."""
+        calls: list[list[str]] = []
+
+        def run_lane(argv: list[str], timeout: int = 300) -> subprocess.CompletedProcess:
+            calls.append(argv)
+            action = argv[2]
+            if action == "up":
+                return subprocess.CompletedProcess(
+                    argv,
+                    0,
+                    json.dumps({"lane_id": argv[3], "ports": {"first": ports[0], "last": ports[1]}}),
+                    "",
+                )
+            if action == "admit":
+                return subprocess.CompletedProcess(
+                    argv, 0 if admit == "admitted" else 1, json.dumps({"decision": admit}), ""
+                )
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        return calls, run_lane
+
+    def test_the_profile_container_takes_a_lane_block(self) -> None:
+        profile = pool_profile(first=9000, last=9349, block=50)
+        calls, run_lane = self.lanes()
+        with mock.patch.object(harness, "_run_lane", side_effect=run_lane), mock.patch.object(
+            harness, "lease_identifier", return_value="abcdef0123"
+        ), mock.patch.object(harness, "PROJECT_PREFIX", "project"):
+            lease = harness.acquire_lease(
+                profile, "00000000", profile_reserve=268435456
+            )
+        self.assertEqual(9000, lease.port)
+        self.assertEqual(9001, lease.http_port)
+        self.assertEqual(0, lease.slot)
+        self.assertEqual("00000000-pabcdef", lease.profile_lane)
+        up = calls[0]
+        self.assertIn("--port-block", up)
+        self.assertEqual("50", up[up.index("--port-block") + 1])
+        admit = calls[1]
+        self.assertEqual("268435456", admit[admit.index("--reserve-bytes") + 1])
+
+    def test_a_block_outside_the_checkout_range_is_refused(self) -> None:
+        profile = pool_profile(first=9000, last=9349, block=50)
+        calls, run_lane = self.lanes(ports=(12000, 12049))
+        with mock.patch.object(harness, "_run_lane", side_effect=run_lane):
+            with self.assertRaises(harness.HarnessFailure) as raised:
+                harness.acquire_lease(profile, "00000000", profile_reserve=268435456)
+        self.assertIn("outside this checkout's range", str(raised.exception))
+        # The block it was handed is given back, not held.
+        self.assertEqual("down", calls[-1][2])
+
+    def test_a_refused_profile_lane_is_refused_with_its_numbers(self) -> None:
+        profile = pool_profile(first=9000, last=9349, block=50)
+        calls, run_lane = self.lanes(admit="refused")
+        with mock.patch.object(harness, "_run_lane", side_effect=run_lane):
+            with self.assertRaises(harness.HarnessFailure) as raised:
+                harness.acquire_lease(profile, "00000000", profile_reserve=268435456)
+        self.assertIn("was not admitted", str(raised.exception))
+        self.assertEqual("down", calls[-1][2])
+
+    def test_a_slot_selects_a_block_inside_the_range(self) -> None:
+        profile = pool_profile(first=9000, last=9349, block=50)
+        calls, run_lane = self.lanes(ports=(9100, 9149))
+        with mock.patch.object(harness, "_run_lane", side_effect=run_lane):
+            lease = harness.acquire_lease(profile, "00000000", slot=2, profile_reserve=1)
+        self.assertEqual(2, lease.slot)
+        self.assertEqual(9100, lease.port)
+        up = calls[0]
+        self.assertEqual("9100", up[up.index("--port-base") + 1])
+        with self.assertRaises(harness.HarnessFailure):
+            harness.acquire_lease(profile, "00000000", slot=99)
+
+    def test_an_external_profile_reserves_nothing(self) -> None:
+        profile = pool_profile()
+        with mock.patch.object(harness, "_run_lane", side_effect=AssertionError("no lane expected")):
+            lease = harness.acquire_lease(profile, "00000000", port=8300, external=True)
+        self.assertEqual(8300, lease.port)
+        self.assertEqual("", lease.profile_lane)
+        self.assertFalse(lease.owned)
+
+
+class MainPoolTests(unittest.TestCase):
+    """What a run prints and refuses before anything starts."""
+
+    def fake_main(
+        self,
+        *,
+        engine=None,
+        usage=0,
+        others=0,
+        host=None,
+        blocks=4,
+        rows=6,
+        profile=None,
+        entries=None,
+        argv=(),
+        reserves=None,
+        typical=None,
+    ):
+        """Run main against fabricated readings; return (status, stdout, stderr, seen)."""
+        keys = [f"row{index}" for index in range(rows)]
+        declared = dict(reserves or {f"app:r{index}": 268435456 for index in range(rows)})
+        profile = profile or pool_profile(
+            reserves={**declared, "profile": 268435456},
+            typical=typical or {key: 10.0 for key in keys},
         )
+        built = entries or [
+            harness.Entry(
+                key=f"examples/r{index}.mjs",
+                kind="entrypoint",
+                data={"class": "L1", "run": key},
+            )
+            for index, key in enumerate(keys)
+        ]
+        worker_tasks([(key, {f"app:r{index}"}) for index, key in enumerate(keys)])
         seen: dict[str, object] = {}
 
         class FakeScheduler:
-            def __init__(self, _harnesses, _lanes, tasks, _report, _runners):
-                seen["tasks"] = [(task.entry.key, task.entry.runner) for task in tasks]
-                # The run's schedule reads the dispatch interval off the scheduler,
-                # which is the one monotonic span of the run's rows.
+            def __init__(self, _harnesses, _lanes, tasks, _report, _runners, **kwargs):
+                self.tasks = list(tasks)
+                seen["tasks"] = [task.entry.key for task in tasks]
+                seen["slots"] = len(_lanes)
+                seen["bounds"] = kwargs.get("bounds")
                 self.started_at = 0.0
-                self.finished_at = 0.0
+                self.finished_at = 1.0
+                self.peak_in_flight = len(_lanes)
+                self.idle_seconds = {"memory": 0.0}
 
             def run(self):
-                return {"only-row": ("PASS", "the selected row ran")}, []
+                return {task.entry.key: ("PASS", "the row ran") for task in self.tasks}, []
 
-        with tempfile.TemporaryDirectory(prefix="apptheory-only-") as scratch:
-            with mock.patch.object(harness, "STATE_DIR", Path(scratch)):
-                with mock.patch.object(harness, "load_manifest", return_value=(profile, [entry])):
-                    with mock.patch.object(harness, "discover", return_value={}):
-                        with mock.patch.object(harness, "validate_manifest", return_value=[]):
-                            with mock.patch.object(harness, "worker_resources", return_value=frozenset()):
-                                with mock.patch.object(harness, "acquire_lease", return_value=lease):
-                                    with mock.patch.object(
-                                        harness, "plan_worker_lanes", return_value=[lane]
-                                    ):
-                                        with mock.patch.object(harness, "build_env", return_value={}):
-                                            with mock.patch.object(harness, "write_lease"):
-                                                with mock.patch.object(harness, "preflight"):
-                                                    with mock.patch.object(harness, "prepare"):
-                                                        # main builds the runner, selects the
-                                                        # container daemon and only then
-                                                        # preflights and prepares: both new
-                                                        # steps are mocked here.
-                                                        with mock.patch.object(
-                                                            harness, "prepare_local_runner"
-                                                        ):
-                                                            with mock.patch.object(
-                                                                harness, "select_container_daemon"
-                                                            ):
-                                                                with mock.patch.object(
-                                                                    harness,
-                                                                    "census_after_rows",
-                                                                    return_value="nothing carrying m remains",
-                                                                ), mock.patch.object(
-                                                                    harness, "RowScheduler", FakeScheduler
-                                                                ):
-                                                                    out = io.StringIO()
-                                                                    with contextlib.redirect_stdout(out):
-                                                                        status = harness.main(
-                                                                            ["--only", "only-row", "--workers", "1"]
-                                                                        )
-        self.assertEqual(0, status)
-        self.assertEqual([("only-row", "only-row")], seen["tasks"])
-        self.assertIn("filter:     only-row", out.getvalue())
-        self.assertIn("only-row", out.getvalue())
-        # The census closes the run after its rows, and it is the harness's own.
-        self.assertIn("census", out.getvalue())
-        self.assertIn("nothing carrying m remains", out.getvalue())
-
-    def test_bad_workers_is_rejected_before_any_lease_or_container(self) -> None:
-        def must_not_run(*_args, **_kwargs):
-            raise AssertionError("a rejected worker request must not reach the lease or preflight")
-
-        with tempfile.TemporaryDirectory(prefix="apptheory-workers-") as scratch:
-            with mock.patch.object(harness, "STATE_DIR", Path(scratch)):
-                with mock.patch.object(harness, "discover", return_value={}):
-                    with mock.patch.object(harness, "validate_manifest", return_value=[]):
-                        with mock.patch.object(harness, "acquire_lease", side_effect=must_not_run):
-                            with mock.patch.object(harness, "preflight", side_effect=must_not_run):
-                                for value in ("0", "nope", str(harness.MAX_EXAMPLES_WORKERS + 1)):
-                                    stderr = io.StringIO()
-                                    with contextlib.redirect_stderr(stderr):
-                                        self.assertEqual(2, harness.main(["--workers", value]))
-                                    self.assertIn("EXAMPLES_WORKERS/--workers", stderr.getvalue())
-
-    def test_capacity_refusal_writes_no_lease_and_runs_no_preflight(self) -> None:
-        profile, _ = harness.load_manifest(harness.MANIFEST_PATH)
-        base, http, aux = harness.slot_ports(profile, 0)
         lease = harness.Lease(
-            checkout="t", slot=0, port=base, project="p", http_port=http, aux_port=aux
+            checkout="t", slot=0, port=9000, project="p", http_port=9001, aux_port=9002,
+            profile_lane="t-pabcdef",
         )
+        readings = {
+            "docker_engine_report": engine or fake_engine(),
+            "container_memory_readings": {},
+            "live_reservations": others,
+            "host_memory_reading": host or fake_host(),
+            "free_lane_blocks": blocks,
+            "census_after_rows": "nothing carrying m remains",
+            "verify_local_runner_parity": "the runner's own parity suite passed",
+        }
+        with tempfile.TemporaryDirectory(prefix="apptheory-pool-") as scratch:
+            with contextlib.ExitStack() as stack:
+                for name, value in (
+                    ("STATE_DIR", Path(scratch)),
+                    ("SCHEDULE_DIR", Path(scratch) / "schedule"),
+                ):
+                    stack.enter_context(mock.patch.object(harness, name, new=value))
+                stack.enter_context(mock.patch.object(harness, "acquire_lease", return_value=lease))
+                stack.enter_context(
+                    mock.patch.object(
+                        harness, "build_env", return_value={harness.HARNESS_MARKER_ENV: "ex-000000-1"}
+                    )
+                )
+                stack.enter_context(mock.patch.object(harness, "load_manifest", return_value=(profile, built)))
+                stack.enter_context(mock.patch.object(harness, "discover", return_value={}))
+                stack.enter_context(mock.patch.object(harness, "validate_manifest", return_value=[]))
+                for name in ("select_container_daemon", "write_lease", "preflight", "prepare", "release_profile_lane"):
+                    stack.enter_context(mock.patch.object(harness, name, return_value=None))
+                for name, value in readings.items():
+                    stack.enter_context(mock.patch.object(harness, name, return_value=value))
+                stack.enter_context(mock.patch.object(harness, "RowScheduler", FakeScheduler))
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    status = harness.main(list(argv))
+        return status, out.getvalue(), err.getvalue(), seen
 
-        def must_not_run(*_args, **_kwargs):
-            raise AssertionError("a capacity refusal must not write a lease or start a container")
+    def test_every_bound_is_printed_with_its_reason(self) -> None:
+        status, out, _err, seen = self.fake_main(engine=fake_engine(processors=6), blocks=4)
+        self.assertEqual(0, status)
+        for name in ("memory", "processors", "host", "ports"):
+            self.assertIn(name, out)
+        self.assertIn("NCPU", out)
+        self.assertIn("binding:", out)
+        self.assertEqual(4, seen["slots"])
 
-        with tempfile.TemporaryDirectory(prefix="apptheory-workers-") as scratch:
-            with mock.patch.object(harness, "STATE_DIR", Path(scratch)):
-                with mock.patch.object(harness, "discover", return_value={}):
-                    with mock.patch.object(harness, "validate_manifest", return_value=[]):
-                        with mock.patch.object(harness, "acquire_lease", return_value=lease):
-                            with mock.patch.object(
-                                harness,
-                                "plan_worker_lanes",
-                                side_effect=harness.HarnessFailure("no free worker lane"),
-                            ):
-                                with mock.patch.object(harness, "write_lease", side_effect=must_not_run):
-                                    with mock.patch.object(harness, "preflight", side_effect=must_not_run):
-                                        stderr = io.StringIO()
-                                        with contextlib.redirect_stderr(stderr):
-                                            self.assertEqual(2, harness.main(["--workers", "2"]))
-        self.assertIn("no free worker lane", stderr.getvalue())
+    def test_workers_caps_the_pool_and_the_bounds_decide_without_it(self) -> None:
+        status, _out, _err, seen = self.fake_main()
+        self.assertEqual(0, status)
+        self.assertEqual(4, seen["slots"])
+        status, out, _err, seen = self.fake_main(argv=("--workers", "2",))
+        self.assertEqual(0, status)
+        self.assertEqual(2, seen["slots"])
+        self.assertIn("--workers 2 is an upper bound", out)
+        # A serial request stays serial whatever the bounds would allow.
+        status, _out, _err, seen = self.fake_main(argv=("--workers", "1"))
+        self.assertEqual(0, status)
+        self.assertEqual(1, seen["slots"])
+
+    def test_a_row_that_can_never_fit_stops_the_run_before_preflight(self) -> None:
+        with mock.patch.object(harness, "preflight", side_effect=AssertionError("no preflight")):
+            status, _out, err, seen = self.fake_main(
+                rows=2, reserves={"app:r0": 10_000_000_000, "app:r1": 268435456}
+            )
+        self.assertEqual(1, status)
+        self.assertIn("can never be admitted", err)
+        self.assertIn("10000000000", err)
+        self.assertIn("9000000000", err, "the refusal prints the fraction's allowance")
+        self.assertEqual({}, seen, "the run reached dispatch")
 
 
-def worker_harnesses(count: int) -> tuple[list[harness.WorkerLane], list[harness.Harness]]:
-    """Synthetic lanes and harnesses; the scheduler never touches the network."""
+def worker_harnesses(count: int, *, profile: dict | None = None) -> tuple[list[harness.WorkerLane], list[harness.Harness]]:
+    """Synthetic slots and harnesses; a row's own lane is fabricated in the tests."""
     lanes = [
-        harness.WorkerLane(index=index, slot=-1, port_base=9000 + index * 10, aux_port=9001 + index * 10)
+        harness.WorkerLane(index=index, port_base=9000 + index * 10, aux_port=9001 + index * 10)
         for index in range(count)
     ]
     lease = harness.Lease(
         checkout="t", slot=-1, port=9000, project="p", http_port=9000, aux_port=9001
     )
     harnesses = [
-        harness.Harness(env={}, lease=lease, port_base=lane.port_base, aux_port=lane.aux_port)
+        harness.Harness(
+            env={harness.HARNESS_MARKER_ENV: "ex-000000-1"},
+            lease=lease,
+            port_base=lane.port_base,
+            aux_port=lane.aux_port,
+            workers=count,
+        )
         for lane in lanes
     ]
     return lanes, harnesses
 
 
-def worker_tasks(specs: list[tuple[str, set[str]]]) -> list[harness.RowTask]:
-    tasks = []
-    for index, (key, resources) in enumerate(specs, start=1):
-        entry = harness.Entry(key=key, kind="entrypoint", data={"class": "L1", "run": key})
-        tasks.append(
-            harness.RowTask(
-                index=index, total=len(specs), entry=entry, resources=frozenset(resources)
-            )
-        )
-    return tasks
+class FakeLanes:
+    """A lane allocator with fabricated ports, so a test never touches a daemon.
+
+    It hands out whole blocks in order, gives them back on `down`, and records every
+    call: a reservation that outlives its row, or a row that started without one, is
+    visible in `calls` and in `taken`.
+    """
+
+    def __init__(
+        self,
+        *,
+        first: int = 9000,
+        block: int = 50,
+        blocks: int = 4,
+        admitted: str = "admitted",
+    ) -> None:
+        self.block = block
+        self.free = [(first + block * index, first + block * index + block - 1) for index in range(blocks)]
+        self.admitted = admitted
+        self.taken: dict[str, tuple[int, int]] = {}
+        self.calls: list[tuple] = []
+
+    def up(self, _harness: harness.Harness, lane_id: str, block: int) -> dict:
+        self.calls.append(("up", lane_id, block))
+        if not self.free:
+            raise harness.HarnessFailure("no free port block of 50 ports was found")
+        ports = self.free.pop(0)
+        self.taken[lane_id] = ports
+        return {"lane_id": lane_id, "ports": {"first": ports[0], "last": ports[1]}}
+
+    def admit(self, _harness: harness.Harness, lane_id: str, reserve: int | None) -> dict:
+        self.calls.append(("admit", lane_id, reserve))
+        decision = self.admitted(lane_id) if callable(self.admitted) else self.admitted
+        if decision == "admitted":
+            self.taken[lane_id] = self.taken.get(lane_id, (0, 0))
+        return {
+            "decision": decision,
+            "engine": {"id": "engine-for-tests", "architecture": "arm64"},
+            "memory_limit_bytes": 10_000_000_000,
+            "usage_bytes": 1,
+            "reserved_by_others_bytes": 2,
+            "own_reserve_bytes": reserve,
+            "fraction": 0.75,
+            "waited_ms": 7,
+            "reason": "fabricated refusal" if decision != "admitted" else "",
+        }
+
+    def down(self, _harness: harness.Harness, lane_id: str) -> None:
+        self.calls.append(("down", lane_id))
+        ports = self.taken.pop(lane_id, None)
+        if ports is not None and ports != (0, 0):
+            self.free.append(ports)
+            self.free.sort()
+
+
+def build_scheduler(
+    specs: list[tuple[str, set[str]]],
+    slots: int,
+    *,
+    typical: dict | None = None,
+    reserves: dict | None = None,
+    lanes: FakeLanes | None = None,
+    runners: dict | None = None,
+    measuring: bool = False,
+) -> harness.RowScheduler:
+    """One scheduler over fabricated slots, lanes and figures."""
+    tasks = worker_tasks(specs)
+    declared = dict(reserves or {})
+    for _key, resources in specs:
+        for resource in resources:
+            if resource.startswith(("app:", "synth:", "lanes:", "mcp:", "testkit:")) or ":" in resource:
+                declared.setdefault(resource, 268435456)
+    profile = pool_profile(typical=typical or {}, reserves=declared)
+    lane_records, harnesses = worker_harnesses(slots)
+    scheduler = harness.RowScheduler(
+        harnesses,
+        lane_records,
+        tasks,
+        harness.RowReport(workers=slots),
+        runners or {},
+        profile=profile,
+        lane_root="",
+        bounds=[
+            harness.PoolBound(name="ports", limit=4, reason="fabricated"),
+        ],
+        measuring=measuring,
+    )
+    allocator = lanes or FakeLanes()
+    scheduler._lane_up = allocator.up
+    scheduler._admit = allocator.admit
+    scheduler._lane_down = allocator.down
+    scheduler.retry_seconds = 0
+    scheduler.allocator = allocator
+    return scheduler
 
 
 class WorkerSchedulerTests(unittest.TestCase):
-    """Rows run once, never overlap inside a resource, and failures propagate."""
+    """Rows run once, in an admitted lane of their own, and never overlap a key."""
 
     def test_rows_of_one_resource_never_overlap_and_each_runs_once(self) -> None:
         spans: list[tuple[str, float, float]] = []
@@ -3524,11 +3791,7 @@ class WorkerSchedulerTests(unittest.TestCase):
             ("a3", {"app:a"}),
             ("b3", {"app:b"}),
         ]
-        runners = {key: record(key) for key, _ in specs}
-        lanes, harnesses = worker_harnesses(2)
-        scheduler = harness.RowScheduler(
-            harnesses, lanes, worker_tasks(specs), harness.RowReport(workers=2), runners
-        )
+        scheduler = build_scheduler(specs, 2, runners={key: record(key) for key, _ in specs})
         with contextlib.redirect_stdout(io.StringIO()):
             results, failures = scheduler.run()
 
@@ -3549,24 +3812,83 @@ class WorkerSchedulerTests(unittest.TestCase):
             for second in spans[index + 1 :]
             if first[1] < second[2] and second[1] < first[2]
         ]
-        self.assertTrue(overlaps, "two lanes never ran independent rows at once")
+        self.assertTrue(overlaps, "two slots never ran independent rows at once")
 
-    def test_one_lane_runs_rows_in_manifest_order(self) -> None:
+    def test_one_slot_takes_the_manifest_order_when_no_figure_differs(self) -> None:
         order: list[str] = []
-
-        def record(name: str):
-            return lambda _harness: (order.append(name) or name)
-
         specs = [(f"r{index}", {f"app:{index}"}) for index in range(6)]
-        runners = {key: record(key) for key, _ in specs}
-        lanes, harnesses = worker_harnesses(1)
-        scheduler = harness.RowScheduler(
-            harnesses, lanes, worker_tasks(specs), harness.RowReport(workers=1), runners
+        scheduler = build_scheduler(
+            specs, 1, runners={key: (lambda name: (lambda _h: (order.append(name) or name)))(key) for key, _ in specs}
         )
         with contextlib.redirect_stdout(io.StringIO()):
             _, failures = scheduler.run()
         self.assertEqual([], failures)
         self.assertEqual([key for key, _ in specs], order)
+
+    def test_the_longest_chain_is_dispatched_first(self) -> None:
+        order: list[str] = []
+        # Three rows: two of one example (their chain is 20 typical seconds) and one
+        # of another (100 typical seconds alone). Manifest order would run a1 first;
+        # the chain order takes b1, because its chain is the longest unfinished one.
+        specs = [("a1", {"app:a"}), ("b1", {"app:b"}), ("a2", {"app:a"})]
+        typical = {"a1": 10.0, "a2": 10.0, "b1": 100.0}
+        runners = {key: (lambda name: (lambda _h: (order.append(name) or name)))(key) for key, _ in specs}
+        scheduler = build_scheduler(specs, 1, typical=typical, runners=runners)
+        with contextlib.redirect_stdout(io.StringIO()):
+            _, failures = scheduler.run()
+        self.assertEqual([], failures)
+        self.assertEqual(["b1", "a1", "a2"], order)
+        # The document still reports the rows in manifest order with their own ids.
+        document = harness.schedule_document(
+            scheduler.report.timings,
+            workers_requested=1,
+            workers_effective=1,
+            started_at="2026-01-01T00:00:00.000+00:00",
+            ended_at="2026-01-01T00:00:10.000+00:00",
+        )
+        self.assertEqual([1, 2, 3], [row["index"] for row in document["rows"]])
+
+    def test_the_chain_order_breaks_ties_by_manifest_index(self) -> None:
+        order: list[str] = []
+        specs = [("a1", {"app:a"}), ("b1", {"app:b"}), ("c1", {"app:c"})]
+        runners = {key: (lambda name: (lambda _h: (order.append(name) or name)))(key) for key, _ in specs}
+        scheduler = build_scheduler(specs, 1, typical={"a1": 5.0, "b1": 5.0, "c1": 5.0}, runners=runners)
+        with contextlib.redirect_stdout(io.StringIO()):
+            scheduler.run()
+        self.assertEqual(["a1", "b1", "c1"], order)
+
+    def test_the_order_never_starves_a_row(self) -> None:
+        ran: list[str] = []
+        specs = [
+            ("s1", {"app:slow"}),
+            ("s2", {"app:slow"}),
+            ("f1", {"app:fast"}),
+            ("f2", {"app:fast"}),
+            ("m1", {"app:mid"}),
+            ("m2", {"app:mid"}),
+        ]
+        typical = {"s1": 100.0, "s2": 100.0, "f1": 0.5, "f2": 0.5, "m1": 10.0, "m2": 10.0}
+        runners = {key: (lambda name: (lambda _h: (ran.append(name) or name)))(key) for key, _ in specs}
+        scheduler = build_scheduler(specs, 2, typical=typical, runners=runners)
+        with contextlib.redirect_stdout(io.StringIO()):
+            results, failures = scheduler.run()
+        self.assertEqual([], failures)
+        self.assertEqual(sorted(key for key, _ in specs), sorted(ran))
+        self.assertEqual(len(specs), len(ran))
+
+    def test_two_runs_of_one_head_dispatch_alike(self) -> None:
+        def dispatch_order() -> list[str]:
+            order: list[str] = []
+            specs = [("a1", {"app:a"}), ("b1", {"app:b"}), ("a2", {"app:a"}), ("c1", {"app:c"})]
+            runners = {key: (lambda name: (lambda _h: (order.append(name) or name)))(key) for key, _ in specs}
+            scheduler = build_scheduler(
+                specs, 1, typical={"a1": 10.0, "a2": 10.0, "b1": 30.0, "c1": 5.0}, runners=runners
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                scheduler.run()
+            return order
+
+        self.assertEqual(dispatch_order(), dispatch_order())
 
     def test_a_failed_row_is_recorded_and_the_others_still_run(self) -> None:
         def explode(_harness: harness.Harness) -> str:
@@ -3574,10 +3896,7 @@ class WorkerSchedulerTests(unittest.TestCase):
 
         specs = [("ok1", {"app:a"}), ("bad", {"app:b"}), ("ok2", {"app:c"})]
         runners = {"ok1": lambda _h: "fine", "bad": explode, "ok2": lambda _h: "fine"}
-        lanes, harnesses = worker_harnesses(2)
-        scheduler = harness.RowScheduler(
-            harnesses, lanes, worker_tasks(specs), harness.RowReport(workers=2), runners
-        )
+        scheduler = build_scheduler(specs, 2, runners=runners)
         with contextlib.redirect_stdout(io.StringIO()) as out:
             results, failures = scheduler.run()
 
@@ -3594,70 +3913,139 @@ class WorkerSchedulerTests(unittest.TestCase):
 
         specs = [("bug", {"app:a"}), ("ok", {"app:b"})]
         runners = {"bug": bug, "ok": lambda _h: "fine"}
-        lanes, harnesses = worker_harnesses(1)
-        scheduler = harness.RowScheduler(
-            harnesses, lanes, worker_tasks(specs), harness.RowReport(workers=1), runners
-        )
+        scheduler = build_scheduler(specs, 1, runners=runners)
         with contextlib.redirect_stdout(io.StringIO()):
             results, failures = scheduler.run()
         self.assertEqual(("FAIL", "RuntimeError: harness bug"), results["bug"])
         self.assertEqual(("PASS", "fine"), results["ok"])
         self.assertEqual(["bug"], [entry.key for entry, _ in failures])
 
-    def test_stop_finishes_the_in_flight_row_and_skips_the_queue(self) -> None:
-        started: list[str] = []
+    def test_a_refused_lane_leaves_the_row_pending(self) -> None:
+        # The runner refuses the first attempt for each row and admits the second.
+        refusals: dict[str, int] = {}
+        ran: list[str] = []
 
-        def slow(_harness: harness.Harness) -> str:
-            started.append("slow")
-            time.sleep(0.3)
-            return "slow"
+        def admitted(lane_id: str) -> str:
+            refusals[lane_id] = refusals.get(lane_id, 0) + 1
+            return "admitted" if refusals[lane_id] > 1 else "refused"
 
-        def queued(_harness: harness.Harness) -> str:
-            started.append("queued")
-            return "queued"
-
-        specs = [("slow", {"app:a"}), ("queued", {"app:b"})]
-        runners = {"slow": slow, "queued": queued}
-        lanes, harnesses = worker_harnesses(1)
-        scheduler = harness.RowScheduler(
-            harnesses, lanes, worker_tasks(specs), harness.RowReport(workers=1), runners
+        specs = [("a1", {"app:a"}), ("b1", {"app:b"})]
+        runners = {key: (lambda name: (lambda _h: (ran.append(name) or name)))(key) for key, _ in specs}
+        scheduler = build_scheduler(
+            specs, 1, runners=runners, lanes=FakeLanes(admitted=admitted)
         )
-        timer = threading.Timer(0.05, scheduler.stop)
-        timer.start()
-        try:
-            with contextlib.redirect_stdout(io.StringIO()):
-                results, failures = scheduler.run()
-        finally:
-            timer.cancel()
-        self.assertEqual(["slow"], started)
-        self.assertEqual({"slow": ("PASS", "slow")}, results)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            results, failures = scheduler.run()
         self.assertEqual([], failures)
+        self.assertEqual(sorted(key for key, _ in specs), sorted(ran))
+        self.assertIn("WAIT", out.getvalue())
+        self.assertIn("refused", out.getvalue())
+        # Every row was dispatched exactly once after its wait.
+        self.assertEqual({"a1": ("PASS", "a1"), "b1": ("PASS", "b1")}, results)
+        self.assertEqual(2, len(scheduler.report.timings))
 
-    def test_the_synth_row_runs_beside_an_app_row(self) -> None:
-        # The synth row works on its own copy of the tree, so it holds no app
-        # family and needs no rule to keep it from being starved: a lane may
-        # dispatch it while another lane is running an app row of any example.
-        specs = [
-            ("app1", {"app:a"}),
-            ("synth", {"synth:all"}),
-            ("app2", {"app:b"}),
-        ]
-        lanes, harnesses = worker_harnesses(2)
-        scheduler = harness.RowScheduler(
-            harnesses, lanes, worker_tasks(specs), harness.RowReport(workers=2), runners={}
+    def test_no_row_starts_without_an_admission(self) -> None:
+        ran: list[str] = []
+
+        specs = [("a1", {"app:a"})]
+        runners = {key: (lambda name: (lambda _h: (ran.append(name) or name)))(key) for key, _ in specs}
+        scheduler = build_scheduler(
+            specs, 1, runners=runners, lanes=FakeLanes(admitted="refused")
         )
-        with scheduler.cond:
-            first = scheduler._pick(0)
-            second = scheduler._pick(1)
-            self.assertEqual(("app1", "synth"), (first.entry.key, second.entry.key))
-            for task in (first, second):
-                for key in task.resources:
-                    scheduler.held.pop(key, None)
-                scheduler.active -= 1
-            third = scheduler._pick(0)
-        self.assertEqual("app2", third.entry.key)
+        scheduler.admission_attempts = 2
+        with contextlib.redirect_stdout(io.StringIO()):
+            results, failures = scheduler.run()
+        self.assertEqual([], ran, "a row ran in a lane the runner never admitted")
+        self.assertEqual(["a1"], [entry.key for entry, _ in failures])
+        self.assertEqual("FAIL", results["a1"][0])
+        self.assertIn("refused this row's lane", results["a1"][1])
+        # The row's own record carries the refusal's numbers.
+        self.assertEqual("refused", scheduler.report.timings[0].admission["decision"])
 
-    def test_second_block_rows_stay_on_the_primary_lane(self) -> None:
+    def test_the_measuring_mode_admits_every_lane_it_runs_in(self) -> None:
+        """A measured row still runs in an admitted lane, on the runner's default.
+
+        The measuring mode has no declared reserve to pass - it is measuring the
+        figures the reserves are declared from - so it must not skip admission: a
+        lane with no live reservation refuses `--lane`, and a row whose lane refuses
+        the join would measure nothing at all.
+        """
+        specs = [("a1", {"app:a"}), ("b1", {"app:b"})]
+        runners = {key: (lambda _h: "fine") for key, _ in specs}
+        allocator = FakeLanes()
+        scheduler = build_scheduler(
+            specs, 1, runners=runners, lanes=allocator, measuring=True
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
+            results, failures = scheduler.run()
+        self.assertEqual([], failures)
+        self.assertEqual({"a1", "b1"}, set(results))
+        admits = [call for call in allocator.calls if call[0] == "admit"]
+        ups = [call for call in allocator.calls if call[0] == "up"]
+        self.assertEqual(len(ups), len(admits), "a lane ran a row without being admitted")
+        for call in admits:
+            self.assertIsNone(
+                call[2], "the measuring mode passed a reserve it has not measured yet"
+            )
+        # No reserve was read either: there is nothing declared to read.
+        self.assertEqual({1: 0, 2: 0}, dict(scheduler.reserves))
+
+    def test_no_reservation_outlives_its_row(self) -> None:
+        specs = [("a1", {"app:a"}), ("b1", {"app:b"}), ("a2", {"app:a"})]
+        runners = {key: (lambda _h: "fine") for key, _ in specs}
+        allocator = FakeLanes()
+        scheduler = build_scheduler(specs, 2, runners=runners, lanes=allocator)
+        with contextlib.redirect_stdout(io.StringIO()):
+            _, failures = scheduler.run()
+        self.assertEqual([], failures)
+        ups = [call for call in allocator.calls if call[0] == "up"]
+        downs = [call for call in allocator.calls if call[0] == "down"]
+        self.assertEqual(len(specs), len(ups))
+        self.assertEqual(len(ups), len(downs))
+        self.assertEqual({}, allocator.taken, "an idle slot still held a reservation")
+        # And every reservation was released with the row that made it: the lane ids
+        # that came up are exactly the lane ids that were taken down.
+        self.assertEqual({call[1] for call in ups}, {call[1] for call in downs})
+
+    def test_no_two_in_flight_rows_share_a_port(self) -> None:
+        seen: list[tuple[int, int, float, float]] = []
+        lock = threading.Lock()
+
+        def run(row: harness.Harness) -> str:
+            started = time.monotonic()
+            # The ports a row may bind start at its base and run for its lane's
+            # whole block, so the range a row was handed is what it reports.
+            time.sleep(0.05)
+            with lock:
+                seen.append((row.port_base, row.port_base + 49, started, time.monotonic()))
+            return "fine"
+
+        specs = [(f"r{index}", {f"app:{index}"}) for index in range(4)]
+        allocator = FakeLanes(first=9000, block=50, blocks=4)
+        scheduler = build_scheduler(
+            specs, 3, runners={key: run for key, _ in specs}, lanes=allocator
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
+            _, failures = scheduler.run()
+        self.assertEqual([], failures)
+        self.assertEqual(len(seen), len(set(seen)), "two rows were handed the same ports")
+        # A base may be handed out again once the row that held it is gone; what is
+        # never true is two rows in flight on one block.
+        for index, first in enumerate(seen):
+            for second in seen[index + 1 :]:
+                if not (first[2] < second[3] and second[2] < first[3]):
+                    continue
+                self.assertTrue(
+                    first[1] < second[0] or second[1] < first[0],
+                    f"two rows in flight at once shared a port block: {first} and {second}",
+                )
+        blocks = [call for call in allocator.calls if call[0] == "up"]
+        for _action, _lane_id, block in blocks:
+            # Every lane's block covers the second block its co-residence rows open at
+            # port_base + 40, so two lanes can never be handed overlapping ports.
+            self.assertGreaterEqual(block, harness.SECOND_BLOCK_OFFSET + 10)
+
+    def test_a_second_block_row_may_take_any_slot(self) -> None:
         for name in (
             "local-iam-shared-plane",
             "local-co-residence-ca",
@@ -3665,25 +4053,34 @@ class WorkerSchedulerTests(unittest.TestCase):
             "local-co-residence-backends",
         ):
             self.assertIn("ports:second-block", harness.ROW_RESOURCES[name])
-        specs = [("second", {"ports:second-block"}), ("other", {"app:z"})]
-        lanes, harnesses = worker_harnesses(2)
-        scheduler = harness.RowScheduler(
-            harnesses, lanes, worker_tasks(specs), harness.RowReport(workers=2), runners={}
-        )
-        with scheduler.cond:
-            lane1 = scheduler._pick(1)
-            self.assertIsNotNone(lane1)
-            self.assertEqual(
-                "other", lane1.entry.key, "lane 1 must skip the second-block row"
-            )
-            self.assertIsNone(scheduler._pick(1))
-            picked = scheduler._pick(0)
-        self.assertIsNotNone(picked)
+        # No row is pinned to a lane any more: the block every lane takes covers its
+        # own second block, so a slot other than the first may take this row.
+        specs = [("second", {"ports:second-block", "app:a"}), ("other", {"app:z"})]
+        scheduler = build_scheduler(specs, 2, runners={})
+        picked = scheduler._pick()
         self.assertEqual("second", picked.entry.key)
+        self.assertFalse(hasattr(harness, "PRIMARY_LANE_ONLY"))
+
+    def test_the_synth_row_runs_beside_an_app_row(self) -> None:
+        # The synth row works on its own copy of the tree, so it holds no app family.
+        specs = [
+            ("app1", {"app:a"}),
+            ("synth", {"synth:all"}),
+            ("app2", {"app:b"}),
+        ]
+        scheduler = build_scheduler(specs, 2, runners={})
+        with scheduler.cond:
+            first = scheduler._pick()
+            second = scheduler._pick()
+            self.assertEqual(("app1", "synth"), (first.entry.key, second.entry.key))
+            for task in (first, second):
+                for key in task.resources:
+                    scheduler.held.pop(key, None)
+                scheduler.active -= 1
+            third = scheduler._pick()
+        self.assertEqual("app2", third.entry.key)
 
     def test_the_synth_row_holds_only_its_own_key(self) -> None:
-        # One install per example and the proof on the row's own copy of the tree
-        # are what let the row run beside an app row: it must hold no app family.
         app_keys = {f"app:{app}" for app in harness.APP_RUNNERS}
         self.assertEqual(frozenset({"synth:all"}), harness.ROW_RESOURCES["cdk-synth-all"])
         self.assertEqual(set(), app_keys & harness.ROW_RESOURCES["cdk-synth-all"])
@@ -3692,11 +4089,12 @@ class WorkerSchedulerTests(unittest.TestCase):
                 self.assertIn(f"app:{app}", harness.ROW_RESOURCES[name])
 
     def test_every_runner_declares_a_resource_set(self) -> None:
-        self.assertEqual(set(harness.RUNNERS), set(harness.ROW_RESOURCES))
+        for runner in harness.RUNNERS:
+            self.assertTrue(harness.worker_resources(runner), runner)
         with self.assertRaises(harness.HarnessFailure):
             harness.worker_resources("no-such-row")
 
-    def test_a_harness_defaults_to_the_primary_lane(self) -> None:
+    def test_a_harness_defaults_to_the_lease_ports(self) -> None:
         lease = harness.Lease(
             checkout="t", slot=2, port=8150, project="p", http_port=8151, aux_port=8152
         )
@@ -3704,7 +4102,86 @@ class WorkerSchedulerTests(unittest.TestCase):
         self.assertEqual(lease.http_port, plain.port_base)
         self.assertEqual(lease.aux_port, plain.aux_port)
 
+    def test_every_sub_invocation_a_row_makes_joins_its_lane(self) -> None:
+        lease = harness.Lease(
+            checkout="t", slot=0, port=8150, project="p", http_port=8151, aux_port=8152
+        )
+        row = harness.Harness(
+            env={}, lease=lease, lane="lane-alpha", lane_root="/tmp/lanes", name_prefix="lane-alpha"
+        )
+        for command in sorted(harness.LANE_JOINING_COMMANDS):
+            argv = row.joining_argv([str(harness.LOCAL_RUNNER_BIN), command, "--app", "x"])
+            self.assertIn("--lane", argv)
+            self.assertEqual("lane-alpha", argv[argv.index("--lane") + 1])
+            self.assertEqual("/tmp/lanes", argv[argv.index("--lane-root") + 1])
+            self.assertEqual("lane-alpha", argv[argv.index("--name-prefix") + 1])
+        # A command that starts nothing joins no lane, and takes no lane flag.
+        down = row.joining_argv([str(harness.LOCAL_RUNNER_BIN), "down", "--app", "x"])
+        self.assertNotIn("--lane", down)
+        self.assertIn("--name-prefix", down)
+        # Another program's argv is untouched.
+        self.assertEqual(["go", "test"], row.joining_argv(["go", "test"]))
 
+    def test_the_document_carries_the_pool_and_each_rows_admission(self) -> None:
+        specs = [("a1", {"app:a"})]
+        runners = {"a1": lambda _h: "fine"}
+        scheduler = build_scheduler(specs, 1, runners=runners)
+        with contextlib.redirect_stdout(io.StringIO()):
+            scheduler.run()
+        scheduler.idle_seconds = {"memory": 1.5, "ports": 0.0}
+        pool = harness.pool_document(scheduler.bounds, 1, scheduler)
+        document = harness.schedule_document(
+            scheduler.report.timings,
+            workers_requested=None,
+            workers_effective=1,
+            started_at="2026-01-01T00:00:00.000+00:00",
+            ended_at="2026-01-01T00:00:10.000+00:00",
+            pool=pool,
+        )
+        row = document["rows"][0]
+        self.assertEqual(268435456, row["reserve_bytes"])
+        self.assertEqual("admitted", row["admission"]["decision"])
+        self.assertEqual(268435456, row["admission"]["own_reserve_bytes"])
+        self.assertEqual(1, row["admission"]["usage_bytes"])
+        self.assertIn("lane_seconds", row["waits"])
+        self.assertEqual(1, document["pool"]["rows_in_flight_peak"])
+        self.assertEqual(["ports"], document["pool"]["binding"])
+        self.assertEqual({"memory": 1.5, "ports": 0.0}, document["pool"]["idle_seconds"])
+        self.assertEqual("ports", document["pool"]["bounds"][0]["bound"])
+        self.assertIn("reason", document["pool"]["bounds"][0])
+
+    def test_the_scheduler_attributes_each_wait_to_its_reason(self) -> None:
+        # One hundred and twenty seconds of dispatch, of which one key was held for
+        # ten (105-115). The row waited twenty seconds in all: ten for its key and ten
+        # for a free slot, and its own lane's admission is reported separately.
+        scheduler = build_scheduler([("a1", {"app:a"})], 1, runners={})
+        scheduler.started_at = 100.0
+        scheduler.holds = {"app:a": [(105.0, 115.0)]}
+        entry = harness.Entry(key="row", kind="suite", data={"class": "L1"})
+        task = harness.RowTask(index=1, total=1, entry=entry, resources=frozenset({"app:a"}))
+        waits = scheduler.waits_for(task, 0, 120.0)
+        self.assertEqual(10.0, waits["resource_seconds"])
+        self.assertEqual(10.0, waits["worker_seconds"])
+        self.assertEqual(0.0, waits["lane_seconds"])
+        self.assertAlmostEqual(
+            20.0, waits["resource_seconds"] + waits["worker_seconds"], places=3
+        )
+
+
+def worker_tasks(specs: list[tuple[str, set[str]]]) -> list[harness.RowTask]:
+    # A fabricated row is a row like any other: it declares its resource set, so the
+    # reserve lookup reads it the way it reads a manifest row's.
+    for key, resources in specs:
+        harness.ROW_RESOURCES[key] = frozenset(resources)
+    tasks = []
+    for index, (key, resources) in enumerate(specs, start=1):
+        entry = harness.Entry(key=key, kind="entrypoint", data={"class": "L1", "run": key})
+        tasks.append(
+            harness.RowTask(
+                index=index, total=len(specs), entry=entry, resources=frozenset(resources)
+            )
+        )
+    return tasks
 
 
 class DockerArchitecturePreflightTests(unittest.TestCase):
@@ -3787,170 +4264,61 @@ class DockerArchitecturePreflightTests(unittest.TestCase):
             self.assertNotIn("rm", argv, argv)
 
 
-def _slot_claim_path(state_dir: Path, slot: int) -> Path:
-    """The claim file one slot's reservation lives in (row 65's naming key)."""
-    return state_dir / "slots" / f"slot-{slot}.json"
-
-
 class RunIdentityTests(unittest.TestCase):
-    """Row 65: the run identity is part of the project/slot naming key.
+    """The run identity is part of every name a run addresses.
 
-    Two checkouts must not be able to address each other's projects, and a slot
-    must be excluded by construction (an atomic claim) instead of by a probe
-    that happens to see the ports free.
+    Two checkouts must not be able to address each other's profile container, and
+    neither may be handed the other's ports or lanes. What this harness derives is the
+    checkout's project name and this acquisition's lane id; the exclusion itself is
+    the runner's claim on a lane's port block, which the runner's own tests prove
+    against a real registry.
     """
 
-    def setUp(self) -> None:
-        self.profile, _ = harness.load_manifest(harness.MANIFEST_PATH)
-        self.state = Path(tempfile.mkdtemp(prefix="apptheory-run-identity-"))
-        self.addCleanup(shutil.rmtree, self.state, True)
-        patcher = mock.patch.object(harness, "STATE_DIR", self.state)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        self.live_pids: list[subprocess.Popen] = []
+    def test_the_profile_project_is_the_checkouts_own(self) -> None:
+        project = harness.profile_project("00000000")
+        self.assertEqual("apptheory-examples-local-00000000", project)
+        self.assertNotEqual(project, harness.profile_project("11111111"))
+        # One project per checkout, not one per run: a run finds the container its
+        # predecessor started under the same name and recreates it, instead of
+        # leaving it behind beside a new one.
+        self.assertEqual(project, harness.profile_project("00000000"))
 
-    def tearDown(self) -> None:
-        for process in self.live_pids:
-            process.terminate()
-            try:
-                process.wait(timeout=10)
-            except subprocess.TimeoutExpired:  # pragma: no cover - defensive
-                process.kill()
+    def test_the_profile_lane_carries_the_acquisition(self) -> None:
+        first = harness.profile_lane_id("00000000", "abcdef012345")
+        second = harness.profile_lane_id("00000000", "012345abcdef")
+        self.assertNotEqual(first, second)
+        self.assertTrue(first.startswith("00000000-p"), first)
+        for lane_id in (first, second):
+            self.assertRegex(lane_id, r"^[a-z0-9][a-z0-9-]{4,40}$")
+            self.assertLessEqual(len(lane_id), 41)
 
-    def live_foreign_pid(self) -> int:
-        """A live process that is not this one, standing in for another run."""
-        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
-        self.live_pids.append(process)
-        return process.pid
-
-    def claim(self, slot: int, *, checkout: str, lease_id: str, pid: int, port: int = 0) -> Path:
-        path = _slot_claim_path(self.state, slot)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(
-                {
-                    "checkout": checkout,
-                    "leaseId": lease_id,
-                    "slot": slot,
-                    "port": port,
-                    "pid": pid,
-                    "project": f"apptheory-examples-local-{checkout}-{lease_id}-s{slot}",
-                },
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
+    def test_the_lease_and_the_cap_are_gone(self) -> None:
+        # The lease serves the checkout lock and the one shared profile container.
+        fields = set(harness.Lease.__dataclass_fields__)
+        self.assertEqual(
+            {
+                "checkout", "slot", "port", "project", "http_port", "aux_port",
+                "lease_id", "profile_lane", "owned", "external", "lock_fd",
+            },
+            fields,
         )
-        return path
-
-    def test_repro_AT65_a_live_foreign_claim_keeps_its_slot_when_the_ports_are_free(self) -> None:
-        """A slot another checkout claimed is not free just because nothing listens.
-
-        The old exclusion was probe-then-bind: `port_open` said the ports were
-        free, so the run took the slot another checkout had already reserved.
-        """
-        self.claim(0, checkout="feedface", lease_id="aaaaaaaabbbb", pid=self.live_foreign_pid())
-        with mock.patch.object(harness, "port_open", return_value=False):
-            with mock.patch.object(harness, "_project_owns", return_value=False):
-                lease = harness.acquire_lease(self.profile, "00000000", slot=None, port=None, span=1)
-        self.assertNotEqual(0, lease.slot, "another checkout's live claim must keep slot s0")
-
-    def test_control_AT65_a_serial_run_reclaims_this_checkouts_own_slot(self) -> None:
-        """The run identity does not cost the serial reuse path its own container."""
-        recorded = "apptheory-examples-local-00000000-abcdef123456-s0"
-        (self.state / "lease-00000000.json").write_text(
-            json.dumps(
-                {
-                    "checkout": "00000000",
-                    "leaseId": "abcdef123456",
-                    "slot": 0,
-                    "port": harness.slot_ports(self.profile, 0)[0],
-                    "project": recorded,
-                },
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-
-        def project_owns(project: str) -> bool:
-            return project == recorded
-
-        with mock.patch.object(harness, "port_open", return_value=True):
-            with mock.patch.object(harness, "_project_owns", side_effect=project_owns):
-                self.assertTrue(
-                    harness._slot_available(self.profile, "00000000", 0, reclaim_owned=True)
-                )
-                self.assertFalse(
-                    harness._slot_available(self.profile, "00000000", 0, reclaim_owned=False)
-                )
-
-    def test_control_AT65_another_process_cannot_take_a_claimed_slot(self) -> None:
-        """The claim holds across processes: a live run keeps its slot from a rival."""
-        script = textwrap.dedent(
-            """
-            import json, sys, time
-            from pathlib import Path
-            sys.path.insert(0, sys.argv[1])
-            import run_examples_local as harness
-
-            harness.STATE_DIR = Path(sys.argv[2])
-            harness.port_open = lambda *args, **kwargs: False
-            harness._project_owns = lambda *args, **kwargs: False
-            profile, _ = harness.load_manifest(harness.MANIFEST_PATH)
-            try:
-                lease = harness.acquire_lease(profile, sys.argv[3], slot=0, port=None, span=1)
-            except harness.HarnessFailure as failure:
-                print(json.dumps({"refused": str(failure)}), flush=True)
-            else:
-                print(json.dumps({"project": lease.project}), flush=True)
-            # Stay alive so the claim is held by a live producer while the rival
-            # tries, exactly as a running harness would.
-            time.sleep(float(sys.argv[4]))
-            """
-        )
-        here = str(harness.HARNESS_DIR)
-        holder = subprocess.Popen(
-            [sys.executable, "-c", script, here, str(self.state), "00000000", "4"],
-            stdout=subprocess.DEVNULL,
-        )
-        self.addCleanup(holder.wait)
-        self.live_pids.append(holder)
-        time.sleep(0.5)
-        rival = subprocess.run(
-            [sys.executable, "-c", script, here, str(self.state), "11111111", "0"],
-            capture_output=True, text=True, timeout=120, check=False,
-        )
-        self.assertEqual(0, rival.returncode, rival.stderr)
-        rival_result = json.loads(rival.stdout.strip().splitlines()[-1])
-        self.assertIn("refused", rival_result, f"the rival took a claimed slot: {rival_result}")
-        self.assertIn("00000000", rival_result["refused"])
-
-    def test_repro_AT65_two_runs_never_share_a_project_key(self) -> None:
-        """The checkout path and the lease id are both part of the project name."""
-        first = harness.acquire_lease(self.profile, "00000000", slot=0, port=None)
-        second = harness.acquire_lease(self.profile, "00000000", slot=0, port=None)
-        self.assertNotEqual(first.project, second.project)
-        for lease in (first, second):
-            self.assertTrue(
-                lease.project.startswith("apptheory-examples-local-00000000-"),
-                f"{lease.project} does not carry the checkout key",
-            )
-            self.assertTrue(lease.project.endswith("-s0"), lease.project)
-            self.assertNotEqual(lease.lease_id, "")
-
-    def test_control_AT65_a_stale_claim_is_reclaimed_and_a_foreign_run_keeps_working(self) -> None:
-        """A claim whose owner is gone is stale: the next checkout takes the slot."""
-        stale = self.claim(0, checkout="feedface", lease_id="aaaaaaaabbbb", pid=999_999)
-        with mock.patch.object(harness, "port_open", return_value=False):
-            with mock.patch.object(harness, "_project_owns", return_value=False):
-                mine = harness.acquire_lease(self.profile, "00000000", slot=0, port=None)
-                other = harness.acquire_lease(self.profile, "11111111", slot=1, port=None)
-        held = json.loads(stale.read_text(encoding="utf-8"))
-        self.assertEqual("00000000", held["checkout"], "the stale claim was not replaced")
-        self.assertEqual(0, mine.slot)
-        self.assertEqual(1, other.slot)
-        self.assertEqual("apptheory-examples-local-11111111-" + other.lease_id + "-s1", other.project)
+        for gone in (
+            "MAX_EXAMPLES_WORKERS",
+            "SLOT_CLAIM_DIR",
+            "_claims_dir",
+            "claim_slot",
+            "release_slot_claim",
+            "read_slot_claim",
+            "plan_worker_lanes",
+            "_slot_available",
+            "_require_free_lane",
+            "PRIMARY_LANE_ONLY",
+        ):
+            self.assertFalse(hasattr(harness, gone), f"{gone} still exists")
+        # A row's own lane is the runner's, so no claim on a slot is written by hand:
+        # the harness holds no directory of its own for one.
+        self.assertFalse(hasattr(harness, "slot_claim_path"))
+        self.assertFalse(hasattr(harness, "owned_slot_project"))
 
 
 class TeardownOwnershipTests(unittest.TestCase):
@@ -4000,26 +4368,6 @@ class TeardownOwnershipTests(unittest.TestCase):
             + "\n",
             encoding="utf-8",
         )
-
-    def record_claim(self, slot: int, *, checkout: str, lease_id: str, pid: int, port: int) -> Path:
-        path = _slot_claim_path(self.state, slot)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(
-                {
-                    "checkout": checkout,
-                    "leaseId": lease_id,
-                    "slot": slot,
-                    "port": port,
-                    "pid": pid,
-                    "project": f"apptheory-examples-local-{checkout}-{lease_id}-s{slot}",
-                },
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        return path
 
     def stopped_projects(
         self,
@@ -4105,25 +4453,20 @@ class TeardownOwnershipTests(unittest.TestCase):
 
     def test_repro_ATNI4_teardown_stops_every_owned_project_not_only_the_recorded_lease(self) -> None:
         """Teardown owns every project this checkout named, not one lease's project."""
+        checkout = harness.checkout_identifier(harness.ROOT)
         base = harness.slot_ports(self.profile, 2)[0]
-        recorded = f"apptheory-examples-local-{harness.checkout_identifier(harness.ROOT)}-recorded-s2"
+        recorded = f"apptheory-examples-local-{checkout}-recorded-s2"
         self.record_lease(project=recorded, slot=2, port=base)
-        leftover = self.record_claim(
-            3,
-            checkout=harness.checkout_identifier(harness.ROOT),
-            lease_id="leftover",
-            pid=999_999,
-            port=harness.slot_ports(self.profile, 3)[0],
-        )
         stopped, status = self.stopped_projects()
         self.assertEqual(0, status)
         self.assertIn(recorded, stopped)
+        # An earlier run of this checkout named its projects after a slot, and those
+        # names are still this checkout's: teardown enumerates them too.
         self.assertIn(
-            f"apptheory-examples-local-{harness.checkout_identifier(harness.ROOT)}-leftover-s3",
+            harness.legacy_project(checkout, 3, harness.slot_ports(self.profile, 3)[0]),
             stopped,
             f"the checkout's earlier slot was left running: {stopped}",
         )
-        self.assertFalse(leftover.exists(), "a stopped slot's claim must be released")
 
     def test_repro_ATNI4_teardown_stops_a_project_no_lease_or_claim_names(self) -> None:
         """A killed run leaves a project no file names; the daemon still knows it.
@@ -4160,24 +4503,42 @@ class TeardownOwnershipTests(unittest.TestCase):
         self.assertNotIn(foreign, [argv[argv.index("-p") + 1] for argv in self.commands if "-p" in argv])
 
     def test_repro_ATNI4_teardown_refuses_a_live_producer(self) -> None:
-        """A running harness owns its containers; teardown must refuse to pull them."""
+        """A running harness owns its containers; teardown must refuse to pull them.
+
+        The lock is the proof now that no slot claim records the producer: a live run
+        holds it for its whole length, and teardown asks for it once.
+        """
         base = harness.slot_ports(self.profile, 4)[0]
         self.record_lease(
             project=f"apptheory-examples-local-{harness.checkout_identifier(harness.ROOT)}-producer-s4",
             slot=4,
             port=base,
         )
-        pid = self.live_foreign_pid()
-        self.record_claim(
-            4, checkout=harness.checkout_identifier(harness.ROOT), lease_id="producer", pid=pid, port=base
+        holder = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import fcntl,os,sys,time\n"
+                    "fd=os.open(sys.argv[1], os.O_RDWR|os.O_CREAT, 0o600)\n"
+                    "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+                    "print('held', flush=True)\n"
+                    "time.sleep(30)\n"
+                ),
+                str(self.state / f"lock-{harness.checkout_identifier(harness.ROOT)}"),
+            ],
+            stdout=subprocess.PIPE,
         )
+        self.addCleanup(holder.wait)
+        self.live_pids.append(holder)
+        self.assertEqual(b"held\n", holder.stdout.readline())
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
             with contextlib.redirect_stdout(io.StringIO()):
                 stopped, status = self.stopped_projects()
         self.assertEqual(1, status, "teardown must refuse while a producer holds the run")
         self.assertEqual([], stopped, f"teardown stopped containers anyway: {stopped}")
-        self.assertIn(str(pid), stderr.getvalue())
+        self.assertIn("still producing", stderr.getvalue())
 
     def test_repro_ATNI4_teardown_refuses_another_checkouts_project(self) -> None:
         """A recorded project another checkout named is never stopped."""
@@ -4193,18 +4554,19 @@ class TeardownOwnershipTests(unittest.TestCase):
         self.assertIn("deadbeef", stderr.getvalue())
 
     def test_control_ATNI4_teardown_leaves_other_checkouts_alone(self) -> None:
-        """The owned half still tears down while a foreign claim stays untouched."""
+        """The owned half still tears down while another checkout's project is untouched."""
         base = harness.slot_ports(self.profile, 6)[0]
         mine = f"apptheory-examples-local-{harness.checkout_identifier(harness.ROOT)}-mine-s6"
         self.record_lease(project=mine, slot=6, port=base)
-        foreign = self.record_claim(
-            7, checkout="deadbeef", lease_id="foreign", pid=999_998, port=harness.slot_ports(self.profile, 7)[0]
+        stopped, status = self.stopped_projects(
+            daemon_projects=[
+                (mine, f"127.0.0.1:{base}->8000/tcp"),
+                ("apptheory-examples-local-deadbeef-foreign-s7", f"127.0.0.1:{base + 10}->8000/tcp"),
+            ]
         )
-        stopped, status = self.stopped_projects()
         self.assertEqual(0, status)
         self.assertIn(mine, stopped)
         self.assertNotIn("apptheory-examples-local-deadbeef-foreign-s7", stopped)
-        self.assertTrue(foreign.exists(), "another checkout's claim must not be released")
         self.assertFalse(
             (self.state / f"lease-{harness.checkout_identifier(harness.ROOT)}.json").exists(),
             "the lease record must be released",

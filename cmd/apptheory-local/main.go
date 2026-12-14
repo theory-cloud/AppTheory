@@ -68,7 +68,9 @@ What each command takes:
                  --mail-host), --data-dir and the lane selection (--lane,
                  --lane-root): a plan reaches the run's own verdict on the same
                  arguments and starts nothing - no CA, no listener, no container.
-  invoke         the handler, image and event flags only.
+  invoke         the handler, image and event flags, and the lane selection
+                 (--lane, --lane-root): a harness's invoke runs inside the lane it
+                 admitted for the row, exactly as its run does.
   down           --app and the flags that locate the run's resources; it takes no
                  --lane, --lane-root, --tls, --mail or --data-dir, because it
                  starts nothing and joins no lane.
@@ -144,9 +146,13 @@ func run(args []string) int {
 		return 2
 	}
 	// plan joins a lane too: a harness plans inside its lane exactly what it then
-	// runs, so the preview reaches the same verdict on the same names.
-	if (config.lane != "" || config.laneRoot != "") && command != commandRun && command != commandSession && command != commandPlan {
-		fmt.Fprintln(os.Stderr, "apptheory-local: --lane and --lane-root are only valid on run, session and plan")
+	// runs, so the preview reaches the same verdict on the same names. invoke joins
+	// one for the same reason: a harness that admitted a lane for a row hands every
+	// command that row makes the lane, so no command reserves the runner's default
+	// a second time under an admission the harness already made.
+	if (config.lane != "" || config.laneRoot != "") &&
+		command != commandRun && command != commandSession && command != commandPlan && command != commandInvoke {
+		fmt.Fprintln(os.Stderr, "apptheory-local: --lane and --lane-root are only valid on run, session, plan and invoke")
 		return 2
 	}
 	// plan previews a TLS run, so it takes the flags that decide one: the same

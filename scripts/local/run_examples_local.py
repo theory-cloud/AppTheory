@@ -23,10 +23,21 @@ Concurrency isolation: the compose project name and the host ports are derived
 per checkout from the checkout path and the lease id, leased exclusively, and
 overridable only through this harness's ``--slot``/``--port`` options. The run
 identity is part of every name this harness addresses, so two checkouts can
-never address each other's project, and a slot is reserved by an atomic claim
-(one exclusive create) rather than by a probe that happens to see the ports
-free. Two checkouts on one host therefore never share or recreate each other's
-DynamoDB.
+never address each other's project. Two checkouts on one host therefore never
+share or recreate each other's DynamoDB.
+
+The pool: a row starts only in a lane the runner admitted for that row's reserve
+(``lane up``, ``lane admit --reserve-bytes``, the row with ``--lane``, ``lane
+down``), so a reservation never outlives its row and an idle lane holds none. The
+run sizes the pool as the smallest of four bounds, each printed with the reason
+it applied: the engine's memory limit at the contract's 0.75 fraction, the
+engine's processor count, the host's available memory against a pressure
+headroom, and the free lane blocks inside the profile's port range. ``--workers``
+is an upper bound on rows in flight, never a way past admission. Reserves are
+declared beside the rows in ``examples-local.json`` from one measurement this
+harness records (``--measure-reserves``), and the conditions are in
+``scripts/local/reserves.md``. Rows are dispatched longest-unfinished-chain
+first and reported in manifest order.
 """
 
 from __future__ import annotations
@@ -58,7 +69,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlencode, urlsplit
@@ -94,10 +105,10 @@ STATE_DIR = Path.home() / ".cache" / "apptheory-examples-local"
 # artefacts it owns, and it is never committed: Factory replays the document to
 # find the run's critical path, and any change to the schedule is decided from it.
 SCHEDULE_DIR = STATE_DIR / "schedule"
-# PROJECT_PREFIX starts every compose project this harness creates, and
-# SLOT_CLAIM_DIR holds the per-slot claims that reserve a slot atomically.
+# PROJECT_PREFIX starts every compose project this harness creates. A project is one
+# per checkout: the profile container is the only thing the lease holds, and its
+# port is a lane's block rather than a slot this harness claims by hand.
 PROJECT_PREFIX = "apptheory-examples-local"
-SLOT_CLAIM_DIR = "slots"
 
 CLASSES = ("L1", "L2", "L3", "I")
 MILESTONES = ("A3a", "A3b", "A4", "A5a", "A5b")
@@ -124,18 +135,23 @@ GO_MAIN_RE = re.compile(r"^func main\(\)", re.MULTILINE)
 GO_IGNORE_RE = re.compile(r"^//go:build\s+ignore\b", re.MULTILINE)
 DEFAULT_TIMEOUT = 900
 FAILURE_OUTPUT_LINES = 60
-# Harness-local worker concurrency. An ordinary run uses four workers; a
-# smaller station selects 1 or 2 explicitly. Four is the largest number of lanes
-# the leased port range (one slot of `stride` ports per lane) can hold on this
-# profile without reaching into another checkout's slot; each lane is one extra
-# row at a time, and rows that share mutable state stay serialized.
+# The pool is sized from admission, not from a constant: the engine's memory, the
+# engine's processors, the host's memory and the ports each cap it, and `--workers`
+# is an upper bound a caller may set. This is the number the run reports when no
+# bound was smaller, and it is never a limit.
 DEFAULT_EXAMPLES_WORKERS = 4
-MAX_EXAMPLES_WORKERS = 4
 RATE_LIMIT_TABLE = "rate-limits"
 LOCAL_RUNNER_APP = "examples/cdk/hello-world"
 # The runner binary lives in the harness-owned cache, and it is the binary the
 # daemon selection answers from: one path, one binary, one selection.
 LOCAL_RUNNER_BIN = docker_daemon.LOCAL_RUNNER_BIN
+# The runner commands a row makes that can start a container, and therefore join
+# the row's lane: `down` starts nothing and joins no lane, and `plan` joins one so
+# a preview reaches the same verdict as the run it previews.
+LANE_JOINING_COMMANDS = frozenset({"run", "session", "plan", "invoke"})
+# The runner commands that name the containers and networks they create. A row's
+# own name prefix is what makes what it started attributable to it.
+NAME_PREFIX_COMMANDS = frozenset({"run", "session", "plan", "invoke", "down"})
 MULTILANG_APP = "examples/cdk/multilang"
 LESSER_PARITY_APP = "examples/cdk/lesser-parity"
 RESTV1_APP = "examples/cdk/restv1-router"
@@ -264,10 +280,12 @@ class Entry:
 class Lease:
     """The exclusive local-profile claim this run holds.
 
-    ``slot`` selects a fixed block of ports, ``port`` is the DynamoDB endpoint,
-    and ``project`` is the compose project name. All three derive from the
-    checkout identifier unless the harness CLI overrides them, so a repository
-    copy and a reviewer's checkout cannot meet on the same container.
+    It is the checkout's own lock and its one shared profile container, and nothing
+    a row uses: every row's lane takes its own block of ports and its own
+    reservation. ``port`` is the DynamoDB endpoint and ``project`` the compose
+    project the profile container belongs to; ``profile_lane`` is the lane that
+    container is accounted in, which is how its ports and its memory are the
+    runner's to arbitrate rather than this harness's to claim.
     """
 
     checkout: str
@@ -276,10 +294,10 @@ class Lease:
     project: str
     http_port: int
     aux_port: int
-    # lease_id is this acquisition's own identity: together with the checkout
-    # path it is the naming key every project and slot claim this run makes
-    # carries, so no second run (of this checkout or another) can address them.
+    # lease_id is this acquisition's own identity: the profile lane's name carries
+    # it, so no earlier run's record can be mistaken for this one's.
     lease_id: str = ""
+    profile_lane: str = ""
     owned: bool = True
     external: bool = False
     lock_fd: int = -1
@@ -309,12 +327,70 @@ class Harness:
     # the checkout's leased range, so two rows never bind the same listener.
     port_base: int = 0
     aux_port: int = 0
+    # ``lane`` is the runner lane this row runs in, and ``lane_root`` the directory
+    # that lane lives under. A row that has one hands it to every command it makes,
+    # so no row admits itself again through the per-command default reservation.
+    lane: str = ""
+    lane_root: str = ""
+    # ``name_prefix`` is the name every container and network this row starts
+    # carries. It is the row's lane, so what a row leaves on the engine is
+    # attributable to the row that started it - which is what the reserve
+    # measurement reads and what a teardown proves.
+    name_prefix: str = ""
 
     def __post_init__(self) -> None:
         if not self.port_base:
             self.port_base = self.lease.http_port
         if not self.aux_port:
             self.aux_port = self.lease.aux_port
+
+    def joining_argv(self, argv: list[str]) -> list[str]:
+        """The argv a row's command is really run with.
+
+        Every command that can start a container joins this row's lane, and every
+        one of them carries this row's name prefix. A command that already names
+        its own prefix keeps it: a co-residence row deliberately names a second
+        stack, and the harness does not overwrite a choice the row made.
+        """
+        if not argv or not self.lane:
+            joined = list(argv)
+        else:
+            joined = list(argv)
+            if Path(joined[0]) == LOCAL_RUNNER_BIN and len(joined) > 1 and joined[1] in LANE_JOINING_COMMANDS:
+                if "--lane" not in joined:
+                    joined.extend(["--lane", self.lane])
+                    if self.lane_root:
+                        joined.extend(["--lane-root", self.lane_root])
+        if (
+            self.name_prefix
+            and joined
+            and Path(joined[0]) == LOCAL_RUNNER_BIN
+            and len(joined) > 1
+            and joined[1] in NAME_PREFIX_COMMANDS
+            and "--name-prefix" not in joined
+        ):
+            joined.extend(["--name-prefix", self.name_prefix])
+        return joined
+
+    def popen(
+        self,
+        argv: list[str],
+        *,
+        cwd: Path | None = None,
+        env: dict | None = None,
+        **kwargs,
+    ) -> subprocess.Popen:
+        """Start a long-lived child the same way ``run`` starts a command.
+
+        A row that keeps a session or a run alive for its whole length starts it
+        here, so that process carries this row's lane and name prefix exactly as a
+        short command does.
+        """
+        argv = self.joining_argv(argv)
+        child_env = dict(self.env)
+        if env:
+            child_env.update(env)
+        return subprocess.Popen(argv, cwd=str(cwd or ROOT), env=child_env, **kwargs)
 
     def run(
         self,
@@ -326,6 +402,7 @@ class Harness:
         check: bool = True,
         stdin_data: str | None = None,
     ) -> subprocess.CompletedProcess:
+        argv = self.joining_argv(argv)
         child_env = dict(self.env)
         if env:
             child_env.update(env)
@@ -700,6 +777,12 @@ def load_manifest(path: Path) -> tuple[dict, list[Entry]]:
     for key in ("composeFile", "dynamodbLocal", "ports"):
         if key not in profile:
             raise HarnessFailure(f"{path}: profile is missing {key}")
+    # The manifest's other declarations travel with the profile, so every caller
+    # that has the profile has the figures beside the rows: what each stack
+    # reserves and how long each row typically takes.
+    for key in ("reserves", "typicalSeconds"):
+        if key in raw:
+            profile[key] = raw[key]
 
     entries: list[Entry] = []
     for key, data in raw.get("entrypoints", {}).items():
@@ -837,6 +920,25 @@ def _validate_profile(root: Path, profile: dict) -> list[str]:
         errors.append("profile: stride must reserve at least three ports per slot")
     if last - first + 1 < stride:
         errors.append("profile: port range cannot hold one slot")
+    block = int(ports.get("laneBlock", 0) or 0)
+    if block <= 0:
+        errors.append("profile: ports.laneBlock must say how many ports one lane's block holds")
+    elif block < stride:
+        errors.append("profile: ports.laneBlock is smaller than one slot's stride")
+    elif block < SECOND_BLOCK_OFFSET + stride:
+        # A `ports:second-block` row starts a second co-resident run one block
+        # offset above its own base, and that block has to be inside the lane's
+        # own claim or two lanes can be handed overlapping ports.
+        errors.append(
+            f"profile: ports.laneBlock {block} does not cover the second block a "
+            f"ports:second-block row opens at +{SECOND_BLOCK_OFFSET}"
+        )
+    if block and last - first + 1 < block:
+        errors.append(f"profile: port range {first}-{last} cannot hold one lane block of {block}")
+    try:
+        declared_reserves(profile)
+    except HarnessFailure as failure:
+        errors.append(failure.message)
     return errors
 
 
@@ -1042,307 +1144,193 @@ def write_lease(lease: Lease, compose_file: Path) -> None:
         "slot": lease.slot,
         "port": lease.port,
         "project": lease.project,
+        "profileLane": lease.profile_lane,
         "composeFile": str(compose_file),
         "writtenAt": int(time.time()),
     }
     _lease_path(lease.checkout).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
-def _claims_dir() -> Path:
-    return STATE_DIR / SLOT_CLAIM_DIR
+def profile_project(checkout: str) -> str:
+    """The compose project this checkout's profile container belongs to.
 
-
-def slot_claim_path(slot: int, port: int = 0) -> Path:
-    """The claim file one addressed resource (a slot, or a pinned port) lives in."""
-    key = f"slot-{slot}" if slot >= 0 else f"port-{port}"
-    return _claims_dir() / f"{key}.json"
-
-
-def read_slot_claim(slot: int, port: int = 0) -> dict | None:
-    try:
-        return json.loads(slot_claim_path(slot, port).read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
-        return None
-
-
-def read_owned_claims(checkout: str) -> list[dict]:
-    """Every claim this checkout's key names; another checkout's are not read."""
-    claims: list[dict] = []
-    try:
-        entries = sorted(_claims_dir().glob("*.json"))
-    except OSError:
-        return claims
-    for entry in entries:
-        try:
-            claim = json.loads(entry.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if isinstance(claim, dict) and claim.get("checkout") == checkout:
-            claims.append(claim)
-    return claims
-
-
-def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
-
-
-def claim_holds_slot(claim: dict | None) -> bool:
-    """Whether a claim is held by a live producer other than this process."""
-    if not claim:
-        return False
-    pid = int(claim.get("pid", 0) or 0)
-    if pid == os.getpid():
-        # One harness process serves exactly one checkout, so a claim this
-        # process wrote is its own to replace; it is never another run's.
-        return False
-    return _pid_alive(pid)
-
-
-def claim_slot(lease: Lease, slot: int, port: int) -> dict:
-    """Reserve one slot for this run with a single exclusive create.
-
-    The claim is the exclusion: exactly one run can create the file, so two
-    checkouts that both find the ports free cannot both take the slot. A claim
-    whose producer is gone is stale and is replaced; a live claim is refused by
-    name. The claim records the run identity, so teardown can enumerate what this
-    checkout owns instead of guessing from one recorded lease.
+    One project per checkout, not one per run: the profile container is the thing
+    the lease alone serves, so a run finds the container its predecessor started
+    (with the same project name) and recreates it with an empty database instead of
+    leaving it behind and starting another beside it.
     """
-    path = slot_claim_path(slot, port)
-    claim = {
-        "checkout": lease.checkout,
-        "leaseId": lease.lease_id,
-        "project": lease.project,
-        "slot": slot,
-        "port": port,
-        "pid": os.getpid(),
-        "claimedAt": int(time.time()),
-    }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    for _attempt in range(2):
-        try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            held = read_slot_claim(slot, port)
-            if claim_holds_slot(held):
-                raise HarnessFailure(
-                    f"{project_suffix(slot, port)} is claimed by checkout {held.get('checkout')} "
-                    f"(pid {held.get('pid')}, {held.get('project')}); stop that run first or "
-                    "pick another slot"
-                ) from None
-            path.unlink(missing_ok=True)
-            continue
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(claim, handle, indent=2)
-            handle.write("\n")
-        return claim
-    raise HarnessFailure(f"{project_suffix(slot, port)} is claimed by another run")
+    return f"{PROJECT_PREFIX}-{checkout}"
 
 
-def release_slot_claim(checkout: str, slot: int, port: int = 0) -> None:
-    """Release one claim this checkout holds."""
-    claim = read_slot_claim(slot, port)
-    if claim is not None and claim.get("checkout") != checkout:
-        return
-    slot_claim_path(slot, port).unlink(missing_ok=True)
+def profile_lane_id(checkout: str, lease_id: str) -> str:
+    """The lane this run's profile container is accounted in.
 
-
-def lane_bind_ports(port_base: int, aux_port: int) -> tuple[int, ...]:
-    """Every host port one worker lane's rows may bind.
-
-    A lane's rows bind the primary HTTP listener, the lane's auxiliary listener,
-    and the next port for an unpinned Function URL (``port_base + 2``). The
-    DynamoDB endpoint is separate and shared by the run, so availability checks
-    cover these three ports; a slot's DynamoDB port is added only where the
-    harness itself would bind it.
+    It is a lane like any other: it holds a block of ports (the DynamoDB endpoint is
+    the block's first port) and it is admitted for what the profile stack reserves,
+    so the engine counts the profile container while every row's lane counts its own
+    stack. The id carries this acquisition's identity, so no earlier run's record can
+    be mistaken for it, and it is taken down with the run.
     """
-    return (port_base, aux_port, port_base + 2)
+    return f"{checkout}-p{lease_id[:6]}"
 
 
-def owned_slot_project(checkout: str, slot: int, port: int) -> str:
-    """The project this checkout already holds for one slot, if any.
+def _lane_argv(action: str, lane_id: str, lane_root: str, *extra: str) -> list[str]:
+    """One `apptheory-local lane` invocation, with this harness's lane root."""
+    argv = [str(LOCAL_RUNNER_BIN), "lane", action, "--lane-id", lane_id, *extra]
+    if lane_root:
+        argv.extend(["--lane-root", lane_root])
+    return argv
 
-    The run identity is part of every name, so "our own container" is found
-    through this checkout's own claim or recorded lease -- not through a name a
-    second run could also compute.
+
+def _run_lane(argv: list[str], timeout: int = 300) -> subprocess.CompletedProcess:
+    """Run one lane command against the daemon this process selected.
+
+    It is run with this process's own environment, which the daemon selection has
+    already pinned, so the lane is created on the same engine every row will use.
+    The command creates nothing of its own beyond the lane's directories and its
+    port-block claim, which its own `lane down` removes.
     """
-    claim = read_slot_claim(slot, port)
-    if claim is not None and claim.get("checkout") == checkout and claim.get("project"):
-        return str(claim["project"])
-    recorded = read_lease(checkout)
-    recorded_slot = None if recorded is None else recorded.get("slot")
-    if recorded_slot is not None and recorded.get("project") and int(recorded_slot) == slot:
-        return str(recorded["project"])
-    return legacy_project(checkout, slot, port)
-
-
-def _slot_available(profile: dict, checkout: str, slot: int, *, reclaim_owned: bool) -> bool:
-    """Whether one slot can be used by this lease.
-
-    A slot another checkout claimed is not available, whatever the ports say:
-    the claim is the reservation, and the port probe only catches a process this
-    harness did not start. A serial run may reclaim the checkout's own profile
-    container (preflight recreates it with an empty database). A multi-worker run
-    must not touch a container another run left behind, so every lane in its span
-    has to be genuinely free. The port check covers every port a lane can bind,
-    including the unpinned Function URL port, not just the DynamoDB/HTTP/aux
-    triple.
-    """
-    if claim_holds_slot(read_slot_claim(slot)):
-        return False
-    base, http, aux = slot_ports(profile, slot)
-    busy = any(port_open("127.0.0.1", value) for value in (base, *lane_bind_ports(http, aux)))
-    project = owned_slot_project(checkout, slot, base)
-    if reclaim_owned:
-        return (not busy) or _project_owns(project)
-    return (not busy) and not _project_owns(project)
-
-
-def _require_free_lane(
-    profile: dict, checkout: str, slot: int, *, lane_number: int, include_dynamodb: bool
-) -> None:
-    """Refuse a lane whose container or listeners another run still holds."""
-    base, http, aux = slot_ports(profile, slot)
-    project = owned_slot_project(checkout, slot, base)
-    claim = read_slot_claim(slot)
-    if claim_holds_slot(claim):
-        raise HarnessFailure(
-            f"worker lane {lane_number} needs slot s{slot}, which checkout {claim.get('checkout')} "
-            f"claimed for {claim.get('project')} (pid {claim.get('pid')}); lower EXAMPLES_WORKERS "
-            "or stop that run first"
-        )
-    if _project_owns(project):
-        raise HarnessFailure(
-            f"worker lane {lane_number} needs slot s{slot}, which {project} already owns; "
-            "lower EXAMPLES_WORKERS or stop that profile container first (a serial "
-            "--workers 1 run may reclaim this checkout's own slot)"
-        )
-    ports = (base, *lane_bind_ports(http, aux)) if include_dynamodb else lane_bind_ports(http, aux)
-    busy = [port for port in ports if port_open("127.0.0.1", port)]
-    if busy:
-        raise HarnessFailure(
-            f"worker lane {lane_number} needs ports {min(ports)}-{max(ports)}, but "
-            f"{', '.join(str(port) for port in busy)} already answered; "
-            "lower EXAMPLES_WORKERS or stop the process that holds them"
-        )
+    return subprocess.run(argv, cwd=str(ROOT), env=dict(os.environ), capture_output=True, text=True, check=False, timeout=timeout)
 
 
 def acquire_lease(
     profile: dict,
     checkout: str,
     *,
-    slot: int | None,
-    port: int | None,
-    span: int = 1,
+    slot: int | None = None,
+    port: int | None = None,
     external: bool = False,
+    lane_root: str = "",
+    profile_reserve: int | None = None,
 ) -> Lease:
-    span = max(1, int(span))
+    """Take this checkout's lease: its lock, and its one shared profile container.
+
+    The lease holds nothing a row uses. Every row's lane takes its own block of
+    ports from the runner's allocator inside the profile's range, and its own
+    reservation, so the two things left for the lease to serve are the two only this
+    checkout can hold: the lock on its local profile, and the profile container every
+    row reaches for DynamoDB.
+
+    The profile container's port is a lane's block, not a slot this harness claims by
+    hand: two checkouts, or the same checkout twice, cannot be handed the same ports
+    because the runner's claim on the block is the exclusion. It is admitted before
+    it is started, for what the profile stack declares it reserves.
+    """
     if slot is not None and port is not None:
         raise HarnessFailure("--slot and --port are mutually exclusive")
-    if slot is not None:
-        total = slot_count(profile)
-        if slot < 0 or slot >= total:
-            raise HarnessFailure(f"--slot must be within 0..{total - 1}")
-        chosen = slot
-        if span > 1 and not external:
-            # A multi-worker run must not reclaim a container another run left
-            # behind, even when the developer pinned the primary slot. Refuse
-            # before a lease is written or preflight can run `compose down -v`.
-            if chosen + span > total:
-                raise HarnessFailure(
-                    f"--slot {slot} with --workers {span} needs {span} adjacent profile slots, "
-                    f"but slot s{slot} is the last usable one; lower EXAMPLES_WORKERS"
-                )
-            for index in range(span):
-                _require_free_lane(
-                    profile,
-                    checkout,
-                    chosen + index,
-                    lane_number=index + 1,
-                    include_dynamodb=index == 0,
-                )
-        base, http, aux = slot_ports(profile, chosen)
-    elif port is not None:
+    first, last = lane_port_range(profile)
+    block = lane_block_ports(profile)
+    if port is not None:
         if port in PORT_RESERVED:
             raise HarnessFailure(f"--port {port} is reserved for {PORT_RESERVED[port]}")
-        chosen = -1
-        base, http, aux = port, port + 1, port + 2
-        if span > 1 and not external:
-            stride = int(profile["ports"]["stride"])
-            for index in range(span):
-                lane_port = http + index * stride
-                ports = (
-                    (base, *lane_bind_ports(lane_port, lane_port + 1))
-                    if index == 0
-                    else lane_bind_ports(lane_port, lane_port + 1)
-                )
-                busy = [value for value in ports if port_open("127.0.0.1", value)]
-                if busy:
-                    raise HarnessFailure(
-                        f"worker lane {index + 1} needs ports {min(ports)}-{max(ports)}, but "
-                        f"{', '.join(str(value) for value in busy)} already answered; "
-                        "lower EXAMPLES_WORKERS or stop the process that holds them"
-                    )
-    else:
-        preferred = int(checkout, 16) % slot_count(profile)
-        total = slot_count(profile)
-        chosen = -1
-        for offset in range(total):
-            candidate = (preferred + offset) % total
-            if candidate + span > total:
-                continue
-            if all(
-                _slot_available(
-                    profile,
-                    checkout,
-                    candidate + index,
-                    # Lane 0 of a serial run keeps the historical reuse path.
-                    reclaim_owned=span == 1 and index == 0,
-                )
-                for index in range(span)
-            ):
-                chosen = candidate
-                break
-        if chosen < 0:
-            if span == 1:
-                raise HarnessFailure(
-                    "no free local-profile slot; stop the containers or examples holding the range"
-                )
+        if not external and (port < first or port + block - 1 > last):
             raise HarnessFailure(
-                f"no free span of {span} adjacent local-profile slots for {span} workers; "
-                "stop the containers or examples holding the range, lower "
-                "EXAMPLES_WORKERS/--workers, or reclaim this checkout's slot with "
-                "'make examples-local-down'"
+                f"--port {port} does not start a {block}-port block inside the profile's range "
+                f"{first}-{last}: a lane's block holds every port it may bind"
             )
-        base, http, aux = slot_ports(profile, chosen)
+    if slot is not None:
+        if slot < 0 or slot >= lane_block_capacity(profile):
+            raise HarnessFailure(
+                f"--slot must be within 0..{lane_block_capacity(profile) - 1} "
+                f"(the profile's range {first}-{last} holds that many blocks of {block} ports)"
+            )
 
-    # The project name carries the run identity (this checkout's key and this
-    # acquisition's lease id), and the slot is reserved by an exclusive create:
-    # two checkouts that both see the ports free cannot both take the same slot,
-    # and neither can name the other's project. An external run starts no
-    # container, so it reserves nothing.
+    lease_id = lease_identifier()
     lease = Lease(
         checkout=checkout,
-        slot=chosen,
-        port=base,
-        project="",
-        http_port=http,
-        aux_port=aux,
-        lease_id=lease_identifier(),
+        slot=-1,
+        port=0,
+        project=profile_project(checkout),
+        http_port=0,
+        aux_port=0,
+        lease_id=lease_id,
+        external=external,
     )
-    lease.project = lease_project(lease.checkout, lease.lease_id, lease.slot, lease.port)
-    if not external:
-        claim_slot(lease, lease.slot, lease.port)
+    if external:
+        # CI supplies the profile as a service container: nothing here starts it, so
+        # nothing here reserves it either. Its port is the caller's, or the
+        # profile's own default.
+        chosen = int(port if port is not None else (profile.get("dynamodbLocal", {}) or {}).get("port", 0))
+        if chosen <= 0:
+            raise HarnessFailure("an externally managed profile needs --port")
+        lease.port, lease.http_port, lease.aux_port = chosen, chosen + 1, chosen + 2
+        lease.owned = False
+        return lease
+
+    lane_id = profile_lane_id(checkout, lease_id)
+    requested_base = port if port is not None else first + block * (slot or 0)
+    created = _run_lane(
+        _lane_argv(
+            "up",
+            lane_id,
+            lane_root,
+            "--role",
+            "profile",
+            "--port-base",
+            str(requested_base),
+            "--port-block",
+            str(block),
+            "--json",
+        )
+    )
+    if created.returncode != 0:
+        raise HarnessFailure(
+            f"the profile container's lane could not be created inside the profile's range "
+            f"{first}-{last}: {_combined_output(created).strip()}"
+        )
+    try:
+        record = json.loads(created.stdout)
+    except json.JSONDecodeError as exc:
+        _run_lane(_lane_argv("down", lane_id, lane_root))
+        raise HarnessFailure(
+            f"lane {lane_id} printed no record: {exc}", _combined_output(created)
+        ) from exc
+    ports = record.get("ports") or {}
+    lane_first, lane_last = int(ports.get("first", 0)), int(ports.get("last", 0))
+    if lane_first < first or lane_last > last:
+        _run_lane(_lane_argv("down", lane_id, lane_root))
+        raise HarnessFailure(
+            f"the runner handed the profile container the block {lane_first}-{lane_last}, which is "
+            f"outside this checkout's range {first}-{last}: the harness never binds a port another "
+            "checkout's lease covers"
+        )
+    admit_arg = ["--json", "--wait", "120s"]
+    if profile_reserve is not None:
+        admit_arg.extend(["--reserve-bytes", str(profile_reserve)])
+    admitted = _run_lane(_lane_argv("admit", lane_id, lane_root, *admit_arg))
+    decision: dict = {}
+    try:
+        decision = json.loads(admitted.stdout)
+    except json.JSONDecodeError:
+        decision = {}
+    if admitted.returncode != 0 or decision.get("decision") != "admitted":
+        _run_lane(_lane_argv("down", lane_id, lane_root))
+        raise HarnessFailure(
+            "the profile stack was not admitted: "
+            + (_decision_line(decision) if decision else _combined_output(admitted).strip())
+        )
+    lease.profile_lane = lane_id
+    lease.slot = (lane_first - first) // block
+    lease.port, lease.http_port, lease.aux_port = lane_first, lane_first + 1, lane_first + 2
     return lease
+
+
+def release_profile_lane(lease: Lease, lane_root: str = "") -> None:
+    """Take down the profile container's lane, and everything it started.
+
+    It removes exactly what that lane started - its directories, its port-block
+    claim and its reservation - and no container: the profile container's lifetime is
+    the compose project's, stopped by `--down`.
+    """
+    if not lease.profile_lane:
+        return
+    result = _run_lane(_lane_argv("down", lease.profile_lane, lane_root))
+    if result.returncode != 0:
+        print(
+            f"examples-local: lane {lease.profile_lane} was not taken down cleanly: "
+            f"{_combined_output(result).strip()}",
+            file=sys.stderr,
+        )
 
 
 def _project_owns(project: str) -> bool:
@@ -2564,9 +2552,15 @@ def run_local_runner_py(harness: Harness) -> str:
 
 
 def local_runner_prefix(harness: Harness, lang: str) -> str:
+    """The name prefix a local-runner row gives the containers it starts.
+
+    It starts with the row's own prefix, which is its lane, so the stack the row
+    puts on the engine is attributable to that row and to nothing else.
+    """
     lease = harness.lease
     slot = f"s{lease.slot}" if lease.slot >= 0 else f"p{lease.port}"
-    return f"apptheory-local-{lease.checkout}-{slot}-{lang}"
+    base = harness.name_prefix or f"apptheory-local-{lease.checkout}-{slot}"
+    return f"{base}-{lang}"
 
 
 def run_local_runner(harness: Harness, lang: str) -> str:
@@ -2594,7 +2588,7 @@ def run_local_runner(harness: Harness, lang: str) -> str:
 
     log = tempfile.NamedTemporaryFile(prefix=f"apptheory-local-{lang}-", suffix=".log", delete=False)
     try:
-        process = subprocess.Popen(
+        process = harness.popen(
             [
                 str(binary),
                 "run",
@@ -2611,8 +2605,6 @@ def run_local_runner(harness: Harness, lang: str) -> str:
                 "--name-prefix",
                 prefix,
             ],
-            cwd=str(ROOT),
-            env=harness.env,
             stdout=log,
             stderr=subprocess.STDOUT,
             start_new_session=True,
@@ -4427,10 +4419,8 @@ class McpWarmContainer:
         ]
         if stream_chunks:
             argv.append("--stream-chunks")
-        self.process = subprocess.Popen(
+        self.process = harness.popen(
             argv,
-            cwd=str(ROOT),
-            env=harness.env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -5357,9 +5347,16 @@ def ensure_cdk_app(harness: Harness, app: str) -> Path:
 
 
 def local_app_prefix(harness: Harness, name: str) -> str:
+    """One row's name prefix for a stack it starts under its own name.
+
+    It starts with the row's own prefix - its lane - so everything a row started is
+    attributable to the row, and a co-residence row's second stack never carries the
+    same names as its first.
+    """
     lease = harness.lease
     slot = f"s{lease.slot}" if lease.slot >= 0 else f"p{lease.port}"
-    return f"a4-{lease.checkout}-{slot}-{name}"
+    base = harness.name_prefix or f"a4-{lease.checkout}-{slot}"
+    return f"{base}-{name}"
 
 
 @dataclass
@@ -5608,10 +5605,8 @@ def start_local_app(
         argv.extend(["--backend", backend])
     for origin in origins:
         argv.extend(["--origin", origin])
-    process = subprocess.Popen(
+    process = harness.popen(
         argv,
-        cwd=str(ROOT),
-        env=harness.env,
         stdout=log,
         stderr=subprocess.STDOUT,
         start_new_session=True,
@@ -5827,10 +5822,8 @@ def start_local_session(
         argv.append("--mail")
     if mail_host:
         argv.extend(["--mail-host", mail_host])
-    process = subprocess.Popen(
+    process = harness.popen(
         argv,
-        cwd=str(ROOT),
-        env=harness.env,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=log,
@@ -10515,12 +10508,11 @@ EXTRA_RESOURCES: dict[str, tuple[str, ...]] = {
     "local-co-residence-backends": ("ports:second-block",),
 }
 
-# Resource keys a row may hold only on the primary lane (lane 0).
-PRIMARY_LANE_ONLY: frozenset[str] = frozenset({"ports:second-block"})
-
 # Where the `ports:second-block` rows start their second co-resident run, relative to
-# a worker lane's port base: four slots above, so it is never inside any worker lane's
-# own span (one stride) or the span a lane-allocating row uses.
+# a lane's port base: four slots above. Every lane's block is wider than this offset
+# (`ports.laneBlock`), so the second block is inside the one block that lane claimed
+# and no two lanes can be handed overlapping ports - which is why no row is pinned to
+# a particular lane any more.
 SECOND_BLOCK_OFFSET = 40
 
 def _row_resources() -> dict[str, frozenset[str]]:
@@ -10554,106 +10546,394 @@ def worker_resources(runner: str) -> frozenset[str]:
     return resources
 
 
+# --- what a row's stack reserves ---------------------------------------------
+#
+# The contract (local-harness-lane v0.2, the reserves rule) fixes the shape: each
+# harness declares what its stack reserves, from one measurement it records in its
+# own repository; an explicit zero is not a declaration and is refused; the runner
+# holds no figure for any application and applies its default only to a process
+# that declares nothing. The figures live in the manifest beside the rows, and
+# `scripts/local/reserves.md` records the conditions they were measured under.
+#
+# A row declares one reserve per *stack* it can put on the engine - an app family,
+# a standalone example's own key, or the synth row's copy of the tree. A row that
+# holds two keys (a row that also opens a second co-resident run of its own app)
+# is admitted on the largest of its declarations: the declaration is already the
+# family's measured peak with the headroom the note records, and the measurement
+# covered that family's heaviest row, which is the one starting two stacks.
+RESERVE_BYTES_KEY = "bytes"
+
+
+def declared_reserves(profile: dict) -> dict[str, int]:
+    """The reserves the manifest declares, validated as declarations.
+
+    An explicit zero (or a negative figure) is refused, exactly as the runner
+    refuses it: a stack that reserves nothing is a stack nobody measured. A key
+    with no entry at all is not a declaration either, and the row that holds it
+    fails closed before anything starts - which is what ``row_reserve`` raises.
+    """
+    declared = profile.get("reserves") or {}
+    figures = declared.get(RESERVE_BYTES_KEY) or {}
+    if not isinstance(figures, dict):
+        raise HarnessFailure(
+            f"profile: reserves.{RESERVE_BYTES_KEY} must map a resource key to bytes, "
+            f"got {type(figures).__name__}"
+        )
+    reserves: dict[str, int] = {}
+    for key, value in figures.items():
+        try:
+            reserve = int(value)
+        except (TypeError, ValueError) as exc:
+            raise HarnessFailure(f"profile: reserve for {key} is not a number of bytes: {value!r}") from exc
+        if reserve <= 0:
+            raise HarnessFailure(
+                f"profile: reserve for {key} is {reserve}; a reserve is at least one byte and an "
+                "explicit zero is not a declaration"
+            )
+        reserves[str(key)] = reserve
+    return reserves
+
+
+def row_reserve(profile: dict, runner: str, resources: frozenset[str] | None = None) -> int:
+    """The bytes one row's stack reserves; a row with no declaration fails closed.
+
+    ``resources`` is the set the row already holds - what the scheduler carries on
+    the task it built from the manifest - so a reserve is read for exactly the keys
+    the row will take. A caller that passes nothing gets the manifest's own set for
+    the runner, which is what a preflight reads.
+    """
+    reserves = declared_reserves(profile)
+    held = worker_resources(runner) if resources is None else frozenset(resources)
+    keys = sorted(held & set(reserves))
+    declared = len(keys)
+    if declared == 0:
+        missing = sorted(held)
+        raise HarnessFailure(
+            f"{runner}: no declared reserve for {', '.join(missing)}; measure the stack and "
+            "declare its reserve in scripts/local/examples-local.json before it may run"
+        )
+    return max(reserves[key] for key in keys)
+
+
+def dataset_typical_seconds(profile: dict) -> dict[str, float]:
+    """The typical seconds each row carries from a recorded measurement.
+
+    It is a figure the manifest carries, used for dispatch order only: never to
+    decide whether a row runs, and never learned from a previous run, so two runs
+    of one head dispatch rows in the same order.
+    """
+    figures = profile.get("typicalSeconds") or {}
+    if not isinstance(figures, dict):
+        raise HarnessFailure("profile: typicalSeconds must map a runner to seconds")
+    typical: dict[str, float] = {}
+    for runner, value in figures.items():
+        try:
+            seconds = float(value)
+        except (TypeError, ValueError) as exc:
+            raise HarnessFailure(f"profile: typicalSeconds for {runner} is not a number: {value!r}") from exc
+        if seconds < 0:
+            raise HarnessFailure(f"profile: typicalSeconds for {runner} is negative: {seconds}")
+        typical[str(runner)] = seconds
+    return typical
+
+
 @dataclass(frozen=True)
 class WorkerLane:
-    """One worker's port block. Lane 0 is today's slot."""
+    """One worker slot of the pool.
+
+    A slot owns no ports and no reservation of its own: the lane each row runs in
+    is created for that row, holds its block of ports and its reservation while the
+    row runs, and is taken down with it. The slot is the index a row reports on and
+    the ports a serial run's own checks use, which is what today's slot was.
+    """
 
     index: int
-    slot: int
     port_base: int
     aux_port: int
 
 
 def parse_workers(value: str) -> int:
-    """Validate ``EXAMPLES_WORKERS``/``--workers`` before anything is allocated."""
+    """Validate ``--workers`` before anything is allocated.
+
+    It is an upper bound on how many rows may be in flight, never a way past
+    admission: the pool is what the bounds allow, and ``--workers`` only takes rows
+    away from it.
+    """
     text = str(value).strip()
     try:
         count = int(text, 10)
     except ValueError as exc:
-        raise HarnessFailure(
-            f"EXAMPLES_WORKERS/--workers must be a whole number, got {value!r}"
-        ) from exc
+        raise HarnessFailure(f"--workers must be a whole number, got {value!r}") from exc
     if count < 1:
-        raise HarnessFailure(f"EXAMPLES_WORKERS/--workers must be at least 1, got {count}")
-    if count > MAX_EXAMPLES_WORKERS:
-        raise HarnessFailure(
-            f"EXAMPLES_WORKERS/--workers {count} is above the harness maximum of "
-            f"{MAX_EXAMPLES_WORKERS} lanes (one port slot each); lower it"
-        )
+        raise HarnessFailure(f"--workers must be at least 1, got {count}")
     return count
 
 
-def plan_worker_lanes(profile: dict, lease: Lease, requested: int) -> list[WorkerLane]:
-    """Reserve one free port block per worker before preflight changes state.
-
-    Lane 0 is the primary slot; each extra lane takes the next slot in the
-    profile's range. A multi-worker run requires every lane in its span --
-    including a pinned primary -- to have free listeners and to own no compose
-    project another run left behind. A serial run keeps the historical reuse
-    path and can reclaim this checkout's own primary container. Nothing is
-    started here, so an occupied or over-capacity request is refused before a
-    lease is written, a container is created or a port is claimed.
-    """
-    lanes = [WorkerLane(index=0, slot=lease.slot, port_base=lease.http_port, aux_port=lease.aux_port)]
-    stride = int(profile["ports"]["stride"])
-    total = slot_count(profile)
-
-    if requested > 1 and lease.slot >= 0 and lease.slot + requested > total:
+def lane_block_ports(profile: dict) -> int:
+    """How many ports one lane's block holds."""
+    block = int((profile.get("ports") or {}).get("laneBlock", 0) or 0)
+    if block <= 0:
         raise HarnessFailure(
-            f"--workers {requested} needs {requested} adjacent profile slots, but "
-            f"slot s{lease.slot} is the last usable one; lower EXAMPLES_WORKERS"
+            "profile: ports.laneBlock must say how many ports one lane's block holds"
         )
+    return block
 
-    if requested > 1:
-        # The primary lane is part of the multi-worker span. A pinned primary
-        # that still holds a fixture must be refused here, before preflight can
-        # run `compose down -v` on it.
-        if lease.slot >= 0:
-            _require_free_lane(
-                profile,
-                lease.checkout,
-                lease.slot,
-                lane_number=1,
-                include_dynamodb=not lease.external,
-            )
-        else:
-            ports = ((lease.port, *lane_bind_ports(lease.http_port, lease.aux_port))
-                     if not lease.external
-                     else lane_bind_ports(lease.http_port, lease.aux_port))
-            busy = [port for port in ports if port_open("127.0.0.1", port)]
-            if busy:
-                raise HarnessFailure(
-                    f"worker lane 1 needs ports {min(ports)}-{max(ports)}, but "
-                    f"{', '.join(str(port) for port in busy)} already answered; "
-                    "lower EXAMPLES_WORKERS or stop the process that holds them"
-                )
 
-    for index in range(1, requested):
-        if lease.slot >= 0:
-            slot = lease.slot + index
-            base, http, aux = slot_ports(profile, slot)
-            _require_free_lane(
-                profile,
-                lease.checkout,
-                slot,
-                lane_number=index + 1,
-                include_dynamodb=False,
+def lane_port_range(profile: dict) -> tuple[int, int]:
+    """The ports every lane of this checkout's lease is taken from."""
+    ports = profile.get("ports") or {}
+    return int(ports["first"]), int(ports["last"])
+
+
+def lane_block_capacity(profile: dict) -> int:
+    """How many lane blocks the profile's port range holds."""
+    first, last = lane_port_range(profile)
+    return (last - first + 1) // lane_block_ports(profile)
+
+
+def free_lane_blocks(profile: dict, *, held: tuple[tuple[int, int], ...] = ()) -> int:
+    """How many lane blocks are free right now, inside the profile's range.
+
+    A block is free when none of its ports answers and it does not overlap a block
+    this run already holds (the profile container's). The reading is the honest one:
+    a listener that is not this run's - a leftover container, another harness'
+    service - takes its block out of the count, which is exactly what the runner's
+    allocator would find when it scanned.
+    """
+    first, last = lane_port_range(profile)
+    block = lane_block_ports(profile)
+    free = 0
+    for start in range(first, last + 2 - block, block):
+        end = start + block - 1
+        if any(not (end < low or start > high) for low, high in held):
+            continue
+        if all(not port_open("127.0.0.1", port) for port in range(start, end + 1)):
+            free += 1
+    return free
+
+
+# --- the bounds the pool is sized by ------------------------------------------
+#
+# The pool is the largest number of rows for which every row holds an admission,
+# within four bounds and the caller's. Each bound is computed with the numbers it
+# used, and the run prints every one of them with the reason it applied, so a
+# reader can see which bound was the smaller and why.
+HOST_PRESSURE_FRACTION = 0.15
+HOST_ROW_BYTES = 512 * 1024 * 1024
+LANE_ADMISSION_FRACTION = 0.75
+ADMISSION_WAIT_SECONDS = 20
+ADMISSION_RETRY_SECONDS = 2.0
+# How many times one row is offered again after a refusal before the run records it
+# as a failure: a permanent shortage is a verdict, not a hang.
+ADMISSION_ATTEMPTS = 60
+
+
+@dataclass(frozen=True)
+class PoolBound:
+    """One bound on the pool: its name, the rows it allows, and why."""
+
+    name: str
+    limit: int
+    reason: str
+
+
+def host_memory_reading(harness: Harness) -> dict:
+    """The host's memory, as the operating system reports it.
+
+    The builds run on the host - ``npm ci``, TypeScript, the CDK synth, ``go build``
+    - so the host's own memory is read beside the engine's. On Darwin the reading is
+    ``vm_stat``'s free, inactive and speculative pages, which is the memory the
+    system can hand out without swapping; on Linux it is ``MemAvailable``, which is
+    the same quantity the kernel keeps for that purpose.
+    """
+    if sys.platform == "darwin":
+        total = int(harness.run(["sysctl", "-n", "hw.memsize"]).stdout.strip())
+        page_size = int(harness.run(["sysctl", "-n", "hw.pagesize"]).stdout.strip())
+        stats = harness.run(["vm_stat"]).stdout
+        available = parse_vm_stat(stats, page_size)
+        source = "vm_stat free + inactive + speculative pages"
+    else:
+        info = {}
+        for line in harness.run(["cat", "/proc/meminfo"]).stdout.splitlines():
+            name, _, value = line.partition(":")
+            fields = value.split()
+            if fields:
+                info[name.strip()] = int(fields[0]) * 1024
+        total = info.get("MemTotal", 0)
+        available = info.get("MemAvailable", 0)
+        source = "/proc/meminfo MemAvailable"
+    if total <= 0 or available < 0:
+        raise HarnessFailure(
+            f"the host reported {total} bytes of memory with {available} available"
+        )
+    return {"totalBytes": total, "availableBytes": available, "source": source}
+
+
+def parse_vm_stat(text: str, page_size: int) -> int:
+    """The memory ``vm_stat`` says is available: free, inactive and speculative pages."""
+    available_pages = 0
+    wanted = ("Pages free", "Pages inactive", "Pages speculative")
+    for line in text.splitlines():
+        name, _, value = line.partition(":")
+        if name.strip() in wanted:
+            pages = value.strip().rstrip(".").replace(" ", "")
+            try:
+                available_pages += int(pages)
+            except ValueError as exc:
+                raise HarnessFailure(f"vm_stat reported {line.strip()!r}") from exc
+    if available_pages <= 0:
+        raise HarnessFailure("vm_stat reported no free, inactive or speculative pages")
+    return available_pages * page_size
+
+
+def host_bound(host: dict) -> PoolBound:
+    """How many rows the host's own memory allows."""
+    pressure = int(HOST_PRESSURE_FRACTION * host["totalBytes"])
+    headroom = max(0, host["availableBytes"] - pressure)
+    rows = headroom // HOST_ROW_BYTES
+    return PoolBound(
+        name="host",
+        limit=int(rows),
+        reason=(
+            f"the host reports {host['availableBytes']} bytes available ({host['source']}) against "
+            f"{host['totalBytes']} total; {HOST_PRESSURE_FRACTION:.0%} of it ({pressure} bytes) is kept "
+            f"as pressure headroom and no row starts below it, so {headroom} bytes are left, which is "
+            f"{int(rows)} rows at {HOST_ROW_BYTES} bytes each (the builds run on the host)"
+        ),
+    )
+
+
+def pool_bounds(
+    profile: dict,
+    tasks: list[RowTask],
+    *,
+    engine: dict,
+    usage_bytes: int,
+    reserved_by_others: int,
+    host: dict,
+    free_blocks: int,
+    requested: int | None,
+    measuring: bool = False,
+) -> list[PoolBound]:
+    """Every bound on the pool, with the numbers each used.
+
+    The memory bound is the contract's arithmetic (L4): the engine's limit, the
+    engine's usage when the run started, the live reservations of lanes that are not
+    this run's, and the reserves of the rows pending. The largest number of rows is
+    the longest run of smallest pending reserves that still fits, because those are
+    the rows that fit most cheaply.
+    """
+    # The measuring mode runs one row at a time and consults no reserve: the figures
+    # it is about to produce are what the reserves become, so there is nothing to
+    # admit against yet.
+    reserves = (
+        [] if measuring else sorted(row_reserve(profile, task.entry.runner) for task in tasks)
+    )
+    limit = int(LANE_ADMISSION_FRACTION * engine["memoryLimitBytes"])
+    spent = usage_bytes + reserved_by_others
+    fits = 0
+    for reserve in reserves:
+        if spent + reserve > limit:
+            break
+        spent += reserve
+        fits += 1
+    reason = (
+        "the measuring mode runs one row at a time and consults no reserve: it is "
+        "measuring the figures the reserves are declared from"
+        if measuring
+        else (
+            f"floor({LANE_ADMISSION_FRACTION:.2f} x {engine['memoryLimitBytes']}) = {limit} bytes; "
+            f"usage when the run started {usage_bytes} + live reservations of lanes that are not this "
+            f"run's {reserved_by_others} leaves {max(0, limit - usage_bytes - reserved_by_others)}; "
+            f"{fits} of the {len(reserves)} pending reserves fit it ({spent - usage_bytes - reserved_by_others} bytes)"
+        )
+    )
+    memory = PoolBound(name="memory", limit=max(1, fits) if measuring else fits, reason=reason)
+    processors = PoolBound(
+        name="processors",
+        limit=int(engine["processors"]),
+        reason=(
+            f"the engine reports {engine['processors']} processors (NCPU); the rows' containers run on "
+            "the engine, not on the host, so the engine's count is the one that bounds the pool"
+        ),
+    )
+    ports = PoolBound(
+        name="ports",
+        limit=int(free_blocks),
+        reason=(
+            f"the profile's range {lane_port_range(profile)[0]}-{lane_port_range(profile)[1]} holds "
+            f"{lane_block_capacity(profile)} blocks of {lane_block_ports(profile)} ports, one of them this "
+            f"run's profile container's; {free_blocks} are free now, and a block covers its own "
+            f"ports:second-block range at +{SECOND_BLOCK_OFFSET}"
+        ),
+    )
+    bounds = [memory, processors, host_bound(host), ports]
+    if requested is not None:
+        bounds.append(
+            PoolBound(
+                name="workers",
+                limit=int(requested),
+                reason=f"--workers {requested} is an upper bound on rows in flight, whatever the other bounds allow",
             )
-            claim_slot(lease, slot, base)
-        else:
-            slot = -1
-            http = lease.http_port + index * stride
-            base, aux = http - 1, http + 1
-            ports = lane_bind_ports(http, aux)
-            busy = [port for port in ports if port_open("127.0.0.1", port)]
-            if busy:
-                raise HarnessFailure(
-                    f"worker lane {index + 1} needs ports {min(ports)}-{max(ports)}, but "
-                    f"{', '.join(str(port) for port in busy)} already answered; "
-                    "lower EXAMPLES_WORKERS or stop the process that holds them"
-                )
-        lanes.append(WorkerLane(index=index, slot=slot, port_base=http, aux_port=aux))
-    return lanes
+        )
+    return bounds
+
+
+def unfittable_rows(
+    profile: dict,
+    tasks: list[RowTask],
+    *,
+    engine: dict,
+    usage_bytes: int,
+    reserved_by_others: int,
+) -> list[tuple[RowTask, int, int]]:
+    """The rows whose reserve alone exceeds what the fraction leaves.
+
+    Such a row can never be admitted, whatever else finishes, so the run stops
+    before anything starts rather than waiting on an admission that cannot come. It
+    returns each row with its reserve and the fraction's allowance, which is what the
+    refusal prints.
+    """
+    limit = int(LANE_ADMISSION_FRACTION * engine["memoryLimitBytes"])
+    unfittable: list[tuple[RowTask, int, int]] = []
+    for task in tasks:
+        reserve = row_reserve(profile, task.entry.runner)
+        if usage_bytes + reserved_by_others + reserve > limit:
+            unfittable.append((task, reserve, limit))
+    return unfittable
+
+
+def pool_size(bounds: list[PoolBound]) -> int:
+    """The pool: the smallest bound, and no fewer than one row."""
+    return max(1, min(bound.limit for bound in bounds))
+
+
+def pool_document(bounds: list[PoolBound], size: int, scheduler: "RowScheduler") -> dict:
+    """The pool's decisions as the schedule document carries them."""
+    smallest = min((bound.limit for bound in bounds), default=size)
+    return {
+        "size": size,
+        "binding": [bound.name for bound in bounds if bound.limit == smallest],
+        "bounds": [
+            {"bound": bound.name, "limit": bound.limit, "reason": bound.reason}
+            for bound in bounds
+        ],
+        "rows_in_flight_peak": scheduler.peak_in_flight,
+        "idle_seconds": {
+            name: round(seconds, 3) for name, seconds in scheduler.idle_seconds.items()
+        },
+    }
+
+
+def print_pool(bounds: list[PoolBound], size: int) -> None:
+    """Print every bound, the rows it allows and the reason it was applied."""
+    binding = [bound.name for bound in bounds if bound.limit == min(b.limit for b in bounds)]
+    print(f"  pool:       {size} row(s) in flight, within {len(bounds)} bound(s)")
+    for bound in bounds:
+        mark = "*" if bound.name in binding else " "
+        print(f"    {mark} {bound.name:<11} {bound.limit:>3} rows  {bound.reason}")
+    if binding:
+        print(f"  binding:    {', '.join(binding)}")
 
 
 def merge_intervals(intervals: list[tuple[float, float]]) -> list[tuple[float, float]]:
@@ -10705,11 +10985,17 @@ class RowTiming:
     end: str
     seconds: float
     status: str
-    # waits: what the row waited for, before it ran - a resource key, the primary
-    # worker, any worker, and the runner's own admission.
+    # waits: what the row waited for, before it ran - a resource key, any free
+    # slot, and the seconds its own lane took to be admitted.
     waits: dict = field(default_factory=dict)
     # work: its own seconds, split into setup, execution and cleanup.
     work: dict = field(default_factory=dict)
+    # reserve_bytes is what this row's stack declared, and admission is the
+    # runner's decision for the lane it ran in, with every number it carried.
+    reserve_bytes: int = 0
+    lane_id: str = ""
+    admission: dict = field(default_factory=dict)
+    admission_wait_seconds: float = 0.0
 
     def as_document(self) -> dict:
         return {
@@ -10718,12 +11004,16 @@ class RowTiming:
             "runner": self.runner,
             "resources": list(self.resources),
             "lane": self.lane,
+            "lane_id": self.lane_id,
+            "reserve_bytes": self.reserve_bytes,
             "start": self.start,
             "end": self.end,
             "seconds": round(self.seconds, 3),
             "status": self.status,
             "waits": dict(self.waits),
             "work": dict(self.work),
+            "admission": dict(self.admission),
+            "admission_wait_seconds": round(self.admission_wait_seconds, 3),
         }
 
 
@@ -10754,6 +11044,20 @@ class RowReport:
                 flush=True,
             )
 
+    def refused(self, task: RowTask, lane: WorkerLane, reason: str) -> None:
+        """Report a row whose lane could not be admitted: it stays pending.
+
+        A refusal is not a row result - the row has not run - so it is printed as a
+        wait, naming the numbers the runner refused it with, and it appears in the
+        schedule document's admission record when the row is finally dispatched.
+        """
+        with self.lock:
+            print(
+                f"  [{task.index:>2}/{task.total}] {task.entry.label:<64} "
+                f"{task.entry.class_name:<3} WAIT{self._lane(lane)}  {reason}",
+                flush=True,
+            )
+
     def finish(
         self,
         task: RowTask,
@@ -10764,6 +11068,11 @@ class RowReport:
         seconds: float,
         waits: dict | None = None,
         work: dict | None = None,
+        *,
+        reserve: int = 0,
+        lane_id: str = "",
+        admission: dict | None = None,
+        admission_wait_seconds: float = 0.0,
     ) -> None:
         suffix = f"  [{seconds:.1f}s{self._lane(lane)}]"
         block = [
@@ -10791,18 +11100,325 @@ class RowReport:
                     status=status,
                     waits=dict(waits or {}),
                     work=dict(work or {}),
+                    reserve_bytes=reserve,
+                    lane_id=lane_id,
+                    admission=dict(admission or {}),
+                    admission_wait_seconds=admission_wait_seconds,
                 )
             )
             print("\n".join(block), flush=True)
 
 
-class RowScheduler:
-    """Run rows across lanes, one row per lane, honouring resource keys.
+# --- the reserve measurement ---------------------------------------------------
+#
+# Measuring a stack's reserve is reading the engine while one row of it runs: the
+# peak its own containers reached, identified by the name prefix that row gave them
+# (its lane), so a stack another harness is running at the same time is never
+# counted here. The command that does it is the harness's own measuring mode,
+# `--measure-reserves`.
+MEMORY_SAMPLE_SECONDS = 1.0
 
-    Dispatch order is the manifest order: a lane always takes the lowest-index
-    pending row whose resources are free. A row whose key is held waits, so two
-    rows that drive the same example never overlap and the row set is exactly
-    the manifest's rows, each once.
+_MEMORY_UNITS = {
+    "B": 1,
+    "KiB": 1024,
+    "MiB": 1024**2,
+    "GiB": 1024**3,
+    "TiB": 1024**4,
+}
+
+
+def parse_memory_bytes(value: str) -> int:
+    """The bytes in one engine memory reading, such as ``212.5MiB``."""
+    text = str(value).strip()
+    match = re.match(r"^([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z]+)$", text)
+    if match is None:
+        raise HarnessFailure(f"the engine reported the memory reading {value!r}, which is not a size")
+    amount, unit = match.groups()
+    if unit not in _MEMORY_UNITS:
+        raise HarnessFailure(f"the engine reported the memory unit {unit!r}, which this harness does not read")
+    return int(round(float(amount) * _MEMORY_UNITS[unit]))
+
+
+def docker_engine_report(harness: Harness) -> dict:
+    """The engine's own identity, its memory limit and its processor count.
+
+    It is the daemon's answer, not the host's: the rows' containers run on the
+    engine, so the engine's processors are the ones that bound the pool, and the
+    host's number is recorded beside it only to say why it does not.
+    """
+    result = harness.run(
+        ["docker", "info", "--format", "{{.ID}}|{{.MemTotal}}|{{.NCPU}}|{{.Architecture}}"],
+        check=False,
+    )
+    if result.returncode != 0:
+        raise HarnessFailure(
+            "the container daemon did not report its identity", _combined_output(result)
+        )
+    fields = [field.strip() for field in result.stdout.strip().split("|")]
+    if len(fields) != 4:
+        raise HarnessFailure(
+            f"the daemon reported {result.stdout.strip()!r}, which is not an identity, a memory "
+            "limit, a processor count and an architecture"
+        )
+    engine_id, memory_limit, processors, architecture = fields
+    try:
+        limit = int(memory_limit)
+        count = int(processors)
+    except ValueError as exc:
+        raise HarnessFailure(
+            f"the daemon reported memory {memory_limit!r} and {processors!r} processors"
+        ) from exc
+    if not engine_id or limit <= 0 or count <= 0:
+        raise HarnessFailure(
+            f"the daemon reported identity {engine_id!r}, {limit} bytes and {count} processors"
+        )
+    return {
+        "id": engine_id,
+        "memoryLimitBytes": limit,
+        "processors": count,
+        "architecture": architecture,
+    }
+
+
+def live_reservations(harness: Harness, lease: Lease) -> int:
+    """What the other lanes on this engine hold, in bytes, right now.
+
+    The registry is the runner's: a record whose owner is gone is ignored, exactly as
+    the runner ignores it, and an unreadable record is counted conservatively, which
+    is what the runner does when it decides an admission. This run's own profile lane
+    is left out, because its reserve is the reservation this run just made.
+    """
+    result = harness.run(
+        [str(LOCAL_RUNNER_BIN), "lane", "arbiter", "--json"] + (
+            ["--lane-root", harness.lane_root] if harness.lane_root else []
+        ),
+        check=False,
+    )
+    if result.returncode != 0:
+        raise HarnessFailure(
+            "the runner could not report its reservation registry", _combined_output(result)
+        )
+    try:
+        report = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise HarnessFailure(
+            f"the registry report is not JSON: {exc}", _combined_output(result)
+        ) from exc
+    total = 0
+    for record in report.get("records") or []:
+        lane_id = str((record.get("record") or {}).get("lane_id") or "")
+        if lane_id and lane_id == lease.profile_lane:
+            continue
+        if lane_id and lane_id.startswith(harness.env.get(HARNESS_MARKER_ENV, "\0")):
+            continue
+        if not record.get("live"):
+            continue
+        total += int(record.get("counted_bytes", 0))
+    return total
+
+
+def container_memory_readings(harness: Harness) -> dict[str, int]:
+    """Every running container's own memory, as the engine reports it now.
+
+    The reading is the engine's own answer, in the same form the runner's admission
+    reads (`docker stats --no-stream`), so a harness figure and the runner's figure
+    are the same number and not two approximations of it.
+    """
+    result = harness.run(
+        ["docker", "stats", "--no-stream", "--format", "{{.Name}}|{{.MemUsage}}"],
+        check=False,
+    )
+    if result.returncode != 0:
+        raise HarnessFailure(
+            "the engine could not report its containers' memory", _combined_output(result)
+        )
+    readings: dict[str, int] = {}
+    for line in result.stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        name, separator, usage = line.partition("|")
+        if not separator:
+            continue
+        used = usage.partition("/")[0].strip()
+        if used in ("", "--"):
+            # A container the engine has not sampled yet is not a zero: it is a
+            # reading this sample does not have.
+            continue
+        readings[name.strip()] = parse_memory_bytes(used)
+    return readings
+
+
+class RowMemorySampler:
+    """The peak memory one row's own containers reached while the row ran.
+
+    It samples the engine on its own thread so sampling never stretches the row it
+    measures, and it counts only the containers whose name carries the row's own
+    prefix. A row that starts nothing on the engine reports zero with its samples,
+    which is a reading: it started nothing.
+    """
+
+    def __init__(self, harness: Harness, prefix: str, interval: float = MEMORY_SAMPLE_SECONDS) -> None:
+        self.harness = harness
+        self.prefix = prefix
+        self.interval = interval
+        self.peak = 0
+        self.samples = 0
+        self.failures: list[str] = []
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._sample, name="examples-memory-sampler", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=30)
+
+    def _sample(self) -> None:
+        while not self._stop.is_set():
+            try:
+                readings = container_memory_readings(self.harness)
+            except HarnessFailure as failure:
+                self.failures.append(failure.message)
+            else:
+                mine = sum(
+                    used for name, used in readings.items() if self.prefix and name.startswith(self.prefix)
+                )
+                self.samples += 1
+                self.peak = max(self.peak, mine)
+            self._stop.wait(self.interval)
+
+
+RESERVE_HEADROOM = 3
+RESERVE_GRANULE_BYTES = 64 * 1024 * 1024
+RESERVE_FLOOR_BYTES = 256 * 1024 * 1024
+
+
+def suggested_reserve(peak_bytes: int) -> int:
+    """The reserve a measured peak suggests: three times it, in whole granules.
+
+    Three times the peak is the headroom this harness uses, and it is the
+    relationship round 1 recorded: a peak of 173.1 MiB became 512 MiB of declared
+    reserve. The granule keeps the manifest's figures readable and the floor keeps
+    a stack that measures almost nothing from declaring almost nothing - a row that
+    starts a container at all has paid for a container.
+    """
+    if peak_bytes <= 0:
+        # A row that puts nothing on the engine - a Go test, a host process - still
+        # declares something, because a zero is not a declaration. It declares the
+        # floor: the smallest figure the contract lets a harness state, and one this
+        # run's measurements showed is more than such a row ever uses on the engine.
+        return RESERVE_FLOOR_BYTES
+    target = RESERVE_HEADROOM * peak_bytes
+    granules = (target + RESERVE_GRANULE_BYTES - 1) // RESERVE_GRANULE_BYTES
+    return max(granules * RESERVE_GRANULE_BYTES, RESERVE_FLOOR_BYTES)
+
+
+def measurement_document(
+    profile: dict,
+    tasks: list[RowTask],
+    peaks: dict[str, int],
+    samples: dict[str, int],
+    *,
+    engine: dict,
+    profile_peak: int,
+    started_at: str,
+    ended_at: str,
+) -> dict:
+    """The measuring mode's answer: per resource key, the peak and the reserve.
+
+    A key's peak is the largest peak any row holding that key reached, which is the
+    key's heaviest row and therefore what the key has to be admitted for. A row that
+    reported no sample is listed with its sample count, so a reading that is really
+    an absence is never read as a zero.
+    """
+    keys: dict[str, dict] = {}
+    for task in tasks:
+        peak = peaks.get(task.entry.key, 0)
+        for key in sorted(worker_resources(task.entry.runner)):
+            if key.startswith(("ports:", "host:")):
+                # A port key reserves a port, which the port bound already covers;
+                # it puts no stack on the engine and declares no memory.
+                continue
+            entry = keys.setdefault(
+                key, {"peakBytes": 0, "rows": [], "samples": 0, "reserveBytes": 0}
+            )
+            entry["peakBytes"] = max(entry["peakBytes"], peak)
+            entry["samples"] = max(entry["samples"], samples.get(task.entry.key, 0))
+            entry["rows"].append(task.entry.key)
+    for key, entry in keys.items():
+        entry["reserveBytes"] = suggested_reserve(entry["peakBytes"])
+        entry["peakMiB"] = round(entry["peakBytes"] / (1024 * 1024), 1)
+        entry["reserveMiB"] = round(entry["reserveBytes"] / (1024 * 1024), 1)
+        entry["rows"] = sorted(entry["rows"])
+    return {
+        "kind": "examples_local_reserves",
+        "measuredAt": ended_at,
+        "startedAt": started_at,
+        "engine": dict(engine),
+        "method": (
+            "one row at a time, each row's own containers read by name prefix "
+            f"(`docker stats --no-stream`, one sample every {MEMORY_SAMPLE_SECONDS:g}s); a key's "
+            "figure is the largest peak among the rows holding it"
+        ),
+        "headroom": (
+            f"{RESERVE_HEADROOM} x the measured peak, rounded up to {RESERVE_GRANULE_BYTES} bytes, "
+            f"never below {RESERVE_FLOOR_BYTES} bytes"
+        ),
+        "profile": {
+            "peakBytes": profile_peak,
+            "peakMiB": round(profile_peak / (1024 * 1024), 1),
+            "reserveBytes": suggested_reserve(profile_peak),
+            "reserveMiB": round(suggested_reserve(profile_peak) / (1024 * 1024), 1),
+        },
+        "keys": dict(sorted(keys.items())),
+    }
+
+
+def print_measurement(document: dict) -> None:
+    """Print the measuring mode's table: the figures the manifest carries."""
+    print()
+    print("reserve measurement (this session's reading of the engine)")
+    engine = document["engine"]
+    print(
+        f"  engine:     {engine.get('id')} ({engine.get('architecture')}), "
+        f"{engine.get('memoryLimitBytes')} bytes, {engine.get('processors')} processors"
+    )
+    print(f"  method:     {document['method']}")
+    print(f"  headroom:   {document['headroom']}")
+    print()
+    print(f"  {'resource key':<34} {'peak MiB':>9} {'reserve MiB':>12} {'rows':>5} {'samples':>8}")
+    for key, entry in document["keys"].items():
+        print(
+            f"  {key:<34} {entry['peakMiB']:>9.1f} {entry['reserveMiB']:>12.1f} "
+            f"{len(entry['rows']):>5} {entry['samples']:>8}"
+        )
+    profile = document["profile"]
+    print(f"  {'profile (DynamoDB Local etc.)':<34} {profile['peakMiB']:>9.1f} {profile['reserveMiB']:>12.1f}")
+    print()
+    print("  manifest figures (profile.reserves.bytes):")
+    print("  {")
+    print(f'    "profile": {profile["reserveBytes"]},')
+    for key, entry in document["keys"].items():
+        print(f'    "{key}": {entry["reserveBytes"]},')
+    print("  }")
+
+
+class RowScheduler:
+    """Run rows across the pool, one row per slot, honouring resource keys.
+
+    A row starts only in a lane the runner admitted for that row's reserve: the slot
+    creates the lane (`lane up`), admits it (`lane admit --reserve-bytes`), runs the
+    row inside it (`--lane`), and takes the lane down with the row (`lane down`). So
+    a reservation never covers more than what is running in it, an idle slot holds
+    nothing at all, and a row that leaves a container behind is cleaned by the lane
+    it started it in.
+
+    Among the rows a slot may take, the one whose chain has the most unfinished
+    typical seconds goes first, ties broken by manifest index. The order decides
+    when a row runs, never whether: every row runs exactly once, and the rows still
+    report in manifest order with stable ids.
     """
 
     def __init__(
@@ -10812,6 +11428,11 @@ class RowScheduler:
         tasks: list[RowTask],
         report: RowReport,
         runners: dict[str, Callable[[Harness], str]],
+        *,
+        profile: dict,
+        lane_root: str,
+        bounds: list[PoolBound] | None = None,
+        measuring: bool = False,
     ) -> None:
         # One monotonic interval for the whole dispatch, from the moment the first
         # row may run to the last teardown: it is what every lane's idle seconds are
@@ -10834,8 +11455,41 @@ class RowScheduler:
         self.results: dict[str, tuple[str, str]] = {}
         self.failed: dict[str, HarnessFailure] = {}
         self.tasks = list(tasks)
+        # The measuring mode: every row's own peak on the engine, per row, so the
+        # manifest's reserves come from one measurement and not from a guess.
+        self.measuring = measuring
+        self.peaks: dict[str, int] = {}
+        self.samples: dict[str, int] = {}
+        # Every row's declared reserve, read once before the first row starts.
+        self.reserves: dict[int, int] = {}
+        # The pool: the profile the lanes are taken from, the bounds the run printed,
+        # and the seconds each bound held a dispatch back.
+        self.profile = profile
+        self.lane_root = lane_root
+        self.bounds = list(bounds or [])
+        self.idle_seconds: dict[str, float] = {bound.name: 0.0 for bound in self.bounds}
+        self.peak_in_flight = 0
+        self.typical = dataset_typical_seconds(profile)
+        self.lane_block = lane_block_ports(profile)
+        self.lane_first, self.lane_last = lane_port_range(profile)
+        # A refusal is a wait, but not an unbounded one: after this many refusals the
+        # row is recorded as a failure naming the numbers, so a shortage stops the
+        # run with a verdict instead of waiting forever. Both are attributes so a
+        # test drives them without sleeping.
+        self.retry_seconds = ADMISSION_RETRY_SECONDS
+        self.admission_attempts = ADMISSION_ATTEMPTS
+        self.refusals: dict[int, int] = {}
 
     def run(self) -> tuple[dict[str, tuple[str, str]], list[tuple[Entry, HarnessFailure]]]:
+        # Every row's reserve is read before any row starts: a row whose key has no
+        # declared reserve fails closed here, with nothing on the engine, exactly as
+        # a row with no declared resource set does.
+        self.reserves = {
+            task.index: 0
+            if self.measuring
+            else row_reserve(self.profile, task.entry.runner, task.resources)
+            for task in self.tasks
+        }
         threads = [
             threading.Thread(
                 target=self._lane,
@@ -10877,54 +11531,252 @@ class RowScheduler:
                 while True:
                     if self.stopping:
                         return
-                    task = self._pick(lane_index)
+                    task = None
+                    if self._host_can_start():
+                        task = self._pick()
                     if task is not None:
                         break
                     if not self.pending:
                         return
-                    self.cond.wait()
-            self._run_task(harness, lane, task)
+                    self.cond.wait(timeout=1.0)
+            outcome = self._run_task(harness, lane, task)
             with self.cond:
                 self.active -= 1
                 for key in task.resources:
                     self.held.pop(key, None)
+                if outcome == "retry":
+                    # A refusal is a wait, not a failure: the row stays pending and
+                    # is offered again, in manifest order, once a slot may admit it.
+                    self.pending.append(task)
+                    self.pending.sort(key=lambda row: row.index)
                 self.cond.notify_all()
 
-    def _pick(self, lane_index: int) -> RowTask | None:
-        for task in self.pending:
-            if any(key in self.held for key in task.resources):
-                continue
-            if lane_index != 0 and not task.resources.isdisjoint(PRIMARY_LANE_ONLY):
-                continue
-            self.pending.remove(task)
-            for key in task.resources:
-                self.held[key] = self.held.get(key, 0) + 1
-            self.active += 1
-            return task
-        return None
+    def _host_can_start(self) -> bool:
+        """Whether the host has room for another row's build work right now.
 
-    def _run_task(self, harness: Harness, lane: WorkerLane, task: RowTask) -> None:
+        The builds run on the host, so no new row starts while the host's available
+        memory is below the pressure threshold. Rows already in flight finish; the
+        seconds the reading held a dispatch back are attributed to the host bound.
+        """
+        try:
+            host = host_memory_reading(self.harnesses[0])
+        except HarnessFailure:
+            # A host that cannot read its own memory does not stop the run: the
+            # engine's admission is still the gate that decides every row.
+            return True
+        pressure = HOST_PRESSURE_FRACTION * host["totalBytes"]
+        if host["availableBytes"] >= pressure:
+            return True
+        self.idle_seconds["host"] = self.idle_seconds.get("host", 0.0) + 1.0
+        return False
+
+    def _chain_seconds(self, task: RowTask) -> float:
+        """The typical seconds still unfinished in this row's chain.
+
+        The chain is every pending row that shares a resource key with this one,
+        this row included: rows that share a key serialize, so their remaining
+        typical seconds are what the lane would still have to work through after it
+        takes this row. It is used for order only, and it is read from the manifest's
+        recorded figures, so two runs of one head dispatch in the same order.
+        """
+        total = 0.0
+        for other in self.pending:
+            if other.resources.isdisjoint(task.resources):
+                continue
+            total += self.typical.get(other.entry.runner, 0.0)
+        return total
+
+    def _pick(self) -> RowTask | None:
+        """The row this slot takes: free keys, longest unfinished chain first.
+
+        It takes no slot: every slot may take every row, because a row's lane is
+        created for it with the block it needs. What decides is which of the
+        runnable rows is on the longest unfinished chain.
+        """
+        runnable = [
+            task for task in self.pending if all(key not in self.held for key in task.resources)
+        ]
+        if not runnable:
+            return None
+        task = min(runnable, key=lambda row: (-self._chain_seconds(row), row.index))
+        self.pending.remove(task)
+        for key in task.resources:
+            self.held[key] = self.held.get(key, 0) + 1
+        self.active += 1
+        self.peak_in_flight = max(self.peak_in_flight, self.active)
+        return task
+
+    # --- one row's lane ------------------------------------------------------
+
+    def _lane_id(self, harness: Harness, task: RowTask) -> str:
+        """The lane one row runs in: this run's marker and the row's index.
+
+        The id starts with the harness's own marker, so the census that closes the
+        run finds a lane a row left behind, and it carries the row's index so two
+        slots never mint the same id.
+        """
+        marker = harness.env.get(HARNESS_MARKER_ENV) or f"ex-{harness.lease.checkout}"
+        return f"{marker}-{task.index}"
+
+    def _lane_up(self, harness: Harness, lane_id: str, block: int) -> dict:
+        """Create one row's lane inside this checkout's port range."""
+        result = harness.run(
+            [
+                str(LOCAL_RUNNER_BIN),
+                "lane",
+                "up",
+                "--lane-id",
+                lane_id,
+                "--role",
+                "app",
+                "--port-base",
+                str(self.lane_first),
+                "--port-block",
+                str(block),
+                "--json",
+            ],
+            check=False,
+            timeout=180,
+        )
+        if result.returncode != 0:
+            raise HarnessFailure(
+                f"lane {lane_id} could not be created", _combined_output(result)
+            )
+        try:
+            return json.loads(result.stdout)
+        except json.JSONDecodeError as exc:
+            raise HarnessFailure(
+                f"lane {lane_id} printed no record: {exc}", _combined_output(result)
+            ) from exc
+
+    def _lane_down(self, harness: Harness, lane_id: str) -> None:
+        """Remove exactly what the row's lane started, and nothing else."""
+        result = harness.run(
+            [str(LOCAL_RUNNER_BIN), "lane", "down", "--lane-id", lane_id],
+            check=False,
+            timeout=300,
+        )
+        if result.returncode != 0:
+            print(
+                f"        lane {lane_id} was not taken down cleanly: {_combined_output(result).strip()}",
+                flush=True,
+            )
+
+    def _admit(self, harness: Harness, lane_id: str, reserve: int | None) -> dict:
+        """Ask the runner to admit one row's lane, and read its decision back.
+
+        A row with a declared reserve is admitted for it. The measuring mode has no
+        reserve to pass - it is measuring the figures the reserves come from - so it
+        asks for the runner's own default reserve instead: the lane still holds a
+        live admission, which is what `--lane` joining requires, and the run still
+        goes through the one admission every row goes through.
+        """
+        argv = [str(LOCAL_RUNNER_BIN), "lane", "admit", "--lane-id", lane_id]
+        if reserve is not None:
+            argv.extend(["--reserve-bytes", str(reserve)])
+        argv.extend(["--wait", f"{ADMISSION_WAIT_SECONDS}s", "--json"])
+        result = harness.run(argv, check=False, timeout=ADMISSION_WAIT_SECONDS + 120)
+        try:
+            decision = json.loads(result.stdout)
+        except json.JSONDecodeError:
+            decision = {}
+        if not decision:
+            raise HarnessFailure(
+                f"lane {lane_id} printed no admission decision", _combined_output(result)
+            )
+        return decision
+
+    def _run_task(self, harness: Harness, lane: WorkerLane, task: RowTask) -> str:
+        """Run one row in its own admitted lane; ``retry`` when it was refused."""
         dispatched_at = time.monotonic()
+        reserve = self.reserves[task.index]
+        # A row whose ports:second-block rows open a second co-resident run needs a
+        # block that covers port_base + SECOND_BLOCK_OFFSET, so it is asked for one
+        # wide block rather than a slot plus a promise.
+        block = self.lane_block
+        lane_id = self._lane_id(harness, task)
+        admitted_at = time.monotonic()
+        try:
+            record = self._lane_up(harness, lane_id, block)
+        except HarnessFailure as failure:
+            # The allocator found no block inside this checkout's range: that is the
+            # port bound, and it is a wait rather than a failure.
+            self.idle_seconds["ports"] = self.idle_seconds.get("ports", 0.0) + max(
+                0.0, time.monotonic() - admitted_at
+            )
+            return self._refused(task, lane, f"no lane block: {failure.message}")
+        ports = record.get("ports") or {}
+        first, last = int(ports.get("first", 0)), int(ports.get("last", 0))
+        if first < self.lane_first or last > self.lane_last:
+            # The allocator scanned past this checkout's range, which is a block this
+            # run may not use: give it back and wait for one inside the range.
+            self._lane_down(harness, lane_id)
+            self.idle_seconds["ports"] = self.idle_seconds.get("ports", 0.0) + max(
+                0.0, time.monotonic() - admitted_at
+            )
+            return self._refused(
+                task,
+                lane,
+                f"the block {first}-{last} is outside this checkout's range "
+                f"{self.lane_first}-{self.lane_last}",
+            )
+
+        decision: dict = {}
+        try:
+            decision = self._admit(harness, lane_id, reserve or None)
+        except HarnessFailure as failure:
+            self._lane_down(harness, lane_id)
+            return self._refused(task, lane, failure.message)
+        if decision.get("decision") != "admitted":
+            # A refusal is a wait: the row stays pending and the run continues.
+            self._lane_down(harness, lane_id)
+            self.idle_seconds["memory"] = self.idle_seconds.get("memory", 0.0) + max(
+                0.0, time.monotonic() - admitted_at
+            )
+            return self._refused(task, lane, _decision_line(decision), decision)
+        admission_wait = round(time.monotonic() - admitted_at, 3)
+
         waits = self.waits_for(task, lane.index, dispatched_at)
+        waits["lane_seconds"] = admission_wait
         phase = RowPhase()
-        phase.dispatched_at = dispatched_at
+        phase.dispatched_at = time.monotonic()
         _ROW_PHASE.current = phase
-        started = dispatched_at
+        started = phase.dispatched_at
+        row_harness = replace(
+            harness,
+            port_base=first,
+            aux_port=first + 1,
+            lane=lane_id,
+            lane_root=self.lane_root,
+            name_prefix=lane_id,
+            workers=len(self.harnesses),
+        )
         self.report.start(task, lane)
         status = "PASS"
         detail = ""
         failure: HarnessFailure | None = None
+        sampler: RowMemorySampler | None = None
+        if self.measuring:
+            # The row's own containers are the ones it named: this slot runs one row
+            # at a time, and the row's name prefix is its lane.
+            sampler = RowMemorySampler(row_harness, f"{lane_id}-")
+            sampler.start()
         try:
-            detail = self.runners[task.entry.runner](harness)
+            detail = self.runners[task.entry.runner](row_harness)
         except HarnessFailure as exc:
             status, detail, failure = "FAIL", exc.message, exc
         except Exception as exc:  # noqa: BLE001 - a harness bug fails the row, not the run
             failure = HarnessFailure(f"{type(exc).__name__}: {exc}", traceback.format_exc())
             status, detail = "FAIL", failure.message
+        finally:
+            if sampler is not None:
+                sampler.stop()
+                self.peaks[task.entry.key] = sampler.peak
+                self.samples[task.entry.key] = sampler.samples
+            _ROW_PHASE.current = None
+            self._lane_down(harness, lane_id)
         ended_at = time.monotonic()
-        _ROW_PHASE.current = None
         seconds = ended_at - started
-        waits["admission_seconds"] = round(phase.admission_ms / 1000.0, 3)
         work = phase.as_work(ended_at)
         with self.cond:
             for key in task.resources:
@@ -10934,7 +11786,52 @@ class RowScheduler:
             if failure is not None:
                 self.failed[task.entry.key] = failure
             self.cond.notify_all()
-        self.report.finish(task, lane, status, detail, failure, seconds, waits=waits, work=work)
+        self.report.finish(
+            task,
+            lane,
+            status,
+            detail,
+            failure,
+            seconds,
+            waits=waits,
+            work=work,
+            reserve=reserve,
+            lane_id=lane_id,
+            admission=decision,
+            admission_wait_seconds=admission_wait,
+        )
+        return "ran"
+
+    def _refused(
+        self, task: RowTask, lane: WorkerLane, reason: str, decision: dict | None = None
+    ) -> str:
+        """Offer a refused row again, up to the bound, and then record it failed."""
+        attempts = self.refusals.get(task.index, 0) + 1
+        self.refusals[task.index] = attempts
+        if attempts >= self.admission_attempts:
+            failure = HarnessFailure(
+                f"the runner refused this row's lane {attempts} times: {reason}"
+            )
+            self.report.refused(task, lane, f"refused {attempts} times: {reason}")
+            with self.cond:
+                self.failed[task.entry.key] = failure
+                self.results[task.entry.key] = ("FAIL", failure.message)
+            self.report.finish(
+                task,
+                lane,
+                "FAIL",
+                failure.message,
+                failure,
+                0.0,
+                waits=self.waits_for(task, lane.index, time.monotonic()),
+                admission=decision or {},
+                lane_id="",
+            )
+            return "ran"
+        self.report.refused(task, lane, reason)
+        if self.retry_seconds:
+            time.sleep(self.retry_seconds)
+        return "retry"
 
     def waits_for(self, task: RowTask, lane_index: int, dispatched_at: float) -> dict:
         """What this row waited for, before it ran, split by reason.
@@ -10944,24 +11841,38 @@ class RowScheduler:
 
         * the seconds a key it holds was held by another row are its wait for a
           resource key;
-        * for a row only the primary worker may take, the seconds it was free of a
-          key but the primary worker was running another row are its wait for the
-          primary worker;
-        * the rest is the wait for any free worker.
+        * the rest is the wait for any free slot - which includes the seconds its
+          lane waited to be admitted, reported on its own as ``lane_seconds``.
         """
         window = (self.started_at, dispatched_at)
-        held = merge_intervals([interval for key in task.resources for interval in self.holds.get(key, [])])
-        primary_only = not task.resources.isdisjoint(PRIMARY_LANE_ONLY)
-        primary = merge_intervals(self.lane_spans.get(0, [])) if primary_only else []
+        held = merge_intervals(
+            [interval for key in task.resources for interval in self.holds.get(key, [])]
+        )
         resource = union_seconds(held, *window)
-        both = union_seconds(merge_intervals(held + primary), *window)
         total = max(0.0, dispatched_at - self.started_at)
         return {
             "resource_seconds": round(resource, 3),
-            "primary_worker_seconds": round(max(0.0, both - resource), 3),
-            "worker_seconds": round(max(0.0, total - both), 3),
-            "admission_seconds": 0.0,
+            "worker_seconds": round(max(0.0, total - resource), 3),
+            "lane_seconds": 0.0,
         }
+
+
+def _decision_line(decision: dict) -> str:
+    """One admission decision as the numbers the runner's record carries."""
+    if not decision:
+        return "no decision"
+    total = (
+        int(decision.get("usage_bytes", 0))
+        + int(decision.get("reserved_by_others_bytes", 0))
+        + int(decision.get("own_reserve_bytes", 0))
+    )
+    return (
+        f"{decision.get('decision')}: engine {decision.get('engine', {}).get('id')} "
+        f"limit {decision.get('memory_limit_bytes')} usage {decision.get('usage_bytes')} "
+        f"others {decision.get('reserved_by_others_bytes')} own {decision.get('own_reserve_bytes')} "
+        f"= {total} fraction {decision.get('fraction')} waited {decision.get('waited_ms')}ms"
+        + (f" ({decision.get('reason')})" if decision.get("reason") else "")
+    )
 
 
 # --- the schedule document ---------------------------------------------------
@@ -10984,6 +11895,7 @@ def schedule_document(
     rows_expected: int | None = None,
     interval_seconds: float | None = None,
     phases: dict | None = None,
+    pool: dict | None = None,
 ) -> dict:
     """The whole run as one document: every row, every lane, and the totals.
 
@@ -11003,6 +11915,10 @@ def schedule_document(
     their total: it is how a reader sees which key the run queued behind. A row can be
     in several chains, so chain totals overlap and cannot be summed into a total.
     """
+    # The document reports the rows in manifest order, whatever order they were
+    # dispatched in: a row's index is its identity in the manifest, and a reader
+    # comparing two runs of one head reads the same rows in the same places.
+    timings = sorted(timings, key=lambda timing: timing.index)
     lane_numbers = sorted({timing.lane for timing in timings})
     if lanes:
         lane_numbers = sorted({lane.index + 1 for lane in lanes} | set(lane_numbers))
@@ -11072,6 +11988,10 @@ def schedule_document(
             "a row holds every resource key it declares, so chain totals and row totals "
             "overlap across workers; they locate the critical path and are never summed"
         ),
+        # The pool's decisions: what bounded it, what each bound allowed, how many
+        # rows were in flight at the peak, and the seconds each bound held a
+        # dispatch back. The row entries carry their own reserve and admission.
+        "pool": dict(pool or {}),
         "lanes": lane_documents,
         "rows": [timing.as_document() for timing in timings],
         "longest_rows": [
@@ -11113,6 +12033,7 @@ def _write_schedule(
     rows_expected: int,
     interval_seconds: float | None = None,
     phases: dict | None = None,
+    pool: dict | None = None,
 ) -> None:
     """Write the run's schedule document and print its summary; never fail the run.
 
@@ -11131,6 +12052,7 @@ def _write_schedule(
             rows_expected=rows_expected,
             interval_seconds=interval_seconds,
             phases=phases,
+            pool=pool,
         )
         path = write_schedule_document(document)
     except OSError as failure:
@@ -11156,6 +12078,19 @@ def print_schedule_summary(document: dict, path: Path) -> None:
                 for name, value in phases.items()
             )
         )
+    pool = document.get("pool") or {}
+    if pool:
+        print(
+            f"  pool:       {pool.get('rows_in_flight_peak', 0)} row(s) at the peak, "
+            f"{pool.get('size', 0)} slot(s) in the pool"
+        )
+        for bound in pool.get("bounds") or []:
+            mark = "*" if pool.get("binding") and bound["bound"] in pool["binding"] else " "
+            print(f"    {mark} {bound['bound']:<11} {bound['limit']:>3} rows  {bound['reason']}")
+        idle = pool.get("idle_seconds") or {}
+        named = ", ".join(f"{name} {seconds:.1f}s" for name, seconds in idle.items())
+        if named:
+            print(f"  held back:  {named} (the seconds each bound left a row waiting)")
     for lane in document["lanes"]:
         print(
             f"  lane w{lane['lane']}:   busy {lane['busy_seconds']:.1f}s, "
@@ -11176,9 +12111,10 @@ def print_schedule_summary(document: dict, path: Path) -> None:
                 f"{chain['seconds']:7.1f}s  {', '.join(chain['labels'][:4])}"
                 + (" ..." if chain["rows"] > 4 else "")
             )
+    requested = document["workers"]["requested"]
+    asked = "the pool's own bound" if requested is None else f"{requested} requested"
     print(f"  total:      {document['rows_run']} row(s) in {document['seconds']:.1f}s "
-          f"({document['workers']['requested']} requested, "
-          f"{document['workers']['effective']} effective)")
+          f"({asked}, {document['workers']['effective']} effective)")
 
 
 # --- reporting --------------------------------------------------------------
@@ -11192,26 +12128,21 @@ def print_failure(label: str, failure: HarnessFailure) -> None:
 
 
 def owned_projects(
-    profile: dict, checkout: str, recorded: dict | None, claims: list[dict], args: argparse.Namespace
+    profile: dict, checkout: str, recorded: dict | None, args: argparse.Namespace
 ) -> list[tuple[str, int]]:
     """Every compose project this checkout owns, with the port its endpoint used.
 
-    A project is owned by construction: its name starts with this checkout's key,
-    which is derived from the checkout path, so a name that does not match
-    belongs to another checkout and is never addressed. The enumeration covers
-    the recorded lease, every claim this checkout left behind, and every legacy
-    slot name an earlier run of this checkout could have used -- not only the one
-    lease a killed run happened to leave in place.
+    A project is owned by construction: its name carries this checkout's key, which
+    is derived from the checkout path, so a name that does not match belongs to
+    another checkout and is never addressed. The enumeration covers the recorded
+    lease and the legacy slot names an earlier run of this checkout could have
+    used -- not only the one lease a killed run happened to leave in place.
     """
     ports: dict[str, int] = {}
     if recorded:
         project = str(recorded.get("project", ""))
         if project:
             ports[require_owned_project(checkout, project)] = int(recorded.get("port", 0) or 0)
-    for claim in claims:
-        project = str(claim.get("project", ""))
-        if project:
-            ports[require_owned_project(checkout, project)] = int(claim.get("port", 0) or 0)
     for slot in range(slot_count(profile)):
         base = slot_ports(profile, slot)[0]
         ports.setdefault(legacy_project(checkout, slot, base), base)
@@ -11232,21 +12163,31 @@ def run_down(profile: dict, compose_file: Path, args: argparse.Namespace) -> int
         return 0
     checkout = checkout_identifier(ROOT)
     recorded = read_lease(checkout)
-    claims = read_owned_claims(checkout)
     # A run that is still producing owns its containers: stopping them under it
-    # truncates a live row, so teardown refuses and names the producer instead.
-    for claim in claims:
-        if not claim_holds_slot(claim):
-            continue
-        print(
-            f"examples-local-down: FAIL (checkout {checkout} is still producing: pid {claim.get('pid')} "
-            f"holds {claim.get('project')} on {project_suffix(int(claim.get('slot', -1)), int(claim.get('port', 0) or 0))}); "
-            "stop that run first",
-            file=sys.stderr,
-        )
-        return 1
+    # truncates a live row, so teardown refuses and names the producer instead. The
+    # lock is that proof now that no slot claim records it: a live run holds it for
+    # its whole length, and flock reports it to anyone who asks.
+    if recorded:
+        try:
+            probe = os.open(STATE_DIR / f"lock-{checkout}", os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError:
+            probe = -1
+        if probe >= 0:
+            try:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.close(probe)
+                print(
+                    f"examples-local-down: FAIL (checkout {checkout} is still producing: another run "
+                    f"holds {STATE_DIR / f'lock-{checkout}'}); stop that run first",
+                    file=sys.stderr,
+                )
+                return 1
+            else:
+                fcntl.flock(probe, fcntl.LOCK_UN)
+                os.close(probe)
     try:
-        projects = owned_projects(profile, checkout, recorded, claims, args)
+        projects = owned_projects(profile, checkout, recorded, args)
     except HarnessFailure as failure:
         print(f"examples-local-down: FAIL ({failure.message})", file=sys.stderr)
         return 1
@@ -11283,8 +12224,14 @@ def run_down(profile: dict, compose_file: Path, args: argparse.Namespace) -> int
             print(result.stderr.strip(), file=sys.stderr)
             print("examples-local-down: FAIL", file=sys.stderr)
             return 1
-    for claim in claims:
-        release_slot_claim(checkout, int(claim.get("slot", -1)), int(claim.get("port", 0) or 0))
+    if recorded and recorded.get("profileLane"):
+        result = _run_lane(_lane_argv("down", str(recorded["profileLane"]), args.lane_root))
+        if result.returncode != 0:
+            print(
+                f"examples-local-down: lane {recorded['profileLane']} was not taken down: "
+                f"{_combined_output(result).strip()}",
+                file=sys.stderr,
+            )
     _lease_path(checkout).unlink(missing_ok=True)
     print("examples-local-down: PASS")
     return 0
@@ -11306,14 +12253,29 @@ def build_parser() -> argparse.ArgumentParser:
         help="debug filter: run only these row runners (comma separated); CI never passes it",
     )
     parser.add_argument(
+        "--measure-reserves",
+        action="store_true",
+        help=(
+            "measure what each resource key reserves: run the rows one at a time and read the "
+            "peak each row's own containers reached on the engine, then print the figures the "
+            "manifest carries (this is the harness's measuring mode; it writes no evidence)"
+        ),
+    )
+    parser.add_argument(
         "--workers",
-        default=str(DEFAULT_EXAMPLES_WORKERS),
+        default=None,
         metavar="N",
         help=(
-            f"run up to N independent rows at once (default {DEFAULT_EXAMPLES_WORKERS}; "
-            f"--workers 1 is serial; max {MAX_EXAMPLES_WORKERS}); rows that share an "
-            "example or a fixed port stay serialized"
+            "an upper bound on rows in flight, never a way past admission (default: the pool "
+            "the bounds allow - the engine's memory and processors, the host's memory and the "
+            "ports); --workers 1 is serial; rows that share an example or a fixed port stay "
+            "serialized"
         ),
+    )
+    parser.add_argument(
+        "--lane-root",
+        default="",
+        help="the directory the runner's lanes live under (default: the runner's own)",
     )
     return parser
 
@@ -11346,30 +12308,39 @@ def main(argv: list[str] | None = None) -> int:
         entries = [entry for entry in entries if not entry.pending and entry.runner in only_names]
     executed = [entry for entry in entries if entry.runner]
 
-    # Reject a bad worker request, and a row without a resource classification,
-    # before a lease is taken, a container is created or a port is claimed.
+    # Reject a bad worker request, a row without a resource classification and a
+    # row whose stack declares no reserve, before a lease is taken, a container is
+    # created or a port is claimed. A row that declares no reserve fails closed
+    # exactly as a row with no declared resource set does.
     try:
-        requested = parse_workers(args.workers)
+        requested = (
+            None if args.workers is None else parse_workers(args.workers)
+        )
         for entry in executed:
             worker_resources(entry.runner)
+            if not args.measure_reserves:
+                row_reserve(profile, entry.runner)
     except HarnessFailure as failure:
         print(f"examples-local: {failure.message}", file=sys.stderr)
         return 2
 
     checkout = checkout_identifier(ROOT)
-    # Keep the selected filter names separate from this integer lane count:
-    # `--only` retries must still report and dispatch their row.
-    lane_count = min(requested, max(1, len(executed)))
+    marker = harness_marker(checkout)
+    # The container daemon is selected before the lease, because the lease's profile
+    # lane is created on the engine every row will run on: a lane made on one daemon
+    # and rows run on another is the one thing this harness must never do.
+    print("AppTheory local examples harness")
+    print(f"  repository: {ROOT}")
+    print(f"  profile:    {profile['composeFile']} ({profile['dynamodbLocal']['image']})")
     try:
-        lease = acquire_lease(
-            profile,
-            checkout,
-            slot=args.slot,
-            port=args.port,
-            span=lane_count,
-            external=args.external,
-        )
-        lease.external = args.external
+        select_container_daemon([])
+    except HarnessFailure as failure:
+        print_failure("daemon", failure)
+        print()
+        print("RESULT: FAIL (preflight)")
+        return 1
+
+    try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         lock_fd = os.open(STATE_DIR / f"lock-{checkout}", os.O_RDWR | os.O_CREAT, 0o600)
         try:
@@ -11380,74 +12351,63 @@ def main(argv: list[str] | None = None) -> int:
                 "another examples-local run already holds this checkout's local profile "
                 f"(lock {STATE_DIR / f'lock-{checkout}'})"
             ) from exc
+        # The lease is the lock and the one shared profile container: the profile
+        # lane takes its block of ports from the runner's allocator and is admitted
+        # for what the profile stack reserves before the container is started.
+        declared = declared_reserves(profile) if not args.measure_reserves else {}
+        lease = acquire_lease(
+            profile,
+            checkout,
+            slot=args.slot,
+            port=args.port,
+            external=args.external,
+            lane_root=args.lane_root,
+            profile_reserve=declared.get("profile"),
+        )
+        lease.external = args.external
         lease.lock_fd = lock_fd
     except HarnessFailure as failure:
-        print(f"examples-local: {failure.message}", file=sys.stderr)
-        return 2
-
-    try:
-        lanes = plan_worker_lanes(profile, lease, lane_count)
-    except HarnessFailure as failure:
-        lease.release()
-        print(f"examples-local: {failure.message}", file=sys.stderr)
+        print_failure("lease", failure)
+        print()
+        print("RESULT: FAIL (lease)")
         return 2
 
     env = build_env(lease)
     # The marker this run stands for its own book items. It reaches every row,
     # every process a row starts and the census that closes the run (L9).
-    marker = harness_marker(checkout)
     env[HARNESS_MARKER_ENV] = marker
-    harnesses = [
-        Harness(
-            env=env,
-            lease=lease,
-            port_base=lane.port_base,
-            aux_port=lane.aux_port,
-            workers=len(lanes),
-        )
-        for lane in lanes
-    ]
-    harness = harnesses[0]
-    write_lease(lease, compose_file)
 
-    print("AppTheory local examples harness")
-    print(f"  repository: {ROOT}")
-    print(f"  profile:    {profile['composeFile']} ({profile['dynamodbLocal']['image']})")
-    print(f"  lease:      {lease.project} (slot {lease.slot}, DynamoDB Local on 127.0.0.1:{lease.port}"
-          f"{', externally managed' if lease.external else ''})")
-    print(f"  workers:    {requested} requested, {len(lanes)} effective"
-          + (
-              " (serial)"
-              if len(lanes) == 1
-              else " (lane ports " + ", ".join(str(lane.port_base) for lane in lanes) + ")"
-          ))
-    print(f"  discovered: {len(discovered)} entrypoints; manifest entries: {len(entries)}")
-    print()
-    print("preflight")
-    preflight_started = time.monotonic()
+    # --- the pool ------------------------------------------------------------
+    #
+    # The pool is the largest number of rows for which every row holds an
+    # admission, within four bounds and the caller's. It is computed once, before
+    # dispatch, from readings this run takes now: the engine's limit and usage, the
+    # live reservations of lanes that are not this run's, the free blocks inside the
+    # profile's port range, and the host's available memory.
+    print(f"  lease:      {lease.project} (DynamoDB Local on 127.0.0.1:{lease.port}"
+          f"{', externally managed' if lease.external else ''}"
+          f"{f', lane {lease.profile_lane}' if lease.profile_lane else ''})")
     try:
-        # The selection comes first, because it is what decides which daemon
-        # every later docker command reaches. It is the runner's own answer, so
-        # the runner is built (or refreshed) before it is asked, and the result
-        # then reaches preflight, every row and every container.
-        select_container_daemon(harnesses)
-        preflight(harness, profile, compose_file)
-        prepare(harness)
+        probe = Harness(env=env, lease=lease)
+        engine = docker_engine_report(probe)
+        usage_bytes = sum(container_memory_readings(probe).values())
+        reserved_by_others = live_reservations(probe, lease)
+        host = host_memory_reading(probe)
+        free_blocks = (
+            free_lane_blocks(profile)
+            if lease.external
+            else free_lane_blocks(
+                profile, held=((lease.port, lease.port + lane_block_ports(profile) - 1),)
+            )
+        )
     except HarnessFailure as failure:
-        print_failure("preflight", failure)
-        print()
-        print("RESULT: FAIL (preflight)")
+        release_profile_lane(lease, args.lane_root)
         lease.release()
-        return 1
-    preflight_seconds = time.monotonic() - preflight_started
+        print_failure("pool", failure)
+        print()
+        print("RESULT: FAIL (pool)")
+        return 2
 
-    if args.only:
-        print(f"  filter:     {', '.join(sorted(only_names))}")
-
-    results: dict[str, tuple[str, str]] = {}
-    failures: list[tuple[Entry, HarnessFailure]] = []
-
-    print()
     tasks = [
         RowTask(
             index=index,
@@ -11457,8 +12417,111 @@ def main(argv: list[str] | None = None) -> int:
         )
         for index, entry in enumerate(executed, start=1)
     ]
+    requested = 1 if args.measure_reserves else (
+        parse_workers(args.workers) if args.workers is not None else None
+    )
+    bounds = pool_bounds(
+        profile,
+        tasks,
+        engine=engine,
+        usage_bytes=usage_bytes,
+        reserved_by_others=reserved_by_others,
+        host=host,
+        free_blocks=free_blocks,
+        requested=requested,
+        measuring=args.measure_reserves,
+    )
+    pool = pool_size(bounds)
+    # A row whose reserve alone exceeds what the fraction leaves can never be
+    # admitted: the run stops before anything else starts and prints the numbers.
+    unfittable = (
+        []
+        if args.measure_reserves
+        else unfittable_rows(
+            profile,
+            tasks,
+            engine=engine,
+            usage_bytes=usage_bytes,
+            reserved_by_others=reserved_by_others,
+        )
+    )
+    if unfittable:
+        release_profile_lane(lease, args.lane_root)
+        lease.release()
+        print_pool(bounds, pool)
+        for task, reserve, limit in unfittable:
+            print(
+                f"examples-local: {task.entry.key} can never be admitted: engine {engine['id']} "
+                f"limit {engine['memoryLimitBytes']}, usage {usage_bytes}, live reservations of "
+                f"other lanes {reserved_by_others}, its reserve {reserve}, and "
+                f"floor({LANE_ADMISSION_FRACTION:.2f} x {engine['memoryLimitBytes']}) = {limit}",
+                file=sys.stderr,
+            )
+        print("RESULT: FAIL (admission)")
+        return 1
+    print_pool(bounds, pool)
+    # One slot per row the pool allows. A slot owns no ports: the lane each row runs
+    # in is created for that row, from the runner's allocator, and taken down with it.
+    lanes = [
+        WorkerLane(index=index, port_base=lease.http_port, aux_port=lease.aux_port)
+        for index in range(pool)
+    ]
+    harnesses = [
+        Harness(
+            env=env,
+            lease=lease,
+            port_base=lease.http_port,
+            aux_port=lease.aux_port,
+            workers=pool,
+        )
+        for _index in range(pool)
+    ]
+    harness = harnesses[0]
+    write_lease(lease, compose_file)
+    print(f"  discovered: {len(discovered)} entrypoints; manifest entries: {len(entries)}")
+    print()
+    print("preflight")
+    preflight_started = time.monotonic()
+    try:
+        preflight(harness, profile, compose_file)
+        prepare(harness)
+    except HarnessFailure as failure:
+        release_profile_lane(lease, args.lane_root)
+        print_failure("preflight", failure)
+        print()
+        print("RESULT: FAIL (preflight)")
+        lease.release()
+        return 1
+    preflight_seconds = time.monotonic() - preflight_started
+
+    # The profile stack - DynamoDB Local and the profile's other containers - is
+    # measured beside the rows when the harness is measuring reserves: it is live
+    # for the whole run, so one sample of it at the end would report whatever the
+    # last row left behind rather than its own peak.
+    profile_sampler: RowMemorySampler | None = None
+    if args.measure_reserves:
+        profile_sampler = RowMemorySampler(harness, f"{lease.project}-")
+        profile_sampler.start()
+
+    if args.only:
+        print(f"  filter:     {', '.join(sorted(only_names))}")
+
+    results: dict[str, tuple[str, str]] = {}
+    failures: list[tuple[Entry, HarnessFailure]] = []
+
+    print()
     report = RowReport(workers=len(lanes))
-    scheduler = RowScheduler(harnesses, lanes, tasks, report, RUNNERS)
+    scheduler = RowScheduler(
+        harnesses,
+        lanes,
+        tasks,
+        report,
+        RUNNERS,
+        profile=profile,
+        lane_root=args.lane_root,
+        bounds=bounds,
+        measuring=args.measure_reserves,
+    )
     run_started = _instant()
     try:
         results, failures = scheduler.run()
@@ -11468,11 +12531,15 @@ def main(argv: list[str] | None = None) -> int:
         _write_schedule(report, requested=requested, effective=len(lanes), lanes=lanes,
                         started_at=run_started, rows_expected=len(executed),
                         interval_seconds=time.monotonic() - scheduler.started_at,
-                        phases={"preflight_seconds": round(preflight_seconds, 3)})
+                        phases={"preflight_seconds": round(preflight_seconds, 3)},
+                        pool=pool_document(bounds, pool, scheduler))
+        if profile_sampler is not None:
+            profile_sampler.stop()
         print(
             "\nexamples-local: interrupted; in-flight rows finished their teardown",
             file=sys.stderr,
         )
+        release_profile_lane(lease, args.lane_root)
         lease.release()
         return 130
 
@@ -11576,8 +12643,37 @@ def main(argv: list[str] | None = None) -> int:
                 "so no number here can include them"
             ),
         },
+        pool=pool_document(bounds, pool, scheduler),
     )
+    release_profile_lane(lease, args.lane_root)
     lease.release()
+    if args.measure_reserves:
+        # The measuring mode's answer: what each key reserves, from this session's
+        # reading of the engine. It writes no evidence record - the figures go into
+        # the manifest, where the next run reads them.
+        if profile_sampler is not None:
+            profile_sampler.stop()
+        try:
+            document = measurement_document(
+                profile,
+                tasks,
+                scheduler.peaks,
+                scheduler.samples,
+                engine=docker_engine_report(harness),
+                profile_peak=profile_sampler.peak if profile_sampler is not None else 0,
+                started_at=run_started,
+                ended_at=_instant(),
+            )
+        except HarnessFailure as failure:
+            print_failure("measure-reserves", failure)
+            print("RESULT: FAIL")
+            return 1
+        artifact = STATE_DIR / "reserves" / f"measured-{run_started.replace(':', '').replace('-', '')}.json"
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        artifact.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+        print_measurement(document)
+        print(f"  figure set: {artifact}")
+        print()
     if failures:
         print("RESULT: FAIL")
         return 1

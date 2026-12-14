@@ -280,8 +280,26 @@ func TestPlanAcceptsTheLaneSelection(t *testing.T) {
 	}
 	// A lane selection on a command that joins no lane is still refused.
 	downOutput, downCode := runLocalRunner(t, home, binary, "down", "--app", appDir, "--lane", "synthetic-lane-a")
-	if downCode != 2 || !strings.Contains(downOutput, "only valid on run, session and plan") {
+	if downCode != 2 || !strings.Contains(downOutput, "only valid on run, session, plan and invoke") {
 		t.Fatalf("down accepted the lane selection (exit %d): %s", downCode, downOutput)
+	}
+}
+
+// invoke joins a lane as well: a harness that admitted a lane for a row hands every
+// command that row makes the lane, so an invoke inside the row never reserves the
+// runner's default a second time under the admission the harness already holds.
+func TestInvokeAcceptsTheLaneSelection(t *testing.T) {
+	home := newTestHome(t)
+	binary := buildLocalRunner(t)
+	appDir := t.TempDir()
+	laneRoot := t.TempDir()
+	output, _ := runLocalRunner(t, home, binary, "invoke", "--app", appDir, "--function", "Handler",
+		"--event", "{}", "--lane", "synthetic-lane-a", "--lane-root", laneRoot)
+	if strings.Contains(output, "only valid on run, session, plan and invoke") {
+		t.Fatalf("invoke still refuses the lane selection: %s", output)
+	}
+	if !strings.Contains(output, "not a lane identifier") && !strings.Contains(output, "does not exist") {
+		t.Fatalf("invoke did not reach the lane record at all: %s", output)
 	}
 }
 
