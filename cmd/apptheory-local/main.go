@@ -56,6 +56,19 @@ Usage:
                                                        resolve a repository at its derived revision and materialize it
   apptheory-local lane up|down|hosts|role ...          allocate a lane's namespaces and publish its role addresses
 
+What each command takes:
+
+  run, session   every flag.
+  plan           every flag that decides the surface it previews, including the
+                 TLS and mail flags (--tls, --tls-host, --tls-aux, --mail,
+                 --mail-host), --data-dir and the lane selection (--lane,
+                 --lane-root): a plan reaches the run's own verdict on the same
+                 arguments and starts nothing - no CA, no listener, no container.
+  invoke         the handler, image and event flags only.
+  down           --app and the flags that locate the run's resources; it takes no
+                 --lane, --lane-root, --tls, --mail or --data-dir, because it
+                 starts nothing and joins no lane.
+
 Invoke sends a Lambda event to one warm function container and prints one JSON
 result per event. Use --stdio to read newline-delimited events from stdin, which
 keeps the container warm across requests. Handler mode is for examples that
@@ -122,18 +135,21 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "apptheory-local: --lane and --lane-root are only valid on run, session and plan")
 		return 2
 	}
-	if config.dataDir != "" && command != commandRun && command != commandSession && command != commandInvoke {
-		fmt.Fprintln(os.Stderr, "apptheory-local: --data-dir is only valid on run, session and invoke")
+	// plan previews a TLS run, so it takes the flags that decide one: the same
+	// arguments must reach the same verdict through plan and through run.
+	if config.dataDir != "" && command != commandRun && command != commandSession &&
+		command != commandPlan && command != commandInvoke {
+		fmt.Fprintln(os.Stderr, "apptheory-local: --data-dir is only valid on run, session, plan and invoke")
 		return 2
 	}
 	if (config.tls || config.tlsHost != "" || len(config.tlsAux) > 0) &&
-		command != commandRun && command != commandSession {
-		fmt.Fprintln(os.Stderr, "apptheory-local: --tls, --tls-host and --tls-aux are only valid on run and session")
+		command != commandRun && command != commandSession && command != commandPlan {
+		fmt.Fprintln(os.Stderr, "apptheory-local: --tls, --tls-host and --tls-aux are only valid on run, session and plan")
 		return 2
 	}
 	if (config.mail || config.mailHost != "") &&
-		command != commandRun && command != commandSession {
-		fmt.Fprintln(os.Stderr, "apptheory-local: --mail and --mail-host are only valid on run and session")
+		command != commandRun && command != commandSession && command != commandPlan {
+		fmt.Fprintln(os.Stderr, "apptheory-local: --mail and --mail-host are only valid on run, session and plan")
 		return 2
 	}
 	if command == commandInvoke {
@@ -261,16 +277,16 @@ func (c *commandConfig) register(flags *flag.FlagSet) {
 	flags.IntVar(&c.memoryMB, "memory", 0, "invoke --handler-dir: memory in MB (default 128)")
 	flags.IntVar(&c.timeoutSeconds, "timeout", 0, "invoke --handler-dir: function timeout in seconds (default 3)")
 	flags.BoolVar(&c.watch, "watch", false, "run/session: re-synthesize when the app's sources change and apply the new surface without restarting the listeners")
-	flags.StringVar(&c.dataDir, "data-dir", "", "run/session/invoke: keep backend state across runs (DynamoDB Local, s3proxy, ElasticMQ, and the runner's <data-dir>/kms/keys.json and <data-dir>/s3sse/index.json; moto stays in memory)")
+	flags.StringVar(&c.dataDir, "data-dir", "", "run/session/plan/invoke: keep backend state across runs (DynamoDB Local, s3proxy, ElasticMQ, and the runner's <data-dir>/kms/keys.json and <data-dir>/s3sse/index.json; moto stays in memory); plan records the flags and starts nothing")
 	flags.StringVar(&c.sharedDir, "shared-dir", "", "run/session/invoke: the directory co-resident runs share; it holds the local IAM plane at <shared-dir>/iam and the shared CA at <shared-dir>/ca")
 	flags.StringVar(&c.sharedNetwork, "shared-network", "", "run/session: join every co-resident run's containers to this one Docker bridge network, so a run reaches a sibling's listener at the host address this run also binds")
 	flags.Var(&c.peerHosts, "peer-host", "run/session with --tls: a co-resident run's public host name to map into this run's function containers (repeatable)")
 	flags.StringVar(&c.seed, "seed", "", "run/session: shell command to run after provisioning and before the run reports ready")
-	flags.BoolVar(&c.tls, "tls", false, "run/session: serve every public listener over HTTPS from a certificate the runner's local CA signs (default off: plain HTTP, unchanged)")
-	flags.StringVar(&c.tlsHost, "tls-host", "", "run/session with --tls: the public host name (localhost or a *.localhost name; default app.localhost)")
-	flags.Var(&c.tlsAux, "tls-aux", "run/session with --tls: an auxiliary *.localhost name a function container must resolve to the runner (repeatable; issue its certificate with `apptheory-local tls leaf`)")
-	flags.BoolVar(&c.mail, "mail", false, "run/session: start the local mail surface: the profile's digest-pinned SMTP sink, an SMTP ingress that runs the app's SES receipt rules, and the sink's HTTPS read API (default off)")
-	flags.StringVar(&c.mailHost, "mail-host", "", "run/session with --mail: the public host of the mail surface (a *.localhost name; default mail.localhost)")
+	flags.BoolVar(&c.tls, "tls", false, "run/session/plan: serve every public listener over HTTPS from a certificate the runner's local CA signs (default off: plain HTTP, unchanged); plan validates the name and starts nothing")
+	flags.StringVar(&c.tlsHost, "tls-host", "", "run/session/plan with --tls: the public host name (localhost or a *.localhost name; default app.localhost)")
+	flags.Var(&c.tlsAux, "tls-aux", "run/session/plan with --tls: an auxiliary *.localhost name a function container must resolve to the runner (repeatable; issue its certificate with `apptheory-local tls leaf`)")
+	flags.BoolVar(&c.mail, "mail", false, "run/session/plan: start the local mail surface: the profile's digest-pinned SMTP sink, an SMTP ingress that runs the app's SES receipt rules, and the sink's HTTPS read API (default off)")
+	flags.StringVar(&c.mailHost, "mail-host", "", "run/session/plan with --mail: the public host of the mail surface (a *.localhost name; default mail.localhost)")
 	flags.StringVar(&c.dockerHost, "docker-host", "", "select this container daemon endpoint explicitly (verified against the architecture the run needs; the default discovers the one native daemon)")
 	flags.StringVar(&c.lane, "lane", "", "run (or plan) inside this admitted lane: take its name prefix, state directory, host names, host mappings and ownership marker (default: the run is a lane of its own)")
 	flags.StringVar(&c.laneRoot, "lane-root", "", "the directory lanes live under (default: the user cache directory)")

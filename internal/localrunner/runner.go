@@ -866,6 +866,13 @@ func (r *Runner) Plan(ctx context.Context) (*Spec, error) {
 	if err := r.applyOriginOverrides(spec); err != nil {
 		return nil, err
 	}
+	// A plan previews the run's TLS verdict without creating a CA, a listener or a
+	// container: the host, the auxiliary names and the mail host its flags carry
+	// are validated by the one function the run validates them with, so a plan
+	// and the run it previews accept and refuse the same names.
+	if _, tlsErr := r.planTLS(spec); tlsErr != nil {
+		return nil, tlsErr
+	}
 	localcloudfront.ReportViewerCountry(spec.CloudFront, r.options.ViewerCountry != "")
 	if err := r.materializeKeyValueStores(spec); err != nil {
 		return nil, err

@@ -310,6 +310,62 @@ func splitLaneHostName(label string) (string, string, bool) {
 	return role, laneID, true
 }
 
+// tlsPlan is the verdict the run's TLS flags reach, before anything is created:
+// whether the run serves TLS at all, the public host it serves, the auxiliary
+// names it maps, and the mail surface's host. Plan reaches it without a CA, a
+// listener or a container, which is what lets a plan preview a TLS run and agree
+// with the run it previews.
+type tlsPlan struct {
+	enabled  bool
+	public   bool
+	host     string
+	aux      []string
+	mailHost string
+}
+
+// planTLS validates every name the run's TLS flags carry against the one host
+// validator. It is the only place that decides the verdict, so `plan` and `run`
+// cannot disagree: initTLS calls it before it creates a CA, and Plan calls it
+// before it prints anything.
+func (r *Runner) planTLS(spec *Spec) (tlsPlan, error) {
+	plan := tlsPlan{public: r.options.TLS}
+	plan.enabled = plan.public || specNeedsInternalHTTPS(spec) || r.options.Mail
+	if !plan.enabled {
+		return plan, nil
+	}
+	host := strings.ToLower(strings.TrimSpace(r.options.TLSHost))
+	if host == "" {
+		host = tlsDefaultHost
+	}
+	// The scope a run joined to a lane validates against: that lane's own host
+	// names. A run outside a lane has none, so it validates exactly as before.
+	scope := r.localHostScope()
+	if plan.public {
+		if err := validateTLSHost(host, scope); err != nil {
+			return plan, err
+		}
+		plan.host = host
+	}
+	if r.options.Mail {
+		mailHost, mailErr := r.mailHostName()
+		if mailErr != nil {
+			return plan, mailErr
+		}
+		plan.mailHost = mailHost
+	}
+	for _, name := range r.options.TLSAuxHosts {
+		trimmed := strings.ToLower(strings.TrimSpace(name))
+		if trimmed == "" || trimmed == host {
+			continue
+		}
+		if err := validateTLSHost(trimmed, scope); err != nil {
+			return plan, fmt.Errorf("--tls-aux %q: %w", name, err)
+		}
+		plan.aux = append(plan.aux, trimmed)
+	}
+	return plan, nil
+}
+
 // initTLS creates or reuses the run's local CA. When the run opted in it also
 // prepares the public leaf and maps the public host into every function
 // container through the one add-host helper, so a handler reaches the same
@@ -320,23 +376,16 @@ func splitLaneHostName(label string) (string, string, bool) {
 //
 //nolint:gocyclo,gocognit // one branch per opt-in combination.
 func (r *Runner) initTLS(spec *Spec) error {
-	internal := specNeedsInternalHTTPS(spec)
-	public := r.options.TLS
-	if !public && !internal && !r.options.Mail {
+	plan, err := r.planTLS(spec)
+	if err != nil {
+		return err
+	}
+	if !plan.enabled {
 		return nil
 	}
-	host := strings.ToLower(strings.TrimSpace(r.options.TLSHost))
-	if host == "" {
-		host = tlsDefaultHost
-	}
-	// The scope a run joined to a lane validates against: that lane's own host
-	// names. A run outside a lane has none, so it validates exactly as before.
+	public := plan.public
+	host := plan.host
 	scope := r.localHostScope()
-	if public {
-		if err := validateTLSHost(host, scope); err != nil {
-			return err
-		}
-	}
 	// A co-resident run shares one CA with its peers, so a function in one run
 	// verifies the leaves another run serves. The shared directory is the same
 	// one the IAM plane uses, and the CA sits beside it:
@@ -380,10 +429,7 @@ func (r *Runner) initTLS(spec *Spec) error {
 		r.addHostEntry(host)
 	}
 	if r.options.Mail {
-		mailHost, mailErr := r.mailHostName()
-		if mailErr != nil {
-			return mailErr
-		}
+		mailHost := plan.mailHost
 		r.addHostEntry(mailHost)
 		if !public {
 			// The mail surface is the run's only HTTPS listener; reporting its
@@ -391,15 +437,8 @@ func (r *Runner) initTLS(spec *Spec) error {
 			state.host = mailHost
 		}
 	}
-	auxiliary := make([]string, 0, len(r.options.TLSAuxHosts))
-	for _, name := range r.options.TLSAuxHosts {
-		trimmed := strings.ToLower(strings.TrimSpace(name))
-		if trimmed == "" || trimmed == host {
-			continue
-		}
-		if err := validateTLSHost(trimmed, scope); err != nil {
-			return fmt.Errorf("--tls-aux %q: %w", name, err)
-		}
+	auxiliary := make([]string, 0, len(plan.aux))
+	for _, trimmed := range plan.aux {
 		r.addHostEntry(trimmed)
 		auxiliary = append(auxiliary, trimmed)
 	}
