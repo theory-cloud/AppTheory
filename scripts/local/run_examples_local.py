@@ -58,7 +58,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlencode, urlsplit
@@ -344,6 +344,9 @@ class Harness:
                 f"timed out after {timeout or self.timeout}s: {' '.join(argv)}", output
             ) from exc
 
+        # The runner prints one admission line per command it runs, with the wait
+        # that admission cost. It is the row's wait, so it is read here.
+        note_admission(_combined_output(result))
         if check and result.returncode != 0:
             raise HarnessFailure(
                 f"command exited {result.returncode}: {' '.join(argv)}",
@@ -368,6 +371,87 @@ def _combined_output(result: subprocess.CompletedProcess) -> str:
 def _tail(text: str, lines: int = FAILURE_OUTPUT_LINES) -> str:
     selected = text.strip().splitlines()[-lines:]
     return "\n".join(selected)
+
+
+# --- where a row's own seconds went ------------------------------------------
+#
+# A row's record in the schedule document says how long it waited for a resource
+# key, for the primary worker and for the runner's admission, and how much of its
+# own time was setup, execution and cleanup. Three of those are observed at the one
+# place the harness starts and stops a service; the admission wait is what the
+# runner itself printed, summed for the runner invocations this row made.
+
+
+class RowPhase:
+    """One row's own timeline, from what the harness itself observed.
+
+    setup ends when the row's last service reported ready, execution is the work
+    between that and the first teardown the row started, and cleanup is what is
+    left. A row that starts no service has no setup or cleanup to observe: its
+    whole own time is execution.
+    """
+
+    def __init__(self) -> None:
+        self.dispatched_at = time.monotonic()
+        self.ready_at: float | None = None
+        self.teardown_at: float | None = None
+        self.admission_ms = 0
+
+    def as_work(self, ended_at: float) -> dict:
+        ready = self.ready_at
+        teardown = self.teardown_at
+        if ready is None:
+            setup, execution_start = 0.0, self.dispatched_at
+        else:
+            setup, execution_start = max(0.0, ready - self.dispatched_at), ready
+        execution_end = ended_at if teardown is None else max(execution_start, teardown)
+        execution = max(0.0, execution_end - execution_start)
+        cleanup = max(0.0, ended_at - execution_end)
+        return {
+            "setup_seconds": round(setup, 3),
+            "execution_seconds": round(execution, 3),
+            "cleanup_seconds": round(cleanup, 3),
+        }
+
+
+_ROW_PHASE = threading.local()
+
+
+def current_row_phase() -> RowPhase | None:
+    """The phase record of the row this thread is running, when it is running one."""
+    return getattr(_ROW_PHASE, "current", None)
+
+
+def _mark_service_ready() -> None:
+    phase = current_row_phase()
+    if phase is not None:
+        phase.ready_at = time.monotonic()
+
+
+def _mark_teardown() -> None:
+    phase = current_row_phase()
+    if phase is not None and phase.teardown_at is None:
+        phase.teardown_at = time.monotonic()
+
+
+def note_admission_ms(milliseconds: int) -> None:
+    """Add a wait the runner reported somewhere the harness reads for itself."""
+    phase = current_row_phase()
+    if phase is not None:
+        phase.admission_ms += max(0, int(milliseconds))
+
+
+def note_admission(output: str) -> None:
+    """Add the admission waits the runner printed to the running row's record."""
+    phase = current_row_phase()
+    if phase is None:
+        return
+    phase.admission_ms += sum(int(match.group(1)) for match in ADMISSION_WAIT_RE.finditer(output))
+
+
+# The admission line every run, session, plan and invoke prints, with the wait it
+# spent: `local-run: admission <decision> ... waited=<n>ms`.
+ADMISSION_WAIT_RE = re.compile(r"^\s*(?:local-run|local-session): admission .*?waited=(?P<ms>\d+)ms$", re.MULTILINE)
 
 
 def expect_output(output: str, needles: list[str], label: str) -> None:
@@ -5429,6 +5513,7 @@ def start_local_app(
     )
     try:
         apis, classes = _wait_for_local_runner_apis(process, log.name)
+        _mark_service_ready()
     except Exception:
         _terminate_process(process)
         log.close()
@@ -5650,6 +5735,7 @@ def start_local_session(
     )
     try:
         _wait_for_local_session_ready(process, log.name)
+        _mark_service_ready()
         clock_mode = "test" if clock and clock.startswith("test") else "real"
         clock_start = clock.split("=", 1)[1] if clock and "=" in clock else None
         session = LocalSession(
@@ -5691,6 +5777,7 @@ def _wait_for_local_session_ready(process: subprocess.Popen, log_path: str, seco
 
 
 def stop_local_session(harness: Harness, session: LocalSession, *, strict: bool = True) -> None:
+    _mark_teardown()
     failure: HarnessFailure | None = None
     try:
         if session.process.poll() is None:
@@ -5733,6 +5820,7 @@ def stop_local_session(harness: Harness, session: LocalSession, *, strict: bool 
 
 
 def stop_local_app(harness: Harness, run: LocalAppRun) -> str:
+    _mark_teardown()
     _terminate_process(run.process)
     output = Path(run.log_path).read_text(encoding="utf-8", errors="replace")
     try:
@@ -10370,6 +10458,29 @@ def plan_worker_lanes(profile: dict, lease: Lease, requested: int) -> list[Worke
     return lanes
 
 
+def merge_intervals(intervals: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """The union of intervals, as disjoint intervals in order."""
+    ordered = sorted((start, end) for start, end in intervals if end > start)
+    merged: list[tuple[float, float]] = []
+    for start, end in ordered:
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def union_seconds(intervals: list[tuple[float, float]], window_start: float, window_end: float) -> float:
+    """The seconds those intervals cover inside the window, counted once."""
+    total = 0.0
+    for start, end in merge_intervals(intervals):
+        low = max(start, window_start)
+        high = min(end, window_end)
+        if high > low:
+            total += high - low
+    return total
+
+
 @dataclass
 class RowTask:
     index: int
@@ -10396,6 +10507,11 @@ class RowTiming:
     end: str
     seconds: float
     status: str
+    # waits: what the row waited for, before it ran - a resource key, the primary
+    # worker, any worker, and the runner's own admission.
+    waits: dict = field(default_factory=dict)
+    # work: its own seconds, split into setup, execution and cleanup.
+    work: dict = field(default_factory=dict)
 
     def as_document(self) -> dict:
         return {
@@ -10408,6 +10524,8 @@ class RowTiming:
             "end": self.end,
             "seconds": round(self.seconds, 3),
             "status": self.status,
+            "waits": dict(self.waits),
+            "work": dict(self.work),
         }
 
 
@@ -10446,6 +10564,8 @@ class RowReport:
         detail: str,
         failure: HarnessFailure | None,
         seconds: float,
+        waits: dict | None = None,
+        work: dict | None = None,
     ) -> None:
         suffix = f"  [{seconds:.1f}s{self._lane(lane)}]"
         block = [
@@ -10471,6 +10591,8 @@ class RowReport:
                     end=ended,
                     seconds=seconds,
                     status=status,
+                    waits=dict(waits or {}),
+                    work=dict(work or {}),
                 )
             )
             print("\n".join(block), flush=True)
@@ -10493,6 +10615,15 @@ class RowScheduler:
         report: RowReport,
         runners: dict[str, Callable[[Harness], str]],
     ) -> None:
+        # One monotonic interval for the whole dispatch, from the moment the first
+        # row may run to the last teardown: it is what every lane's idle seconds are
+        # measured against, including a lane that never ran a row.
+        self.started_at = time.monotonic()
+        self.finished_at: float | None = None
+        # Every row's hold on every key it held, and every row's span on its lane:
+        # the two sets a later row's wait is computed from, exactly, with no sampling.
+        self.holds: dict[str, list[tuple[float, float]]] = {}
+        self.lane_spans: dict[int, list[tuple[float, float]]] = {}
         self.harnesses = harnesses
         self.lanes = lanes
         self.pending = list(tasks)
@@ -10586,7 +10717,12 @@ class RowScheduler:
         return None
 
     def _run_task(self, harness: Harness, lane: WorkerLane, task: RowTask) -> None:
-        started = time.monotonic()
+        dispatched_at = time.monotonic()
+        waits = self.waits_for(task, lane.index, dispatched_at)
+        phase = RowPhase()
+        phase.dispatched_at = dispatched_at
+        _ROW_PHASE.current = phase
+        started = dispatched_at
         self.report.start(task, lane)
         status = "PASS"
         detail = ""
@@ -10598,13 +10734,47 @@ class RowScheduler:
         except Exception as exc:  # noqa: BLE001 - a harness bug fails the row, not the run
             failure = HarnessFailure(f"{type(exc).__name__}: {exc}", traceback.format_exc())
             status, detail = "FAIL", failure.message
-        seconds = time.monotonic() - started
+        ended_at = time.monotonic()
+        _ROW_PHASE.current = None
+        seconds = ended_at - started
+        waits["admission_seconds"] = round(phase.admission_ms / 1000.0, 3)
+        work = phase.as_work(ended_at)
         with self.cond:
+            for key in task.resources:
+                self.holds.setdefault(key, []).append((started, ended_at))
+            self.lane_spans.setdefault(lane.index, []).append((started, ended_at))
             self.results[task.entry.key] = (status, detail)
             if failure is not None:
                 self.failed[task.entry.key] = failure
             self.cond.notify_all()
-        self.report.finish(task, lane, status, detail, failure, seconds)
+        self.report.finish(task, lane, status, detail, failure, seconds, waits=waits, work=work)
+
+    def waits_for(self, task: RowTask, lane_index: int, dispatched_at: float) -> dict:
+        """What this row waited for, before it ran, split by reason.
+
+        Every row is pending from the start of dispatch, so its wait is the whole
+        window from then until it was dispatched. Inside that window:
+
+        * the seconds a key it holds was held by another row are its wait for a
+          resource key;
+        * for a row only the primary worker may take, the seconds it was free of a
+          key but the primary worker was running another row are its wait for the
+          primary worker;
+        * the rest is the wait for any free worker.
+        """
+        window = (self.started_at, dispatched_at)
+        held = merge_intervals([interval for key in task.resources for interval in self.holds.get(key, [])])
+        primary_only = not task.resources.isdisjoint(PRIMARY_LANE_ONLY)
+        primary = merge_intervals(self.lane_spans.get(0, [])) if primary_only else []
+        resource = union_seconds(held, *window)
+        both = union_seconds(merge_intervals(held + primary), *window)
+        total = max(0.0, dispatched_at - self.started_at)
+        return {
+            "resource_seconds": round(resource, 3),
+            "primary_worker_seconds": round(max(0.0, both - resource), 3),
+            "worker_seconds": round(max(0.0, total - both), 3),
+            "admission_seconds": 0.0,
+        }
 
 
 # --- the schedule document ---------------------------------------------------
@@ -10625,31 +10795,55 @@ def schedule_document(
     lanes: list[WorkerLane] | None = None,
     repository: Path | None = None,
     rows_expected: int | None = None,
+    interval_seconds: float | None = None,
+    phases: dict | None = None,
 ) -> dict:
     """The whole run as one document: every row, every lane, and the totals.
 
-    Busy seconds per lane are the seconds a row was running on that lane; idle
-    seconds are the run's span minus its busy seconds, floored at zero because a
-    row's own teardown can outlast the lane's last dispatch. A serialized chain is
-    the rows that shared one resource key, in start order, with their total: it is
-    how a reader sees which key the run queued behind.
+    The interval is the one monotonic span of the run, from the start of dispatch to
+    the last teardown (``interval_seconds``); the wall-clock pair is what a reader
+    puts it beside. Busy seconds per lane are the seconds a row was running on that
+    lane, and idle seconds are the *interval* minus them, floored at zero - so a
+    lane that ran one ten-second row in a 150-second run is idle for 140, and a lane
+    reserved but never dispatched a row is idle for the whole interval. Measuring
+    idle between a lane's own first and last row would report zero for both.
+
+    Preflight, the parity suite and reporting are not part of the interval: they
+    happen outside dispatch and are recorded in ``phases`` beside it, because a row's
+    time and a lane's idle time are both about dispatch.
+
+    A serialized chain is the rows that shared one resource key, in start order, with
+    their total: it is how a reader sees which key the run queued behind. A row can be
+    in several chains, so chain totals overlap and cannot be summed into a total.
     """
     lane_numbers = sorted({timing.lane for timing in timings})
     if lanes:
         lane_numbers = sorted({lane.index + 1 for lane in lanes} | set(lane_numbers))
     span = round(sum(row["seconds"] for row in (timing.as_document() for timing in timings)), 3)
+    interval = round(
+        interval_seconds if interval_seconds is not None else _span_seconds(started_at, ended_at), 3
+    )
     lane_documents: list[dict] = []
     for number in lane_numbers:
         rows = [timing for timing in timings if timing.lane == number]
         busy = round(sum(row.seconds for row in rows), 3)
+        if busy > interval:
+            # One lane cannot run two rows at once, so its busy seconds can never
+            # outlast the interval. If they do, the row clock and the interval are
+            # not the same clock: say so rather than report an idle of zero.
+            raise HarnessFailure(
+                f"lane {number} accounts for {busy:.1f}s of rows but the dispatch interval is "
+                f"{interval:.1f}s: the schedule is measured on one monotonic clock"
+            )
         lane_documents.append(
             {
                 "lane": number,
                 "rows": len(rows),
                 "busy_seconds": busy,
-                # A lane with no row is idle for the whole run it was reserved for:
-                # the span of the lane's own rows is the part it served.
-                "idle_seconds": round(max(0.0, _lane_span(rows) - busy), 3),
+                # Idle is the whole interval minus this lane's busy seconds, so a lane
+                # that ran one row inside a long run reports the rest, and a lane that
+                # ran nothing reports the whole interval.
+                "idle_seconds": round(max(0.0, interval - busy), 3),
             }
         )
     chains: dict[str, list[RowTiming]] = {}
@@ -10667,12 +10861,19 @@ def schedule_document(
     ]
     longest_rows = sorted(timings, key=lambda row: -row.seconds)
     return {
-        "version": "1",
+        "version": "2",
         "kind": "examples_local_schedule",
         "repository": str(repository) if repository is not None else str(ROOT),
         "started_at": started_at,
         "ended_at": ended_at,
         "seconds": round(_span_seconds(started_at, ended_at), 3),
+        "interval": {
+            "seconds": interval,
+            "clock": "monotonic, from the start of dispatch to the last teardown",
+            "started_at": started_at,
+            "ended_at": ended_at,
+        },
+        "phases": dict(phases or {}),
         "workers": {
             "requested": workers_requested,
             "effective": workers_effective,
@@ -10680,6 +10881,10 @@ def schedule_document(
         "rows_expected": rows_expected if rows_expected is not None else len(timings),
         "rows_run": len(timings),
         "rows_total_seconds": span,
+        "overlap_note": (
+            "a row holds every resource key it declares, so chain totals and row totals "
+            "overlap across workers; they locate the critical path and are never summed"
+        ),
         "lanes": lane_documents,
         "rows": [timing.as_document() for timing in timings],
         "longest_rows": [
@@ -10701,15 +10906,6 @@ def _span_seconds(started_at: str, ended_at: str) -> float:
     return max(0.0, (end - start).total_seconds())
 
 
-def _lane_span(rows: list[RowTiming]) -> float:
-    """The seconds between a lane's first row starting and its last row ending."""
-    if not rows:
-        return 0.0
-    start = min(row.start for row in rows)
-    end = max(row.end for row in rows)
-    return _span_seconds(start, end)
-
-
 def write_schedule_document(document: dict, directory: Path | None = None) -> Path:
     """Write the run's schedule document where this harness keeps its artefacts."""
     target_dir = directory or SCHEDULE_DIR
@@ -10728,6 +10924,8 @@ def _write_schedule(
     lanes: list[WorkerLane],
     started_at: str,
     rows_expected: int,
+    interval_seconds: float | None = None,
+    phases: dict | None = None,
 ) -> None:
     """Write the run's schedule document and print its summary; never fail the run.
 
@@ -10744,6 +10942,8 @@ def _write_schedule(
             ended_at=_instant(),
             lanes=lanes,
             rows_expected=rows_expected,
+            interval_seconds=interval_seconds,
+            phases=phases,
         )
         path = write_schedule_document(document)
     except OSError as failure:
@@ -10757,11 +10957,21 @@ def print_schedule_summary(document: dict, path: Path) -> None:
     print()
     print("schedule")
     print(f"  document:   {path}")
+    interval = document.get("interval") or {}
+    if interval:
+        print(f"  interval:   {interval['seconds']:.1f}s of dispatch ({interval['clock']})")
+    phases = document.get("phases") or {}
+    if phases:
+        print(
+            "  outside the interval: "
+            + ", ".join(f"{name} {seconds:.1f}s" for name, seconds in phases.items())
+        )
     for lane in document["lanes"]:
         print(
             f"  lane w{lane['lane']}:   busy {lane['busy_seconds']:.1f}s, "
             f"idle {lane['idle_seconds']:.1f}s, {lane['rows']} row(s)"
         )
+    print(f"  rows:       {document.get('overlap_note', '')}")
     longest = document["longest_rows"]
     if longest:
         print("  longest rows:")
@@ -11014,6 +11224,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  discovered: {len(discovered)} entrypoints; manifest entries: {len(entries)}")
     print()
     print("preflight")
+    preflight_started = time.monotonic()
     try:
         # The selection comes first, because it is what decides which daemon
         # every later docker command reaches. It is the runner's own answer, so
@@ -11028,6 +11239,7 @@ def main(argv: list[str] | None = None) -> int:
         print("RESULT: FAIL (preflight)")
         lease.release()
         return 1
+    preflight_seconds = time.monotonic() - preflight_started
 
     if args.only:
         print(f"  filter:     {', '.join(sorted(only_names))}")
@@ -11054,7 +11266,9 @@ def main(argv: list[str] | None = None) -> int:
         # The rows that finished are the run's record: write it before leaving, so
         # an interrupted run says where its time went too.
         _write_schedule(report, requested=requested, effective=len(lanes), lanes=lanes,
-                        started_at=run_started, rows_expected=len(executed))
+                        started_at=run_started, rows_expected=len(executed),
+                        interval_seconds=time.monotonic() - scheduler.started_at,
+                        phases={"preflight_seconds": round(preflight_seconds, 3)})
         print(
             "\nexamples-local: interrupted; in-flight rows finished their teardown",
             file=sys.stderr,
@@ -11062,17 +11276,25 @@ def main(argv: list[str] | None = None) -> int:
         lease.release()
         return 130
 
+    # The interval the schedule reports: one monotonic span, from the start of
+    # dispatch to the last teardown. Preflight happened before it and the parity
+    # suite and this report happen after it, so they are recorded beside it.
+    dispatch_seconds = (scheduler.finished_at or time.monotonic()) - scheduler.started_at
+    reporting_started = time.monotonic()
     print()
     print("parity")
+    parity_seconds = 0.0
     if args.only:
         print("  SKIP  --only filter: the parity suite runs on the full harness")
     else:
+      parity_started = time.monotonic()
       try:
         print(f"  PASS  {verify_local_runner_parity()}")
       except HarnessFailure as failure:
         failures.append((Entry(key="local-runner-parity", kind="suite", data={"class": "L1"}), failure))
         print("  FAIL")
         print_failure("local-runner-parity", failure)
+      parity_seconds = time.monotonic() - parity_started
 
     for entry in entries:
         if not entry.covered_by:
@@ -11120,8 +11342,20 @@ def main(argv: list[str] | None = None) -> int:
     # The run's schedule document, and the compact summary its reader starts from.
     # It is written and printed last, but before the RESULT line, because RESULT
     # stays the final line every consumer of this harness reads.
-    _write_schedule(report, requested=requested, effective=len(lanes), lanes=lanes,
-                    started_at=run_started, rows_expected=len(executed))
+    _write_schedule(
+        report,
+        requested=requested,
+        effective=len(lanes),
+        lanes=lanes,
+        started_at=run_started,
+        rows_expected=len(executed),
+        interval_seconds=dispatch_seconds,
+        phases={
+            "preflight_seconds": round(preflight_seconds, 3),
+            "parity_seconds": round(parity_seconds, 3),
+            "reporting_seconds": round(time.monotonic() - reporting_started, 3),
+        },
+    )
     lease.release()
     if failures:
         print("RESULT: FAIL")

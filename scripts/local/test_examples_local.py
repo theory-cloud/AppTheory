@@ -600,7 +600,8 @@ class ScheduleDocumentTests(unittest.TestCase):
         self.assertEqual(150.0, document["seconds"])
         for row, expected in zip(document["rows"], self.rows()):
             self.assertEqual(
-                {"index", "label", "runner", "resources", "lane", "start", "end", "seconds", "status"},
+                {"index", "label", "runner", "resources", "lane", "start", "end", "seconds", "status",
+                 "waits", "work"},
                 set(row),
             )
             self.assertEqual(expected.index, row["index"])
@@ -619,10 +620,115 @@ class ScheduleDocumentTests(unittest.TestCase):
         self.assertEqual(2, lanes[1]["rows"])
         self.assertEqual(150.0, lanes[1]["busy_seconds"])
         self.assertEqual(0.0, lanes[1]["idle_seconds"])
-        # Lane 2 ran one ten-second row inside its own span, so it is idle for the
-        # rest of the seconds it held a port block for.
+        # Lane 2 was busy for ten of the run's 150 seconds, so it was idle for the
+        # other 140. Measuring idle between its own first and last row reported 0.
         self.assertEqual(1, lanes[2]["rows"])
         self.assertEqual(10.0, lanes[2]["busy_seconds"])
+        self.assertEqual(140.0, lanes[2]["idle_seconds"])
+
+    def test_an_unused_worker_is_idle_for_the_whole_interval(self) -> None:
+        document = harness.schedule_document(
+            self.rows(),
+            workers_requested=4,
+            workers_effective=3,
+            started_at="2026-01-01T00:00:00.000+00:00",
+            ended_at="2026-01-01T00:02:30.000+00:00",
+            lanes=[harness.WorkerLane(index=index, slot=-1, port_base=18000 + 10 * index, aux_port=18000 + 10 * index)
+                   for index in range(3)],
+            rows_expected=3,
+        )
+        lanes = {lane["lane"]: lane for lane in document["lanes"]}
+        # Lane 3 was reserved for the run and dispatched no row: every second of the
+        # interval is idle time it paid for.
+        self.assertEqual(0, lanes[3]["rows"])
+        self.assertEqual(0.0, lanes[3]["busy_seconds"])
+        self.assertEqual(150.0, lanes[3]["idle_seconds"])
+        # Every lane's busy and idle seconds add up to the interval, one lane at a time.
+        for lane in document["lanes"]:
+            self.assertAlmostEqual(150.0, lane["busy_seconds"] + lane["idle_seconds"], places=3)
+
+    def test_the_interval_and_the_phases_are_recorded_separately(self) -> None:
+        document = harness.schedule_document(
+            self.rows(),
+            workers_requested=2,
+            workers_effective=2,
+            started_at="2026-01-01T00:00:00.000+00:00",
+            ended_at="2026-01-01T00:02:30.000+00:00",
+            rows_expected=3,
+            interval_seconds=150.0,
+            phases={"preflight_seconds": 12.0, "parity_seconds": 30.0, "reporting_seconds": 1.5},
+        )
+        # Dispatch is measured on one monotonic clock; preflight, the parity suite
+        # and reporting are recorded beside it and are not part of it.
+        self.assertEqual(150.0, document["interval"]["seconds"])
+        self.assertIn("monotonic", document["interval"]["clock"])
+        self.assertEqual(
+            {"preflight_seconds": 12.0, "parity_seconds": 30.0, "reporting_seconds": 1.5},
+            document["phases"],
+        )
+        self.assertEqual(150.0, max(lane["busy_seconds"] + lane["idle_seconds"] for lane in document["lanes"]))
+        # A lane whose rows outlast the interval is a broken measurement, not a
+        # negative idle: the document refuses it by name.
+        with self.assertRaises(harness.HarnessFailure):
+            harness.schedule_document(
+                self.rows(),
+                workers_requested=1,
+                workers_effective=1,
+                started_at="2026-01-01T00:00:00.000+00:00",
+                ended_at="2026-01-01T00:02:30.000+00:00",
+                interval_seconds=100.0,
+            )
+
+    def test_a_row_records_its_waits_and_its_own_work(self) -> None:
+        timing = harness.RowTiming(
+            index=1, label="row", runner="runner", resources=["app:one"], lane=1,
+            start="2026-01-01T00:00:00.000+00:00", end="2026-01-01T00:01:00.000+00:00",
+            seconds=60.0, status="PASS",
+            waits={"resource_seconds": 5.0, "primary_worker_seconds": 0.0, "worker_seconds": 2.0,
+                   "admission_seconds": 1.5},
+            work={"setup_seconds": 20.0, "execution_seconds": 35.0, "cleanup_seconds": 5.0},
+        )
+        document = harness.schedule_document(
+            [timing], workers_requested=1, workers_effective=1,
+            started_at="2026-01-01T00:00:00.000+00:00", ended_at="2026-01-01T00:01:00.000+00:00",
+        )
+        row = document["rows"][0]
+        self.assertEqual(5.0, row["waits"]["resource_seconds"])
+        self.assertEqual(1.5, row["waits"]["admission_seconds"])
+        self.assertAlmostEqual(60.0, sum(row["work"].values()), places=3)
+        self.assertIn("never summed", document["overlap_note"])
+
+    def test_the_scheduler_attributes_each_wait_to_its_reason(self) -> None:
+        # Two hundred seconds of dispatch, of which one key was held for 10 (105-115)
+        # and the primary worker was busy from 105 to 140.
+        scheduler = harness.RowScheduler([], [], [], harness.RowReport(workers=1), {})
+        scheduler.started_at = 100.0
+        scheduler.holds = {"app:one": [(105.0, 115.0)]}
+        scheduler.lane_spans = {0: [(105.0, 140.0)]}
+        entry = harness.Entry(key="row", kind="suite", data={"class": "L1"})
+        any_worker = harness.RowTask(index=1, total=1, entry=entry, resources=frozenset({"app:one"}))
+        waits = scheduler.waits_for(any_worker, 0, 120.0)
+        # Its key was held for ten of the twenty seconds it waited; the other ten it
+        # waited for a free worker, which is not a key's fault.
+        self.assertEqual(10.0, waits["resource_seconds"])
+        self.assertEqual(0.0, waits["primary_worker_seconds"])
+        self.assertEqual(10.0, waits["worker_seconds"])
+        self.assertEqual(0.0, waits["admission_seconds"])
+        # A row only the primary worker may take: the 35 seconds the primary was busy
+        # are its wait for that worker, and the rest is a free-worker wait.
+        primary_only = harness.RowTask(
+            index=2, total=2, entry=entry, resources=frozenset({"ports:second-block"})
+        )
+        waits = scheduler.waits_for(primary_only, 0, 145.0)
+        self.assertEqual(0.0, waits["resource_seconds"])
+        self.assertEqual(35.0, waits["primary_worker_seconds"])
+        self.assertEqual(10.0, waits["worker_seconds"])
+        # The three reasons always account for exactly the wait.
+        self.assertAlmostEqual(
+            45.0,
+            waits["resource_seconds"] + waits["primary_worker_seconds"] + waits["worker_seconds"],
+            places=3,
+        )
 
     def test_the_longest_rows_and_chains_are_reported(self) -> None:
         document = self.document()
@@ -2982,6 +3088,10 @@ class WorkerFlagTests(unittest.TestCase):
         class FakeScheduler:
             def __init__(self, _harnesses, _lanes, tasks, _report, _runners):
                 seen["tasks"] = [(task.entry.key, task.entry.runner) for task in tasks]
+                # The run's schedule reads the dispatch interval off the scheduler,
+                # which is the one monotonic span of the run's rows.
+                self.started_at = 0.0
+                self.finished_at = 0.0
 
             def run(self):
                 return {"only-row": ("PASS", "the selected row ran")}, []
