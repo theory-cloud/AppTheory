@@ -38,11 +38,19 @@ func (b *syncBuffer) String() string {
 
 // testBase returns a directory Docker would share: under the user cache
 // directory, which is under $HOME.
+//
+// The home and the cache are the test's own (ownHome), so a runner built here
+// can never reach the machine's real cache even when a case forgets to pass a
+// scratch directory of its own.
 func testBase(t *testing.T) string {
 	t.Helper()
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		t.Fatalf("user cache dir: %v", err)
+	ownHome(t)
+	cache := testHomeCache(t)
+	// A temporary home starts without a cache directory: os.UserCacheDir reports
+	// `<home>/Library/Caches` (darwin) or `<home>/.cache` without creating it, so the
+	// base a runner treats as the shared cache is created here.
+	if err := os.MkdirAll(cache, 0o750); err != nil {
+		t.Fatalf("create the test cache directory: %v", err)
 	}
 	base, err := os.MkdirTemp(cache, "apptheory-local-test-")
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -32,10 +33,106 @@ func TestUnlanedRunLaneIDIsValidAndUnique(t *testing.T) {
 	}
 }
 
+// testHome is a home of the test's own for the commands it runs. A command derives
+// its run scratch, its lane root and the entries it publishes from the user cache
+// (`os.UserCacheDir`: `$HOME/Library/Caches` on darwin, `$XDG_CACHE_HOME` then
+// `$HOME/.cache` elsewhere), so a test that ran the binary with the machine's own
+// home could leave state in the machine's real cache. It also cannot hand the command
+// a `--data-dir` the container daemon cannot mount, which is why the directories here
+// are inside a home rather than in the platform temporary directory.
+type testHome struct {
+	path string
+	// host keeps the entries that name the machine's container-daemon selection and
+	// its Go caches. They are the host's, not the run's scratch, and a command that
+	// lost them would refuse on the daemon or re-download the module graph into the
+	// test's home.
+	host []string
+}
+
+func newTestHome(t *testing.T) testHome {
+	t.Helper()
+	realHome, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("resolve the host home directory: %v", err)
+	}
+	cache := filepath.Join(realHome, "Library", "Caches")
+	if runtime.GOOS != "darwin" {
+		cache = filepath.Join(realHome, ".cache")
+	}
+	gopath := os.Getenv("GOPATH")
+	if gopath == "" {
+		gopath = filepath.Join(realHome, "go")
+	}
+	return testHome{
+		path: t.TempDir(),
+		host: []string{
+			"DOCKER_CONFIG=" + firstNonEmpty(os.Getenv("DOCKER_CONFIG"), filepath.Join(realHome, ".docker")),
+			"GOPATH=" + gopath,
+			"GOMODCACHE=" + firstNonEmpty(os.Getenv("GOMODCACHE"), filepath.Join(gopath, "pkg", "mod")),
+			"GOCACHE=" + firstNonEmpty(os.Getenv("GOCACHE"), filepath.Join(cache, "go-build")),
+		},
+	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// env is the environment for a child process: this process's own, except that HOME
+// and XDG_CACHE_HOME name the test's home, and the host entries above are carried
+// explicitly. It is built here rather than with t.Setenv because the test also runs
+// `go build`, whose module cache belongs to the real home.
+func (home testHome) env() []string {
+	replaced := map[string]bool{
+		"HOME":           true,
+		"XDG_CACHE_HOME": true,
+		"DOCKER_CONFIG":  true,
+		"GOPATH":         true,
+		"GOMODCACHE":     true,
+		"GOCACHE":        true,
+	}
+	env := make([]string, 0, len(os.Environ())+len(home.host)+2)
+	for _, entry := range os.Environ() {
+		name, _, found := strings.Cut(entry, "=")
+		if found && replaced[name] {
+			continue
+		}
+		env = append(env, entry)
+	}
+	env = append(env, "HOME="+home.path, "XDG_CACHE_HOME="+filepath.Join(home.path, ".cache"))
+	return append(env, home.host...)
+}
+
+// dir is a fresh directory inside the home, which the container daemon shares. It is
+// removed when the test ends.
+func (home testHome) dir(t *testing.T, prefix string) string {
+	t.Helper()
+	parent := filepath.Join(home.path, ".cache", "apptheory-local-plan-flag-tests")
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		t.Fatalf("create %s: %v", parent, err)
+	}
+	directory, err := os.MkdirTemp(parent, prefix)
+	if err != nil {
+		t.Fatalf("create a directory under %s: %v", parent, err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(directory); err != nil {
+			t.Logf("remove %s: %v", directory, err)
+		}
+	})
+	return directory
+}
+
 // The command surface is additive: every existing subcommand still resolves, and the
 // new ones are reachable. This runs the real binary built by the test, so a change to
 // the command switch cannot pass unnoticed.
 func TestCommandSurfaceStaysAdditive(t *testing.T) {
+	home := newTestHome(t)
 	binary := buildLocalRunner(t)
 	cases := []struct {
 		args []string
@@ -54,6 +151,7 @@ func TestCommandSurfaceStaysAdditive(t *testing.T) {
 	for _, testCase := range cases {
 		command := exec.CommandContext(t.Context(), binary, testCase.args...) //nolint:gosec // the test's own binary
 		command.Dir = t.TempDir()
+		command.Env = home.env()
 		// A non-zero exit is the expected result for a refused shape, so the error
 		// is read from the process state rather than from Run's return.
 		if runErr := command.Run(); runErr != nil && command.ProcessState == nil {
@@ -161,10 +259,11 @@ func TestApplyLaneTakesTheLanesOwnHostNames(t *testing.T) {
 // R4: `plan` joins a lane, so a harness previews inside its lane exactly what it then
 // runs. Before this change the lane selection was refused outside run and session.
 func TestPlanAcceptsTheLaneSelection(t *testing.T) {
+	home := newTestHome(t)
 	binary := buildLocalRunner(t)
 	appDir := t.TempDir()
 	laneRoot := t.TempDir()
-	output, code := runLocalRunner(t, binary, "plan", "--app", appDir, "--lane", "synthetic-lane-a", "--lane-root", laneRoot)
+	output, code := runLocalRunner(t, home, binary, "plan", "--app", appDir, "--lane", "synthetic-lane-a", "--lane-root", laneRoot)
 	if strings.Contains(output, "only valid on run and session") {
 		t.Fatalf("plan still refuses the lane selection: %s", output)
 	}
@@ -175,12 +274,12 @@ func TestPlanAcceptsTheLaneSelection(t *testing.T) {
 	// The same arguments reach the same verdict through `run`, because both
 	// commands join the lane through the one applyLane and normalize the same
 	// options.
-	runOutput, runCode := runLocalRunner(t, binary, "run", "--app", appDir, "--lane", "synthetic-lane-a", "--lane-root", laneRoot)
+	runOutput, runCode := runLocalRunner(t, home, binary, "run", "--app", appDir, "--lane", "synthetic-lane-a", "--lane-root", laneRoot)
 	if runCode != code || runOutput != output {
 		t.Fatalf("plan and run disagree:\nplan (%d): %s\nrun (%d): %s", code, output, runCode, runOutput)
 	}
 	// A lane selection on a command that joins no lane is still refused.
-	downOutput, downCode := runLocalRunner(t, binary, "down", "--app", appDir, "--lane", "synthetic-lane-a")
+	downOutput, downCode := runLocalRunner(t, home, binary, "down", "--app", appDir, "--lane", "synthetic-lane-a")
 	if downCode != 2 || !strings.Contains(downOutput, "only valid on run, session and plan") {
 		t.Fatalf("down accepted the lane selection (exit %d): %s", downCode, downOutput)
 	}
@@ -188,9 +287,10 @@ func TestPlanAcceptsTheLaneSelection(t *testing.T) {
 
 // runLocalRunner runs the built binary and returns its combined output and its exit
 // code, which is how a refused shape is read.
-func runLocalRunner(t *testing.T, binary string, args ...string) (string, int) {
+func runLocalRunner(t *testing.T, home testHome, binary string, args ...string) (string, int) {
 	t.Helper()
 	command := exec.CommandContext(t.Context(), binary, args...) //nolint:gosec // the test's own binary
+	command.Env = home.env()
 	combined, runErr := command.CombinedOutput()
 	code := 0
 	if command.ProcessState != nil {

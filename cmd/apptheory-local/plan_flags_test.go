@@ -7,29 +7,13 @@ import (
 	"testing"
 )
 
-// sharedTempDir is a temporary directory inside the cache root this host shares
-// with the container daemon: the runner refuses a --data-dir the daemon cannot
-// mount, and the platform temporary directory is not shared.
-func sharedTempDir(t *testing.T) string {
+// sharedTempDir is a fresh directory inside the test's own home, which the container
+// daemon shares with this host: the runner refuses a --data-dir the daemon cannot
+// mount, and the platform temporary directory is not shared. Writing it inside a
+// temporary home also keeps a test from leaving state in the machine's real cache.
+func sharedTempDir(t *testing.T, home testHome) string {
 	t.Helper()
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatalf("resolve the home directory: %v", err)
-	}
-	parent := filepath.Join(home, ".cache", "apptheory-local-plan-flag-tests")
-	if mkdirErr := os.MkdirAll(parent, 0o700); mkdirErr != nil {
-		t.Fatalf("create %s: %v", parent, mkdirErr)
-	}
-	directory, err := os.MkdirTemp(parent, "state-")
-	if err != nil {
-		t.Fatalf("create a state directory under %s: %v", parent, err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(directory); err != nil {
-			t.Logf("remove %s: %v", directory, err)
-		}
-	})
-	return directory
+	return home.dir(t, "state-")
 }
 
 // verdictLine is the last line a command printed: the verdict both `plan` and `run`
@@ -47,23 +31,24 @@ func verdictLine(output string) string {
 // TestPlanTakesTheTLSFlagsAndAgreesWithRun states the flags: plan accepts them,
 // down does not, and plan and run report the same verdict on the same arguments.
 func TestPlanTakesTheTLSFlagsAndAgreesWithRun(t *testing.T) {
+	home := newTestHome(t)
 	binary := buildLocalRunner(t)
-	appDir := t.TempDir()
-	dataDir := sharedTempDir(t)
+	appDir := sharedTempDir(t, home)
+	dataDir := sharedTempDir(t, home)
 	flags := []string{
 		"--app", appDir,
 		"--tls", "--tls-host", "app.localhost",
 		"--tls-aux", "idp.localhost",
 		"--mail", "--mail-host", "mail.localhost",
 		"--data-dir", dataDir,
-		"--scratch", sharedTempDir(t),
+		"--scratch", sharedTempDir(t, home),
 	}
 
-	planOutput, planCode := runLocalRunner(t, binary, append([]string{"plan"}, flags...)...)
+	planOutput, planCode := runLocalRunner(t, home, binary, append([]string{"plan"}, flags...)...)
 	if strings.Contains(planOutput, "only valid on run") {
 		t.Fatalf("plan still refuses the flags a TLS run takes: %s", planOutput)
 	}
-	runOutput, runCode := runLocalRunner(t, binary, append([]string{"run"}, flags...)...)
+	runOutput, runCode := runLocalRunner(t, home, binary, append([]string{"run"}, flags...)...)
 
 	// An empty app directory has no assembly, so both commands refuse the same
 	// input in the same place - after the flags were accepted, which is what this
@@ -79,11 +64,11 @@ func TestPlanTakesTheTLSFlagsAndAgreesWithRun(t *testing.T) {
 
 	// down starts nothing and joins no lane, so it still refuses the lane
 	// selection and the TLS flags.
-	downOutput, downCode := runLocalRunner(t, binary, "down", "--app", appDir, "--tls")
+	downOutput, downCode := runLocalRunner(t, home, binary, "down", "--app", appDir, "--tls")
 	if downCode != 2 || !strings.Contains(downOutput, "--tls, --tls-host and --tls-aux are only valid on run, session and plan") {
 		t.Fatalf("down accepted --tls (exit %d): %s", downCode, downOutput)
 	}
-	downData, downDataCode := runLocalRunner(t, binary, "down", "--app", appDir, "--data-dir", dataDir)
+	downData, downDataCode := runLocalRunner(t, home, binary, "down", "--app", appDir, "--data-dir", dataDir)
 	if downDataCode != 2 || !strings.Contains(downData, "--data-dir is only valid on run, session, plan and invoke") {
 		t.Fatalf("down accepted --data-dir (exit %d): %s", downDataCode, downData)
 	}
@@ -99,24 +84,25 @@ func TestPlanReachesTheRunsTLSHostVerdictOnARealApp(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(app, "node_modules", ".bin", "cdk")); err != nil {
 		t.Skip("the hello-world example's CDK CLI is not installed in this checkout")
 	}
+	home := newTestHome(t)
 	binary := buildLocalRunner(t)
 	base := []string{
 		"plan", "--app", app, "-c", "lang=go",
 		"--profile", profile,
-		"--scratch", sharedTempDir(t),
+		"--scratch", sharedTempDir(t, home),
 	}
-	accepted := append(append([]string{}, base...), "--tls", "--tls-host", "app.localhost", "--data-dir", sharedTempDir(t))
-	output, code := runLocalRunner(t, binary, accepted...)
+	accepted := append(append([]string{}, base...), "--tls", "--tls-host", "app.localhost", "--data-dir", sharedTempDir(t, home))
+	output, code := runLocalRunner(t, home, binary, accepted...)
 	if code != 0 || !strings.Contains(output, "app:") {
 		t.Fatalf("plan refused the name a run accepts (exit %d): %s", code, output)
 	}
 	refused := append(append([]string{}, base...), "--tls", "--tls-host", "one.two.localhost")
-	planOutput, planCode := runLocalRunner(t, binary, refused...)
+	planOutput, planCode := runLocalRunner(t, home, binary, refused...)
 	if planCode == 0 || !strings.Contains(planOutput, "must be a single *.localhost label") {
 		t.Fatalf("plan accepted an unusable TLS host (exit %d): %s", planCode, planOutput)
 	}
 	runRefused := append([]string{"run"}, refused[1:]...)
-	runOutput, runCode := runLocalRunner(t, binary, runRefused...)
+	runOutput, runCode := runLocalRunner(t, home, binary, runRefused...)
 	if runCode != planCode || verdictLine(runOutput) != verdictLine(planOutput) {
 		t.Fatalf("plan and run disagree on an unusable TLS host:\nplan (%d): %s\nrun (%d): %s",
 			planCode, planOutput, runCode, runOutput)
