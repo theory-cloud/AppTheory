@@ -3309,36 +3309,55 @@ class PoolBoundTests(unittest.TestCase):
         usage=0,
         others=0,
         host=None,
-        blocks=4,
+        slots=35,
+        held=(),
+        holding=(),
         requested=None,
         processors=6,
         limit=12_000_000_000,
         rows=8,
         measuring: bool = False,
-        nested_blocks: int = 0,
         resources: set[str] | None = None,
     ):
         """Every bound over a fabricated run of `rows` cheap rows.
 
         Eight 256 MiB reserves fit the fraction of a 12 GB engine with room to spare,
-        so a test that wants one bound to decide says so with its own number.
+        so a test that wants one bound to decide says so with its own number. The
+        port bound is the harness's own reading of a fabricated range of ``slots``
+        stride slots with nothing listening on it, so what a test asserts is the
+        arithmetic the run prints and not a number handed to it.
         """
         reserves = {f"app:r{index}": 268435456 for index in range(rows)}
         specs = [(f"r{index}", {f"app:r{index}"}) for index in range(rows)]
         if resources:
             specs = specs[:-1] + [("nested", set(resources))]
             reserves.update({key: 268435456 for key in resources})
+        tasks = worker_tasks(specs)
+        profile = profile or pool_profile(
+            reserves=reserves, first=9000, last=9000 + 10 * slots - 1
+        )
+        capacity, _free, reason = harness.port_capacity(
+            profile,
+            [
+                harness.row_slot_count(profile, task.resources)
+                + harness.nested_slot_count(task.resources)
+                for task in tasks
+            ],
+            held=tuple(held),
+            holding=tuple(holding),
+            open_port=lambda _port: False,
+        )
         return harness.pool_bounds(
-            profile or pool_profile(reserves=reserves),
-            worker_tasks(specs),
+            profile,
+            tasks,
             engine=fake_engine(limit=limit, processors=processors),
             usage_bytes=usage,
             reserved_by_others=others,
             host=host or fake_host(),
-            free_blocks=blocks,
+            ports_limit=capacity,
+            ports_reason=reason,
             requested=requested,
             measuring=measuring,
-            nested_blocks=nested_blocks,
         )
 
     def named(self, bounds: list[harness.PoolBound]) -> dict[str, harness.PoolBound]:
@@ -3347,19 +3366,7 @@ class PoolBoundTests(unittest.TestCase):
     def test_memory_is_the_contracts_arithmetic(self) -> None:
         # floor(0.75 x 12 GB) = 9 GB; 8.3 GB of usage leaves 700 MB, which holds two
         # 256 MiB reserves and not the third.
-        reserves = {f"app:{name}": 268435456 for name in "abcd"}
-        profile = pool_profile(reserves=reserves)
-        bounds = harness.pool_bounds(
-            profile,
-            worker_tasks([(f"{name}1", {f"app:{name}"}) for name in "abcd"]),
-            engine=fake_engine(limit=12_000_000_000),
-            usage_bytes=8_300_000_000,
-            reserved_by_others=0,
-            host=fake_host(),
-            free_blocks=4,
-            requested=None,
-        )
-        memory = self.named(bounds)["memory"]
+        memory = self.named(self.bounds(rows=4, usage=8_300_000_000))["memory"]
         self.assertIn("0.75", memory.reason)
         self.assertIn("9000000000", memory.reason)
         self.assertEqual(2, memory.limit)
@@ -3380,30 +3387,32 @@ class PoolBoundTests(unittest.TestCase):
         tight = harness.host_bound(fake_host(available=1_000_000, total=48_000_000_000))
         self.assertEqual(0, tight.limit)
 
-    def test_the_ports_bound_counts_free_blocks(self) -> None:
-        ports = self.named(self.bounds(blocks=2))["ports"]
+    def test_the_ports_bound_packs_the_rows_own_needs(self) -> None:
+        # Eight rows that each bind one slot, in a range of two slots: two run.
+        ports = self.named(self.bounds(slots=2))["ports"]
         self.assertEqual(2, ports.limit)
-        self.assertIn("blocks of 50 ports", ports.reason)
-        self.assertIn("second-block", ports.reason)
+        self.assertIn("slots of 10 ports", ports.reason)
+        self.assertIn("a block is as wide as the row that asks for it", ports.reason)
+        self.assertIn("2 slots are free now", ports.reason)
 
     def test_workers_is_an_upper_bound(self) -> None:
-        bounds = self.bounds(requested=2, processors=6, blocks=4)
+        bounds = self.bounds(requested=2, processors=6, slots=4)
         workers = self.named(bounds)["workers"]
         self.assertEqual(2, workers.limit)
         self.assertIn("upper bound", workers.reason)
         self.assertEqual(2, harness.pool_size(bounds))
         # Without it, the smallest of the other bounds decides.
-        self.assertEqual(4, harness.pool_size(self.bounds(processors=6, blocks=4)))
+        self.assertEqual(4, harness.pool_size(self.bounds(processors=6, slots=4)))
         self.assertEqual(1, harness.pool_size(self.bounds(processors=1)))
 
     def test_the_smallest_bound_wins_and_is_named(self) -> None:
-        bounds = self.bounds(processors=3, blocks=5, requested=4)
+        bounds = self.bounds(processors=3, slots=5, requested=4)
         self.assertEqual(3, harness.pool_size(bounds))
         binding = [bound.name for bound in bounds if bound.limit == 3]
         self.assertEqual(["processors"], binding)
 
     def test_the_pool_is_never_fewer_than_one_row(self) -> None:
-        self.assertEqual(1, harness.pool_size(self.bounds(processors=1, blocks=0)))
+        self.assertEqual(1, harness.pool_size(self.bounds(processors=1, slots=0)))
 
     def test_the_measuring_mode_consults_no_reserve(self) -> None:
         # The figures the measuring run is about to produce are what the reserves
@@ -3420,25 +3429,41 @@ class PoolBoundTests(unittest.TestCase):
         )
 
     def test_the_port_bound_is_charged_for_a_row_that_starts_lanes_of_its_own(self) -> None:
-        # Seven blocks, one of them the profile's, so six rows fit on ports alone -
-        # and five when a row of the run needs a second block for the lanes it starts.
-        plain = self.named(self.bounds(blocks=6))
+        # Six slots and six rows that bind one slot each: all six fit. The seventh
+        # row starts lanes of its own, so it asks for two slots and one row waits.
+        plain = self.named(self.bounds(slots=6, rows=6))
         self.assertEqual(6, plain["ports"].limit)
-        self.assertNotIn("lanes a row of this run starts", plain["ports"].reason)
-        charged = self.named(self.bounds(blocks=6, nested_blocks=1, resources={"lanes:host-names"}))
+        self.assertIn("1 slot(s)", plain["ports"].reason)
+        charged = self.named(
+            self.bounds(slots=6, rows=6, resources={"lanes:host-names"})
+        )
         self.assertEqual(5, charged["ports"].limit)
-        self.assertIn("lanes a row of this run starts", charged["ports"].reason)
-        self.assertIn("lanes:host-names", charged["ports"].reason)
+        self.assertIn("2 slot(s)", charged["ports"].reason)
+        self.assertIn("the widest need is 2 slot(s) (20 ports)", charged["ports"].reason)
 
-    def test_free_lane_blocks_counts_whole_blocks_only(self) -> None:
+    def test_the_port_bound_holds_every_slot_a_listener_or_a_lane_takes_out(self) -> None:
         profile = pool_profile(first=9000, last=9149, block=50)
-        # One port of the second block answers, so that block is not free.
-        with mock.patch.object(harness, "port_open", side_effect=lambda _h, port, timeout=0.5: port == 9100):
-            self.assertEqual(2, harness.free_lane_blocks(profile))
-            # The block this run's profile container holds is not counted either.
-            self.assertEqual(1, harness.free_lane_blocks(profile, held=((9000, 9049),)))
+        # Fifteen slots; one port answers in slot 5, so that slot is not free.
+        free = harness.free_slot_starts(
+            profile, open_port=lambda port: port == 9050
+        )
+        self.assertEqual([0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14], free)
+        # The block this run's profile container holds is not counted either.
+        self.assertEqual(
+            [5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+            harness.free_slot_starts(
+                profile, held=((9000, 9049),), open_port=lambda _port: False
+            ),
+        )
+        # A span another lane holds is out too, live or untestable alike.
+        self.assertEqual(
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+            harness.free_slot_starts(
+                profile, holding=((9100, 9149),), open_port=lambda _port: False
+            ),
+        )
         with mock.patch.object(harness, "port_open", return_value=True):
-            self.assertEqual(0, harness.free_lane_blocks(profile))
+            self.assertEqual([], harness.free_slot_starts(profile))
 
     def test_a_row_that_can_never_fit_is_named(self) -> None:
         # 0.75 x 1 GiB leaves 805306368 bytes; a 1 GiB reserve can never fit.
@@ -3455,6 +3480,194 @@ class PoolBoundTests(unittest.TestCase):
         self.assertEqual("a1", task.entry.key)
         self.assertEqual(1073741824, reserve)
         self.assertEqual(805306368, limit)
+
+
+class PortBookTests(unittest.TestCase):
+    """A row's block is as wide as the row needs, and the bound agrees with it.
+
+    The port book is the runner's - `lane ports` classes every claim by its owner -
+    so what these tests drive is the harness's reading of it and the arithmetic the
+    run prints, never a reimplementation of the runner's liveness rule.
+    """
+
+    def book(self, *, claims=(), lanes=()):
+        def entries(triples):
+            return [
+                {"first": first, "last": last, "lane_id": lane_id, "state": state, "holds": holds}
+                for first, last, state, holds, lane_id in triples
+            ]
+
+        return {"lane_root": "/tmp/lanes", "claims": entries(claims), "lanes": entries(lanes)}
+
+    def test_the_reading_keeps_live_and_untestable_spans_and_drops_dead_ones(self) -> None:
+        book = self.book(
+            claims=[
+                (9000, 9009, "live", True, "live-lane"),
+                (9010, 9019, "dead", False, "dead-lane"),
+                (9020, 9029, "unknown", True, "unknown-lane"),
+                (9030, 9039, "unreadable", True, "unreadable-lane"),
+            ]
+        )
+        with mock.patch.object(harness, "read_port_book", return_value=book):
+            spans = harness.holding_port_spans(harness.Harness(env={}, lease=harness.Lease(
+                checkout="t", slot=0, port=9000, project="p", http_port=9001, aux_port=9002
+            )))
+        # L5: a live owner's span holds, a span whose owner cannot be tested holds,
+        # and a dead lane's claim holds nothing - exactly as admission ignores a dead
+        # owner's reservation.
+        self.assertEqual(((9000, 9009), (9020, 9029), (9030, 9039)), spans)
+
+    def test_a_dead_lanes_claim_neither_shrinks_the_bound_nor_makes_a_row_wait(self) -> None:
+        profile = pool_profile(first=9000, last=9099, block=50)
+        open_ = lambda _port: False  # noqa: E731 - a probe that answers nothing
+
+        def reading(holds: bool) -> tuple[tuple[int, int], ...]:
+            """What the harness reads when the same claim's owner is dead or live."""
+            book = self.book(
+                claims=[(9000, 9009, "live" if holds else "dead", holds, "lane-a")]
+            )
+            with mock.patch.object(harness, "read_port_book", return_value=book):
+                return harness.holding_port_spans(harness.Harness(env={}, lease=harness.Lease(
+                    checkout="t", slot=0, port=9000, project="p", http_port=9001, aux_port=9002
+                )))
+
+        dead, live = reading(False), reading(True)
+        self.assertEqual((), dead)
+        self.assertEqual(((9000, 9009),), live)
+        # The bound: a dead lane's claim is not charged, a live lane's is.
+        self.assertEqual(
+            (10, 10), harness.port_capacity(profile, [1] * 10, holding=dead, open_port=open_)[:2]
+        )
+        self.assertEqual(
+            (9, 9), harness.port_capacity(profile, [1] * 10, holding=live, open_port=open_)[:2]
+        )
+        # The allocation: a dead lane's block is handed to the next row, a live one's
+        # is not.
+        self.assertEqual(
+            [(9000, 9009)],
+            harness.allocate_port_blocks(profile, [1], holding=dead, open_port=open_),
+        )
+        self.assertEqual(
+            [(9010, 9019)],
+            harness.allocate_port_blocks(profile, [1], holding=live, open_port=open_),
+        )
+        # And a row runs without waiting when the only thing on its block is a dead
+        # lane's claim.
+        ran: list[str] = []
+
+        def run(row: harness.Harness) -> str:
+            ran.append(f"{row.port_base}-{row.port_base + 9}")
+            return "fine"
+
+        allocator = FakeLanes()
+        scheduler = build_scheduler(
+            [("a1", {"app:a"})], 1, runners={"a1": run}, lanes=allocator
+        )
+        scheduler.port_book = lambda _harness: dead
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            results, failures = scheduler.run()
+        self.assertEqual([], failures)
+        self.assertNotIn("WAIT", out.getvalue(), "a dead lane's claim made a row wait")
+        self.assertEqual({"a1": ("PASS", "fine")}, results)
+
+    def test_a_row_refused_for_ports_stays_pending(self) -> None:
+        # The first attempt finds nothing free; the second finds the range empty.
+        attempts = {"count": 0}
+
+        def port_book(_harness: harness.Harness):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                # Every slot of the fabricated range is held by another lane.
+                return ((9000, 9349),)
+            return ()
+
+        ran: list[str] = []
+
+        def run(_row: harness.Harness) -> str:
+            ran.append("a1")
+            return "fine"
+
+        scheduler = build_scheduler([("a1", {"app:a"})], 1, runners={"a1": run})
+        scheduler.port_book = port_book
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            results, failures = scheduler.run()
+        self.assertEqual([], failures)
+        self.assertEqual({"a1": ("PASS", "fine")}, results)
+        self.assertEqual(["a1"], ran)
+        self.assertIn("WAIT", out.getvalue())
+        self.assertIn("free", out.getvalue())
+
+    def test_the_bound_counts_the_smallest_needs_first(self) -> None:
+        # Three slots, and needs of 3, 1, 1: the two narrow rows run and the wide one
+        # does not, so the bound is 2 - the number the allocator can place, and not
+        # the number of rows that ask.
+        capacity, free, reason = harness.port_capacity(
+            pool_profile(first=9000, last=9029, block=50),
+            [3, 1, 1],
+            open_port=lambda _port: False,
+        )
+        self.assertEqual((2, 3), (capacity, free))
+        self.assertIn("the smallest needs first, 2 row(s) fit", reason)
+        self.assertIn("the widest need is 3 slot(s) (30 ports)", reason)
+        # A wide need is placed only where a whole run of slots is free: a four-slot
+        # range with its first slot held still fits one three-slot row, and the same
+        # range with two slots held does not.
+        four = pool_profile(first=9000, last=9039, block=50)
+        self.assertEqual(
+            [(9010, 9039)],
+            harness.allocate_port_blocks(
+                four, [3], holding=((9000, 9009),), open_port=lambda _port: False
+            ),
+        )
+        self.assertIsNone(
+            harness.allocate_port_blocks(
+                four, [3], holding=((9010, 9019), (9020, 9029)), open_port=lambda _port: False
+            ),
+            "a block was placed across a span another lane holds",
+        )
+
+    def test_every_row_shape_asks_for_its_own_width_on_a_stride_boundary(self) -> None:
+        profile = pool_profile(first=9000, last=9349, block=50)
+        stride = harness.stride_ports(profile)
+        self.assertEqual(10, stride)
+        self.assertEqual(1, harness.row_slot_count(profile, {"app:a"}))
+        self.assertEqual(10, harness.row_block_ports(profile, {"app:a"}))
+        self.assertEqual(5, harness.row_slot_count(profile, {"ports:second-block", "app:a"}))
+        self.assertEqual(
+            harness.SECOND_BLOCK_OFFSET + stride,
+            harness.row_block_ports(profile, {"ports:second-block", "app:a"}),
+        )
+        self.assertEqual(1, harness.row_slot_count(profile, {"lanes:host-names"}))
+        self.assertEqual(1, harness.nested_slot_count({"lanes:host-names"}))
+        self.assertEqual(0, harness.nested_slot_count({"app:a"}))
+        # Every block starts on a slot boundary, so no two blocks can overlap by an
+        # alignment the range does not name.
+        placed = harness.allocate_port_blocks(
+            profile, [1, 5, 1, 1], open_port=lambda _port: False
+        )
+        self.assertEqual([(9000, 9009), (9010, 9059), (9060, 9069), (9070, 9079)], placed)
+        for first, last in placed:
+            self.assertEqual(0, first % stride)
+            self.assertEqual(stride - 1, (last - first) % stride)
+        # And no block reaches the profile container's slot.
+        self.assertEqual(
+            [(9050, 9059)],
+            harness.allocate_port_blocks(
+                profile, [1], held=((9000, 9049),), open_port=lambda _port: False
+            ),
+        )
+
+    def test_a_row_whose_slot_has_a_listener_waits_for_another(self) -> None:
+        profile = pool_profile(first=9000, last=9029, block=50)
+        # Something answers on the first slot: the row is placed on the next one.
+        self.assertEqual(
+            [(9010, 9019)],
+            harness.allocate_port_blocks(
+                profile, [1], open_port=lambda port: port == 9004
+            ),
+        )
+        with mock.patch.object(harness, "port_open", return_value=True):
+            self.assertIsNone(harness.allocate_port_blocks(profile, [1]))
 
 
 class ProfileLaneTests(unittest.TestCase):
@@ -3551,7 +3764,7 @@ class MainPoolTests(unittest.TestCase):
         usage=0,
         others=0,
         host=None,
-        blocks=4,
+        slots=4,
         rows=6,
         profile=None,
         entries=None,
@@ -3562,9 +3775,13 @@ class MainPoolTests(unittest.TestCase):
         """Run main against fabricated readings; return (status, stdout, stderr, seen)."""
         keys = [f"row{index}" for index in range(rows)]
         declared = dict(reserves or {f"app:r{index}": 268435456 for index in range(rows)})
+        # The profile's own lane takes the widest block (50 ports, five slots), so the
+        # fabricated range is `slots` free slots and the profile's five.
         profile = profile or pool_profile(
             reserves={**declared, "profile": 268435456},
             typical=typical or {key: 10.0 for key in keys},
+            first=9000,
+            last=9000 + 10 * (slots + 5) - 1,
         )
         built = entries or [
             harness.Entry(
@@ -3600,7 +3817,7 @@ class MainPoolTests(unittest.TestCase):
             "container_memory_readings": {},
             "live_reservations": others,
             "host_memory_reading": host or fake_host(),
-            "free_lane_blocks": blocks,
+            "holding_port_spans": (),
             "census_after_rows": "nothing carrying m remains",
             "verify_local_runner_parity": "the runner's own parity suite passed",
         }
@@ -3620,6 +3837,8 @@ class MainPoolTests(unittest.TestCase):
                 stack.enter_context(mock.patch.object(harness, "load_manifest", return_value=(profile, built)))
                 stack.enter_context(mock.patch.object(harness, "discover", return_value={}))
                 stack.enter_context(mock.patch.object(harness, "validate_manifest", return_value=[]))
+                # Nothing answers on the fabricated range.
+                stack.enter_context(mock.patch.object(harness, "port_open", return_value=False))
                 for name in ("select_container_daemon", "write_lease", "preflight", "prepare", "release_profile_lane"):
                     stack.enter_context(mock.patch.object(harness, name, return_value=None))
                 for name, value in readings.items():
@@ -3631,13 +3850,23 @@ class MainPoolTests(unittest.TestCase):
         return status, out.getvalue(), err.getvalue(), seen
 
     def test_every_bound_is_printed_with_its_reason(self) -> None:
-        status, out, _err, seen = self.fake_main(engine=fake_engine(processors=6), blocks=4)
+        status, out, _err, seen = self.fake_main(engine=fake_engine(processors=6), slots=4)
         self.assertEqual(0, status)
         for name in ("memory", "processors", "host", "ports"):
             self.assertIn(name, out)
         self.assertIn("NCPU", out)
         self.assertIn("binding:", out)
+        self.assertIn("a block is as wide as the row that asks for it", out)
         self.assertEqual(4, seen["slots"])
+
+    def test_the_ports_bound_is_not_bound_by_uniform_blocks(self) -> None:
+        # A quiet host: the range's free slots do not bind, so a run of eight
+        # one-slot rows is held by the engine's processors, not by the ports.
+        status, out, _err, seen = self.fake_main(rows=8, slots=30, engine=fake_engine(processors=6))
+        self.assertEqual(0, status)
+        self.assertEqual(6, seen["slots"])
+        self.assertIn("binding:    processors", out)
+        self.assertIn("processors", out)
 
     def test_workers_caps_the_pool_and_the_bounds_decide_without_it(self) -> None:
         status, _out, _err, seen = self.fake_main()
@@ -3708,11 +3937,14 @@ class FakeLanes:
         self.taken: dict[str, tuple[int, int]] = {}
         self.calls: list[tuple] = []
 
-    def up(self, _harness: harness.Harness, lane_id: str, block: int) -> dict:
-        self.calls.append(("up", lane_id, block))
-        if not self.free:
-            raise harness.HarnessFailure("no free port block of 50 ports was found")
-        ports = self.free.pop(0)
+    def up(self, _harness: harness.Harness, lane_id: str, base: int, block: int) -> dict:
+        # The base is the pool's choice, so the lane is created on exactly that span:
+        # a fabricator that handed back another block would hide the one thing this
+        # round is about.
+        self.calls.append(("up", lane_id, base, block))
+        ports = (base, base + block - 1)
+        if ports in self.free:
+            self.free.remove(ports)
         self.taken[lane_id] = ports
         return {"lane_id": lane_id, "ports": {"first": ports[0], "last": ports[1]}}
 
@@ -3774,6 +4006,10 @@ def build_scheduler(
         measuring=measuring,
     )
     allocator = lanes or FakeLanes()
+    # The port readings a test cannot take from a host: no lane holds anything, and
+    # nothing answers on the fabricated range.
+    scheduler.port_book = lambda _harness: ()
+    scheduler.open_port = lambda _port: False
     scheduler._lane_up = allocator.up
     scheduler._admit = allocator.admit
     scheduler._lane_down = allocator.down
@@ -4032,18 +4268,33 @@ class WorkerSchedulerTests(unittest.TestCase):
             seen["span"] = row.nested_port_span
             return "fine"
 
+        spans: dict[str, object] = {}
+
+        def run(row: harness.Harness) -> str:
+            seen["span"] = row.nested_port_span
+            spans["own"] = allocator.taken[row.lane]
+            return "fine"
+
         specs = [("host-names", {"lanes:host-names"})]
-        scheduler = build_scheduler(specs, 1, runners={"host-names": run})
-        with mock.patch.object(harness, "free_lane_block_starts", return_value=[9100, 9150]):
-            with contextlib.redirect_stdout(io.StringIO()):
-                _, failures = scheduler.run()
+        allocator = FakeLanes()
+        scheduler = build_scheduler(specs, 1, runners={"host-names": run}, lanes=allocator)
+        with contextlib.redirect_stdout(io.StringIO()):
+            _, failures = scheduler.run()
         self.assertEqual([], failures)
-        # The span is a whole block's worth of ports, and it is not the row's own.
+        # The span is one slot's worth of ports, and it is not the row's own.
+        profile, _ = harness.load_manifest(harness.MANIFEST_PATH)
+        stride = harness.stride_ports(profile)
         self.assertIsNotNone(seen["span"], "the row that starts lanes of its own was given none")
         first, last = seen["span"]
-        self.assertEqual(9100, first)
-        self.assertEqual(9100 + 9 - 1, last)
-        self.assertNotEqual(scheduler.lane_blocks, None)
+        self.assertEqual(0, first % stride, "the span a nested lane takes is not stride-aligned")
+        self.assertEqual(first + stride - 2, last)
+        own_first, own_last = spans["own"]
+        self.assertTrue(
+            own_last < first or last < own_first,
+            f"the row's own block {own_first}-{own_last} overlaps the nested span {first}-{last}",
+        )
+        # The row's own lane asks for one slot, like any ordinary row's.
+        self.assertEqual(stride, harness.row_block_ports(profile, {"lanes:host-names"}))
         # And it is given back with the row: nothing is held afterwards.
         self.assertEqual({}, scheduler.nested_spans)
         self.assertEqual({}, scheduler.lane_blocks)
@@ -4054,11 +4305,12 @@ class WorkerSchedulerTests(unittest.TestCase):
 
         def run(row: harness.Harness) -> str:
             started = time.monotonic()
-            # The ports a row may bind start at its base and run for its lane's
-            # whole block, so the range a row was handed is what it reports.
+            # The ports a row may bind are its lane's own span, so the span the lane
+            # holds is what the row reports.
             time.sleep(0.05)
             with lock:
-                seen.append((row.port_base, row.port_base + 49, started, time.monotonic()))
+                first, last = allocator.taken[row.lane]
+                seen.append((first, last, started, time.monotonic()))
             return "fine"
 
         specs = [(f"r{index}", {f"app:{index}"}) for index in range(4)]
@@ -4080,11 +4332,13 @@ class WorkerSchedulerTests(unittest.TestCase):
                     first[1] < second[0] or second[1] < first[0],
                     f"two rows in flight at once shared a port block: {first} and {second}",
                 )
+        profile, _ = harness.load_manifest(harness.MANIFEST_PATH)
         blocks = [call for call in allocator.calls if call[0] == "up"]
-        for _action, _lane_id, block in blocks:
-            # Every lane's block covers the second block its co-residence rows open at
-            # port_base + 40, so two lanes can never be handed overlapping ports.
-            self.assertGreaterEqual(block, harness.SECOND_BLOCK_OFFSET + 10)
+        for _action, _lane_id, base, block in blocks:
+            # Every row here is an ordinary row, so its lane asks for one slot and
+            # nothing more: a narrow row never withholds ports a wide one needs.
+            self.assertEqual(harness.stride_ports(profile), block)
+            self.assertEqual(0, base % harness.stride_ports(profile), "a block is not stride-aligned")
 
     def test_a_second_block_row_may_take_any_slot(self) -> None:
         for name in (
@@ -4101,6 +4355,15 @@ class WorkerSchedulerTests(unittest.TestCase):
         picked = scheduler._pick()
         self.assertEqual("second", picked.entry.key)
         self.assertFalse(hasattr(harness, "PRIMARY_LANE_ONLY"))
+        # Its own block is as wide as its second co-resident run reaches.
+        profile, _ = harness.load_manifest(harness.MANIFEST_PATH)
+        self.assertEqual(
+            harness.SECOND_BLOCK_OFFSET + harness.stride_ports(profile),
+            harness.row_block_ports(profile, {"ports:second-block"}),
+        )
+        self.assertEqual(
+            harness.stride_ports(profile), harness.row_block_ports(profile, {"app:a"})
+        )
 
     def test_the_synth_row_runs_beside_an_app_row(self) -> None:
         # The synth row works on its own copy of the tree, so it holds no app family.

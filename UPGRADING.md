@@ -45,11 +45,15 @@ or deprecation posture must add or update a section here before the release is p
     an explicit zero is refused.
   - **`invoke` accepts `--lane` and `--lane-root`**, like `plan`, so no sub-command
     a row makes admits itself again through a default reservation.
-  - **The profile's port range widens from `8130–8199` to `8130–8479`** with a
-    lane block of 50 ports (`ports.laneBlock`), so a lane's block covers its own
-    `ports:second-block` range at `+40`. `MAX_EXAMPLES_WORKERS`, the slot-derived
-    worker lanes and the per-run slot claims are gone; the lease is the checkout
-    lock and the one shared profile container, and the profile container is
+  - **The profile's port range widens from `8130–8199` to `8130–8479`**, and a
+    row's block is as wide as the row needs: one `ports.stride` slot (10 ports) for
+    an ordinary row, 50 ports (`ports.laneBlock`) for a `ports:second-block` row
+    whose second co-resident run starts at `+40`, and one slot plus a second slot
+    held for the lanes a `lane-host-names` row starts itself. The port bound is
+    computed from those widths, so it no longer holds the pool to the number of
+    uniform blocks the range would have carried. `MAX_EXAMPLES_WORKERS`, the
+    slot-derived worker lanes and the per-run slot claims are gone; the lease is the
+    checkout lock and the one shared profile container, and the profile container is
     accounted in a lane of its own.
   - **The schedule document carries the pool's decisions**: each row's declared
     reserve, the runner's admission decision with every number it recorded, and the

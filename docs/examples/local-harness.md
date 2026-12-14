@@ -165,9 +165,11 @@ marked:
                            engine, not on the host, so the engine's count is the one that bounds the pool
       host       37 rows  the host reports ... bytes available (vm_stat free + inactive + speculative
                            pages) against ... total; 15% of it (...) is kept as pressure headroom ...
-      ports       6 rows  the profile's range 8130-8479 holds 7 blocks of 50 ports, one of them this
-                           run's profile container's; 6 are free now, and a block covers its own
-                           ports:second-block range at +40
+      ports      30 rows  the profile's range 8130-8479 holds 35 slots of 10 ports, and a block is as
+                           wide as the row that asks for it (1 slot(s), 2 slot(s), 5 slot(s) pending);
+                           30 slots are free now (1 span(s) this run already holds, 0 held by another
+                           lane, and any slot with a listener on it is not counted); the smallest
+                           needs first, 30 row(s) fit, and the widest need is 5 slot(s) (50 ports)
       workers     4 rows  --workers 4 is an upper bound on rows in flight, whatever the other bounds allow
   binding:    memory
 ```
@@ -188,18 +190,39 @@ marked:
   and no new row starts while the reading is under the headroom. Rows already in
   flight finish, and the seconds the reading held a dispatch back are recorded
   against the host bound.
-- **ports** — a row's ports are its lane's block, taken from the runner's
-  allocator inside the range this checkout's lease covers. The profile is
-  `8130–8479` with a block of `50` ports (`ports.laneBlock`): seven blocks, one of
-  them the profile container's, so six rows can be in flight on ports alone. A
-  `ports:second-block` row starts its second run at `port_base + 40`, which is
-  inside its own block by construction, so no row is pinned to a particular lane
-  and no two lanes can be handed overlapping ports. The range is loopback,
-  unprivileged and outside the operating system's ephemeral range; widening it is
-  what removed the pin, and it is why `MAX_EXAMPLES_WORKERS` and the slot claims
-  are gone. A row that starts lanes of its own (`lane-host-names`) holds a second
-  block while it runs — a nested lane cannot be allocated inside the row's own
-  claim — so the port bound is charged one block for it and says so.
+- **ports** — a row's ports are its lane's block, and **a block is as wide as the
+  row needs**. The profile is `8130–8479`: 350 ports, counted in `35` slots of
+  `ports.stride` = `10` ports, every block starting on a slot boundary. The width
+  each row shape asks for:
+
+  | Row shape | Its lane's block | Why |
+  | --- | --- | --- |
+  | an ordinary row | **1 slot** (`10` ports) | it binds its listeners from `port_base` upward, and one slot is that budget |
+  | a `ports:second-block` row | **5 slots** (`SECOND_BLOCK_OFFSET + stride` = `50` ports) | its second co-resident run starts at `port_base + 40`, and its own claim has to cover that range |
+  | a row that starts lanes of its own (`lane-host-names`) | **1 slot for itself, and a second slot held for the lanes it starts** | a nested lane cannot be allocated inside the row's own claim |
+
+  `ports.laneBlock` (`50`) is the **widest** block the harness hands out: the
+  profile container's own lane takes it, and a row whose shape would ask for more
+  is refused before anything starts, so no shape can outgrow the manifest.
+
+  The bound is the **largest number of pending rows that fit, the smallest needs
+  first**, placed by the same allocator the dispatch then uses — so the number the
+  run prints is a number the run can start, and a row it cannot place is a wait,
+  not a failure. A slot is free when no span this run holds covers it (the profile
+  container's, the blocks of the rows in flight, a nested row's second slot), no
+  span another lane holds covers it, and nothing answers on any of its ports. The
+  reading of *another lane* is the runner's own (`apptheory-local lane ports`):
+  a claim whose lane is live or cannot be tested holds its span, and a dead lane's
+  claim is ignored — the same rule admission applies to a dead owner's reservation
+  (L5) — so a lane that died without taking its namespaces down neither shrinks
+  the pool nor makes a row wait. A listener still answers, so a leftover container
+  still takes its slot out.
+
+  A `ports:second-block` row's second run is inside its own block by construction,
+  so no row is pinned to a particular lane and no two lanes can be handed
+  overlapping ports. The range is loopback, unprivileged and outside the operating
+  system's ephemeral range; widening it is what removed the pin, and it is why
+  `MAX_EXAMPLES_WORKERS` and the slot claims are gone.
 
   If any bound leaves no row at all, the run stops before anything starts, prints
   every bound and the reason it applied, and exits non-zero.
@@ -207,7 +230,8 @@ marked:
 Every row gets its own **lane**, created for it and taken down with it:
 
 ```
-apptheory-local lane up     --lane-id <id> --role app --port-base 8130 --port-block 50 --json
+apptheory-local lane up     --lane-id <id> --role app --port-base <the block's first port> \
+                            --port-block <what the row binds: 10, or 50 for a ports:second-block row> --json
 apptheory-local lane admit  --lane-id <id> --reserve-bytes <reserve> --wait 20s --json
   ... the row runs, every sub-invocation it makes passing --lane <id> ...
 apptheory-local lane down   --lane-id <id>
@@ -290,7 +314,7 @@ Rows are allowed to overlap only when they hold no common resource:
 | `app:<example>` | every row that drives that CDK example: its DynamoDB tables, queues, buckets, `node_modules` and CDK staging tree |
 | `synth:all` | `cdk-synth-all`, which works on its own copy of the tree: one install per example, and it synthesizes there |
 | `host:sns-18120` | `sqs-sns-targets`, which binds the fixed SNS capture port |
-| `ports:second-block` | the four co-residence rows that start a second run at `port_base + 40`: every lane's block is 50 ports, so the second block is inside the block that lane claimed |
+| `ports:second-block` | the four co-residence rows that start a second run at `port_base + 40`: such a row asks for a 50-port block, so its second run is inside the block its own lane claimed |
 | `mcp:*`, `testkit:*`, `microvm:workloads`, `table:rate-limits`, `runtime:conformance` | the standalone rows that use that surface |
 
 `cdk-synth-all` installs and synthesizes each example on a copy of the tree it
