@@ -5,34 +5,34 @@
         "make",
         "examples-local"
       ],
-      "durationSeconds": 500.81,
+      "durationSeconds": 482.475,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-14T19:18:39Z",
+      "finishedAt": "2026-12-14T20:17:37Z",
       "id": "examples-harness",
-      "inputsDigest": "sha256:a69bcd5e454f70c04ade577e67ce40c6f47692954befdf948b41335cdf611917",
+      "inputsDigest": "sha256:bcee23746c4d5399263b68eb11bca4aff35872a4dda72737f865b1bf47a9ceda",
       "logAuthority": "host-local",
-      "logDigest": "sha256:c62538bce3411c776cf55e2126a9cd5a2cf6b90b5fb0b927b0a551d77929f81e",
-      "logRef": "gov-infra/evidence/proportionate/local/examples-local-examples-harness-20261214T191018Z-64384.log",
+      "logDigest": "sha256:3a13ee169a8338e4ef0bb0f54740899f87f29680ec067fc2f4d273dfa543bfc3",
+      "logRef": "gov-infra/evidence/proportionate/local/examples-local-examples-harness-20261214T200934Z-14649.log",
       "reused": false,
-      "startedAt": "2026-12-14T19:10:18Z"
+      "startedAt": "2026-12-14T20:09:34Z"
     },
     {
       "argv": [
         "make",
         "verify-cdk-synth-location-independent"
       ],
-      "durationSeconds": 89.103,
+      "durationSeconds": 83.875,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-14T19:20:08Z",
+      "finishedAt": "2026-12-14T20:19:01Z",
       "id": "examples-relocated-synth",
-      "inputsDigest": "sha256:6436f4045011425d05f176cdc861f6c378336d6faf69f65f86e8cdd5ff82fdf1",
+      "inputsDigest": "sha256:daa90c22bf6b9b8591d564c4f35367f37aea5533f59cd4f059553b1ce9dc6da2",
       "logAuthority": "host-local",
-      "logDigest": "sha256:7e4243d60dfe54b9c28eac82a5a194294eabcb876604c99f6e08b57ee958e0c1",
-      "logRef": "gov-infra/evidence/proportionate/local/examples-local-examples-relocated-synth-20261214T191839Z-64384.log",
+      "logDigest": "sha256:aa190518786f42a06f5efee29f8635f193ebd1859d6c84e7bd079ddac50444b4",
+      "logRef": "gov-infra/evidence/proportionate/local/examples-local-examples-relocated-synth-20261214T201737Z-14649.log",
       "reused": false,
-      "startedAt": "2026-12-14T19:18:39Z"
+      "startedAt": "2026-12-14T20:17:37Z"
     }
   ],
   "consumed": [],
@@ -54,7 +54,7 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-14T19:20:08Z",
+  "recordedAt": "2026-12-14T20:19:01Z",
   "releaseOnly": {
     "digest": "sha256:73b6f14f1d6d31778889ce0f5d4be138c8ae88284251438397bc7d30cdbe6bc8",
     "fileCount": 566,
@@ -64,8 +64,8 @@
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:08aec15ad0d6425a758c961aedc9c11ef9ab2dc658628f9bfc9464d784a88d23",
-    "fileCount": 2753,
+    "digest": "sha256:2db3fa6a19335c08b23b5402241bb9a60fc0b7ce18b8e8f209e8d5db7c016927",
+    "fileCount": 2756,
     "paths": [
       "Makefile",
       "examples/",
@@ -90,8 +90,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:4d9de9b51b170b3f941d8598289dbed3f0a13597428d08b845413472891b5dd0",
-    "fileCount": 2994
+    "digest": "sha256:bf835d9cf5e6fee649f0dff60c19d63076bd95286f606bf4116c5037d1d47215",
+    "fileCount": 2997
   },
   "verdict": "PASS"
 }
