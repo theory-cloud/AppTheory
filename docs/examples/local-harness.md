@@ -359,6 +359,78 @@ elapsed seconds and the lane it ran in, so a developer can see which rows overla
 and where the time goes. The summary, `counts:` line, schedule document and exit
 code are the same as a serial run.
 
+### The schedule document
+
+Every run writes one schedule document to
+`~/.cache/apptheory-examples-local/schedule/` — under the harness's state
+directory, never committed — and prints a summary of it before its `RESULT` line.
+It is the record of where the run's seconds went, and the only place the run says
+why it was not faster:
+
+- the **pool**, its size, the bound that set it, and every bound the run computed
+  with the reason it applied (`memory`, `processors`, `host`, `ports`, and
+  `workers` when the caller passed `--workers`), each with the numbers it used;
+- the **peak number of rows in flight**, and the seconds each bound held a row
+  back: the lane waits admission refused, the dispatch waits under a bound, and
+  the waits for a resource key, for the primary worker and for a free worker are
+  each recorded against the row that waited;
+- **busy and idle seconds per lane**, measured over one interval — the start of
+  dispatch to the last teardown — so a lane busy for ten of 150 seconds reports
+  140 idle and an unused lane reports the whole interval. Preflight, the parity
+  suite and reporting are recorded beside the interval and are not folded into it;
+- the **five longest rows** and the **five longest serialized chains**, which are
+  what a reader starts from when deciding whether a row or a chain is the critical
+  path;
+- every row's own record: its index, label, runner, resource keys, the lane it ran
+  in, its start, end, duration and status, and its setup, execution and cleanup
+  seconds, so the document replays the run.
+
+Resource totals overlap across workers and are never summed. A document that
+cannot be written is reported and drops the summary; it never turns a passing run
+into a failing one, and it cannot hide a failing one either, because the verdict
+is the rows' and the exit code is unchanged.
+
+### The two-lane scenario
+
+`scripts/local/lane_host_names.py` is the scenario that proves a run is served at
+its lane's own host names and that a role address can be withdrawn. It is also a
+row of the harness (`lane-host-names`), so every harness run proves it; run it
+alone when you are changing lane host-name handling, the certificate a lane
+issues, or withdrawal:
+
+```bash
+python3 scripts/local/lane_host_names.py             # both parts
+python3 scripts/local/lane_host_names.py --part a     # two lanes at once
+python3 scripts/local/lane_host_names.py --part b     # a joined peer and its withdrawal
+python3 scripts/local/lane_host_names.py --self-test  # the scenario's own unit tests
+python3 scripts/local/lane_host_names.py --runner <path to apptheory-local>
+```
+
+Part A allocates two lanes inside the port span the caller hands in, admits both,
+and runs the same small entrypoint in each with `--tls --tls-host
+<role>.<lane>.localhost`. For each lane an HTTPS client that trusts only that
+lane's CA gets the answer at the lane's own name, resolved by the operating
+system; each lane's CA does not verify the other lane's leaf, and the same address
+answers under its own CA immediately before and after, so a refused connection or
+a timeout is a failure of the scenario and not evidence. The two lanes' ports,
+host names and state directories are disjoint, and taking one lane down leaves the
+other serving.
+
+Part B joins a second role to one lane, publishes its address with a commit and
+tree, and runs a peer that joins the lane and maps that lane host name into its
+function containers. The peer answers at its lane host name over the lane's CA and
+the joined run's log carries the mapping; the peer is then stopped by what started
+it, its address is withdrawn from a separate process, and the first role's address
+is still published.
+
+Two ownership rules bind it. The lanes registry is the daemon's unless the caller
+names `--lane-root`, so every admission counts every other live reservation on the
+engine; lane identifiers carry a per-run token so they are unique in a root other
+runs also use. And it removes exactly one directory — its own — on success and on
+every failure, through `scripts/local/cleanup_safety.py`; the lanes it allocates
+are taken down by their own `lane down`, which is what releases a lane's
+reservation, its port-block claim and its directory.
+
 ## Discovery and the manifest
 
 Entrypoints are discovered from the tree, not from a hand-maintained list:
