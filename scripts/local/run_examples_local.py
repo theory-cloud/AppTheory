@@ -883,9 +883,25 @@ def _validate_endpoints(profile: dict) -> list[str]:
 # --- profile lease ----------------------------------------------------------
 
 
+HARNESS_MARKER_ENV = "APPTHEORY_LOCAL_HARNESS_MARKER"
+
+
 def checkout_identifier(root: Path) -> str:
     digest = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()
     return digest[:8]
+
+
+def harness_marker(checkout: str) -> str:
+    """The marker this harness stands for the book items its rows create (L9).
+
+    A harness that adopts the contract sets its own marker in the environment of
+    every row it runs, so the prune refuses inside a row, and it runs the census for
+    that marker after its rows. The marker is also the token the lane-host-names
+    scenario builds its lane identifiers from, so a lane this run left behind is
+    named by the same marker: `census --marker` finds it in the item's identity.
+    """
+    token = re.sub(r"[^a-z0-9]", "", checkout.lower())[:8]
+    return f"ex-{token}-{os.getpid():x}"
 
 
 def lease_identifier() -> str:
@@ -9278,6 +9294,43 @@ def run_lambda_packaging(harness: Harness) -> str:
         stop_local_app(harness, run)
 
 
+def census_after_rows(harness: Harness, marker: str) -> str:
+    """The census this harness runs after its rows (L9's last sentence).
+
+    It asks the runner what the engine's book still holds for this harness's own
+    marker and fails the run when anything does. It reads the book and removes
+    nothing: a leftover is printed here and reported, never swept, because removing
+    one is the operator's prune and not a row's.
+
+    The engine is the daemon the runner selects, which is L7's rule; the harness does
+    not name one.
+    """
+    binary = LOCAL_RUNNER_BIN
+    if not binary.exists():
+        raise HarnessFailure(
+            f"the local runner is not in this harness's cache ({binary}); the census needs it"
+        )
+    result = harness.run([str(binary), "census", "--marker", marker, "--json"], check=False)
+    try:
+        report = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise HarnessFailure(
+            f"the census did not print a report: {exc}", _combined_output(result)
+        ) from exc
+    if result.returncode != 0:
+        marked = report.get("marked") or []
+        lines = "\n".join(
+            f"  {item.get('identity')} class={item.get('class')} state={item.get('state')}"
+            for item in marked
+        )
+        raise HarnessFailure(
+            f"{len(marked)} item(s) of this run remain in the book:\n{lines}",
+            _combined_output(result),
+        )
+    engine = report.get("engine", "unknown")
+    return f"nothing carrying {marker} remains in engine {engine}'s book"
+
+
 def run_lane_host_names(harness: Harness) -> str:
     """Two lanes served at their own host names, and a role address withdrawn.
 
@@ -11335,6 +11388,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     env = build_env(lease)
+    # The marker this run stands for its own book items. It reaches every row,
+    # every process a row starts and the census that closes the run (L9).
+    marker = harness_marker(checkout)
+    env[HARNESS_MARKER_ENV] = marker
     harnesses = [
         Harness(
             env=env,
@@ -11418,6 +11475,20 @@ def main(argv: list[str] | None = None) -> int:
     # dispatch to the last teardown. Preflight happened before it and the parity
     # suite and this report happen after it, so they are recorded beside it.
     dispatch_seconds = (scheduler.finished_at or time.monotonic()) - scheduler.started_at
+    # L9's last sentence: after the last teardown the harness asks the book what
+    # still carries its own marker and fails the run if anything of its own remains.
+    # It reads the book and removes nothing; a leftover is printed, never swept.
+    print()
+    print("census")
+    census_started = time.monotonic()
+    try:
+        print(f"  PASS  {census_after_rows(harness, marker)}")
+    except HarnessFailure as failure:
+        failures.append((Entry(key="lane-census", kind="suite", data={"class": "L9"}), failure))
+        print("  FAIL")
+        print_failure("lane-census", failure)
+    census_seconds = time.monotonic() - census_started
+
     print()
     print("parity")
     parity_seconds = 0.0
@@ -11489,6 +11560,7 @@ def main(argv: list[str] | None = None) -> int:
         interval_seconds=dispatch_seconds,
         phases={
             "preflight_seconds": round(preflight_seconds, 3),
+            "census_seconds": round(census_seconds, 3),
             "parity_seconds": round(parity_seconds, 3),
             # Reporting is not measured. The document is written before the last
             # prints (the schedule summary and the RESULT line stay where their

@@ -55,6 +55,10 @@ Usage:
   apptheory-local input resolve --repository <owner/name> --into <dir> [flags]
                                                        resolve a repository at its derived revision and materialize it
   apptheory-local lane up|down|hosts|role ...          allocate a lane's namespaces and publish its role addresses
+  apptheory-local prune [--apply --direction <record>#<plan digest>] [flags]
+                                                       print the plan for the local runner's book, and remove its dead items
+  apptheory-local census [--marker <marker>] [--json] [flags]
+                                                       report what the book holds for one engine; removes nothing
 
 What each command takes:
 
@@ -68,6 +72,10 @@ What each command takes:
   down           --app and the flags that locate the run's resources; it takes no
                  --lane, --lane-root, --tls, --mail or --data-dir, because it
                  starts nothing and joins no lane.
+  prune, census  --lane-root, --engine, --docker-host and --arch only, plus
+                 --older-than, --apply and --direction for the prune and --marker
+                 and --json for the census. Both read the book and create no run
+                 directory of their own.
 
 Invoke sends a Lambda event to one warm function container and prints one JSON
 result per event. Use --stdio to read newline-delimited events from stdin, which
@@ -89,7 +97,7 @@ func run(args []string) int {
 		args = args[1:]
 	}
 	switch command {
-	case commandRun, commandPlan, commandInvoke, commandSession, commandDown, "tls", commandDockerProfile, "input", "lane":
+	case commandRun, commandPlan, commandInvoke, commandSession, commandDown, "tls", commandDockerProfile, "input", "lane", commandPrune, commandCensus:
 	case commandHelpWord, "-h", commandHelp:
 		fmt.Print(usageText)
 		return 0
@@ -108,6 +116,12 @@ func run(args []string) int {
 	}
 	if command == "lane" {
 		return runLaneCommand(args)
+	}
+	if command == commandPrune {
+		return runPruneCommand(args)
+	}
+	if command == commandCensus {
+		return runCensusCommand(args)
 	}
 
 	config := &commandConfig{}
@@ -173,6 +187,8 @@ const (
 	commandInvoke        = "invoke"
 	commandSession       = "session"
 	commandDockerProfile = "docker-profile"
+	commandPrune         = "prune"
+	commandCensus        = "census"
 )
 
 func validateInvokeConfig(config *commandConfig) error {

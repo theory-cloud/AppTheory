@@ -17,6 +17,38 @@ or deprecation posture must add or update a section here before the release is p
 
 ### Unreleased
 
+- **`apptheory-local` gains `prune` and `census`: the local runner's book, and the
+  one command that removes a dead owner's item.** Nothing existing changes — no
+  command, flag, record shape, environment variable or cleanup behaviour of any
+  other invocation is altered.
+
+  - **`apptheory-local prune` is the plan, and a dry run by default.** It names the
+    window and the engine once, prints one line per item of the book (a lane, a
+    port-block claim, a reservation record, a run directory) with the item's
+    identity, its class, its owner state and its reason, and prints last the plan
+    digest: the SHA-256 of exactly those lines. It removes nothing. `--apply`
+    removes the plan's dead items only, and only with
+    `--direction <record>#<plan digest>`: a readable record whose text carries the
+    digest, over a plan that still hashes to it. It is refused inside a lane's, a
+    run's or an adopting harness row's environment
+    (`APPTHEORY_LOCAL_RUN_MARKER`, `APPTHEORY_LOCAL_LANE_MARKER`,
+    `APPTHEORY_LOCAL_HARNESS_MARKER`).
+  - **`apptheory-local census` reports the book and removes nothing.** By class and
+    by owner state, with counts and bytes; `--marker <m>` exits non-zero while
+    anything carrying that marker remains.
+  - **A run directory now carries an owner record**, `<run>/owner.json`, written by
+    `NewRunner` as it creates the directory and removed by the run's teardown. A
+    lane, a claim and a reservation record already carried theirs.
+  - **Every prune leaves a receipt** under `<cache root>/prune-receipts/`, naming the
+    plan digest, the direction, the window, the engine, every item and removal with
+    its proof, and the caller. The prune never removes a receipt.
+
+  What this does not do: it never stops, removes or rewrites anything a live owner
+  holds, and never touches a container, a network or a volume. It is not a schedule
+  and not a daemon, and no row invokes it. Run directories and claims are the host's
+  rather than an engine's, because the runner creates both without contacting a
+  daemon.
+
 - **A local run owns its own scratch directory, and no command's exit reads the
   shared scratch base.** Since `v7.9.0` every `apptheory-local` invocation proved
   the whole scratch base (`<user cache>/apptheory-local`) before it deleted its own

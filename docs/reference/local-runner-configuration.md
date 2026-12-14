@@ -2297,3 +2297,110 @@ own directories — and nothing else. A sibling lane's resources, record and
 addresses are untouched. Its teardown proves the lane's own directory and reads no
 other: a lane directory carrying a git checkout is refused, and a sibling lane
 coming up or going down cannot fail the proof.
+
+## The book: `prune` and `census`
+
+Everything the local runner creates is one **book**, and every item of it carries
+its owner record from the moment it exists. The book has four classes:
+
+| Class | Where it lives | Its owner record |
+| --- | --- | --- |
+| lane | `<lanes>/<lane>/` | `lane.json`: `owner` (pid, start instant, marker) and `created_at` |
+| port-block claim | `<lanes>/.claims/<first>-<last>` | the record of the lane the claim names: the file's content is the lane identifier, so a claim's owner and age are that lane's |
+| reservation record | `<cache>/arbiter/<engine>/<lane>.json` | `owner` and `created_at` in the record itself |
+| run directory | `<cache>/runs/<app>-<run>/` | `owner.json`: `owner`, `created_at`, and the harness marker the run inherited, if any |
+
+`<lanes>` is the lanes root (`--lane-root`, default `<user cache>/apptheory-local/lanes`)
+and `<cache>` is its parent. A run directory's `owner.json` is written by
+`NewRunner` as it creates the directory, once, and never rewritten; the teardown
+removes it, non-recursively, only when it carries that run's own marker, and then
+removes the directory. A record a run did not write is reported, never swept.
+
+### Print the plan: `prune`
+
+```
+apptheory-local prune --lane-root DIR [--engine ID] [--older-than DURATION]
+apptheory-local prune --lane-root DIR --apply --direction RECORD#DIGEST
+```
+
+A dry run is the plan. It names the window and the engine in force once, prints one
+line per item — the item's identity (its path, or for a reservation record its
+engine and key), its class, its owner state and its reason — in a stable order, and
+prints last the **plan digest**: the SHA-256 of exactly those lines, in the order
+printed. It removes nothing.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--lane-root DIR` | `<user cache>/apptheory-local/lanes` | the lanes root; the book is derived from it exactly as the lane commands derive theirs. |
+| `--engine ID` | the daemon's `Id` | the engine whose book this is. Naming it reports a book without a daemon; without it the runner reads the daemon, which is L7's rule. |
+| `--older-than DURATION` | `24h` | only an item older than this window is dead. An item's age is counted from the creation instant its owner record carries. A window of `0` is refused. |
+| `--apply` | off | remove the plan's dead items. Needs `--direction`. |
+| `--direction RECORD#DIGEST` | none | the operator's direction: a readable record whose text carries the plan digest, and the digest the plan must hash to. |
+| `--docker-host`, `--arch` | the selected daemon | as the lane commands take them. |
+
+An apply removes a lane, a port-block claim, a reservation record or a run directory
+only when **all** of these hold:
+
+- its owner record is readable;
+- **no process with its recorded pid exists at all** — a pid that exists with
+  another start time is dead for L5 and is **kept**, and the line says so;
+- it is older than `--older-than`, counted from its owner record's creation instant;
+- the item itself is not a link; a link inside a dead run tree is never followed and
+  is removed with the tree as one entry;
+- no checkout lies within it: a `.git`, directory or file, anywhere within the tree.
+
+Everything else is **live**, **unreadable** or **unknown** and is never removed; each
+is printed with its reason. Each item is re-proved immediately before its removal and
+kept when it is no longer dead. Every removal goes through the runner's ownership
+proof with its root scoped to that one item (`removeOwnedDirectory`, or `os.Remove`
+for a record); the prune never issues a bare recursive delete, and it never touches a
+container, a network or a volume.
+
+An applied plan appends `direction=<record>#<digest>` to every line, so the digest an
+apply must match is the one the dry run printed. The apply recomputes the plan and is
+refused when the digest differs; the refusal prints the plan it found, so the line
+that changed is readable.
+
+The prune is refused inside a lane's, a run's or an adopting harness row's
+environment, which it knows by `APPTHEORY_LOCAL_RUN_MARKER`,
+`APPTHEORY_LOCAL_LANE_MARKER` and `APPTHEORY_LOCAL_HARNESS_MARKER`. A lane started
+before this version and a harness that has not adopted the contract set no marker,
+and no local tool can see a marker that was never set: for those, the direction gate
+is the control. A local tool also cannot tell a person from another process of the
+same user; a same-user process that writes its own record carrying its own dry run's
+digest can still apply, which is a deliberate violation visible in the receipt
+afterwards.
+
+### Read the receipt
+
+Every prune, dry or applied, writes a receipt under
+`<cache root>/prune-receipts/`, named for the instant and the plan digest. It records
+the plan digest, the direction's record and digest, the window, the engine, every item
+with its class and reason, every removal with the proof it passed, and the caller the
+runner observed: pid, parent pid, user, whether a terminal is attached, and the host's
+boot time. The prune never removes a receipt.
+
+### Report the book: `census`
+
+```
+apptheory-local census --lane-root DIR [--engine ID] [--marker MARKER] [--json]
+```
+
+It reports what the book holds for one engine, by class and by owner state (live,
+dead, unreadable, unknown), with counts and bytes, and removes nothing. Given
+`--marker`, it exits non-zero when anything carrying that marker remains. An item
+carries a marker when the marker appears in its identity, in the owner marker its
+record carries, or in the harness marker a run's own record kept.
+
+A harness sets its own marker in the environment of every row it runs and runs the
+census for it after its rows: the examples harness does exactly that, under the
+marker `ex-<checkout>-<pid>`, which is also the token the `lane-host-names` row builds
+its lane identifiers from so that a lane it left behind is named by the same marker.
+
+### What the book cannot show
+
+Lanes and reservation records are per-engine, because each record carries the engine
+that admitted it. A run directory and a port-block claim are not: the runner creates
+both without contacting a daemon, deliberately, so neither carries an engine. They
+are the host's, and every engine's book lists them — which is what the plan's engine
+line says.

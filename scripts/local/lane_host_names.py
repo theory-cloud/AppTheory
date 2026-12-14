@@ -187,8 +187,28 @@ def lane_host_name(lane_id: str, role: str) -> str:
     return f"{role}.{lane_id}.localhost"
 
 
+# HARNESS_MARKER_ENV is the variable a harness that adopts local-harness-lane v0.2
+# sets in the environment of every row it runs (L9). When it is set, the run token is
+# that marker, so every lane identifier this scenario creates carries the harness's
+# own name and `census --marker` finds a lane this run left behind.
+HARNESS_MARKER_ENV = "APPTHEORY_LOCAL_HARNESS_MARKER"
+
+# LANE_TOKEN_MAX keeps `<prefix>-<token>` inside the contract's 41 characters, with
+# the longest prefix this module uses (11 characters including the joining hyphen).
+LANE_TOKEN_MAX = 29
+
+
 def run_token() -> str:
-    """A per-run token: lane identifiers carry it, so a shared registry stays unique."""
+    """A per-run token: lane identifiers carry it, so a shared registry stays unique.
+
+    A harness's own marker is the token when one is set, which is what makes a
+    leftover lane attributable to the harness that ran it; otherwise the token is
+    fresh, and the only requirement is that no two runs share it.
+    """
+    marker = re.sub(r"[^a-z0-9-]", "", (os.environ.get(HARNESS_MARKER_ENV) or "").lower())
+    marker = marker.strip("-")[:LANE_TOKEN_MAX].strip("-")
+    if len(marker) >= 6:
+        return marker
     return secrets.token_hex(3)
 
 
