@@ -5,29 +5,29 @@
         "bash",
         "scripts/verify-security-refresh.sh"
       ],
-      "durationSeconds": 30.632,
+      "durationSeconds": 33.233,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-13T15:28:01Z",
+      "finishedAt": "2026-12-14T19:08:58Z",
       "id": "security-refresh",
       "inputsDigest": "sha256:72cc1ce7b9774c5fea15c511eaebb89c811a2d1080e25daa004fc3597a391ce0",
       "logAuthority": "host-local",
-      "logDigest": "sha256:5ef5bbecb46b98920e729d05466f8e655e852c43f064f2ffb6e1bf51b00ee34e",
-      "logRef": "gov-infra/evidence/proportionate/local/security-refresh-security-refresh-20261213T152731Z-42715.log",
+      "logDigest": "sha256:ecd295c8bff05b9abe7250fd10ad298166b04ff5162b4b1ee6cae7a029871d0e",
+      "logRef": "gov-infra/evidence/proportionate/local/security-refresh-security-refresh-20261214T190825Z-64384.log",
       "reused": false,
-      "startedAt": "2026-12-13T15:27:31Z"
+      "startedAt": "2026-12-14T19:08:25Z"
     }
   ],
   "consumed": [],
   "dependency": {
-    "digest": "sha256:322c724acd7e342ed19ac212278fac5646de7fa79a73c5c7fa944a84bfdaa2f0",
+    "digest": "sha256:696b70263aacd0395f25c8b2f0aa1014ace307ff22a7ba3a301d843ad95dfff4",
     "fileCount": 37,
     "normalizedDigest": "sha256:a597b225faeceed0bd78c27af1352f1a0759424a0e7193c0af2de33b306fd0d2"
   },
   "description": "Dependency vulnerability refresh bounded by the tracked max age, verified on the promotion pull request so a stale scan record fails there; a pure release-version transformation of release-only dependency inputs is verified from the record's structural dependency projection, where only AppTheory's own version fields may move and a record without that projection additionally proves no release version survives anywhere else in those inputs, instead of requiring a re-scan, and every other dependency delta still fails closed",
   "environment": {
     "go": "go1.27.5",
-    "node": "v24.13.1",
+    "node": "v24.21.0",
     "platform": {
       "arch": "arm64",
       "os": "darwin"
@@ -42,17 +42,17 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-13T15:28:01Z",
+  "recordedAt": "2026-12-14T19:08:58Z",
   "releaseOnly": {
-    "digest": "sha256:a2c2a42084f1b19ee5ee88bfda46f5392036eb7a90aeeb8a75071bc4ac11b776",
+    "digest": "sha256:73b6f14f1d6d31778889ce0f5d4be138c8ae88284251438397bc7d30cdbe6bc8",
     "fileCount": 566,
     "normalizedDigest": "sha256:00f60ec093745fce6e91ffcbdcac3c8319678ce8f5492033bfbcaada8024fece",
-    "version": "7.8.0"
+    "version": "7.9.0"
   },
   "reviews": [],
   "scan": {
     "maxAgeSeconds": 86400,
-    "scannedAt": "2026-12-13T15:28:01Z"
+    "scannedAt": "2026-12-14T19:08:58Z"
   },
   "schemaVersion": 1,
   "scope": {
@@ -79,8 +79,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:57413ff80faa488884ab82de41071ef1efc92d34433f25c663f1917635eee094",
-    "fileCount": 2971
+    "digest": "sha256:4d9de9b51b170b3f941d8598289dbed3f0a13597428d08b845413472891b5dd0",
+    "fileCount": 2994
   },
   "verdict": "PASS"
 }
