@@ -294,6 +294,13 @@ of them. A key with no declared reserve fails closed before anything starts, and
 an explicit zero is refused: a stack that reserves nothing is a stack nobody
 measured.
 
+One key's figure is not three times a peak. `lanes:host-names` starts lanes of its
+own, and the containers those lanes start carry the nested lanes' name prefixes,
+not the row's: the pool charges the row its declaration and the row's own lane is
+admitted at that declaration less one arbiter default for each nested lane it holds
+at once, so the figure the engine holds for the row and the figure the pool counts
+for it are the same figure. `scripts/local/reserves.md` states the arithmetic.
+
 To re-measure, from a quiet engine:
 
 ```bash
@@ -302,7 +309,9 @@ python3 scripts/local/run_examples_local.py --measure-reserves
 
 It runs the rows one at a time, reads the peak each row's own containers reached
 on the engine (identified by the row's lane marker, so a lane another harness is
-running at the same time is not counted), and prints the block the manifest
+running at the same time is not counted — and neither is a lane the row itself
+started, which is why the nested-lane key's entry adds the nested admissions to a
+0.0 MiB reading and says so in a note), and prints the block the manifest
 carries: per resource key its peak, its sample count and the reserve it suggests,
 then the same figures as a paste-ready `reserves.bytes` fragment. It writes the
 measurement to `~/.cache/apptheory-examples-local/reserves/measured-<timestamp>.json`

@@ -10928,6 +10928,60 @@ def row_reserve(profile: dict, runner: str, resources: frozenset[str] | None = N
     return max(reserves[key] for key in keys)
 
 
+# The arbiter's own default lane reserve, in bytes: the figure a lane is admitted at
+# when its caller names none (``defaultLaneReserveBytes`` in
+# ``internal/localrunner/arbiter.go``, one row's stack's worth with headroom). A row
+# that starts lanes of its own starts them without a reserve, so each one is admitted
+# at this figure and the row's declaration is the only place the pool can learn it.
+ARBITER_DEFAULT_RESERVE_BYTES = 512 * 1024 * 1024
+
+# How many lanes of its own each row that starts lanes holds **at once**, which is what
+# its declaration has to cover. ``lanes:host-names`` runs two lanes side by side in
+# part A (``lane-alpha`` and ``lane-beta``, admitted before either is used) and one in
+# part B (``lane-gamma``), so the most it ever holds beside its own lane is two.
+NESTED_LANE_ADMISSIONS: dict[str, int] = {"lanes:host-names": 2}
+
+
+def nested_admission_bytes(resources: frozenset[str] | Iterable[str]) -> int:
+    """The bytes of nested-lane admission one row hands out, which its own lane is not.
+
+    A row that starts no lane of its own hands out none. The figure is the arbiter's
+    default for each nested lane the row holds at once, because a nested lane is
+    admitted without a reserve by the scenario that starts it.
+    """
+    held = frozenset(resources)
+    lanes = sum(count for key, count in NESTED_LANE_ADMISSIONS.items() if key in held)
+    return lanes * ARBITER_DEFAULT_RESERVE_BYTES
+
+
+def row_lane_reserve(declared: int | None, resources: frozenset[str] | Iterable[str]) -> int | None:
+    """The reserve a row's own lane asks for: its declaration less what it hands out.
+
+    A row's declaration covers its whole admission - its own lane and the lanes it
+    starts - because that is the figure the pool charges for the row. The nested lanes
+    are admitted at the arbiter's default, so the row's own lane asks for the rest, and
+    the pool's arithmetic and the arbiter's are then the same arithmetic (ADV-1420-02).
+
+    A declaration that does not cover the nested admissions and one row's own floor is
+    refused here rather than admitted: it would be a figure the pool counts and the
+    engine holds beyond.
+    """
+    if declared is None:
+        return None
+    nested = nested_admission_bytes(resources)
+    if nested == 0:
+        return declared
+    own = declared - nested
+    if own < RESERVE_FLOOR_BYTES:
+        raise HarnessFailure(
+            f"row: the declaration {declared} covers {nested} bytes of nested-lane "
+            f"admission and leaves {own} for the row's own lane, below the "
+            f"{RESERVE_FLOOR_BYTES}-byte floor; declare the row's own lane and every "
+            "lane it starts"
+        )
+    return own
+
+
 def dataset_typical_seconds(profile: dict) -> dict[str, float]:
     """The typical seconds each row carries from a recorded measurement.
 
@@ -11892,10 +11946,23 @@ def measurement_document(
             entry["samples"] = max(entry["samples"], samples.get(task.entry.key, 0))
             entry["rows"].append(task.entry.key)
     for key, entry in keys.items():
-        entry["reserveBytes"] = suggested_reserve(entry["peakBytes"])
+        # A key a row starts lanes for covers the admission those lanes take as well as
+        # its own lane's peak: the sampler charges containers by the row's own lane
+        # prefix and a nested lane's containers carry the nested lane's prefix, so the
+        # peak below is the row's own lane and the nested admissions are stated by the
+        # arithmetic that admits them (ADV-1420-02).
+        nested = nested_admission_bytes({key})
+        entry["nestedAdmissionBytes"] = nested
+        entry["reserveBytes"] = suggested_reserve(entry["peakBytes"]) + nested
         entry["peakMiB"] = round(entry["peakBytes"] / (1024 * 1024), 1)
         entry["reserveMiB"] = round(entry["reserveBytes"] / (1024 * 1024), 1)
         entry["rows"] = sorted(entry["rows"])
+        if nested:
+            entry["note"] = (
+                f"the reading is the row's own lane's peak; the reserve adds {nested} bytes "
+                f"for the {NESTED_LANE_ADMISSIONS[key]} lane(s) of its own the row holds at "
+                "once, which this sampler cannot see"
+            )
     return {
         "kind": "examples_local_reserves",
         "measuredAt": ended_at,
@@ -12050,6 +12117,11 @@ class RowScheduler:
             else row_reserve(self.profile, task.entry.runner, task.resources)
             for task in self.tasks
         }
+        # And the split between a row's own lane and the lanes it starts is stated
+        # before the first row, so a declaration that does not cover both fails here
+        # rather than at the one admission that would find out (ADV-1420-02).
+        for task in self.tasks:
+            row_lane_reserve(self.reserves[task.index] or None, task.resources)
         threads = [
             threading.Thread(
                 target=self._lane,
@@ -12346,7 +12418,10 @@ class RowScheduler:
 
         decision: dict = {}
         try:
-            decision = self._admit(harness, lane_id, reserve or None)
+            # The row's own lane asks for its declaration less the lanes it hands out:
+            # the nested lanes are admitted at the arbiter's default, and the pool has
+            # already charged the row for both (ADV-1420-02).
+            decision = self._admit(harness, lane_id, row_lane_reserve(reserve or None, task.resources))
         except HarnessFailure as failure:
             self._release_ports(lane_id)
             self._lane_down(harness, lane_id)

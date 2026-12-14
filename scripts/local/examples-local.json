@@ -230,7 +230,7 @@
     "app:sqs-queue": 1946157056,
     "app:ssr-only-provided-assets-site": 268435456,
     "app:ssr-site": 1073741824,
-    "lanes:host-names": 268435456,
+    "lanes:host-names": 1342177280,
     "mcp:resumable-sse": 268435456,
     "mcp:tools-only-go": 268435456,
     "mcp:tools-only-py": 268435456,

@@ -3250,6 +3250,74 @@ class ReserveDeclarationTests(unittest.TestCase):
             self.assertGreater(typical[entry.runner], 0)
 
 
+class NestedLaneReserveTests(unittest.TestCase):
+    """A row that starts lanes of its own declares the admission those lanes take.
+
+    ADV-1420-02: the manifest declared `lanes:host-names` at the 256 MiB floor with the
+    condition "starts nothing on the engine", while the scenario starts real runs in two
+    nested lanes whose containers carry the nested lanes' prefixes - so the row held
+    about 1.3 GiB of admission the pool counted as 256 MiB, and the sampler that reads
+    containers by the row's own prefix could never correct it.
+    """
+
+    def test_the_nested_lane_row_declares_the_admissions_it_hands_out(self) -> None:
+        mib = 1024 * 1024
+        profile, _entries = harness.load_manifest(harness.MANIFEST_PATH)
+        declared = harness.declared_reserves(profile)
+        figure = declared["lanes:host-names"]
+        # The recorded figure first: at 36efbd92 this key declared the 256 MiB floor and
+        # the row held about 1.3 GiB, which is the finding.
+        self.assertEqual(1280 * mib, figure)
+        # Two nested lanes at the arbiter's own default, and one row's own lane above the
+        # floor: the declaration has to cover both, or the pool counts one admission
+        # while the engine holds three.
+        nested = harness.nested_admission_bytes({"lanes:host-names"})
+        self.assertEqual(2 * 512 * mib, nested)
+        self.assertEqual(figure - nested, harness.row_lane_reserve(figure, {"lanes:host-names"}))
+        self.assertEqual(256 * mib, harness.row_lane_reserve(figure, {"lanes:host-names"}))
+        # A row that starts no lane of its own is admitted for its whole declaration.
+        self.assertEqual(268435456, harness.row_lane_reserve(268435456, {"app:hello-world"}))
+        self.assertEqual(0, harness.nested_admission_bytes({"app:hello-world"}))
+
+    def test_a_declaration_that_does_not_cover_the_nested_lanes_is_refused(self) -> None:
+        mib = 1024 * 1024
+        # The figure the finding was written about: the floor, which leaves nothing for
+        # the row's own lane once the nested admissions are taken out of it.
+        with self.assertRaises(harness.HarnessFailure) as raised:
+            harness.row_lane_reserve(256 * mib, {"lanes:host-names"})
+        self.assertIn("below the", str(raised.exception))
+        self.assertIn("lane it starts", str(raised.exception))
+
+    def test_the_measuring_mode_states_the_nested_admissions_beside_the_peak(self) -> None:
+        mib = 1024 * 1024
+        profile = pool_profile(reserves={})
+        specs = [("l1", {"lanes:host-names"}), ("h1", {"app:hello-world"})]
+        tasks = worker_tasks(specs)
+        document = harness.measurement_document(
+            profile,
+            tasks,
+            peaks={"l1": 0, "h1": 40 * mib},
+            samples={"l1": 4, "h1": 4},
+            engine=fake_engine(),
+            profile_peak=0,
+            started_at="2026-01-01T00:00:00.000+00:00",
+            ended_at="2026-01-01T01:00:00.000+00:00",
+        )
+        nested = document["keys"]["lanes:host-names"]
+        # The sampler cannot see a nested lane's containers, so the reading is the row's
+        # own lane and the reserve is the reading plus what the row hands out - and the
+        # entry says which of the two the number is.
+        self.assertEqual(0, nested["peakBytes"])
+        self.assertEqual(1024 * mib, nested["nestedAdmissionBytes"])
+        self.assertEqual(harness.RESERVE_FLOOR_BYTES + 1024 * mib, nested["reserveBytes"])
+        self.assertIn("sampler cannot see", nested["note"])
+        # A key whose row starts no lane of its own keeps the plain rule.
+        self.assertEqual(0, document["keys"]["app:hello-world"]["nestedAdmissionBytes"])
+        self.assertEqual(
+            harness.suggested_reserve(40 * mib), document["keys"]["app:hello-world"]["reserveBytes"]
+        )
+
+
 class ReserveMeasurementTests(unittest.TestCase):
     """The measuring mode's arithmetic: a peak becomes a declared reserve."""
 
@@ -4205,7 +4273,12 @@ def build_scheduler(
     for _key, resources in specs:
         for resource in resources:
             if resource.startswith(("app:", "synth:", "lanes:", "mcp:", "testkit:")) or ":" in resource:
-                declared.setdefault(resource, 268435456)
+                # The floor, plus the nested-lane admission a row that starts lanes holds
+                # beside its own lane: a fabricated declaration that leaves nothing for
+                # the row's own lane is refused, which is the guard working.
+                declared.setdefault(
+                    resource, harness.RESERVE_FLOOR_BYTES + harness.nested_admission_bytes({resource})
+                )
     profile = pool_profile(typical=typical or {}, reserves=declared)
     lane_records, harnesses = worker_harnesses(slots)
     scheduler = harness.RowScheduler(
