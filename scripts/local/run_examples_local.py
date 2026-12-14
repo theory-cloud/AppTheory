@@ -1215,6 +1215,12 @@ def profile_lane_id(checkout: str, lease_id: str) -> str:
     return f"{checkout}-p{lease_id[:6]}"
 
 
+# The runner's refusal for a lane that does not exist under its lanes root: the words
+# `lane down` prints when the lane a caller names was never created. It is how the
+# teardown of a failed `lane up` tells "there was nothing" from "it is still there".
+LANE_ABSENT_RE = re.compile(r"does not exist under ")
+
+
 def _lane_argv(action: str, lane_id: str, lane_root: str, *extra: str) -> list[str]:
     """One `apptheory-local lane` invocation, with this harness's lane root."""
     argv = [str(LOCAL_RUNNER_BIN), "lane", action, "--lane-id", lane_id, *extra]
@@ -12322,16 +12328,26 @@ class RowScheduler:
                 f"lane {lane_id} printed no record: {exc}", _combined_output(result)
             ) from exc
 
-    def _lane_down(self, harness: Harness, lane_id: str) -> None:
-        """Remove exactly what the row's lane started, and nothing else."""
+    def _lane_down(self, harness: Harness, lane_id: str, *, allow_absent: bool = False) -> None:
+        """Remove exactly what the row's lane started, and nothing else.
+
+        ``allow_absent`` is for the caller that does not know whether the lane was
+        created: a `lane up` that timed out or printed no record may have left the
+        lane's record, its port-block claim and its reservation behind, and taking
+        down a lane that was never created is the runner's own "does not exist"
+        refusal rather than a failure to report.
+        """
         result = harness.run(
             [str(LOCAL_RUNNER_BIN), "lane", "down", "--lane-id", lane_id],
             check=False,
             timeout=300,
         )
         if result.returncode != 0:
+            message = _combined_output(result).strip()
+            if allow_absent and LANE_ABSENT_RE.search(message):
+                return
             print(
-                f"        lane {lane_id} was not taken down cleanly: {_combined_output(result).strip()}",
+                f"        lane {lane_id} was not taken down cleanly: {message}",
                 flush=True,
             )
 
@@ -12393,6 +12409,12 @@ class RowScheduler:
         try:
             record = self._lane_up(harness, lane_id, first, block)
         except HarnessFailure as failure:
+            # The lane may exist even though `lane up` failed: the runner writes the
+            # record and claims the port block before it prints anything, so a timeout
+            # or a record that does not parse leaves a lane record, a claim and a
+            # reservation behind for the rest of the run (ADV-1420-05). Take down what
+            # it created, then give back the ports this pool was holding for it.
+            self._lane_down(harness, lane_id, allow_absent=True)
             self._release_ports(lane_id)
             self.idle_seconds["ports"] = self.idle_seconds.get("ports", 0.0) + max(
                 0.0, time.monotonic() - admitted_at

@@ -4264,7 +4264,9 @@ class FakeLanes:
             "reason": "fabricated refusal" if decision != "admitted" else "",
         }
 
-    def down(self, _harness: harness.Harness, lane_id: str) -> None:
+    def down(self, _harness: harness.Harness, lane_id: str, **_options) -> None:
+        # ``allow_absent`` is the worker's, for a `lane up` that may not have created the
+        # lane it tried to: the allocator records the call either way.
         self.calls.append(("down", lane_id))
         ports = self.taken.pop(lane_id, None)
         if ports is not None and ports != (0, 0):
@@ -4570,6 +4572,38 @@ class WorkerSchedulerTests(unittest.TestCase):
             return order
 
         self.assertEqual(dispatch_order(), dispatch_order())
+
+    def test_a_lane_up_that_fails_takes_the_lane_it_may_have_created_down(self) -> None:
+        """ADV-1420-05: the row's lane does not outlive a `lane up` that failed.
+
+        The runner writes a lane's record and claims its port block before it prints
+        anything, so a `lane up` that times out or prints no record can leave a lane
+        record, a claim and a reservation behind. The failure branch gave back the
+        pool's ports and left those three to the end-of-run census, which fails the run
+        and removes nothing.
+        """
+        lanes = FakeLanes()
+
+        def failing_up(_harness: harness.Harness, lane_id: str, base: int, block: int) -> dict:
+            lanes.calls.append(("up", lane_id, base, block))
+            raise harness.HarnessFailure(f"lane {lane_id} printed no record: unexpected end of JSON")
+
+        scheduler = build_scheduler([("a1", {"app:a"})], 1, lanes=lanes)
+        scheduler._lane_up = failing_up
+        with contextlib.redirect_stdout(io.StringIO()):
+            results, failures = scheduler.run()
+
+        self.assertEqual("FAIL", results["a1"][0])
+        self.assertEqual(["a1"], [entry.key for entry, _ in failures])
+        ups = [call[1] for call in lanes.calls if call[0] == "up"]
+        downs = [call[1] for call in lanes.calls if call[0] == "down"]
+        self.assertTrue(ups, lanes.calls)
+        self.assertIn(ups[0], downs, f"the lane {ups[0]} was left behind: {lanes.calls}")
+        # One teardown per attempt, after the attempt's own `lane up`.
+        self.assertEqual(len(ups), len(downs), lanes.calls)
+        # And the pool's ports came back with it.
+        self.assertEqual({}, scheduler.lane_blocks)
+        self.assertEqual({}, scheduler.nested_spans)
 
     def test_a_failed_row_is_recorded_and_the_others_still_run(self) -> None:
         def explode(_harness: harness.Harness) -> str:
