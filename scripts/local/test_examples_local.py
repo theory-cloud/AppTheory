@@ -5050,6 +5050,35 @@ class RunIdentityTests(unittest.TestCase):
         # leaving it behind beside a new one.
         self.assertEqual(project, harness.profile_project("00000000"))
 
+    def test_the_checkout_may_stop_its_own_profile_project(self) -> None:
+        """The shared profile container's project is this checkout's, with no suffix.
+
+        `examples-local-down` stops every project this checkout owns, and the profile
+        container's project is the checkout's own name with no suffix at all. A guard
+        that required only the per-run prefix refused that name, so the container, its
+        network and its lease stayed up while the command reported what it had done
+        (ADV/item 9). The base of this branch had exactly that guard.
+        """
+        checkout = "00000000"
+        project = harness.profile_project(checkout)
+        self.assertEqual("apptheory-examples-local-00000000", project)
+        self.assertTrue(harness.owns_project(checkout, project))
+        self.assertEqual(project, harness.require_owned_project(checkout, project))
+        # A per-run project is this checkout's too, and a sibling checkout's is not.
+        self.assertTrue(
+            harness.owns_project(checkout, harness.lease_project(checkout, "abcdef012345", 0, 8130))
+        )
+        self.assertFalse(harness.owns_project(checkout, harness.profile_project("11111111")))
+        with self.assertRaises(harness.HarnessFailure):
+            harness.require_owned_project(checkout, harness.profile_project("11111111"))
+        # The down path enumerates it rather than refusing it.
+        recorded = {"project": project, "port": 8130, "slot": 0}
+        args = type("Args", (), {"port": None})()
+        self.assertIn(
+            (project, 8130),
+            harness.owned_projects(pool_profile(reserves={}), checkout, recorded, args),
+        )
+
     def test_the_profile_lane_carries_the_acquisition(self) -> None:
         first = harness.profile_lane_id("00000000", "abcdef012345")
         second = harness.profile_lane_id("00000000", "012345abcdef")
