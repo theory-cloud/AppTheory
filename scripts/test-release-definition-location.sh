@@ -30,9 +30,15 @@
 # The fixture is the real thing: the release workspace is a full-history checkout
 # of the stranded merge `f2bedd64040b39c39047290be5e98e9d052f8b64` - the RC that
 # recorded `7.10.0-rc` - and the definition location is materialized from this
-# checkout, `github.sha`. The two trees record different VERSIONs, so a release
-# script that derived its tree from its own path instead of from `--release-tree`
-# is visible.
+# checkout, `github.sha`. The two trees can record the same VERSION, and they do
+# whenever the branch has already absorbed the release it is releasing, which the
+# standing premain -> staging back-merge makes ordinary. So the discrimination a
+# release script that derived its tree from its own path would lose is pinned to a
+# third REAL tree - the nearest commit reachable from this checkout that carries
+# the agreement script and records a version the release tree does not. Given that
+# tree, `--tag-name` for the RELEASE tree's version must be refused by name while
+# the release tree's own version is accepted; a script reading its own directory
+# would answer the opposite way on both.
 #
 # Fails first at 18327833583f007f467f6cf52efd242c8c5e9e49: the materialization
 # step there is `git archive "${DEFINITION_SHA}" scripts .github/workflows`, so
@@ -158,12 +164,46 @@ git clone --quiet "${repo_root}" "${tmp}/workspace"
 git -C "${tmp}/workspace" checkout --quiet --detach "${release_commit}"
 workspace="${tmp}/workspace"
 release_version="$(cd "${workspace}" && ./scripts/read-version.sh)"
-if [[ "${release_version}" == "${definition_version}" ]]; then
-  fail "the fixture's two trees record the same VERSION (${release_version}); the replay could not tell which tree a release fact came from"
+
+# The discriminating tree. Reading this checkout's VERSION and demanding it differ
+# from the release tree's made the divergence incidental: it held only while the
+# branch had not yet absorbed the candidate, and the standing premain -> staging
+# back-merge makes the branch record exactly the candidate's version. A converged
+# pair cannot show which tree a release fact came from, so the fixture supplies a
+# real divergent tree instead - derived from history rather than hardcoded, so it
+# survives the next version bump.
+discriminating_commit=""
+discriminating_version=""
+while read -r candidate; do
+  git -C "${repo_root}" cat-file -e "${candidate}:scripts/verify-release-dispatch-inputs.sh" 2>/dev/null || continue
+  candidate_version="$(git -C "${repo_root}" show "${candidate}:VERSION" 2>/dev/null | awk 'NR==1 {print $1}')"
+  [[ -n "${candidate_version}" ]] || continue
+  if [[ "${candidate_version}" != "${release_version}" ]]; then
+    discriminating_commit="${candidate}"
+    discriminating_version="${candidate_version}"
+    break
+  fi
+done < <(git -C "${repo_root}" rev-list "${definition_sha}")
+if [[ -z "${discriminating_commit}" ]]; then
+  fail "no commit reachable from ${definition_sha} carries the agreement script and records a version other than the release tree's ${release_version}; the replay could not tell which tree a release fact came from"
   echo "release-definition-location: FAIL (${failures} case(s))" >&2
   exit 1
 fi
-pass "the fixture is two trees: the definition tree ${definition_sha} records ${definition_version}, the release tree ${release_commit} records ${release_version}"
+git clone --quiet "${repo_root}" "${tmp}/discriminating"
+git -C "${tmp}/discriminating" checkout --quiet --detach "${discriminating_commit}"
+discriminating_tree="${tmp}/discriminating"
+discriminating_recorded="$(cd "${discriminating_tree}" && ./scripts/read-version.sh)"
+if [[ "${discriminating_recorded}" != "${discriminating_version}" ]]; then
+  fail "the discriminating tree ${discriminating_commit} records ${discriminating_recorded}, not ${discriminating_version}"
+  echo "release-definition-location: FAIL (${failures} case(s))" >&2
+  exit 1
+fi
+pass "the fixture carries a tree whose VERSION the release tree does not record: ${discriminating_commit} records ${discriminating_version}, the release tree ${release_commit} records ${release_version}"
+if [[ "${release_version}" == "${definition_version}" ]]; then
+  pass "the definition location ${definition_sha} records ${definition_version}, the release tree's version; a back-merged branch releasing the candidate it carries converges, so the divergence the replay needs is the real tree above"
+else
+  pass "the definition tree ${definition_sha} records ${definition_version}, the release tree ${release_commit} records ${release_version}"
+fi
 
 
 lanes=(
@@ -303,7 +343,8 @@ fi
 # Each has to work where it is: its code from the definition location, its
 # repository from the release tree it is given. A script that derived its tree
 # from its own path would answer with the definition location's facts - and the
-# two trees record different VERSIONs here, so this control can see it.
+# discriminating tree records a version neither the definition location nor the
+# release tree answers with, so this control can see it.
 for script in "${definition_location_scripts[@]}"; do
   source_path="${release_definition_dir}/scripts/${script}"
   if [[ ! -f "${source_path}" ]]; then
@@ -326,9 +367,10 @@ for script in "${definition_location_scripts[@]}"; do
 done
 
 # The agreement check reads the VERSION of the tree it is given. Run from the
-# definition location against the release tree it must answer `7.10.0-rc`-shaped
-# agreement, and it must refuse the VERSION the definition location itself
-# records - which is what a script reading its own directory would accept.
+# definition location against the release tree it must answer that tree's own
+# agreement, and given the discriminating tree it must refuse the RELEASE tree's
+# version by name and quote the tree it was told to read - which is what a script
+# reading its own directory would get exactly backwards.
 set +e
 agreement_out="$(cd "${release_definition_dir}" && env -u GITHUB_WORKSPACE -u RELEASE_TREE \
   bash scripts/verify-release-dispatch-inputs.sh --channel prerelease \
@@ -344,13 +386,15 @@ fi
 set +e
 disagreement_out="$(cd "${release_definition_dir}" && env -u GITHUB_WORKSPACE -u RELEASE_TREE \
   bash scripts/verify-release-dispatch-inputs.sh --channel prerelease \
-  --tag-name "v${definition_version}" --release-tree "${workspace}" 2>&1)"
+  --tag-name "v${release_version}" --release-tree "${discriminating_tree}" 2>&1)"
 disagreement_status=$?
 set -e
 if [[ "${disagreement_status}" -eq 0 ]]; then
-  fail "the agreement check accepted v${definition_version} - the definition location's own VERSION - as the release tree's version, so it is reading the wrong tree"
+  fail "the agreement check accepted v${release_version} - the release tree's own VERSION, and the definition location's - for a tree that records ${discriminating_version}, so it is reading the wrong tree"
+elif [[ "${disagreement_out}" != *"records VERSION ${discriminating_version}"* ]]; then
+  fail "the agreement check refused a tree that records ${discriminating_version}, but did not name that tree's version: $(echo "${disagreement_out}" | tail -n 2)"
 else
-  pass "the agreement check refuses the definition location's own VERSION v${definition_version} while given the release tree, so it reads the tree it is told to"
+  pass "the agreement check refuses v${release_version} for the tree ${discriminating_commit} that records ${discriminating_version}, so it reads the tree it is told to"
 fi
 
 # The commit resolver looks the commit up in the repository it is given: the

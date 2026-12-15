@@ -34,8 +34,11 @@
 #   A. the two trees' provenance (the release tree lacks every new script);
 #   B. the block, reproduced: the pre-fix wiring dies with exit 127;
 #   C. the two-tree agreement: `tag_name` is judged against the RELEASE tree's
-#      VERSION, so v7.10.0-rc agrees although the definition tree records 7.9.0,
-#      and a tag only the definition tree carries refuses by name;
+#      VERSION, so v7.10.0-rc agrees, and a tag that is a real commit's version
+#      but not the release tree's refuses by name. That tag comes from a real
+#      divergent commit of this lineage rather than from the branch head, because
+#      the standing premain -> staging back-merge makes the branch record exactly
+#      the release it is releasing, and a converged branch cannot supply it;
 #   D. the recovery itself: it creates the tag at the recorded merge, builds the
 #      release tree, publishes, and the published bytes carry the release tree's
 #      marker;
@@ -61,7 +64,28 @@ repo_root="$(pwd -P)"
 release_commit="f2bedd64040b39c39047290be5e98e9d052f8b64"
 release_tag="v7.10.0-rc"
 release_version="7.10.0-rc"
-definition_version="$(./scripts/read-version.sh)"
+
+# Case C needs a tag that is NOT the release tree's version: refusing that tag by
+# name is how it shows `tag_name` is judged against the RELEASE tree. Reading this
+# checkout's VERSION for that tag made the divergence incidental - it held only
+# while the branch had not yet absorbed the candidate, and the standing
+# premain -> staging back-merge makes the branch record exactly the candidate's
+# version. A branch that carries the release it is releasing cannot supply the
+# tag, so it comes from a real commit of this lineage instead: the nearest one
+# that carries the publisher's scripts and records a version the release tree does
+# not. Derived from history, so the next version bump does not rot it.
+divergent_commit=""
+divergent_version=""
+while read -r candidate; do
+  git -C "${repo_root}" cat-file -e "${candidate}:scripts/verify-release-dispatch-inputs.sh" 2>/dev/null || continue
+  candidate_version="$(git -C "${repo_root}" show "${candidate}:VERSION" 2>/dev/null | awk 'NR==1 {print $1}')"
+  [[ -n "${candidate_version}" ]] || continue
+  if [[ "${candidate_version}" != "${release_version}" ]]; then
+    divergent_commit="${candidate}"
+    divergent_version="${candidate_version}"
+    break
+  fi
+done < <(git -C "${repo_root}" rev-list HEAD)
 
 tmp="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "${tmp}"' EXIT
@@ -457,19 +481,19 @@ expect_exit "C: the definition tree's agreement runs against the release tree" 0
   run_step "${release_tree}" bash "${definition_scripts}/verify-release-dispatch-inputs.sh" \
   --channel prerelease --tag-name "${release_tag}" --release-tree "${release_tree}"
 
-if [[ "${definition_version}" == "${release_version}" ]]; then
-  fail "C: the fixture has no version divergence, so it cannot prove which tree VERSION was read from"
+if [[ -z "${divergent_commit}" ]]; then
+  fail "C: no commit reachable from this checkout carries the publisher's scripts and records a version the release tree does not, so the control cannot show that tag_name is judged against the release tree"
 else
-  pass "C: the release tree records ${release_version} while the definition tree records ${definition_version}"
+  pass "C: ${divergent_commit} records ${divergent_version} while the release tree ${release_commit} records ${release_version}"
 fi
 
-expect_exit "C: a tag only the definition tree carries is refused" 1 "must agree" \
+expect_exit "C: a tag that is a real commit's version but not the release tree's is refused" 1 "must agree" \
   run_step "${release_tree}" bash "${definition_scripts}/verify-release-dispatch-inputs.sh" \
-  --channel prerelease --tag-name "v${definition_version}" --release-tree "${release_tree}"
+  --channel prerelease --tag-name "v${divergent_version}" --release-tree "${release_tree}"
 
 expect_exit "C: the refusal names the release tree's version" 1 "records VERSION ${release_version}" \
   run_step "${release_tree}" bash "${definition_scripts}/verify-release-dispatch-inputs.sh" \
-  --channel prerelease --tag-name "v${definition_version}" --release-tree "${release_tree}"
+  --channel prerelease --tag-name "v${divergent_version}" --release-tree "${release_tree}"
 
 # --- D: the recovery recovers the release the head moved past ---------------
 expect_exit "D: the recovery publishes the named release merge" 0 "recover-release-publish: PASS" \
