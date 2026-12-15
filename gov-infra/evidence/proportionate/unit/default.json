@@ -6,7 +6,7 @@
         "scripts/verify-unit.sh"
       ],
       "durationSeconds": 59.093,
-      "executed": true,
+      "executed": false,
       "exitCode": 0,
       "finishedAt": "2026-12-15T22:30:28Z",
       "id": "unit",
@@ -14,17 +14,11 @@
       "logAuthority": "host-local",
       "logDigest": "sha256:108727eb34a6c00a6cab9b4ebf14132a46b0c9987e87e4ae8f4e59d16638f0c4",
       "logRef": "gov-infra/evidence/proportionate/local/unit-unit-20261215T222928Z-31809.log",
-      "reused": false,
+      "reused": true,
       "startedAt": "2026-12-15T22:29:28Z"
     }
   ],
-  "consumed": [
-    {
-      "digest": "sha256:ae6bbbd3c674369badee0c9eb2dadee8899ff5e07e6ff405f1ed03a713aa2aba",
-      "gate": "go",
-      "recordedAt": "2026-12-15T22:27:23Z"
-    }
-  ],
+  "consumed": [],
   "description": "Cross-language unit tests (Go unit selection, TypeScript tests, Python tests) composed with the Go gate",
   "environment": {
     "go": "go1.27.5",
@@ -43,7 +37,7 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-15T22:30:28Z",
+  "recordedAt": "2026-12-15T22:47:25Z",
   "releaseOnly": {
     "digest": "sha256:b4ff13d787cd8ee94b5d9f2b50cbe1ea140e6308982522449eed193e4c99d829",
     "fileCount": 566,
@@ -76,7 +70,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:6b9f1be8b15358e79dc27988d1a971f87279d491281fe974fa6107276bbac38a",
+    "digest": "sha256:cacd1906bd5bc5e5d3ca168abddff72dbbf585c9c6d6c611b67600c37e7ad81a",
     "fileCount": 3009
   },
   "verdict": "PASS"
