@@ -28,12 +28,14 @@ application: a harness states which roles it needs.
 Usage:
   apptheory-local lane up   --lane-id <id> --role <role> [--role <role>...] [flags]
   apptheory-local lane hosts --lane-id <id> [--json]
-  apptheory-local lane role publish --lane-id <id> --role <role> --port <n> --commit <sha> --tree <sha>
-  apptheory-local lane role resolve --lane-id <id> --role <role> [--json]
-  apptheory-local lane role list    --lane-id <id> [--json]
+  apptheory-local lane role publish  --lane-id <id> --role <role> --port <n> --commit <sha> --tree <sha> [--json]
+  apptheory-local lane role withdraw --lane-id <id> --role <role> --commit <sha> --tree <sha> [--json]
+  apptheory-local lane role resolve  --lane-id <id> --role <role> [--json]
+  apptheory-local lane role list     --lane-id <id> [--json]
   apptheory-local lane admit --lane-id <id> [--reserve-bytes <n>] [--wait <duration>] [flags]
   apptheory-local lane check --lane-id <id> [flags]
   apptheory-local lane arbiter [--json] [flags]
+  apptheory-local lane ports [--json] [flags]
   apptheory-local lane down --lane-id <id>
 
 "admit" reserves the stack's claim on the engine, re-reads every live record and
@@ -43,11 +45,23 @@ refused. Every decision is printed as the contract's record, with every number.
 "check" compares the daemon's identity with the lane's and refuses the command
 when the engine changed under the lane. "arbiter" reports the registry and prints
 one manual remedy for one named record it could not read; it deletes nothing.
+"ports" reports the port book - every lane's block and every block claim, with the
+state of its owner and whether it still holds its span - classed the way the
+allocation classes it, so a harness reads one answer and not an approximation of
+it. It deletes nothing either.
 
 "up" prints the lane record. "down" removes exactly what the lane started: the
 containers and networks carrying its marker, its published role addresses and its
 own directories, and nothing else. A role is published in a lane that declared it
 and resolved only in its own lane.
+
+"role publish" writes one role's address, carrying the commit and tree of what
+serves it. "role withdraw" removes exactly that address, and only when the stored
+record carries the commit and tree the caller names, so a harness's stop command
+(a later process than the one that published) withdraws what it built without
+touching the lane, its reservation, its port-block claim or another role's
+address. One role per port: a port in a lane's block serves one role at a time,
+and withdrawing an address frees its port for another role.
 
 Flags:
 `
@@ -74,6 +88,8 @@ func runLaneCommand(args []string) int {
 		return runLaneCheck(args[1:])
 	case "arbiter":
 		return runLaneArbiter(args[1:])
+	case "ports":
+		return runLanePorts(args[1:])
 	case commandHelpWord, "-h", commandHelp:
 		fmt.Print(laneUsageText)
 		return 0
@@ -356,6 +372,52 @@ func printAdmissionDecision(asJSON bool, decision *localrunner.AdmissionDecision
 	}
 }
 
+// runLanePorts implements `apptheory-local lane ports`: the port book, as the
+// allocation reads it.
+func runLanePorts(args []string) int {
+	flags := flag.NewFlagSet("apptheory-local lane ports", flag.ContinueOnError)
+	flags.SetOutput(os.Stderr)
+	flags.Usage = func() {
+		fmt.Print(laneUsageText)
+		flags.PrintDefaults()
+	}
+	lane := &laneFlags{}
+	registerLaneFlags(flags, lane, false)
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	book, err := localrunner.ReadPortBook(lane.root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "apptheory-local lane ports: %v\n", err)
+		return 1
+	}
+	if lane.json {
+		document, jsonErr := json.MarshalIndent(book, "", "  ")
+		if jsonErr != nil {
+			fmt.Fprintf(os.Stderr, "apptheory-local lane ports: %v\n", jsonErr)
+			return 1
+		}
+		fmt.Println(string(document))
+		return 0
+	}
+	fmt.Printf("lane root: %s\n", book.LaneRoot)
+	for _, entry := range book.Lanes {
+		fmt.Printf("  lane   %-32s %d-%d %-10s %s\n", entry.LaneID, entry.First, entry.Last, entry.State, heldLine(entry.Holds))
+	}
+	for _, entry := range book.Claims {
+		fmt.Printf("  claim  %-32s %d-%d %-10s %s\n", entry.LaneID, entry.First, entry.Last, entry.State, heldLine(entry.Holds))
+	}
+	return 0
+}
+
+// heldLine says what one book entry means for the allocation.
+func heldLine(holds bool) string {
+	if holds {
+		return "held"
+	}
+	return "ignored (dead owner)"
+}
+
 func runLaneDown(args []string) int {
 	flags := flag.NewFlagSet("apptheory-local lane down", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
@@ -430,6 +492,8 @@ func runLaneRole(args []string) int {
 	switch action {
 	case "publish":
 		return runLaneRolePublish(args[1:])
+	case "withdraw":
+		return runLaneRoleWithdraw(args[1:])
 	case "resolve":
 		return runLaneRoleResolve(args[1:])
 	case "list":
@@ -462,6 +526,34 @@ func runLaneRolePublish(args []string) int {
 		return 1
 	}
 	printRoleAddress(lane.json, address)
+	return 0
+}
+
+func runLaneRoleWithdraw(args []string) int {
+	flags := flag.NewFlagSet("apptheory-local lane role withdraw", flag.ContinueOnError)
+	flags.SetOutput(os.Stderr)
+	lane := &laneFlags{}
+	registerLaneFlags(flags, lane, false)
+	role := flags.String("role", "", "the role whose address is withdrawn")
+	commit := flags.String("commit", "", "the commit of what serves the role; it must match the record")
+	tree := flags.String("tree", "", "the tree of what serves the role; it must match the record")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if lane.laneID == "" || *role == "" {
+		fmt.Fprintln(os.Stderr, "apptheory-local lane role withdraw: --lane-id and --role are required")
+		return 2
+	}
+	address, err := localrunner.WithdrawRoleAddress(lane.root, lane.laneID, *role, *commit, *tree)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "apptheory-local lane role withdraw: %v\n", err)
+		return 1
+	}
+	if lane.json {
+		printRoleAddress(true, address)
+		return 0
+	}
+	fmt.Printf("withdrawn %-16s %-52s commit=%s tree=%s\n", address.Role, address.Address, address.Commit, address.Tree)
 	return 0
 }
 
@@ -623,11 +715,19 @@ func (c *commandConfig) admitUnlanedRun(ctx context.Context) (*localrunner.Admis
 // lane's. The comparison happens before the run's first command, which is what L7
 // requires of every command a lane runs; a harness compares again before each of its
 // own commands with `lane check`.
-func (c *commandConfig) applyLane(options *localrunner.Options) error {
+func (c *commandConfig) applyLane(options *localrunner.Options, command string) error {
 	lane, err := localrunner.LoadLane(c.laneRoot, c.lane)
 	if err != nil {
 		return err
 	}
+	// The lane's identity is what its record declares: its identifier, its
+	// ownership marker and its host names. It is applied from the record before the
+	// daemon is compared, because every check below returns an error, so a lane
+	// this command may not join starts nothing with them, and the host names are
+	// never a permission the daemon grants.
+	options.Lane = lane.LaneID
+	options.LaneMarker = lane.Owner.Marker
+	options.LaneHosts = append([]string(nil), lane.Hostnames...)
 	info, err := localrunner.EngineIdentity(context.Background(), options.DockerHost, lane.Engine.Architecture)
 	if err != nil {
 		return err
@@ -642,18 +742,27 @@ func (c *commandConfig) applyLane(options *localrunner.Options) error {
 	if strings.TrimSpace(c.sharedDir) == "" {
 		options.SharedDir = lane.StateDir
 	}
-	held, err := localrunner.AdmissionHeld(context.Background(), c.laneRoot, lane.LaneID, options.DockerHost, lane.Engine.Architecture)
-	if err != nil {
-		return err
+	if command != commandDown {
+		// `down` is the recovery path for a run that died inside its lane, so it is
+		// the one command a lane's record names a run for without the lane's
+		// reservation having to be live: a killed harness leaves a dead reservation,
+		// and the objects its run left are exactly what a caller runs `down` for.
+		// Every command that starts something still needs the live reservation.
+		held, heldErr := localrunner.AdmissionHeld(context.Background(), c.laneRoot, lane.LaneID, options.DockerHost, lane.Engine.Architecture)
+		if heldErr != nil {
+			return heldErr
+		}
+		if !held {
+			return fmt.Errorf("lane %s holds no live reservation on this engine: admit it first with `apptheory-local lane admit --lane-id %s` (a run outside a lane reserves the runner's default itself)",
+				lane.LaneID, lane.LaneID)
+		}
 	}
-	if !held {
-		return fmt.Errorf("lane %s holds no live reservation on this engine: admit it first with `apptheory-local lane admit --lane-id %s` (a run outside a lane reserves the runner's default itself)",
-			lane.LaneID, lane.LaneID)
-	}
-	options.Lane = lane.LaneID
-	options.LaneMarker = lane.Owner.Marker
-	if len(c.peerHosts) == 0 {
+	if command != commandPlan && command != commandDown && len(c.peerHosts) == 0 {
 		// The lane's own host names are the mapping the processes it starts need.
+		// A plan starts no container, so the lane's published addresses are not a
+		// mapping it has to give: it previews the run without inventing one, and the
+		// names it validates are the lane's declared host names, which is the verdict
+		// it shares with the run.
 		addresses, listErr := localrunner.ListRoleAddresses(c.laneRoot, lane.LaneID)
 		if listErr != nil {
 			return listErr

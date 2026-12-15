@@ -38,11 +38,19 @@ func (b *syncBuffer) String() string {
 
 // testBase returns a directory Docker would share: under the user cache
 // directory, which is under $HOME.
+//
+// The home and the cache are the test's own (ownHome), so a runner built here
+// can never reach the machine's real cache even when a case forgets to pass a
+// scratch directory of its own.
 func testBase(t *testing.T) string {
 	t.Helper()
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		t.Fatalf("user cache dir: %v", err)
+	ownHome(t)
+	cache := testHomeCache(t)
+	// A temporary home starts without a cache directory: os.UserCacheDir reports
+	// `<home>/Library/Caches` (darwin) or `<home>/.cache` without creating it, so the
+	// base a runner treats as the shared cache is created here.
+	if err := os.MkdirAll(cache, 0o750); err != nil {
+		t.Fatalf("create the test cache directory: %v", err)
 	}
 	base, err := os.MkdirTemp(cache, "apptheory-local-test-")
 	if err != nil {
@@ -298,8 +306,17 @@ func TestRunnerDownRemovesLabelledResources(t *testing.T) {
 		case "version":
 			return "arm64\n", "", nil
 		case "ps":
-			return "container-1\ncontainer-2\n", "", nil
+			// The listing a `down` reads carries the run and lane label of every
+			// object, so the selection is the run's own identity and not the
+			// application's.
+			if !strings.Contains(strings.Join(argv, " "), "--format") {
+				return "container-1\ncontainer-2\n", "", nil
+			}
+			return "container-1\t" + runner.runID + "\t\ncontainer-2\t" + runner.runID + "\t\n", "", nil
 		case "network":
+			if len(argv) > 2 && argv[2] == "ls" && strings.Contains(strings.Join(argv, " "), "--format") {
+				return "network-1\t" + runner.runID + "\t\n", "", nil
+			}
 			return "network-1\n", "", nil
 		}
 		return "", "", nil
@@ -316,6 +333,9 @@ func TestRunnerDownRemovesLabelledResources(t *testing.T) {
 		if !strings.Contains(joined, command) {
 			t.Fatalf("down calls missing %q:\n%s", command, joined)
 		}
+	}
+	if !strings.Contains(joined, labelRun+"="+runner.runID) {
+		t.Fatalf("the removal is not scoped to the run label:\n%s", joined)
 	}
 }
 

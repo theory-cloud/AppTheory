@@ -263,8 +263,9 @@ Runtime API address for that function — how the container reaches the runner,
 not the app URL. Under `--rie` the runner starts the image's Runtime Interface
 Emulator instead and the same line reads `ready on 127.0.0.1:<port> (Runtime
 Interface Emulator mode)`; that port is the emulator's. Stop the run with
-`Ctrl-C` (`SIGINT`) or `SIGTERM`; the command closes the listeners, removes its
-containers and network, deletes the scratch directory and exits 0.
+`Ctrl-C` (`SIGINT`) or `SIGTERM`; the command closes the listeners, waits for a
+container start it interrupted, removes every container and the network of the
+run, deletes the scratch directory and exits 0.
 
 A built binary replaces `go run -C` in the same commands:
 
@@ -523,10 +524,28 @@ describes.
     delivery engine, then stops accepting requests by closing the listeners,
     force-removes the run's containers (which aborts an in-flight invocation),
     closes any connections still in flight, removes the network and deletes the
-    scratch directory. A `SIGKILL` cannot be caught: after one,
-    `apptheory-local down --app <dir>` removes the containers and networks
-    labelled with that app; it does not delete the stale run scratch directory.
-    That directory is `<scratch>/runs/<app>-<run>`, where `--scratch` defaults to
+    run's own scratch directory (`<scratch>/runs/<app>-<run>/work`, and then the
+    directory that held it). The container sweep is written for a stop that
+    arrives while a start is still with Docker: a `docker run` already handed to
+    the daemon finishes the create on its own schedule, even after the client's
+    context was canceled, so the teardown waits for every container start the
+    run has in flight (and says which, on a line that begins
+    `cleanup: waiting for`), removes every container carrying the run's label
+    and every container the run still tracks, and lists again after removing
+    until a listing returns nothing of the run's. A start that would begin after
+    that wait is refused instead of creating a container nothing would sweep. The
+    network is removed only once no container of the run remains; a network
+    Docker refuses is reported with the containers still attached to it, and a
+    container that survives the ten-second cleanup deadline is reported with the
+    last failure rather than passed over. A container without the run's label is
+    never named by the label listing and is never removed. A `SIGKILL` cannot be
+    caught: after one, `apptheory-local down --app <dir>` removes what one run
+    left - the containers, networks and images carrying that run's own
+    `apptheory.local.run` label, and in a lane the lane's marker too - and never
+    every run of the application on the engine. With more than one run and no
+    `--lane` to name one, it refuses, lists the runs and lanes it sees, and
+    removes nothing. It does not delete the stale run scratch directory. That
+    directory is `<scratch>/runs/<app>-<run>`, where `--scratch` defaults to
     `<user cache>/apptheory-local`; it is safe to delete by hand.
 
 ### Stage-prefixed URLs
@@ -3730,9 +3749,10 @@ function. See [Requirements](#requirements).
 
 The engine drains in-flight deliveries for up to five seconds, then cancels the
 deliverers and stops them. `Ctrl-C`/`SIGTERM` take that path, as does the
-`shutdown` session command. `apptheory-local down` removes containers and
-networks left by a killed process; it cannot drain a process that is already
-gone.
+`shutdown` session command. `apptheory-local down` removes one run's
+containers, networks and images - the run a caller names with `--lane`, or the
+one run the engine holds on a quiet host - and nothing of another run's; it
+cannot drain a process that is already gone.
 
 ## Capability matrix
 

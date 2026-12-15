@@ -112,6 +112,9 @@ func TestDownReportsDockerErrors(t *testing.T) {
 			return "arm64\n", "", nil
 		}
 		if argv[1] == "ps" {
+			if strings.Contains(strings.Join(argv, " "), "--format") {
+				return "container-1\t" + runner.runID + "\t\n", "", nil
+			}
 			return "container-1\n", "", nil
 		}
 		return "", "network listing failed", errors.New("exit status 1")

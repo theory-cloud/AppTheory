@@ -11,20 +11,24 @@ import re
 from pathlib import Path
 
 
+def read_text(path) -> str:
+    return Path(path).read_text(encoding="utf-8")
+
+
 def require_contains(path: str, needle: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     if needle not in text:
         raise SystemExit(f"release-workflows: FAIL ({description}; missing {needle!r} in {path})")
 
 
 def require_not_contains(path: str, needle: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     if needle in text:
         raise SystemExit(f"release-workflows: FAIL ({description}; unexpected {needle!r} in {path})")
 
 
 def require_order(path: str, first: str, second: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     first_index = text.find(first)
     second_index = text.find(second)
     if first_index == -1:
@@ -38,7 +42,7 @@ def require_order(path: str, first: str, second: str, description: str) -> None:
 
 
 def require_order_after(path: str, anchor: str, first: str, second: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     anchor_index = text.find(anchor)
     if anchor_index == -1:
         raise SystemExit(f"release-workflows: FAIL ({description}; missing anchor {anchor!r} in {path})")
@@ -55,7 +59,7 @@ def require_order_after(path: str, anchor: str, first: str, second: str, descrip
 
 
 def require_step_contains(path: str, step_name: str, needle: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     marker = f"      - name: {step_name}\n"
     start_index = text.find(marker)
     if start_index == -1:
@@ -69,7 +73,7 @@ def require_step_contains(path: str, step_name: str, needle: str, description: s
 
 
 def require_job_contains(path: str, job_name: str, needle: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     match = re.search(
         rf"(?ms)^  {re.escape(job_name)}:\n(?P<block>.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
         text,
@@ -83,7 +87,7 @@ def require_job_contains(path: str, job_name: str, needle: str, description: str
 
 
 def require_job_not_contains(path: str, job_name: str, needle: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     match = re.search(
         rf"(?ms)^  {re.escape(job_name)}:\n(?P<block>.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
         text,
@@ -114,7 +118,602 @@ def step_block(text: str, step_name: str) -> str:
     return text[start_index:end_index]
 
 
+# --- the lane verifies itself before it verifies anything else ---------------
+#
+# The incident this lane replaces (run 49552765086) was not a wrong decision: it
+# was six steps that ran a script reading GitHub release state and never got a
+# token, so each one failed closed with nothing to fail on. That is a property of
+# a step, not of a step *name*, so this verifier resolves each step's command to
+# the scripts it runs and asserts the property from the script's own contents:
+#
+#   * a lane step that runs a first-level script whose body reaches GitHub must
+#     declare GH_TOKEN in its own env block - whatever the script is called, so a
+#     new release-state script cannot slip in under a name this verifier never
+#     heard of (the round that shipped a needle list could be walked past by
+#     `scripts/release-state-helper-unlisted.sh`);
+#   * every `scripts/...` a lane step runs must be on the list below, and an
+#     unlisted one fails **by name**, so a new script in the publish path is a
+#     deliberate act with a token decision attached.
+#
+# The line the property must not be softened along is stated here rather than in
+# a comment on the workflow: a publisher that cannot read release state must not
+# publish.
+RELEASE_LANES = (
+    (".github/workflows/prerelease.yml", "prerelease"),
+    (".github/workflows/release.yml", "stable"),
+)
+
+# Every script a release lane may run, and so every script whose contents this
+# verifier reads. A script outside this list fails by name when a lane step runs
+# it: the list is the lane's code surface, not a suggestion.
+LANE_SCRIPTS = (
+    "scripts/build-release-assets.sh",
+    "scripts/evidence/verify-gate.sh",
+    "scripts/release/release-pull-request.sh",
+    "scripts/release/release-tree.sh",
+    "scripts/publish-draft-release-assets.sh",
+    "scripts/publish-go-module-tags.sh",
+    "scripts/read-version.sh",
+    "scripts/release/gh-retry.sh",
+    "scripts/release/release-pull-request.sh",
+    "scripts/release/release-tree.sh",
+    "scripts/verify-branch-release-supply-chain.sh",
+    "scripts/verify-branch-version-sync.sh",
+    "scripts/verify-go-module-tags.sh",
+    "scripts/verify-published-release-tag.sh",
+    "scripts/verify-release-draft-target.sh",
+    "scripts/verify-release-publish-postcondition.sh",
+    "scripts/verify-release-tree.sh",
+    "scripts/verify-release-workflows.sh",
+)
+
+# What reaching GitHub looks like inside a script, whatever the script is named.
+# `gh ` is the CLI as a command; `gh_bin` is how the lane's scripts carry it (so
+# `"${gh_bin}" release view` is caught); `GH_BIN` is the same fact from the other
+# side.
+GITHUB_STATE_PATTERNS = (
+    re.compile(r"(^|[^A-Za-z0-9_-])gh([^A-Za-z0-9_-]|$)"),
+    re.compile(r"\bgh_bin\b"),
+    re.compile(r"\bGH_BIN\b"),
+)
+
+# A matcher that stopped matching would verify nothing and say PASS, so each lane
+# must find at least this many token-carrying release steps.
+MIN_TOKEN_STEPS_PER_LANE = 6
+
+# A repo-relative script path, wherever it is written: the lane says both
+# `scripts/x.sh` (this run's tree) and `${RELEASE_DEFINITION_DIR}/scripts/x.sh`
+# (the materialized lane tree), and both are the same script.
+LANE_SCRIPT_PATH = re.compile(r"scripts/[A-Za-z0-9_./-]+\.sh")
+
+
+def scripts_a_step_runs(step_block: str) -> list:
+    """The scripts a step's `run:` block names, in declaration order, unique.
+
+    Both spellings the lane uses are resolved: the run tree's own `scripts/x.sh`
+    and the materialized lane tree's `${RELEASE_DEFINITION_DIR}/scripts/x.sh`.
+    """
+    body = step_run_body(step_block)
+    if not body:
+        return []
+    ordered = []
+    for match in LANE_SCRIPT_PATH.finditer(body):
+        candidate = match.group(0)
+        if candidate not in ordered:
+            ordered.append(candidate)
+    return ordered
+
+
+def reaches_github(path: str) -> bool:
+    body = read_text(path)
+    return any(pattern.search(body) for pattern in GITHUB_STATE_PATTERNS)
+
+
+def job_blocks(text: str) -> dict:
+    """Every declared job, keyed by name, in declaration order.
+
+    A job key is a two-space name whose body starts at four spaces; the four-space
+    requirement is what keeps a job's own `outputs:` key from looking like a job.
+    """
+    jobs_match = re.search(r"(?m)^jobs:\n(?P<body>.*)\Z", text, re.S)
+    if not jobs_match:
+        raise SystemExit("release-workflows: FAIL (a release lane must declare jobs)")
+    body = jobs_match.group("body")
+    starts = [
+        (match.group(1), match.start())
+        for match in re.finditer(r"(?m)^  ([A-Za-z0-9_-]+):[ \t]*\n(?=    \S)", body)
+    ]
+    blocks = {}
+    for index, (name, start) in enumerate(starts):
+        end = starts[index + 1][1] if index + 1 < len(starts) else len(body)
+        blocks[name] = body[start:end]
+    return blocks
+
+
+def workflow_steps(text: str) -> list:
+    """Every step of every job, as (name, block), in declaration order."""
+    starts = [match.start() for match in re.finditer(r"(?m)^      - ", text)]
+    job_offsets = [
+        match.start()
+        for match in re.finditer(r"(?m)^  [A-Za-z0-9_-]+:[ \t]*\n(?=    \S)", text)
+    ]
+    steps = []
+    for index, start in enumerate(starts):
+        boundaries = [len(text)]
+        if index + 1 < len(starts):
+            boundaries.append(starts[index + 1])
+        later_jobs = [offset for offset in job_offsets if offset > start]
+        if later_jobs:
+            boundaries.append(later_jobs[0])
+        block = text[start : min(boundaries)]
+        named = re.search(r"(?m)^      - name: (.+?)[ \t]*$", block)
+        if named:
+            name = named.group(1)
+        else:
+            used = re.search(r"(?m)^        uses: (\S+)", block)
+            name = used.group(1) if used else "<the unnamed step>"
+        steps.append((name, block))
+    return steps
+
+
+def step_run_body(block: str) -> str:
+    """A step's `run:` block and everything after it, or "" when it has none."""
+    match = re.search(r"(?m)^        run:[ \t]", block)
+    if not match:
+        return ""
+    return block[match.start() :]
+
+
+token_steps_by_lane = {}
+missing_scripts = []
+for workflow, channel in RELEASE_LANES:
+    token_steps = []
+    for step_name, step in workflow_steps(read_text(workflow)):
+        body = step_run_body(step)
+        if not body:
+            continue
+        resolved = scripts_a_step_runs(step)
+        for script in resolved:
+            if script not in LANE_SCRIPTS and script not in missing_scripts:
+                missing_scripts.append(script)
+        reads_state = any(reaches_github(script) for script in resolved if Path(script).is_file())
+        # A run block that calls gh itself, or that pipes through the CLI by name,
+        # reaches GitHub without a script in between.
+        if not reads_state and any(pattern.search(body) for pattern in GITHUB_STATE_PATTERNS):
+            reads_state = True
+        if not reads_state:
+            continue
+        token_steps.append(step_name)
+        if re.search(r"(?m)^[ \t]*GH_TOKEN:", step) is None:
+            raise SystemExit(
+                f"release-workflows: FAIL (the step {step_name} in {workflow} runs "
+                f"{', '.join(resolved) or 'a command'} that reads GitHub state, and the step declares no "
+                "GH_TOKEN; a release step that cannot read release state fails closed at a release)"
+            )
+    token_steps_by_lane[channel] = token_steps
+
+if missing_scripts:
+    raise SystemExit(
+        "release-workflows: FAIL (a lane step runs "
+        + ", ".join(sorted(missing_scripts))
+        + ", which is not on this verifier's list of lane scripts; add it to LANE_SCRIPTS so the step's "
+        "token and its contents are asserted, instead of letting a script this verifier has never read "
+        "reach a release)"
+    )
+
+for channel, token_steps in token_steps_by_lane.items():
+    if len(token_steps) < MIN_TOKEN_STEPS_PER_LANE:
+        raise SystemExit(
+            f"release-workflows: FAIL (the {channel} lane must carry GH_TOKEN on at least "
+            f"{MIN_TOKEN_STEPS_PER_LANE} release steps that read GitHub state, and {len(token_steps)} were found; a "
+            "matcher that stopped matching verifies nothing, so it fails this verifier instead of passing silently)"
+        )
+
+# --- every job that can reach `go` declares the pinned toolchain --------------
+#
+# The token property above is stated per step, because a token is a property of
+# what a step runs. A toolchain is not: it is installed once for a job and is in
+# effect for every step after it, so this property is stated per job.
+#
+# Run 49601923592 is why it is stated at all. The publish job created both module
+# tags at the release commit and then failed the probe five times with the same
+# answer:
+#
+#   go: go.mod requires go >= 1.27 (running go 1.26.11; GOTOOLCHAIN=local)
+#
+# `actions/setup-go` with the pinned version was declared in the release-please
+# and build-assets jobs and not in `publish`, which runs
+# `scripts/verify-go-module-tags.sh` - a probe that sets GOTOOLCHAIN=local and
+# calls `go mod download`, and so ran at the hosted runner's default Go. The
+# rehearsal could not catch it either: it stubs `go`.
+#
+#   * the pinned version is read from `go.mod`'s own `toolchain` line, so a
+#     module floor that moves without the runner moving fails here, on the pull
+#     request, instead of at a release;
+#   * a job that can reach `go` - directly in a `run:` block, or through a script
+#     it runs that calls `go`, resolved by path and read by contents, following
+#     the files those scripts source - must declare `actions/setup-go` with that
+#     exact version in a step **before** the first step that can reach it. A job
+#     that runs `go` without it fails this verifier **by name**.
+#
+# The matcher is an invocation, not a parser: anything that reads as a `go`
+# command counts, so the cost of a false positive is one setup step in a job that
+# merely mentions one, and the failure it prevents is a release that cannot
+# resolve its own tags.
+GO_INVOCATION = re.compile(
+    r"(?<![A-Za-z0-9_.-])go[ \t]+(?:mod|build|test|list|version|env|install|run|work|toolchain|vet|generate)\b"
+)
+SOURCE_LINE = re.compile(r"(?m)^[ \t]*(?:source|\.)[ \t]+(\"[^\"]+\"|'[^']+'|[^\s;|&]+)")
+SETUP_GO_ACTION = "actions/setup-go@"
+
+# The lane's scripts live under scripts/; scanning there keeps the closure walk
+# off generated trees and third-party packages.
+REPO_SCRIPTS = tuple(sorted(str(path) for path in Path("scripts").rglob("*.sh")))
+
+
+def pinned_go_version() -> str:
+    """The toolchain `go.mod` itself declares, which is what the runner must install."""
+    text = read_text("go.mod")
+    toolchain = re.search(r"(?m)^toolchain go([0-9][0-9A-Za-z.]*)[ \t]*$", text)
+    if toolchain:
+        return toolchain.group(1)
+    floor = re.search(r"(?m)^go ([0-9][0-9.]*)[ \t]*$", text)
+    if floor:
+        return floor.group(1)
+    raise SystemExit(
+        "release-workflows: FAIL (go.mod declares neither a `toolchain` nor a `go` version, so the pinned "
+        "runner toolchain cannot be derived and no job's toolchain can be asserted)"
+    )
+
+
+def resolve_sourced_script(target: str, owner: str) -> str:
+    """The repo-relative script a `source` line names.
+
+    The lane writes the path through a variable - `${script_dir}/release/x.sh`,
+    `${script_tree}/scripts/y.sh` - so the variable is dropped and the remaining
+    tail is matched against the repository's own scripts. A target that resolves
+    to nothing, or to more than one file, fails closed: a verifier that silently
+    stopped reading a script would say PASS about code it never read.
+    """
+    tail = re.sub(r"\$\{[^}]*\}/?", "", target.strip("\"'"))
+    if not tail:
+        raise SystemExit(
+            f"release-workflows: FAIL ({owner} sources {target!r}, whose path carries no file name; the "
+            "verifier cannot read the script and will not assume it reaches nothing)"
+        )
+    matches = [path for path in REPO_SCRIPTS if path == tail or path.endswith("/" + tail)]
+    if len(matches) != 1:
+        raise SystemExit(
+            f"release-workflows: FAIL ({owner} sources {target!r}, which resolves to {matches or 'no file'} "
+            "under scripts/; the verifier reads every script a lane step can reach and will not guess)"
+        )
+    return matches[0]
+
+
+SCRIPT_CLOSURES = {}
+
+
+def script_closure(path: str) -> tuple:
+    """The script and every script it sources, transitively."""
+    if path in SCRIPT_CLOSURES:
+        return SCRIPT_CLOSURES[path]
+    seen = []
+    pending = [path]
+    while pending:
+        current = pending.pop(0)
+        if current in seen:
+            continue
+        seen.append(current)
+        for target in SOURCE_LINE.findall(read_text(current)):
+            resolved = resolve_sourced_script(target, current)
+            if resolved not in seen:
+                pending.append(resolved)
+    SCRIPT_CLOSURES[path] = tuple(seen)
+    return SCRIPT_CLOSURES[path]
+
+
+def setup_go_version(step: str) -> str:
+    """The go-version one step's actions/setup-go declares, or "" when it declares none."""
+    if SETUP_GO_ACTION not in step:
+        return ""
+    match = re.search(r"(?m)^[ \t]*go-version:[ \t]*[\"']?([0-9][0-9A-Za-z.]*)", step)
+    return match.group(1) if match else ""
+
+
+PINNED_GO = pinned_go_version()
+toolchain_jobs = {}
+for workflow, channel in RELEASE_LANES:
+    for job, job_body in job_blocks(read_text(workflow)).items():
+        steps = workflow_steps(job_body)
+        reaching = -1
+        reaching_step = ""
+        reaching_evidence = ""
+        for index, (step_name, step) in enumerate(steps):
+            reason = ""
+            run_body = step_run_body(step)
+            if run_body and GO_INVOCATION.search(run_body):
+                reason = "its own run block calls go"
+            else:
+                for script in scripts_a_step_runs(step):
+                    if not Path(script).is_file():
+                        continue
+                    if any(GO_INVOCATION.search(read_text(member)) for member in script_closure(script)):
+                        reason = f"it runs {script}, which calls go"
+                        break
+            if reason:
+                reaching = index
+                reaching_step = step_name
+                reaching_evidence = reason
+                break
+        if reaching < 0:
+            continue
+        declared = [
+            version
+            for _, step in steps[:reaching]
+            if SETUP_GO_ACTION in step
+            for version in (setup_go_version(step),)
+            if version
+        ]
+        if PINNED_GO not in declared:
+            raise SystemExit(
+                f"release-workflows: FAIL (the {channel} lane's {job} job runs go - {reaching_evidence}, at "
+                f"the step {reaching_step!r} - and no step before it declares actions/setup-go with "
+                f"go-version \"{PINNED_GO}\" (the setup-go versions declared before that step: "
+                f"{', '.join(declared) if declared else 'none'}); the hosted runner's default Go is older "
+                "than go.mod's floor, which is how run 49601923592 created the module tags and then failed "
+                "the probe five times)"
+            )
+        toolchain_jobs.setdefault(channel, []).append((job, reaching_step))
+
+# --- the lane's shape: three jobs, one publication path ----------------------
+#
+# Release Please creates the release, one job builds its bytes, one job fills the
+# draft and proves it. Every other job a publisher lane used to carry existed to
+# guess which of those had already happened.
+EXPECTED_RELEASE_JOBS = {
+    ".github/workflows/prerelease.yml": ["build-assets", "publish", "release-please"],
+    ".github/workflows/release.yml": [
+        "build-assets",
+        "pages-dispatch",
+        "publish",
+        "release-please",
+    ],
+}
+
+for workflow, channel in RELEASE_LANES:
+    declared_jobs = sorted(job_blocks(read_text(workflow)))
+    if declared_jobs != EXPECTED_RELEASE_JOBS[workflow]:
+        raise SystemExit(
+            f"release-workflows: FAIL (the {channel} lane must declare exactly "
+            f"{EXPECTED_RELEASE_JOBS[workflow]} - Release Please creates the release, build-assets builds its "
+            f"bytes, publish fills the draft - and declares {declared_jobs}; another job is a second publication "
+            "path)"
+        )
+    require_job_contains(
+        workflow,
+        "publish",
+        "needs: [release-please, build-assets]",
+        f"the {channel} publish job must run after both the release decision and the asset build",
+    )
+    for gated_job in ("build-assets", "publish"):
+        require_job_contains(
+            workflow,
+            gated_job,
+            "if: needs.release-please.outputs.action == 'publish'",
+            f"the {channel} {gated_job} job must run only when the named action is publish, which is what keeps a "
+            "generation push from building or uploading anything",
+        )
+    for needle in (
+        "scripts/publish-draft-release-assets.sh",
+        "scripts/verify-published-release-tag.sh",
+    ):
+        require_job_contains(
+            workflow,
+            "publish",
+            needle,
+            f"the {channel} publish job must fill the draft and prove the published tag with {needle}",
+        )
+    require_order(
+        workflow,
+        "Release Please (",
+        "Verify the release exists for the manifest's version",
+        f"the {channel} lane must let Release Please create the release before it judges whether one exists",
+    )
+    require_order(
+        workflow,
+        "Verify the release exists for the manifest's version",
+        "Name the release and the action",
+        f"the {channel} lane must prove the manifest's version exists before it names an action for it",
+    )
+    # The released tree's reviewed records, verified on every path (THE-3780 rows
+    # 04 and 68): a publisher must not create a tag or an asset for a tree whose
+    # records are absent or stale. The records are a fact about the commit being
+    # published, so the verification runs where that commit is checked out - the
+    # publish job, against the release tree - and before the tag can exist.
+    require_job_contains(
+        workflow,
+        "publish",
+        "Verify the release commit's recorded evidence",
+        f"the {channel} release commit's records must be verified on the tree that publishes, before the tag exists",
+    )
+    require_job_contains(
+        workflow,
+        "publish",
+        '--root "${GITHUB_WORKSPACE}"',
+        f"the {channel} publish job must verify the records of the release tree it is standing on, not of the commit the run stands at",
+    )
+
+# --- the release's commit is the release's, and the lane proves it -----------
+#
+# The defect that stranded v7.10.0-rc was an identity: the lane asserted that the
+# release's commit was the commit the run stood at. It holds only on the push that
+# merges a release pull request, and a `workflow_dispatch` never stands there - so
+# the recovery step could reset the label, Release Please could re-create the
+# release, and no run could ever fill it. These pins are the shape that replaces
+# it, and they are stated as requirements on the lane rather than as advice:
+#
+#   * the release decision proves the draft against the release pull request's
+#     merge commit, not against `GITHUB_SHA`;
+#   * the release commit is a job output, derived from the proof, and the jobs that
+#     build and publish act on it;
+#   * the publish job re-proves it against the tree it stands on;
+#   * and nothing in either lane publishes at `github.sha` as if it were the
+#     release's commit.
+for workflow, channel in RELEASE_LANES:
+    require_contains(
+        workflow,
+        "release_commit: ${{ steps.name_release.outputs.release_commit }}",
+        f"the {channel} lane must carry the release commit as a job output, derived from the release itself",
+    )
+    require_step_contains(
+        workflow,
+        "Name the release and the action",
+        'scripts/verify-release-draft-target.sh "${tag}" "${RELEASE_BASE}"',
+        f"the {channel} lane must prove the draft is this release's, against the release merge, before it decides to publish",
+    )
+    for job in ("build-assets", "publish"):
+        require_job_contains(
+            workflow,
+            job,
+            "ref: ${{ needs.release-please.outputs.release_commit }}",
+            f"the {channel} {job} job must check out the release commit, which on a recovery is not this run's commit",
+        )
+        require_job_contains(
+            workflow,
+            job,
+            'RELEASE_DEFINITION_DIR',
+            f"the {channel} {job} job must materialize this run's lane scripts, because the release hold may predate them",
+        )
+    require_step_contains(
+        workflow,
+        "Materialize this run's lane scripts",
+        'git -C "${lane_dir}" checkout --quiet --detach "${DEFINITION_SHA}"',
+        f"the {channel} lane's scripts must come from `github.sha`, never from a caller-named commit",
+    )
+    require_step_contains(
+        workflow,
+        "Verify the draft targets the recorded release merge",
+        'if [[ "${proven}" != "${head_commit}" ]]',
+        f"the {channel} publish job must prove the release is bound to the tree it stands on",
+    )
+    require_step_contains(
+        workflow,
+        "Publish the draft's assets",
+        'RELEASE_COMMIT: ${{ needs.release-please.outputs.release_commit }}',
+        f"the {channel} publish step must fill the draft at the release commit, which the draft itself names",
+    )
+    require_step_contains(
+        workflow,
+        "Create and verify the Go module tags",
+        'RELEASE_TREE: ${{ github.workspace }}',
+        f"the {channel} module tags must be created in the release tree, whose origin is this repository",
+    )
+    require_not_contains(
+        workflow,
+        'RELEASE_COMMIT: ${{ github.sha }}',
+        f"the {channel} lane must not treat the run's commit as the release's commit; on a dispatch it is a different commit, and that identity is what made a recovery impossible",
+    )
+    require_not_contains(
+        workflow,
+        'scripts/verify-release-draft-target.sh "${tag}" "${GITHUB_SHA}"',
+        f"the {channel} lane must not compare the draft's target with the run's commit",
+    )
+
+# --- the retired controls are gone, not dormant ------------------------------
+#
+# Each of these classified release state or published around the one publisher.
+# A control that classifies state only meets GitHub at a release, which is why the
+# lane broke at every release; they are deleted, and a lane that still names one
+# still has the path.
+RETIRED_RELEASE_SCRIPTS = (
+    "scripts/classify-release-phase.sh",
+    "scripts/classify-release-state.sh",
+    "scripts/recover-release-publish.sh",
+    "scripts/diagnose-release-state.sh",
+    "scripts/resolve-release-commit.sh",
+    "scripts/verify-release-dispatch-inputs.sh",
+    "scripts/publish-release-assets.sh",
+    "scripts/publish-release-tag.sh",
+)
+for retired in RETIRED_RELEASE_SCRIPTS:
+    if Path(retired).exists():
+        raise SystemExit(
+            f"release-workflows: FAIL ({retired} classifies release state or publishes around the one publisher, "
+            "and the normalized lane has neither; delete it instead of leaving it for the next lane to call)"
+        )
+
+# What stays banned is the shape that wedged the lane, not the vocabulary: a caller
+# naming the commit or the tag a recovery acts on, a classifier that decides which
+# commits are publication-worthy, and a publication path around the one publisher.
+#
+# `release_commit` is not on this list, and the difference matters. A *dispatch
+# input* called `release_commit` was a caller asserting a commit - which is how a
+# recovery could act on the wrong one, and it is banned by `inputs.` above. The
+# lane's `release_commit` is the opposite: it is *derived* from the release's own
+# target and proven to be the merge commit of the merged release pull request, and
+# the pins below require exactly that derivation.
+RETIRED_LANE_NEEDLES = (
+    "RELEASE_DEFINITION_DIR/release-definition",
+    "classify-release",
+    "recover-release",
+    "diagnose-release",
+    "inputs.tag_name",
+    "inputs.release_commit",
+    "inputs.commit",
+)
+
+
+def dispatch_block(text: str) -> str:
+    """The workflow_dispatch trigger block, up to the next top-level key."""
+    match = re.search(
+        r"(?m)^  workflow_dispatch:[ \t]*\n(?P<block>.*?)(?=^[A-Za-z_][A-Za-z0-9_-]*:|\Z)",
+        text,
+        re.S,
+    )
+    if not match:
+        raise SystemExit(
+            "release-workflows: FAIL (a release lane must carry the workflow_dispatch recovery, which acts on "
+            "whatever the manifest records)"
+        )
+    return match.group("block")
+
+
+for workflow, channel in RELEASE_LANES:
+    for needle in RETIRED_LANE_NEEDLES:
+        require_not_contains(
+            workflow,
+            needle,
+            f"the {channel} lane must not name a retired control: {needle!r} is a shape the normalized lane "
+            "deleted, and naming it is how the second tree and the second publication path came back",
+        )
+    dispatch = dispatch_block(read_text(workflow))
+    if "inputs:" in dispatch or "tag_name:" in dispatch:
+        raise SystemExit(
+            f"release-workflows: FAIL (the {channel} workflow_dispatch must declare no inputs; the dispatch is the "
+            "recovery and it acts on what the manifest records, and naming a tag or a commit was how a recovery "
+            "acted on the wrong one)"
+        )
+
+# --- the rehearsal is wired into every pull request --------------------------
+#
+# The lane runs only at a release, so without the rehearsal a defect in it meets
+# GitHub for the first time in production - which happened every time. A CI job
+# must execute the lane's own publish steps against a stubbed GitHub.
+REHEARSAL_SCRIPT = "scripts/rehearse-release-publish.sh"
+rehearsal_jobs = [
+    job_name
+    for job_name, block in job_blocks(read_text(".github/workflows/ci.yml")).items()
+    if REHEARSAL_SCRIPT in block
+]
+if not rehearsal_jobs:
+    raise SystemExit(
+        f"release-workflows: FAIL (no job in .github/workflows/ci.yml runs {REHEARSAL_SCRIPT}; the release lane "
+        "runs only at a release, so the pull request that breaks it must fail in CI instead)"
+    )
+
+
 PAIRING_SCRIPT = "verify-release-pairing.sh"
+
 
 # Shapes that let a pairing invocation report success while still containing the exact
 # invocation string the positive pins below match: swallowing the exit status, exiting
@@ -143,13 +742,12 @@ PAIRING_JOBS = (
 )
 PAIRING_INVOKERS = PAIRING_WORKFLOWS + (
     "scripts/verify-release-branch.sh",
-    "scripts/verify-release-publish-postcondition.sh",
     "scripts/verify-release-gates.sh",
 )
 
 
 def require_pairing_invocations_are_unguarded(path: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     lines = [line.strip() for line in text.splitlines() if PAIRING_SCRIPT in line]
     if not lines:
         raise SystemExit(
@@ -174,7 +772,7 @@ for invoker in PAIRING_INVOKERS:
         "every pairing gate invocation must fail closed rather than exiting zero",
     )
 for workflow in PAIRING_WORKFLOWS:
-    step = step_block(Path(workflow).read_text(encoding="utf-8"), PAIRING_STEP_NAME)
+    step = step_block(read_text(workflow), PAIRING_STEP_NAME)
     if "continue-on-error" in step:
         raise SystemExit(
             f"release-workflows: FAIL (pairing gate step must not be continue-on-error in {workflow})"
@@ -190,27 +788,15 @@ for workflow, job in PAIRING_JOBS:
 
 require_order(
     ".github/workflows/prerelease.yml",
-    "Verify branch version sync (release preflight)",
+    "Verify branch version sync",
     "Release Please (Prerelease)",
     "prerelease creation must fail closed on stale branch release state before release-please can publish",
 )
 require_order(
     ".github/workflows/release.yml",
-    "Verify branch version sync (stable release preflight)",
+    "Verify branch version sync",
     "Release Please (Stable)",
     "stable release creation must fail closed on stale branch release state before release-please can publish",
-)
-require_order(
-    ".github/workflows/prerelease.yml",
-    "Release Please (Prerelease)",
-    "Verify prerelease publish postcondition",
-    "prerelease publisher must validate release-please outputs before asset publishing",
-)
-require_order(
-    ".github/workflows/release.yml",
-    "Release Please (Stable)",
-    "Verify stable publish postcondition",
-    "stable publisher must validate release-please outputs before asset publishing",
 )
 for workflow in (".github/workflows/prerelease.yml", ".github/workflows/release.yml"):
     require_contains(
@@ -220,23 +806,25 @@ for workflow in (".github/workflows/prerelease.yml", ".github/workflows/release.
     )
 
 # THE-3780 rows 04 and 68: a publisher must not create a tag or an asset for a
-# tree whose reviewed records are absent or stale. The stable lane keeps its own
-# step name so the guard can pin it before release-please runs at all.
-require_order(
-    ".github/workflows/release.yml",
-    "Verify the release commit's recorded evidence (stable release preflight)",
-    "Release Please (Stable)",
-    "a stable release must verify the released tree's recorded evidence before release-please can tag it",
-)
-require_order(
-    ".github/workflows/prerelease.yml",
-    "Verify the release commit's recorded evidence (release preflight)",
-    "Release Please (Prerelease)",
-    "a prerelease must verify the released tree's recorded evidence before release-please can tag it",
-)
+# tree whose reviewed records are absent or stale. The registry tag is created when
+# the release is published, so "before the tag exists" is "before the publication",
+# and the records are verified on the tree the publication publishes.
+for workflow in (".github/workflows/release.yml", ".github/workflows/prerelease.yml"):
+    require_order(
+        workflow,
+        "Verify the release commit's recorded evidence",
+        "Publish the draft's assets",
+        "the released tree's recorded evidence must be verified before anything is published",
+    )
+    require_order(
+        workflow,
+        "Verify the release commit's recorded evidence",
+        "Create and verify the Go module tags",
+        "the released tree's recorded evidence must be verified before any tag is created",
+    )
 for workflow, step in (
-    (".github/workflows/release.yml", "Verify the release commit's recorded evidence (stable release preflight)"),
-    (".github/workflows/prerelease.yml", "Verify the release commit's recorded evidence (release preflight)"),
+    (".github/workflows/release.yml", "Verify the release commit's recorded evidence"),
+    (".github/workflows/prerelease.yml", "Verify the release commit's recorded evidence"),
 ):
     for gate in ("rubric", "deterministic-builds", "security-refresh"):
         require_step_contains(
@@ -244,6 +832,12 @@ for workflow, step in (
             step,
             f"--gate {gate} --profile default",
             f"{step} must verify the {gate} record for the released tree",
+        )
+        require_step_contains(
+            workflow,
+            step,
+            f'--gate {gate} --profile default --root "${{GITHUB_WORKSPACE}}"',
+            f"{step} must verify the {gate} record of the release tree, which is the tree this job stands on",
         )
     require_not_contains(
         workflow,
@@ -348,309 +942,10 @@ require_job_contains(
 )
 require_not_contains(
     ".github/workflows/release.yml",
-    "if: github.ref == 'refs/heads/main'\n",
-    "workflow_dispatch existing-tag uploads must not run stable main preflight from branch HEAD",
-)
-require_contains(
-    ".github/workflows/release.yml",
-    "if: github.ref == 'refs/heads/main' && inputs.tag_name == ''",
-    "stable release branch preflight must be skipped for workflow_dispatch existing-tag uploads",
-)
-require_not_contains(
-    ".github/workflows/release.yml",
     "ref: ${{ steps.release.outputs.tag_name }}",
     "stable release asset build must not assume release-please draft releases have materialized git tags",
 )
-for workflow in (".github/workflows/prerelease.yml", ".github/workflows/release.yml"):
-    require_contains(
-        workflow,
-        'scripts/publish-release-assets.sh "${TAG_NAME}"',
-        "release workflows must publish assets through the shared draft-release-safe path",
-    )
-    require_not_contains(
-        workflow,
-        "make rubric",
-        "release publisher workflows must use release hygiene and publish postconditions instead of the full rubric",
-    )
-for workflow, channel in (
-    (".github/workflows/prerelease.yml", "prerelease"),
-    (".github/workflows/release.yml", "stable"),
-):
-    require_contains(
-        workflow,
-        "scripts/classify-release-phase.sh",
-        "release publishers must classify generation versus publication from commit provenance",
-    )
-    require_contains(
-        workflow,
-        f"--channel {channel}",
-        "release publishers must classify their own channel, not a caller-supplied one",
-    )
-    require_job_contains(
-        workflow,
-        "release-phase",
-        "scripts/classify-release-phase.sh",
-        "the release phase job must own the generation/publication decision",
-    )
-    require_job_contains(
-        workflow,
-        "release-please",
-        "needs: release-phase",
-        "the publisher job must consume the phase decision",
-    )
-    require_job_contains(
-        workflow,
-        "release-please",
-        "needs.release-phase.outputs.phase",
-        "the publisher job must run only in the publish phase",
-    )
-    require_order(
-        workflow,
-        "release-phase:",
-        "release-please:",
-        "the phase decision must be declared before the publisher job",
-    )
-    require_order(
-        workflow,
-        "Classify release phase",
-        "verify-release-publish-postcondition.sh",
-        "the publisher must keep the publish postcondition after phase classification",
-    )
-    require_contains(
-        workflow,
-        "the generation lane owns it and nothing is published",
-        "a generation-phase push must record that nothing is published",
-    )
-for needle, description in (
-    ("merged_at", "phase authority must require a merged pull request"),
-    ('merge_commit_sha', "phase authority must bind the recorded merge commit"),
-    ('head_ref.get("repo")', "phase authority must require the trusted head repository"),
-    ("ambiguous provenance", "phase authority must fail closed on ambiguous provenance"),
-    ("publication is not due", "generation phase must be distinguishable from a failed publish"),
-):
-    require_contains("scripts/classify-release-phase.sh", needle, description)
-require_contains(
-    ".github/workflows/prerelease.yml",
-    "needs.release-phase.outputs.phase == 'publish'",
-    "the prerelease publisher must run only in the publish phase",
-)
-require_contains(
-    ".github/workflows/release.yml",
-    "needs.release-phase.outputs.phase != 'generation'",
-    "the stable publisher must run only in the publish or asset-only phase",
-)
-require_contains(
-    "scripts/verify-release-publish-postcondition.sh",
-    "release-publish-postcondition: recovery",
-    "a genuine publish no-op must name a usable recovery action",
-)
-require_contains(
-    ".github/workflows/prerelease.yml",
-    "scripts/verify-release-publish-postcondition.sh prerelease",
-    "prerelease publisher must fail closed when a generated RC release PR merge does not create an RC release",
-)
-require_contains(
-    ".github/workflows/release.yml",
-    "scripts/verify-release-publish-postcondition.sh stable",
-    "stable publisher must fail closed when a generated stable release PR merge does not create a stable release",
-)
-require_contains(
-    ".github/workflows/prerelease.yml",
-    "Recover or verify existing prerelease",
-    "prerelease reruns must recover drafts and verify already-published immutable releases",
-)
-require_contains(
-    ".github/workflows/release.yml",
-    "Recover or verify existing stable release",
-    "stable reruns must recover drafts and verify already-published immutable releases",
-)
-for workflow, channel, closure_step in (
-    (".github/workflows/prerelease.yml", "prerelease", "Verify prerelease publication closure"),
-    (".github/workflows/release.yml", "stable", "Verify stable publication closure"),
-):
-    require_not_contains(
-        workflow,
-        "--json isDraft",
-        "release reruns must verify already-published releases instead of skipping non-drafts",
-    )
-    require_contains(
-        workflow,
-        f'scripts/verify-release-publish-postcondition.sh {channel} "${{RELEASE_CREATED}}" "${{TAG_NAME}}" prepublish',
-        "release workflows must validate Release Please output before the publisher mutates tag state",
-    )
-    require_contains(
-        workflow,
-        f'scripts/verify-release-publish-postcondition.sh {channel} "${{RELEASE_CREATED}}" "${{TAG_NAME}}" complete',
-        "release workflows must prove Go module publication closure after the publisher",
-    )
-    require_order(
-        workflow,
-        "prepublish",
-        closure_step,
-        "release workflows must run the prepublish gate before the complete publication postcondition",
-    )
-    require_order(
-        workflow,
-        'scripts/publish-release-assets.sh "${TAG_NAME}"',
-        closure_step,
-        "release workflows must finish the serialized publisher before the complete postcondition",
-    )
-for workflow in (".github/workflows/prerelease.yml", ".github/workflows/release.yml"):
-    require_contains(
-        workflow,
-        "scripts/diagnose-release-state.sh --tag",
-        "failed release publisher jobs must print read-only release diagnostics",
-    )
-require_contains(
-    ".github/workflows/release.yml",
-    "- name: Diagnose failed release state (read-only)\n        if: failure()",
-    "stable diagnostics must run for main, tag, and workflow_dispatch publisher failures",
-)
-require_contains(
-    "scripts/diagnose-release-state.sh",
-    "release-diagnostics: branch=",
-    "release diagnostics must print the current branch and head",
-)
-require_contains(
-    "scripts/diagnose-release-state.sh",
-    "release-diagnostics: tag=",
-    "release diagnostics must print the active tag state",
-)
-require_contains(
-    "scripts/diagnose-release-state.sh",
-    "go-module-tag=",
-    "release diagnostics must report nested Go module tag state",
-)
-require_contains(
-    "scripts/diagnose-release-state.sh",
-    "cut a new version",
-    "release diagnostics must refuse repair by moving a conflicting immutable module tag",
-)
-require_contains(
-    "scripts/diagnose-release-state.sh",
-    "release-diagnostics: release=",
-    "release diagnostics must print GitHub Release state",
-)
-require_contains(
-    "scripts/diagnose-release-state.sh",
-    "release-diagnostics: manifests:",
-    "release diagnostics must print manifest state",
-)
-require_contains(
-    "scripts/diagnose-release-state.sh",
-    "release-diagnostics: safe-next-action=",
-    "release diagnostics must print the safe next action",
-)
-for forbidden in (
-    "gh release upload",
-    "gh release edit",
-    "gh release create",
-    "gh release delete",
-    "gh release delete-asset",
-):
-    require_not_contains(
-        "scripts/diagnose-release-state.sh",
-        forbidden,
-        "release diagnostics must not mutate GitHub Releases",
-    )
-require_contains(
-    "scripts/publish-release-assets.sh",
-    'git fetch "${remote}" "${main_branch}" "${premain_branch}" --tags --force',
-    "release asset publisher must fetch branch and tag refs before provenance checks",
-)
-require_order(
-    "scripts/publish-release-assets.sh",
-    'scripts/verify-release-branch.sh "${tag}"',
-    "scripts/verify-version-alignment.sh",
-    "release asset publisher must verify the resolved source before version/package checks",
-)
-require_order(
-    "scripts/publish-release-assets.sh",
-    "scripts/verify-version-alignment.sh",
-    "make build",
-    "release asset publisher must verify version alignment before building release assets",
-)
-require_not_contains(
-    "scripts/publish-release-assets.sh",
-    "make rubric",
-    "release asset publisher must not run the full rubric",
-)
-# The publisher builds the immutable source in a hosted runner's disposable
-# workspace. It must never reset or clean a checkout, because a checkout that
-# survives the job is operator state (Factory docs/162): a registered clone would
-# lose uncommitted and untracked work to `git reset --hard` or `git clean`, which
-# is the incident class this guard exists to keep out.
-require_contains(
-    "scripts/publish-release-assets.sh",
-    "assert_disposable_build_workspace",
-    "release asset publisher must prove its workspace is disposable before building",
-)
-for destructive in (
-    "git reset --hard",
-    "git clean",
-    "git checkout --force",
-    "git checkout -f",
-    "git restore --worktree",
-    "git stash drop",
-    "git stash clear",
-    "submodule --force",
-):
-    require_not_contains(
-        "scripts/publish-release-assets.sh",
-        destructive,
-        "release asset publisher must never rewrite the checkout it builds in",
-    )
-require_contains(
-    "scripts/publish-release-assets.sh",
-    "cleanup_safety_clear_root",
-    "release asset publisher must clear build output through the owned-root guard",
-)
-# The workspace is a checkout, and an owned root is never one (Factory docs/162,
-# AT1384-CLN-ROOT-CLAIM): the only thing the publisher may clear is dist/.
-require_not_contains(
-    "scripts/publish-release-assets.sh",
-    'cleanup_safety_rm_rf "${build_root}"',
-    "release asset publisher must never name its workspace as an owned root",
-)
-require_order(
-    "scripts/publish-release-assets.sh",
-    "make build",
-    "scripts/generate-checksums.sh",
-    "release asset publisher must build dist artifacts before generating checksums",
-)
-require_order(
-    "scripts/publish-release-assets.sh",
-    "scripts/generate-checksums.sh",
-    'gh release upload "${tag}"',
-    "release asset publisher must checksum artifacts before upload",
-)
-require_order_after(
-    "scripts/publish-release-assets.sh",
-    "scripts/generate-checksums.sh",
-    "collect_release_assets asset_paths",
-    "publish_and_verify_go_modules",
-    "release asset publisher must finish deterministic source builds before creating module tags",
-)
-require_order(
-    "scripts/publish-release-assets.sh",
-    "scripts/publish-go-module-tags.sh",
-    "scripts/verify-go-module-tags.sh",
-    "release asset publisher must create immutable module tags before exact resolution",
-)
-require_order_after(
-    "scripts/publish-release-assets.sh",
-    "collect_release_assets asset_paths",
-    "publish_and_verify_go_modules",
-    'gh release upload "${tag}"',
-    "release asset publisher must prove Go modules before uploading draft assets",
-)
-require_order_after(
-    "scripts/publish-release-assets.sh",
-    "collect_release_assets asset_paths",
-    "publish_and_verify_go_modules",
-    'gh release edit "${tag}" --target "${source_commit}" --draft=false',
-    "release asset publisher must prove Go modules before publication becomes visible",
-)
+
 for path in (
     "scripts/go-module-release-contract.sh",
     "scripts/publish-go-module-tags.sh",
@@ -698,74 +993,6 @@ require_contains(
     "Go module postcondition must prove the root or nested tag ref",
 )
 require_contains(
-    "scripts/publish-release-assets.sh",
-    '--clobber',
-    "release asset publisher must replace any existing draft assets during recovery",
-)
-require_not_contains(
-    "scripts/publish-release-assets.sh",
-    "is already published; immutable releases prevent adding assets/notes",
-    "release asset publisher reruns must verify published immutable assets instead of failing before integrity checks",
-)
-require_contains(
-    "scripts/publish-release-assets.sh",
-    "verify_published_release_assets",
-    "release asset publisher must verify immutable assets when a rerun finds the release already published",
-)
-require_contains(
-    "scripts/publish-release-assets.sh",
-    "published release is missing immutable asset",
-    "release asset publisher must fail closed when a published release is missing an expected asset",
-)
-require_contains(
-    "scripts/publish-release-assets.sh",
-    "does not match source build",
-    "release asset publisher must fail closed when a published release asset checksum differs from the source build",
-)
-require_contains(
-    "scripts/publish-release-assets.sh",
-    "already published with matching immutable assets",
-    "release asset publisher must skip safely when rerun after successful publication",
-)
-require_not_contains(
-    "scripts/publish-release-assets.sh",
-    "release-assets: skip existing",
-    "release asset publisher must not trust existing draft assets by filename",
-)
-require_order(
-    "scripts/publish-release-assets.sh",
-    "scripts/generate-checksums.sh",
-    "collect_release_assets asset_paths",
-    "release asset publisher must enumerate source-built assets after checksums are generated",
-)
-require_order_after(
-    "scripts/publish-release-assets.sh",
-    "collect_release_assets asset_paths",
-    "verify_published_release_assets",
-    'gh release upload "${tag}" "${asset_path}" --clobber',
-    "release asset publisher must verify-and-skip published releases before any clobbering draft upload",
-)
-require_order_after(
-    "scripts/publish-release-assets.sh",
-    'if ! gh release upload "${tag}" "${asset_path}" --clobber; then',
-    "verify_published_release_assets",
-    "failed to upload draft asset",
-    "release asset publisher must re-check immutable publication races before failing an upload rerun",
-)
-require_order(
-    "scripts/publish-release-assets.sh",
-    'gh release upload "${tag}"',
-    'gh release edit "${tag}" --target "${source_commit}" --draft=false',
-    "release asset publisher must upload assets before publishing the immutable release",
-)
-require_order_after(
-    "scripts/publish-release-assets.sh",
-    'gh release edit "${tag}" --target "${source_commit}" --draft=false',
-    'git fetch "${remote}" tag "${tag}" --force',
-    'scripts/verify-release-branch.sh "${tag}"',
-    "release asset publisher must verify the materialized tag after publishing",
-)
-require_contains(
     "scripts/verify-release-branch.sh",
     "ALLOW_UNTAGGED_DRAFT_RELEASE",
     "release branch verifier must only allow missing tag refs for explicitly verified draft releases",
@@ -790,22 +1017,6 @@ require_contains(
     "scripts/verify-release-branch.sh",
     'scripts/verify-release-pairing.sh --tag "${expected_tag}"',
     "release branch verifier must pair apptheory-init templates with the release-candidate CDK tarball before assets are built",
-)
-require_contains(
-    "scripts/verify-release-publish-postcondition.sh",
-    "bash scripts/verify-release-pairing.sh --published",
-    "publish postcondition verifier must pair the published release CDK asset with the shipped templates",
-)
-require_order(
-    "scripts/verify-release-publish-postcondition.sh",
-    'if [[ "${phase}" != "complete" ]]',
-    "bash scripts/verify-release-pairing.sh --published",
-    "publish postcondition verifier must only pair against the published asset once publication completes",
-)
-require_contains(
-    "scripts/verify-release-publish-postcondition.sh",
-    'if [[ "${release_created}" != "true" ]]; then\n    return 0\n  fi\n\n  # Post-publish leg',
-    "publish postcondition verifier must pair only the release created by the run, not a republished older release",
 )
 require_contains(
     "scripts/verify-release-gates.sh",
@@ -842,7 +1053,7 @@ def checkout_has_full_history(text: str, step_name: str) -> bool:
 
 
 for release_pr_workflow in (".github/workflows/prerelease-pr.yml", ".github/workflows/release-pr.yml"):
-    if not checkout_has_full_history(Path(release_pr_workflow).read_text(encoding="utf-8"), RELEASE_PR_CHECKOUT_STEP):
+    if not checkout_has_full_history(read_text(release_pr_workflow), RELEASE_PR_CHECKOUT_STEP):
         raise SystemExit(
             f"release-workflows: FAIL ({release_pr_workflow} {RELEASE_PR_CHECKOUT_STEP!r} step must set fetch-depth: 0; "
             "a shallow checkout leaves the release-history reads unverified)"
@@ -1218,20 +1429,20 @@ for workflow, step_name in (
     )
 require_order(
     ".github/workflows/prerelease.yml",
-    "Verify branch version sync (release preflight)",
-    "Verify release workflow invariants (release preflight)",
+    "Verify branch version sync",
+    "Verify release workflow invariants",
     "prerelease creation must fail closed on stale branch release state before release workflow checks",
 )
 require_order(
     ".github/workflows/prerelease.yml",
     "actions/setup-go",
-    "Verify release workflow invariants (release preflight)",
+    "Verify release workflow invariants",
     "prerelease workflow checks must use the pinned Go toolchain for module probe self-tests",
 )
 require_order(
     ".github/workflows/release.yml",
     "actions/setup-go",
-    "Verify release workflow invariants (stable release preflight)",
+    "Verify release workflow invariants",
     "stable workflow checks must use the pinned Go toolchain for module probe self-tests",
 )
 require_contains(
@@ -1650,13 +1861,10 @@ require_not_contains(
 )
 
 subprocess.run(["bash", "scripts/verify-branch-version-sync.sh", "--self-test"], check=True)
-subprocess.run(["bash", "scripts/classify-release-phase.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/verify-release-pr-postcondition.sh", "--self-test"], check=True)
-subprocess.run(["bash", "scripts/verify-release-publish-postcondition.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/publish-go-module-tags.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/verify-go-module-tags.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/render-release-notes.sh", "--self-test"], check=True)
-subprocess.run(["bash", "scripts/diagnose-release-state.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/sync-release-pr-generated.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/verify-release-please-token-safety.sh"], check=True)
 # Release PR generation walks the target branch ten commits per GraphQL page, so
@@ -1861,7 +2069,7 @@ require_not_contains(
 # build/src/factories/versioning-strategy-factory.js, which the publish lanes hit
 # too). The supported override is the explicit version the stable lane already
 # used, so both lanes now compute it from .github/release-lane.json.
-_lane_declaration = json.loads(Path(".github/release-lane.json").read_text(encoding="utf-8"))
+_lane_declaration = json.loads(read_text(".github/release-lane.json"))
 _release_lines = _lane_declaration.get("releaseLines") or {}
 for _channel, _config, _manifest in (
     (
@@ -1949,6 +2157,19 @@ require_not_contains(
 # maxBump change.
 subprocess.run(["bash", "scripts/test-release-line-version.sh"], check=True)
 subprocess.run(["bash", "scripts/verify-release-generated-messages.sh"], check=True)
-
-print("release-workflows: PASS")
+# The counts are printed because they are the claim: a step that reads release
+# state without a token is the incident this verifier exists to catch, and "how
+# many steps carry one, asserted over how many scripts" is the evidence that the
+# assertion is not vacuous.
+print(
+    "release-workflows: PASS (GH_TOKEN asserted on "
+    + ", ".join(f"{len(steps)} {channel} release steps" for channel, steps in token_steps_by_lane.items())
+    + f"; {len(LANE_SCRIPTS)} lane scripts resolved by path and read by contents; "
+    + f"go-version \"{PINNED_GO}\" declared by every job that can reach go: "
+    + "; ".join(
+        f"{channel} " + ", ".join(f"{job} ({step})" for job, step in jobs)
+        for channel, jobs in toolchain_jobs.items()
+    )
+    + ")"
+)
 PY

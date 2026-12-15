@@ -54,6 +54,24 @@ require_not_contains() {
   fi
 }
 
+# require_matches: the same fail-closed requirement as require_contains, for an
+# invocation whose exact spelling is not pinned. A release script is spelled
+# with the definition tree's location in front of it and the path quoted
+# (apptheory/AppTheory#1423: the publishers run their scripts from the head of
+# the dispatch ref, not from the release tree), so a literal "script name, space,
+# argument" needle would stop matching an invocation that is still there - and a
+# check that cannot see the invocation is worse than no check. The pattern still
+# requires the script name and the argument, adjacent but for the path prefix and
+# the closing quote, so removing the invocation fails here as it did before.
+require_matches() {
+  local path="$1"
+  local pattern="$2"
+  local description="$3"
+
+  grep -Eq -- "${pattern}" "${path}" ||
+    fail "${description}; no line of ${path} matches /${pattern}/"
+}
+
 require_job_contains() {
   local path="$1"
   local job="$2"
@@ -315,10 +333,16 @@ require_line_order \
   "bash ./gov-infra/verifiers/gov-verify-rubric.sh" \
   "full rubric must fail stale generated bindings before the GovTheory verifier"
 
+# The negative follows the build path to its new file: the retired
+# scripts/publish-release-assets.sh produced bytes and published them, so this
+# list named one script. The build and the publish are now two scripts, and a
+# rubric or a deterministic rebuild on either of them puts a gate that costs
+# minutes in front of a release.
 for release_path in \
   ".github/workflows/prerelease.yml" \
   ".github/workflows/release.yml" \
-  "scripts/publish-release-assets.sh" \
+  "scripts/build-release-assets.sh" \
+  "scripts/publish-draft-release-assets.sh" \
   "scripts/render-release-notes.sh"; do
   require_not_contains "${release_path}" "make rubric" "full rubric must not run in release build/publish paths"
   require_not_contains "${release_path}" "Verify deterministic builds" \
@@ -327,9 +351,11 @@ for release_path in \
     "release build/publish paths must not run deterministic builds"
 done
 
-require_contains ".github/workflows/prerelease.yml" "scripts/verify-release-publish-postcondition.sh prerelease" \
+require_matches ".github/workflows/prerelease.yml" \
+  'scripts/verify-release-publish-postcondition\.sh"?[[:space:]]+prerelease[[:space:]]' \
   "prerelease publisher must fail closed on release-please no-op after generated RC release PR merges"
-require_contains ".github/workflows/release.yml" "scripts/verify-release-publish-postcondition.sh stable" \
+require_matches ".github/workflows/release.yml" \
+  'scripts/verify-release-publish-postcondition\.sh"?[[:space:]]+stable[[:space:]]' \
   "stable publisher must fail closed on release-please no-op after generated stable release PR merges"
 require_contains ".github/workflows/prerelease-pr.yml" "scripts/verify-release-pr-postcondition.sh prerelease" \
   "premain release PR generation must fail closed on release-please no-op"

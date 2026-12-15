@@ -105,6 +105,13 @@ func (r *Runner) startBackend(ctx context.Context, backend string) error {
 	}
 	// Register the container before starting it, so a signal that lands
 	// while the start or the address lookup is in flight still cleans it up.
+	// The start joins the run's ledger first: the teardown waits for it and a
+	// start that would begin after the teardown swept is refused.
+	finishStart, startErr := r.recordStart(name)
+	if startErr != nil {
+		return startErr
+	}
+	defer finishStart()
 	r.backends[backend] = backendProcess{
 		Container: name,
 		Alias:     alias,

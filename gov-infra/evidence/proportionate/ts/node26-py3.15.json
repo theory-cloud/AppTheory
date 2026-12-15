@@ -5,34 +5,34 @@
         "bash",
         "scripts/verify-ts-dist-drift.sh"
       ],
-      "durationSeconds": 1.693,
+      "durationSeconds": 1.73,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-13T15:25:28Z",
+      "finishedAt": "2026-12-15T00:12:22Z",
       "id": "ts-dist-drift",
       "inputsDigest": "sha256:5d1126ff89031ce57dedd45ca137802986518154544c340a2b2e3b360058968d",
       "logAuthority": "host-local",
-      "logDigest": "sha256:689cc69789fd8dba267380ace3b0b9f52c5e4f6d5d6edfafe0a46383ccd43758",
-      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-dist-drift-20261213T152526Z-41349.log",
+      "logDigest": "sha256:b05689e9dc7e8946563e8cf4d5320324bc3b0f052013314fcc2a20bf604b5ccd",
+      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-dist-drift-20261215T001221Z-26453.log",
       "reused": false,
-      "startedAt": "2026-12-13T15:25:26Z"
+      "startedAt": "2026-12-15T00:12:21Z"
     },
     {
       "argv": [
         "bash",
         "scripts/verify-ts-pack.sh"
       ],
-      "durationSeconds": 5.337,
+      "durationSeconds": 6.542,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-13T15:25:33Z",
+      "finishedAt": "2026-12-15T00:12:29Z",
       "id": "ts-pack",
       "inputsDigest": "sha256:aecbc59639dbdfbf957126e5e3e45f66d6270635e6432017834a25d51609d05d",
       "logAuthority": "host-local",
-      "logDigest": "sha256:6b801b44450bcaced8c4352951ef8f8f6d3c23838421c35d3273679fca7abd13",
-      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-pack-20261213T152528Z-41349.log",
+      "logDigest": "sha256:6cb1308c6510c673f5a842a8c6dec31a2046fb884cf4c4d304dab161e138ca92",
+      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-pack-20261215T001222Z-26453.log",
       "reused": false,
-      "startedAt": "2026-12-13T15:25:28Z"
+      "startedAt": "2026-12-15T00:12:22Z"
     }
   ],
   "consumed": [],
@@ -54,12 +54,12 @@
   },
   "profile": "node26-py3.15",
   "reason": "",
-  "recordedAt": "2026-12-13T15:25:33Z",
+  "recordedAt": "2026-12-15T00:12:29Z",
   "releaseOnly": {
-    "digest": "sha256:a2c2a42084f1b19ee5ee88bfda46f5392036eb7a90aeeb8a75071bc4ac11b776",
+    "digest": "sha256:73b6f14f1d6d31778889ce0f5d4be138c8ae88284251438397bc7d30cdbe6bc8",
     "fileCount": 566,
     "normalizedDigest": "sha256:00f60ec093745fce6e91ffcbdcac3c8319678ce8f5492033bfbcaada8024fece",
-    "version": "7.8.0"
+    "version": "7.9.0"
   },
   "reviews": [],
   "schemaVersion": 1,
@@ -79,8 +79,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:57413ff80faa488884ab82de41071ef1efc92d34433f25c663f1917635eee094",
-    "fileCount": 2971
+    "digest": "sha256:6413e1bcde7a09bac94a565b830efe70302ad1f545d7920e0c076eeb929b9df6",
+    "fileCount": 2998
   },
   "verdict": "PASS"
 }

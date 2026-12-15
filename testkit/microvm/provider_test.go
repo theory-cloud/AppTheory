@@ -189,3 +189,26 @@ func requireRuntimeSafeError(t *testing.T, err error, code string) {
 	require.ErrorAs(t, err, &safe)
 	require.Equal(t, code, safe.Code)
 }
+
+// TestTheFakeProviderRefusesAnInvokeItCannotServe states the two refusals the fake
+// makes before it records anything: an input the runtime schema rejects, and the
+// error a test configured for that operation.
+func TestTheFakeProviderRefusesAnInvokeItCannotServe(t *testing.T) {
+	provider := NewFakeProvider()
+	// An empty input names no tenant, namespace or binding, so the contract's own
+	// validator refuses it and nothing is recorded.
+	if _, err := provider.Invoke(context.Background(), runtimemicrovm.ProviderInvokeInput{}); err == nil {
+		t.Fatal("an input with no binding was invoked")
+	}
+	// A configured error is returned for the operation it was configured for.
+	bound := runtimemicrovm.ProviderInvokeInput{
+		RequestID: "req-1",
+		TenantID:  "tenant",
+		Namespace: "ns",
+		Binding:   runtimemicrovm.ProviderSessionBinding{SessionID: "session"},
+	}
+	provider.SetOperationError(runtimemicrovm.OperationInvoke, errors.New("the fake provider was told to fail"))
+	if _, err := provider.Invoke(context.Background(), bound); err == nil {
+		t.Fatal("a configured failure was not returned")
+	}
+}

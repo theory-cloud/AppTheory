@@ -750,3 +750,67 @@ func TestProvisionedDynamicSecretValueForms(t *testing.T) {
 		t.Fatal("a malformed reference must not resolve")
 	}
 }
+
+// TestProvisionTopicsCreatesAFifoTopicWithItsAttributes states the topic shapes the
+// runner can serve: a FIFO topic carries FifoTopic and ContentBasedDeduplication and
+// its name ends in .fifo, the created ARN and name land in the run's resource
+// values, and the two shapes it cannot serve are refused by name before the create.
+func TestProvisionTopicsCreatesAFifoTopicWithItsAttributes(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		raw, _ := io.ReadAll(request.Body) //nolint:errcheck // diagnostic
+		mu.Lock()
+		bodies = append(bodies, string(raw))
+		mu.Unlock()
+		writer.Header().Set("content-type", "text/xml")
+		writeTestResponse(t, writer, `<CreateTopicResponse><CreateTopicResult><TopicArn>arn:aws:sns:local:000000000000:local-topic.fifo</TopicArn></CreateTopicResult></CreateTopicResponse>`)
+	}))
+	defer server.Close()
+	runner := &Runner{
+		options: Options{Stdout: io.Discard},
+		backends: map[string]backendProcess{
+			"moto": {HostURL: server.URL, Endpoints: []Endpoint{{Service: backendSNS}}},
+		},
+		resourceValues: resourceValues{},
+	}
+	if err := runner.provisionTopics(context.Background(), &Spec{Resources: []ResourceSpec{{
+		Stack: "S", LogicalID: "Topic", Type: typeSNSTopic,
+		Properties: json.RawMessage(`{"TopicName":"local-topic.fifo","FifoTopic":true,"ContentBasedDeduplication":true,"DisplayName":"Local FIFO"}`),
+	}}}); err != nil {
+		t.Fatalf("provision a FIFO topic: %v", err)
+	}
+	mu.Lock()
+	sent := strings.Join(bodies, "\n")
+	mu.Unlock()
+	// The create is the SNS query protocol, so a space is encoded as "<!-- -->+".
+	for _, want := range []string{"FifoTopic", "ContentBasedDeduplication", "DisplayName", "Local+FIFO", "Name=local-topic.fifo"} {
+		if !strings.Contains(sent, want) {
+			t.Fatalf("the create did not carry %q: %s", want, sent)
+		}
+	}
+	value, ok := runner.resourceValues["S/Topic"]
+	if !ok {
+		t.Fatal("the created topic has no resource value")
+	}
+	if value.Name != "local-topic.fifo" || !strings.Contains(value.ARN, "local-topic.fifo") {
+		t.Fatalf("the resource value is %+v", value)
+	}
+
+	// A FIFO topic whose name does not end in .fifo is refused by name, and so are
+	// properties that are not JSON.
+	for _, properties := range []string{
+		`{"TopicName":"no-suffix","FifoTopic":true}`,
+		`{"TopicName":"broken"`,
+	} {
+		err := runner.provisionTopics(context.Background(), &Spec{Resources: []ResourceSpec{{
+			Stack: "S", LogicalID: "Topic", Type: typeSNSTopic, Properties: json.RawMessage(properties),
+		}}})
+		if err == nil {
+			t.Fatalf("the properties %s were accepted", properties)
+		}
+		if !strings.Contains(err.Error(), "Topic") {
+			t.Fatalf("the refusal %q does not name the resource", err)
+		}
+	}
+}

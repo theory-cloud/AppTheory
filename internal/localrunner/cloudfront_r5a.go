@@ -109,8 +109,12 @@ func loopbackAddresses(ctx context.Context, lookup originLookupName, host string
 // name itself and refuses every non-loopback address before a connection is
 // made (scan row 24).
 //
+// The same names a run joined to a lane may serve are accepted here, from the
+// one scope the run built, so an origin inside the lane is mapped to the lane's
+// own https address instead of being refused.
+//
 // https://www.rfc-editor.org/rfc/rfc6761#section-6.3
-func validateOriginOverrides(origins map[string]string) error {
+func validateOriginOverrides(origins map[string]string, scope *laneHostScope) error {
 	for domain, raw := range origins {
 		if strings.TrimSpace(domain) == "" {
 			return errors.New("an --origin override names an empty domain")
@@ -124,7 +128,7 @@ func validateOriginOverrides(origins map[string]string) error {
 		}
 		host := parsed.Hostname()
 		ip := net.ParseIP(host)
-		if host != tlsLocalhostHost && (ip == nil || !ip.IsLoopback()) && validateTLSHost(host) != nil {
+		if host != tlsLocalhostHost && (ip == nil || !ip.IsLoopback()) && validateTLSHost(host, scope) != nil {
 			return fmt.Errorf(
 				"origin override %s=%s is not a loopback URL; the local gateway must not reach the network (map it to 127.0.0.1, ::1, localhost or a *.localhost name)",
 				domain, raw,
@@ -134,6 +138,46 @@ func validateOriginOverrides(origins map[string]string) error {
 	return nil
 }
 
+// laneHostNameLane reports the lane a `<role>.<lane>.localhost` name belongs to.
+// It is the lane form and nothing else: a single-label name, `localhost` itself
+// and a real domain are all reported as no lane's.
+func laneHostNameLane(domain string) (string, bool) {
+	name := strings.ToLower(strings.TrimSpace(domain))
+	if !strings.HasSuffix(name, ".localhost") {
+		return "", false
+	}
+	label := strings.TrimSuffix(name, ".localhost")
+	if !strings.Contains(label, ".") {
+		return "", false
+	}
+	_, laneID, shaped := splitLaneHostName(label)
+	if !shaped {
+		return "", false
+	}
+	return laneID, true
+}
+
+// laneJoinPhrase says which lane this invocation joined, for a refusal that has to
+// name both sides: the lane the name belongs to and the lane the run is in.
+func laneJoinPhrase(scope *laneHostScope) string {
+	if scope == nil {
+		return "this invocation joined no lane"
+	}
+	return "this invocation joined lane " + scope.lane
+}
+
+// foreignLaneOriginRefusal is the refusal for a declared origin domain that names
+// another lane, or "" when the name is this run's own or is not a lane name at all.
+func foreignLaneOriginRefusal(origin *localcloudfront.DistributionOrigin, scope *laneHostScope, joinedLane string) string {
+	laneID, isLaneName := laneHostNameLane(origin.DomainName)
+	if !isLaneName || laneID == joinedLane {
+		return ""
+	}
+	return fmt.Sprintf(
+		"origin %q declares %q, a host name of lane %s, and %s: a lane's host names belong to that lane, so it is refused here instead of being mapped to its target",
+		origin.ID, origin.DomainName, laneID, laneJoinPhrase(scope))
+}
+
 // tlsOriginNames is every custom-origin domain name a distribution declares,
 // mapped to a loopback URL and valid as a local TLS name. The run certificate
 // names them so the origin hop can verify the declared origin domain, which is
@@ -141,7 +185,7 @@ func validateOriginOverrides(origins map[string]string) error {
 // "one of the domain names in the certificate must match the domain name that
 // you specify for Origin Domain Name".
 // https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DownloadDistValuesOrigin.html#DownloadDistValuesOriginProtocolPolicy
-func tlsOriginNames(spec *Spec) []string {
+func tlsOriginNames(spec *Spec, scope *laneHostScope) []string {
 	if spec == nil {
 		return nil
 	}
@@ -153,7 +197,7 @@ func tlsOriginNames(spec *Spec) []string {
 				continue
 			}
 			name := strings.ToLower(strings.TrimSpace(origin.DomainName))
-			if name == "" || seen[name] || validateTLSHost(name) != nil {
+			if name == "" || seen[name] || validateTLSHost(name, scope) != nil {
 				continue
 			}
 			seen[name] = true
@@ -169,8 +213,8 @@ func tlsOriginNames(spec *Spec) []string {
 // origin whose declared domain is a local name is verified against it. Any
 // other declared domain (a real host name the local branch kept) falls back to
 // the mapped host, which is the only name a local certificate can carry.
-func originServerName(origin *localcloudfront.DistributionOrigin, base *url.URL) string {
-	if name := strings.ToLower(strings.TrimSpace(origin.DomainName)); name != "" && validateTLSHost(name) == nil {
+func originServerName(origin *localcloudfront.DistributionOrigin, base *url.URL, scope *laneHostScope) string {
+	if name := strings.ToLower(strings.TrimSpace(origin.DomainName)); name != "" && validateTLSHost(name, scope) == nil {
 		return name
 	}
 	return base.Hostname()
@@ -180,12 +224,28 @@ func originServerName(origin *localcloudfront.DistributionOrigin, base *url.URL)
 // and refuses a distribution whose external origin has no mapping. It runs at
 // plan time, before any listener or container starts.
 func (r *Runner) applyOriginOverrides(spec *Spec) error {
+	// The lane this run joined, read once: the refusals below name it beside the
+	// lane a declared origin domain belongs to.
+	scope := r.options.localHostScope()
+	joinedLane := ""
+	if scope != nil {
+		joinedLane = scope.lane
+	}
 	for _, distribution := range spec.CloudFront {
 		servableBefore := distribution.Servable()
 		for _, origin := range distribution.Origins {
 			// An S3 bucket or a Function URL is a resource in the assembly even
 			// when CloudFormation models it as a custom origin.
 			if origin.Kind != localcloudfront.OriginCustom || origin.FunctionURL != "" || origin.Bucket != "" {
+				continue
+			}
+			// A declared origin domain that names another lane is refused by
+			// name. It used to be dropped from the certificate and its mapped
+			// target used instead, which served a request under a name no other
+			// lane's certificate can carry: the run reported a distribution it
+			// had not actually reached at the declared name.
+			if refusal := foreignLaneOriginRefusal(origin, scope, joinedLane); refusal != "" {
+				distribution.Refusals = append(distribution.Refusals, refusal)
 				continue
 			}
 			mapped, ok := r.options.Origins[origin.DomainName]
@@ -275,7 +335,7 @@ type httpOrigin struct {
 // to local TLS (the runner's own listeners and an auxiliary service both chain
 // to it), and against the declared origin domain name when that name is a
 // local name, which is the comparison CloudFront documents.
-func newHTTPOrigin(origin *localcloudfront.DistributionOrigin, tlsState *localTLS) (*httpOrigin, error) {
+func newHTTPOrigin(origin *localcloudfront.DistributionOrigin, tlsState *localTLS, scope *laneHostScope) (*httpOrigin, error) {
 	base, err := url.Parse(origin.LocalURL)
 	if err != nil || base.Host == "" {
 		return nil, fmt.Errorf("origin %q has no usable local URL (%q)", origin.ID, origin.LocalURL)
@@ -292,7 +352,7 @@ func newHTTPOrigin(origin *localcloudfront.DistributionOrigin, tlsState *localTL
 			// the name it verifies is the one CloudFront's rule names: the
 			// declared origin domain. A run without a CA keeps the historical
 			// behavior and verifies the mapped host against the system roots.
-			serverName = originServerName(origin, base)
+			serverName = originServerName(origin, base, scope)
 		}
 		tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: serverName}
 		if tlsState != nil {

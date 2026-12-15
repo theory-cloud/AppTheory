@@ -105,17 +105,33 @@ for predicate in \
     fail "${predicate} must not exempt commit subjects from release readiness"
   fi
 done
+# The commit-subject predicate belongs to the two generation-side predicates.
+# The publish postcondition no longer carries one at all: its no-op is a fact
+# about the version the lane's manifest records and the release that tag has, so
+# there is no subject for it to classify, and a predicate it never had must not
+# be asserted of it.
 for predicate in \
   scripts/verify-release-eligibility.sh \
-  scripts/verify-release-pr-postcondition.sh \
-  scripts/verify-release-publish-postcondition.sh; do
+  scripts/verify-release-pr-postcondition.sh; do
   grep -Fq '^(feat|fix|perf)(\([^)]+\))?(!)?: ' "${predicate}" ||
     fail "${predicate} must keep the release-driving subject predicate"
 done
+if grep -Fq '^(feat|fix|perf)(\([^)]+\))?(!)?: ' scripts/verify-release-publish-postcondition.sh; then
+  fail "the publish postcondition must measure publishing from the manifest and the published tag, never from a commit-subject predicate"
+fi
 grep -Fq 'baseline_tag_from_manifest' scripts/verify-release-pr-postcondition.sh ||
   fail "the release PR no-op must be measured from the recorded manifest tag"
-grep -Fq 'has_releasable_commits_since "${expected_tag}"' scripts/verify-release-publish-postcondition.sh ||
-  fail "the publish no-op must be measured from the immutable published tag"
+# The publish no-op is measured from the manifest and the published tag: the
+# version the lane's manifest records names the tag that must exist, Release
+# Please's release_created says whether it created that release, and the release
+# is then read back. Both manifests are named, because the channel is an
+# argument and neither lane may be judged against the other's version.
+for manifest in .release-please-manifest.premain.json .release-please-manifest.json; do
+  grep -Fq "${manifest}" scripts/verify-release-publish-postcondition.sh ||
+    fail "the publish postcondition must name ${manifest} as the version it judges"
+done
+grep -Fq 'gh release view' scripts/verify-release-publish-postcondition.sh ||
+  fail "the publish no-op must be measured from the release the manifest's tag has"
 if grep -Fq 'git tag --list' scripts/verify-release-eligibility.sh; then
   fail "promotion eligibility must evaluate only its supplied range, not local tag names"
 fi

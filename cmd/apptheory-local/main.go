@@ -46,7 +46,8 @@ Usage:
   apptheory-local invoke --app <cdk-app-dir> --function <id> --event <file> [flags]
   apptheory-local invoke --handler-dir <dir> --runtime <runtime> --handler <name> [flags]
   apptheory-local session --app <cdk-app-dir> [flags]   run every target with a JSON command channel on stdin/stdout
-  apptheory-local down   --app <cdk-app-dir> [flags]   remove this app's leftover containers and networks
+  apptheory-local down   --app <cdk-app-dir> [flags]   remove one run's leftover containers and networks
+                                                       (--all-runs lists them and needs --direction)
   apptheory-local tls ca   --data-dir <dir>            create or report the local CA the --tls opt-in uses
   apptheory-local tls leaf --data-dir <dir> --name <host> --out <dir>
                                                        issue an auxiliary service's certificate from that CA
@@ -55,6 +56,33 @@ Usage:
   apptheory-local input resolve --repository <owner/name> --into <dir> [flags]
                                                        resolve a repository at its derived revision and materialize it
   apptheory-local lane up|down|hosts|role ...          allocate a lane's namespaces and publish its role addresses
+  apptheory-local prune [--apply --direction <record>#<plan digest>] [flags]
+                                                       print the plan for the local runner's book, and remove its dead items
+  apptheory-local census [--marker <marker>] [--json] [flags]
+                                                       report what the book holds for one engine; removes nothing
+
+What each command takes:
+
+  run, session   every flag.
+  plan           every flag that decides the surface it previews, including the
+                 TLS and mail flags (--tls, --tls-host, --tls-aux, --mail,
+                 --mail-host), --data-dir and the lane selection (--lane,
+                 --lane-root): a plan reaches the run's own verdict on the same
+                 arguments and starts nothing - no CA, no listener, no container.
+  invoke         the handler, image and event flags, and the lane selection
+                 (--lane, --lane-root): a harness's invoke runs inside the lane it
+                 admitted for the row, exactly as its run does.
+  down           --app, the flags that locate the run's resources, and the lane
+                 selection (--lane, --lane-root), which names the run it removes:
+                 a down in a lane removes that lane's copy of the application and
+                 nothing of another lane's. It takes no --tls, --mail or --data-dir,
+                 because it starts nothing. Without a lane selection it removes what
+                 one run started, when the engine holds exactly one run of the app;
+                 --all-runs is the explicit sweep, and it needs --direction.
+  prune, census  --lane-root, --engine, --docker-host and --arch only, plus
+                 --older-than, --apply and --direction for the prune and --marker
+                 and --json for the census. Both read the book and create no run
+                 directory of their own.
 
 Invoke sends a Lambda event to one warm function container and prints one JSON
 result per event. Use --stdio to read newline-delimited events from stdin, which
@@ -76,7 +104,7 @@ func run(args []string) int {
 		args = args[1:]
 	}
 	switch command {
-	case commandRun, "plan", commandInvoke, commandSession, commandDown, "tls", commandDockerProfile, "input", "lane":
+	case commandRun, commandPlan, commandInvoke, commandSession, commandDown, "tls", commandDockerProfile, "input", "lane", commandPrune, commandCensus:
 	case commandHelpWord, "-h", commandHelp:
 		fmt.Print(usageText)
 		return 0
@@ -95,6 +123,12 @@ func run(args []string) int {
 	}
 	if command == "lane" {
 		return runLaneCommand(args)
+	}
+	if command == commandPrune {
+		return runPruneCommand(args)
+	}
+	if command == commandCensus {
+		return runCensusCommand(args)
 	}
 
 	config := &commandConfig{}
@@ -116,22 +150,38 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "apptheory-local: --seed is only valid on run and session")
 		return 2
 	}
-	if (config.lane != "" || config.laneRoot != "") && command != commandRun && command != commandSession {
-		fmt.Fprintln(os.Stderr, "apptheory-local: --lane and --lane-root are only valid on run and session")
-		return 2
+	// plan joins a lane too: a harness plans inside its lane exactly what it then
+	// runs, so the preview reaches the same verdict on the same names. invoke joins
+	// one for the same reason: a harness that admitted a lane for a row hands every
+	// command that row makes the lane, so no command reserves the runner's default
+	// a second time under an admission the harness already made. down takes the lane
+	// selection to name the run it removes: a caller in a lane removes that lane's
+	// copy of the application, and never another lane's.
+	// The commands that take the lane selection are named here, so a command added
+	// later has to decide: it refuses the selection until it is listed.
+	switch command {
+	case commandRun, commandSession, commandPlan, commandInvoke, commandDown:
+	default:
+		if config.lane != "" || config.laneRoot != "" {
+			fmt.Fprintln(os.Stderr, "apptheory-local: --lane and --lane-root are only valid on run, session, plan, invoke and down")
+			return 2
+		}
 	}
-	if config.dataDir != "" && command != commandRun && command != commandSession && command != commandInvoke {
-		fmt.Fprintln(os.Stderr, "apptheory-local: --data-dir is only valid on run, session and invoke")
+	// plan previews a TLS run, so it takes the flags that decide one: the same
+	// arguments must reach the same verdict through plan and through run.
+	if config.dataDir != "" && command != commandRun && command != commandSession &&
+		command != commandPlan && command != commandInvoke {
+		fmt.Fprintln(os.Stderr, "apptheory-local: --data-dir is only valid on run, session, plan and invoke")
 		return 2
 	}
 	if (config.tls || config.tlsHost != "" || len(config.tlsAux) > 0) &&
-		command != commandRun && command != commandSession {
-		fmt.Fprintln(os.Stderr, "apptheory-local: --tls, --tls-host and --tls-aux are only valid on run and session")
+		command != commandRun && command != commandSession && command != commandPlan {
+		fmt.Fprintln(os.Stderr, "apptheory-local: --tls, --tls-host and --tls-aux are only valid on run, session and plan")
 		return 2
 	}
 	if (config.mail || config.mailHost != "") &&
-		command != commandRun && command != commandSession {
-		fmt.Fprintln(os.Stderr, "apptheory-local: --mail and --mail-host are only valid on run and session")
+		command != commandRun && command != commandSession && command != commandPlan {
+		fmt.Fprintln(os.Stderr, "apptheory-local: --mail and --mail-host are only valid on run, session and plan")
 		return 2
 	}
 	if command == commandInvoke {
@@ -148,12 +198,15 @@ func run(args []string) int {
 
 const (
 	commandDown          = "down"
+	commandPlan          = "plan"
 	commandHelp          = "--help"
 	commandHelpWord      = "help"
 	commandRun           = "run"
 	commandInvoke        = "invoke"
 	commandSession       = "session"
 	commandDockerProfile = "docker-profile"
+	commandPrune         = "prune"
+	commandCensus        = "census"
 )
 
 func validateInvokeConfig(config *commandConfig) error {
@@ -221,6 +274,8 @@ type commandConfig struct {
 	dockerHost          string
 	lane                string
 	laneRoot            string
+	allRuns             bool
+	direction           string
 }
 
 func (c *commandConfig) register(flags *flag.FlagSet) {
@@ -258,19 +313,21 @@ func (c *commandConfig) register(flags *flag.FlagSet) {
 	flags.IntVar(&c.memoryMB, "memory", 0, "invoke --handler-dir: memory in MB (default 128)")
 	flags.IntVar(&c.timeoutSeconds, "timeout", 0, "invoke --handler-dir: function timeout in seconds (default 3)")
 	flags.BoolVar(&c.watch, "watch", false, "run/session: re-synthesize when the app's sources change and apply the new surface without restarting the listeners")
-	flags.StringVar(&c.dataDir, "data-dir", "", "run/session/invoke: keep backend state across runs (DynamoDB Local, s3proxy, ElasticMQ, and the runner's <data-dir>/kms/keys.json and <data-dir>/s3sse/index.json; moto stays in memory)")
+	flags.StringVar(&c.dataDir, "data-dir", "", "run/session/plan/invoke: keep backend state across runs (DynamoDB Local, s3proxy, ElasticMQ, and the runner's <data-dir>/kms/keys.json and <data-dir>/s3sse/index.json; moto stays in memory); plan records the flags and starts nothing")
 	flags.StringVar(&c.sharedDir, "shared-dir", "", "run/session/invoke: the directory co-resident runs share; it holds the local IAM plane at <shared-dir>/iam and the shared CA at <shared-dir>/ca")
 	flags.StringVar(&c.sharedNetwork, "shared-network", "", "run/session: join every co-resident run's containers to this one Docker bridge network, so a run reaches a sibling's listener at the host address this run also binds")
 	flags.Var(&c.peerHosts, "peer-host", "run/session with --tls: a co-resident run's public host name to map into this run's function containers (repeatable)")
 	flags.StringVar(&c.seed, "seed", "", "run/session: shell command to run after provisioning and before the run reports ready")
-	flags.BoolVar(&c.tls, "tls", false, "run/session: serve every public listener over HTTPS from a certificate the runner's local CA signs (default off: plain HTTP, unchanged)")
-	flags.StringVar(&c.tlsHost, "tls-host", "", "run/session with --tls: the public host name (localhost or a *.localhost name; default app.localhost)")
-	flags.Var(&c.tlsAux, "tls-aux", "run/session with --tls: an auxiliary *.localhost name a function container must resolve to the runner (repeatable; issue its certificate with `apptheory-local tls leaf`)")
-	flags.BoolVar(&c.mail, "mail", false, "run/session: start the local mail surface: the profile's digest-pinned SMTP sink, an SMTP ingress that runs the app's SES receipt rules, and the sink's HTTPS read API (default off)")
-	flags.StringVar(&c.mailHost, "mail-host", "", "run/session with --mail: the public host of the mail surface (a *.localhost name; default mail.localhost)")
+	flags.BoolVar(&c.tls, "tls", false, "run/session/plan: serve every public listener over HTTPS from a certificate the runner's local CA signs (default off: plain HTTP, unchanged); plan validates the name and starts nothing")
+	flags.StringVar(&c.tlsHost, "tls-host", "", "run/session/plan with --tls: the public host name (localhost or a *.localhost name; default app.localhost)")
+	flags.Var(&c.tlsAux, "tls-aux", "run/session/plan with --tls: an auxiliary *.localhost name a function container must resolve to the runner (repeatable; issue its certificate with `apptheory-local tls leaf`)")
+	flags.BoolVar(&c.mail, "mail", false, "run/session/plan: start the local mail surface: the profile's digest-pinned SMTP sink, an SMTP ingress that runs the app's SES receipt rules, and the sink's HTTPS read API (default off)")
+	flags.StringVar(&c.mailHost, "mail-host", "", "run/session/plan with --mail: the public host of the mail surface (a *.localhost name; default mail.localhost)")
 	flags.StringVar(&c.dockerHost, "docker-host", "", "select this container daemon endpoint explicitly (verified against the architecture the run needs; the default discovers the one native daemon)")
-	flags.StringVar(&c.lane, "lane", "", "run inside this admitted lane: take its name prefix, state directory, host mappings and ownership marker (default: the run is a lane of its own)")
+	flags.StringVar(&c.lane, "lane", "", "run (or plan) inside this admitted lane: take its name prefix, state directory, host names, host mappings and ownership marker (default: the run is a lane of its own)")
 	flags.StringVar(&c.laneRoot, "lane-root", "", "the directory lanes live under (default: the user cache directory)")
+	flags.BoolVar(&c.allRuns, "all-runs", false, "down: remove every run of this application, in every lane; it prints the runs it would remove and needs --direction")
+	flags.StringVar(&c.direction, "direction", "", "down --all-runs: a record that carries the plan's digest, and that digest")
 }
 
 func (c *commandConfig) execute(command string) int {
@@ -280,7 +337,7 @@ func (c *commandConfig) execute(command string) int {
 		return 2
 	}
 	if c.lane != "" {
-		if laneErr := c.applyLane(&options); laneErr != nil {
+		if laneErr := c.applyLane(&options, command); laneErr != nil {
 			fmt.Fprintf(os.Stderr, "apptheory-local: %v\n", laneErr)
 			return 1
 		}
@@ -304,7 +361,7 @@ func (c *commandConfig) execute(command string) int {
 	}
 
 	switch command {
-	case "plan":
+	case commandPlan:
 		return c.plan(ctx, runner)
 	case commandInvoke:
 		return c.invoke(ctx, runner)
@@ -637,12 +694,46 @@ func (c *commandConfig) serve(ctx context.Context, runner *localrunner.Runner) i
 }
 
 func (c *commandConfig) down(ctx context.Context, runner *localrunner.Runner) int {
+	// A run owns a directory of its own and the runner creates it when it is
+	// built, so every command that builds a runner releases it - including one
+	// that starts no run at all. `down` removes containers and networks, never
+	// scratch, so it releases only the directory it created and empty.
+	defer runner.CleanScratch()
+	if c.allRuns {
+		return c.downEveryRun(ctx, runner)
+	}
+	if strings.TrimSpace(c.direction) != "" {
+		fmt.Fprintln(os.Stderr, "apptheory-local: --direction names the list the sweep removes, so it is only meaningful with --all-runs")
+		return 2
+	}
 	removed, err := runner.Down(ctx)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "apptheory-local: %v\n", err)
 		return 1
 	}
 	fmt.Printf("apptheory-local: removed %d container(s) and network(s)\n", removed)
+	return 0
+}
+
+// downEveryRun is the app-wide sweep: the one verb that removes every run of the
+// application, in every lane. It is gated on the list - it prints the runs it would
+// remove and needs a direction that carries that list's digest - so a caller reads
+// what it is about to remove, lane by lane, instead of naming one flag and losing
+// another lane's copy.
+func (c *commandConfig) downEveryRun(ctx context.Context, runner *localrunner.Runner) int {
+	plan, removed, err := runner.DownEveryRun(ctx, c.direction)
+	if err != nil {
+		if plan != nil && len(plan.Lines) > 0 {
+			// A refusal that still has a plan - the gate refusing an apply because
+			// the list moved - prints the plan it saw, so a caller reads the line
+			// that changed instead of a digest it cannot invert.
+			plan.Print(os.Stdout)
+		}
+		fmt.Fprintf(os.Stderr, "apptheory-local: %v\n", err)
+		return 1
+	}
+	plan.Print(os.Stdout)
+	fmt.Printf("apptheory-local: removed %d container(s) and network(s) of %d run(s)\n", removed, len(plan.Runs))
 	return 0
 }
 
@@ -766,6 +857,7 @@ const tlsUsageText = `apptheory-local tls manages the local certificate authorit
 Usage:
   apptheory-local tls ca   --data-dir <dir> [--shared-dir <dir>]
   apptheory-local tls leaf --data-dir <dir> --name <host> [--name <host>...] --out <dir> [--shared-dir <dir>]
+  apptheory-local tls leaf --lane-id <id> --name <role>.<lane>.localhost --out <dir> [--lane-root <dir>] [--shared-dir <dir>]
 
 ` + "ca" + ` creates the CA on first use and prints its certificate and key paths.
 ` + "leaf" + ` issues a server certificate for an auxiliary service (for example a local
@@ -778,6 +870,13 @@ every one of them trusts; a --data-dir that already carries a run's shared CA is
 that shared directory, and the CA there is reopened rather than replaced so this
 command cannot mint a second trust root beside it; otherwise the CA lives under
 <data-dir>/tls. The key is at 0600 and the directory at 0700.
+
+--lane-id selects a lane for the leaf. With it the names may be that lane's own
+host names (` + "`<role>.<lane>.localhost`" + `, the roles the lane up declared) and the
+CA is the lane's state directory, which is the shared directory every run joined
+to that lane is given, unless --shared-dir names another. Without it a
+multi-label ` + "`*.localhost`" + ` name is refused exactly as before, so an auxiliary
+service outside a lane is unchanged.
 `
 
 const dockerProfileUsageText = `apptheory-local docker-profile prints the container daemon every docker command
@@ -910,10 +1009,19 @@ func runTLSCommand(args []string) int {
 		var names stringList
 		flags.Var(&names, "name", "a localhost or *.localhost name the certificate must cover (repeatable)")
 		out := flags.String("out", "", "directory for cert.pem and key.pem")
+		laneID := flags.String("lane-id", "", "issue the leaf for this lane: its declared host names, from its own CA")
+		laneRoot := flags.String("lane-root", "", "the directory lanes live under (default: the user cache directory)")
 		if err := flags.Parse(args[1:]); err != nil {
 			return 2
 		}
-		certPath, keyPath, err := localrunner.TLSLeaf(*dataDir, names, *out, *sharedDir)
+		certPath, keyPath, err := localrunner.TLSLeaf(localrunner.TLSLeafRequest{
+			Names:     names,
+			OutDir:    *out,
+			DataDir:   *dataDir,
+			SharedDir: *sharedDir,
+			LaneID:    *laneID,
+			LaneRoot:  *laneRoot,
+		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "apptheory-local tls leaf: %v\n", err)
 			return 1

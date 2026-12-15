@@ -1,19 +1,67 @@
 name: Prerelease (premain)
 
-# Prerelease publisher (premain).
+# Publishes the release candidate for `premain`.
 #
-# This workflow publishes only for the commit that is the recorded merge of the
-# generated `release-please--branches--premain` PR. Every other push to premain
-# is generation phase and belongs to prerelease-pr.yml; the publisher classifies
-# that commit and skips publication instead of treating an expected Release
-# Please no-op as a failed publish. `workflow_dispatch` is a publication/recovery
-# action: it runs only at a recorded release-PR merge and otherwise fails closed
-# with a recovery instruction.
+# The shape is deliberately the same in both lanes, and it is the shape that does
+# not break:
+#
+#   Release Please creates the release      (its own `release_created` is the
+#                                           only authority on publication)
+#   one small, tested script fills it       (scripts/publish-draft-release-assets.sh)
+#   the lane rehearses itself on every PR   ("Release publish rehearsal" in ci.yml)
+#
+# A release has exactly three states, and each has exactly one action:
+#
+#   nothing at the manifest's version -> Release Please creates it. If the release
+#                                        is still missing, run this workflow again
+#                                        (`gh workflow run prerelease.yml --ref
+#                                        premain`): the recovery step below resets
+#                                        the merged release PR from `autorelease:
+#                                        tagged` to `autorelease: pending`, which is
+#                                        what makes Release Please create it.
+#   a draft                           -> the publish job fills it, proves its bytes
+#                                        while it is still a draft, then publishes.
+#   published                         -> the lane verifies and changes nothing.
+#
+# The commit a release belongs to is the *release's* commit, and on a dispatch it
+# is not the run's commit. Release Please binds a release to the merge commit of
+# the merged release pull request (`buildRelease` sets the release's `sha` to that
+# merge commit; `createRelease` posts it as `target_commitish`), this repository's
+# own tags prove it (`v7.9.0-rc` on the merge of #1415, `v7.9.0` on the merge of
+# #1417), and a `workflow_dispatch` run stands at the head of a branch that has
+# moved past it. So the lane takes the release commit *from the release*: it
+# proves the draft's target is the recorded release merge whose tree records the
+# release's version, checks that commit out, builds there and publishes there.
+# On the push that merges a release pull request the two commits are the same one
+# and every proof still runs.
+#
+# A publication therefore runs on two trees when the release commit is not the
+# run's commit, and on one tree - the same commit twice - when it is:
+#
+#   the release tree        the commit the release is bound to: every fact about
+#                           the release, and the bytes that are published.
+#   this run's lane tree    `github.sha`, materialized outside the workspace: the
+#                           scripts. A release a recovery fills may predate every
+#                           script this lane is made of, so the lane may not take
+#                           its own code from the tree it is recovering.
+#
+# There is no phase classifier, no state machine and no dispatch input naming a
+# commit. Earlier revisions had all three; they are why a release broke every
+# time, because a control that classifies state is a control that only meets
+# GitHub at a release. See docs/release-process.md.
+#
+# Every step that runs something reading GitHub state carries GH_TOKEN. That is
+# enforced per step by scripts/verify-release-workflows.sh, which resolves each
+# step's command to the scripts it runs and looks inside them, because the
+# incident this lane replaces (run 49552765086) was six such steps without it.
 
 on:
   push:
     branches: ["premain"]
-  workflow_dispatch: {}
+  # No inputs: a dispatch is the recovery, and it acts on whatever the manifest
+  # records. Naming a commit or a tag was how a recovery could act on the wrong
+  # one.
+  workflow_dispatch:
 
 concurrency:
   group: release-publisher-${{ github.repository }}
@@ -25,76 +73,119 @@ permissions:
   pull-requests: write
 
 jobs:
-  # Single authority for the release phase. A channel push is publication-
-  # authoritative only when GitHub records it as the merge commit of the trusted
-  # generated release PR (base `premain`, head
-  # `release-please--branches--premain`, merge_commit_sha == this commit). Every
-  # other push is generation phase: prerelease-pr.yml owns it and this publisher
-  # must neither publish nor report a failed publish. An unreadable or ambiguous
-  # provenance response fails closed before any release state is touched.
-  release-phase:
+  release-please:
     runs-on: ubuntu-latest
     outputs:
-      phase: ${{ steps.classify.outputs.phase }}
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+      action: ${{ steps.name_release.outputs.action }}
+      tag: ${{ steps.name_release.outputs.tag }}
+      # The commit the release is bound to, read from the release itself. On the
+      # push that merges a release pull request it is this run's commit; on a
+      # recovery dispatch it is the recorded release merge, which this run's
+      # commit is not - and that is the case the lane has to be able to publish.
+      release_commit: ${{ steps.name_release.outputs.release_commit }}
+
     steps:
-      - name: Checkout (release phase)
+      - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
-      - name: Classify release phase
-        id: classify
+      # A recovery, not a classifier. If the release for the version the
+      # prerelease manifest records is missing, the merged release PR is put back
+      # to `autorelease: pending` so Release Please creates the release again on
+      # this run. If the release already exists - published or a draft - there is
+      # nothing to recover and this step says so and changes nothing.
+      #
+      # The candidate is proven before the label is touched: its merge commit must
+      # record this version, because Release Please will bind the release it
+      # creates to that commit and the tag will land there. A same-titled merged
+      # pull request from another round would otherwise be relabelled, and its
+      # merge commit tagged with this version.
+      - name: Recover missing current prerelease Release Please state
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          phase="$(scripts/classify-release-phase.sh \
-            --channel prerelease \
-            --head "${GITHUB_SHA}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --event-name "${GITHUB_EVENT_NAME}")"
-          echo "phase=${phase}" >> "${GITHUB_OUTPUT}"
-          {
-            echo "### Release phase: ${phase}"
-            echo ""
-            if [[ "${phase}" == "publish" ]]; then
-              echo "\`${GITHUB_SHA}\` is the recorded merge of \`release-please--branches--premain\`; the publisher owns the RC release."
-            else
-              echo "\`${GITHUB_SHA}\` is not the recorded merge of \`release-please--branches--premain\`."
-              echo "This push generated or updated the RC pull request; the generation lane owns it and nothing is published."
-            fi
-          } >> "${GITHUB_STEP_SUMMARY}"
+          set -euo pipefail
+          # shellcheck source=scripts/release/release-pull-request.sh
+          source scripts/release/release-pull-request.sh
 
-  release-please:
-    needs: release-phase
-    if: needs.release-phase.outputs.phase == 'publish'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout (release preflight)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
+          version="$(
+            python3 -I - <<'PY'
+          import json
+          from pathlib import Path
 
-      - name: Fetch main + premain (release preflight)
-        run: git fetch origin main premain --force
+          data = json.loads(Path(".release-please-manifest.premain.json").read_text(encoding="utf-8"))
+          version = str(data.get(".", "")).strip()
+          if not version:
+              raise SystemExit("missing prerelease release-please manifest version")
+          print(version)
+          PY
+          )"
+          tag="v${version}"
 
-      - name: Verify branch version sync (release preflight)
-        run: scripts/verify-branch-version-sync.sh
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            echo "release-recovery: ${tag} release already exists; nothing to recover"
+            exit 0
+          fi
 
-      - name: Verify release supply chain (release preflight)
+          if git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1; then
+            echo "release-recovery: ${tag} tag already exists; nothing to recover"
+            exit 0
+          fi
+
+          pending_number="$(release_pull_request_number_with_label premain "${version}" "autorelease: pending")"
+          if [[ -n "${pending_number}" ]]; then
+            echo "release-recovery: ${tag} already pending on PR #${pending_number}"
+            exit 0
+          fi
+
+          tagged_number="$(release_pull_request_number_with_label premain "${version}" "autorelease: tagged")"
+          if [[ -z "${tagged_number}" ]]; then
+            echo "release-recovery: FAIL (${tag} is missing and no merged '$(release_expected_pull_request_title premain "${version}")' PR is pending or tagged; there is no release to recover - promotion from staging has not merged a release pull request for this version)" >&2
+            exit 1
+          fi
+
+          merge_commit="$(release_pull_request_merge_commit "${tagged_number}")"
+          if [[ -z "${merge_commit}" ]]; then
+            echo "release-recovery: FAIL (PR #${tagged_number} records no merge commit, so the release Release Please would create has no commit to bind to)" >&2
+            exit 1
+          fi
+          recorded_version="$(release_version_at "${merge_commit}")" || {
+            echo "release-recovery: FAIL (PR #${tagged_number} merge commit ${merge_commit} is not a commit this checkout has, so the version it records cannot be read)" >&2
+            exit 1
+          }
+          if [[ "${recorded_version}" != "${version}" ]]; then
+            echo "release-recovery: FAIL (PR #${tagged_number} merge commit ${merge_commit} records VERSION ${recorded_version}, not ${version}; refusing to reset the label of a PR whose merge commit would be tagged ${tag})" >&2
+            exit 1
+          fi
+
+          echo "release-recovery: resetting PR #${tagged_number} (merge commit ${merge_commit}, records ${recorded_version}) from tagged to pending for ${tag}"
+          gh pr edit "${tagged_number}" \
+            --remove-label "autorelease: tagged" \
+            --add-label "autorelease: pending"
+
+      - name: Verify branch version sync
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/verify-branch-version-sync.sh
+
+      - name: Verify release supply chain
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/verify-branch-release-supply-chain.sh
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
 
-      - name: Verify release workflow invariants (release preflight)
+      - name: Verify release workflow invariants
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/verify-release-workflows.sh
-
-      - name: Set SOURCE_DATE_EPOCH (release preflight)
-        run: echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
-
-      - name: Install golangci-lint (pinned) (release preflight)
-        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -104,16 +195,6 @@ jobs:
         with:
           python-version: "3.14.7"
 
-      # A prerelease tag is a published release too, so the released tree's
-      # reviewed records must be present and the dependency scan fresh before the
-      # tag exists (THE-3780 rows 04 and 68).
-      - name: Verify the release commit's recorded evidence (release preflight)
-        run: |
-          set -euo pipefail
-          bash scripts/evidence/verify-gate.sh --gate rubric --profile default
-          bash scripts/evidence/verify-gate.sh --gate deterministic-builds --profile default
-          bash scripts/evidence/verify-gate.sh --gate security-refresh --profile default
-
       - name: Release Please (Prerelease)
         id: release
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
@@ -122,56 +203,330 @@ jobs:
           target-branch: premain
           config-file: release-please-config.premain.json
           manifest-file: .release-please-manifest.premain.json
-          # Prevent release-please from opening the *next* prerelease PR on release commits.
-          # PR generation runs in prerelease-pr.yml.
+          # PR generation runs in prerelease-pr-pr.yml.
           skip-github-pull-request: true
 
-      - name: Verify prerelease publish postcondition
+      # Fail closed only when a release that must exist does not. A push that did
+      # not change the prerelease manifest has nothing to release, and its version
+      # is already published - so this passes on a generation push and fails when
+      # Release Please did not create what the merge required.
+      - name: Verify the release exists for the manifest's version
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_CREATED: ${{ steps.release.outputs.release_created }}
           TAG_NAME: ${{ steps.release.outputs.tag_name }}
-        run: scripts/verify-release-publish-postcondition.sh prerelease "${RELEASE_CREATED}" "${TAG_NAME}" prepublish
+        run: bash scripts/verify-release-publish-postcondition.sh prerelease "${RELEASE_CREATED}" "${TAG_NAME}"
 
-      - name: Build, upload, and publish prerelease assets
-        if: steps.release.outputs.release_created == 'true'
+      # The three states, named once, so the jobs below need no classifier: this
+      # step reports what the release already is, and names the commit it is bound
+      # to. `publish` means "a draft, proven to be this release's, at a commit this
+      # lane has checked out and will build"; `verify` means "already published".
+      - name: Name the release and the action
+        id: name_release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ steps.release.outputs.tag_name }}
-        run: scripts/publish-release-assets.sh "${TAG_NAME}"
+          RELEASE_BASE: premain
+        run: |
+          set -euo pipefail
+          tag="${TAG_NAME}"
+          if [[ -z "${tag}" ]]; then
+            tag="v$(./scripts/read-version.sh)"
+          fi
 
-      - name: Recover or verify existing prerelease
-        if: steps.release.outputs.release_created != 'true'
+          set +e
+          answer="$(scripts/verify-release-draft-target.sh "${tag}" "${RELEASE_BASE}" 2>&1)"
+          status=$?
+          set -e
+          printf '%s\n' "${answer}"
+
+          action="verify"
+          release_commit=""
+          case "${status}" in
+            0)
+              action="publish"
+              release_commit="$(printf '%s\n' "${answer}" | sed -n 's/^release-draft-target: RELEASE_COMMIT=//p' | tail -n 1)"
+              if [[ -z "${release_commit}" ]]; then
+                echo "release-publish: FAIL (${tag} was proven a draft but no release commit was named; the lane cannot build at a commit it was not told)" >&2
+                exit 1
+              fi
+              ;;
+            10 | 11)
+              # No release, or one that is already published: verify the published
+              # release at its own commit. Nothing is built or published here.
+              scripts/verify-published-release-tag.sh "${tag}" - ||
+                {
+                  echo "release-publish: FAIL (${tag} is neither a draft to fill nor a published release bound to the recorded release merge for ${RELEASE_BASE}; if no release exists, run this workflow again so Release Please creates it)" >&2
+                  exit 1
+                }
+              ;;
+            *)
+              echo "release-publish: FAIL (${tag} exists but was refused; the reason is above, and this lane publishes nothing it cannot prove is this release's)" >&2
+              exit 1
+              ;;
+          esac
+
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          echo "action=${action}" >> "${GITHUB_OUTPUT}"
+          if [[ -n "${release_commit}" ]]; then
+            echo "release_commit=${release_commit}" >> "${GITHUB_OUTPUT}"
+          fi
+          echo "release-publish: ${tag} -> ${action}${release_commit:+ at ${release_commit}}"
+
+  build-assets:
+    needs: release-please
+    if: needs.release-please.outputs.action == 'publish'
+    runs-on: ubuntu-latest
+    steps:
+      # The release tree: the commit the release is bound to, checked out as the
+      # workspace. It supplies every fact about the release and the source that is
+      # built. On the push that merges a release pull request this is this run's
+      # own commit.
+      - name: Checkout the release tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-please.outputs.release_commit }}
+          fetch-depth: 0
+
+      # This run's scripts, outside the release tree: the release merge a recovery
+      # fills may predate every script this lane is made of, so the lane runs its
+      # own code and acts on the release's tree.
+      - name: Materialize this run's lane scripts
+        env:
+          DEFINITION_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${RUNNER_TEMP:-}" || "${RUNNER_TEMP}" != /* ]]; then
+            echo "release-lane: FAIL (RUNNER_TEMP is [${RUNNER_TEMP:-<empty>}]; this run's scripts live outside the release tree, so that path must be absolute)" >&2
+            exit 1
+          fi
+          lane_dir="${RUNNER_TEMP}/release-lane-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}"
+          case "${lane_dir}" in
+            "${GITHUB_WORKSPACE}" | "${GITHUB_WORKSPACE}"/*)
+              echo "release-lane: FAIL (${lane_dir} is inside the release tree; a publication builds the release commit and nothing else, so nothing may be added to it)" >&2
+              exit 1
+              ;;
+          esac
+          if [[ -e "${lane_dir}" ]]; then
+            echo "release-lane: FAIL (${lane_dir} already exists; refusing to reuse a directory this run did not create)" >&2
+            exit 1
+          fi
+          if ! git cat-file -e "${DEFINITION_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "${DEFINITION_SHA}" || true
+          fi
+          if ! git cat-file -e "${DEFINITION_SHA}^{commit}" 2>/dev/null; then
+            echo "release-lane: FAIL (github.sha ${DEFINITION_SHA} is not a commit in this repository, so this run's lane scripts cannot be materialized)" >&2
+            exit 1
+          fi
+          # A checkout of the commit, not a listing of paths: a listing is a second
+          # fact to keep in step with what a script reads, and the round that
+          # shipped one drifted as soon as a new file was read.
+          git clone --quiet --no-checkout "${GITHUB_WORKSPACE}" "${lane_dir}"
+          git -C "${lane_dir}" checkout --quiet --detach "${DEFINITION_SHA}"
+          materialized="$(git -C "${lane_dir}" rev-parse HEAD)"
+          if [[ "${materialized}" != "${DEFINITION_SHA}" ]]; then
+            echo "release-lane: FAIL (this run's lane tree stands at ${materialized}, not at github.sha ${DEFINITION_SHA})" >&2
+            exit 1
+          fi
+          if [[ "$(git -C "${lane_dir}" rev-parse 'HEAD^{tree}')" != "$(git rev-parse "${DEFINITION_SHA}^{tree}")" ]]; then
+            echo "release-lane: FAIL (this run's lane tree is not github.sha ${DEFINITION_SHA}'s tree)" >&2
+            exit 1
+          fi
+          if [[ -n "$(git -C "${lane_dir}" status --porcelain --untracked-files=all)" ]]; then
+            echo "release-lane: FAIL (${lane_dir} is not a clean checkout of ${DEFINITION_SHA})" >&2
+            exit 1
+          fi
+          echo "RELEASE_DEFINITION_DIR=${lane_dir}" >> "${GITHUB_ENV}"
+          echo "release-lane: scripts from ${DEFINITION_SHA} at ${lane_dir}; release tree ${GITHUB_WORKSPACE} at $(git rev-parse HEAD)"
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.13.1"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14.7"
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          cd ts && npm ci --ignore-scripts
+          cd ../cdk && npm ci --ignore-scripts
+
+      - name: Install golangci-lint (pinned)
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
+
+      # Before anything is built: the release tree stands on the release commit,
+      # clean, in a disposable workspace, recording the version being released.
+      # Seconds to run, and the rehearsal executes it against a release tree whose
+      # commit is not the run's.
+      - name: Prove the release tree
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_COMMIT: ${{ needs.release-please.outputs.release_commit }}
+        run: bash "${RELEASE_DEFINITION_DIR}/scripts/verify-release-tree.sh" "${GITHUB_WORKSPACE}" "${RELEASE_COMMIT}"
+
+      # Deterministic: SOURCE_DATE_EPOCH is the release commit's, set by the script
+      # from that commit, so the same commit builds the same bytes. The build is the
+      # release tree's own recipe, run against the release tree.
+      - name: Build release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_COMMIT: ${{ needs.release-please.outputs.release_commit }}
+        run: bash "${RELEASE_DEFINITION_DIR}/scripts/build-release-assets.sh" --release-tree "${GITHUB_WORKSPACE}" "$(./scripts/read-version.sh)" dist
+
+      - name: Upload the built asset bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apptheory-prerelease-assets
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: [release-please, build-assets]
+    if: needs.release-please.outputs.action == 'publish'
+    runs-on: ubuntu-latest
+    steps:
+      # The pinned Go, before anything in this job can run it. The module-tag step
+      # ends in `go mod download` with GOTOOLCHAIN=local, and the hosted runner's
+      # default Go is older than this repository's module floor: run 49601923592
+      # created both tags at the release commit and then failed the probe five
+      # times with `go: go.mod requires go >= 1.27 (running go 1.26.11;
+      # GOTOOLCHAIN=local)`. The tag was right; the toolchain was not there.
+      # Declared here first, exactly as the release-please and build-assets jobs
+      # declare it, so no step of this job can reach `go` before it exists.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+      # The same release tree, again: the publish job proves the release and fills
+      # it, and it proves it against the tree it is standing on.
+      - name: Checkout the release tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-please.outputs.release_commit }}
+          fetch-depth: 0
+
+      - name: Materialize this run's lane scripts
+        env:
+          DEFINITION_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${RUNNER_TEMP:-}" || "${RUNNER_TEMP}" != /* ]]; then
+            echo "release-lane: FAIL (RUNNER_TEMP is [${RUNNER_TEMP:-<empty>}]; this run's scripts live outside the release tree, so that path must be absolute)" >&2
+            exit 1
+          fi
+          lane_dir="${RUNNER_TEMP}/release-lane-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}"
+          case "${lane_dir}" in
+            "${GITHUB_WORKSPACE}" | "${GITHUB_WORKSPACE}"/*)
+              echo "release-lane: FAIL (${lane_dir} is inside the release tree; a publication builds the release commit and nothing else, so nothing may be added to it)" >&2
+              exit 1
+              ;;
+          esac
+          if [[ -e "${lane_dir}" ]]; then
+            echo "release-lane: FAIL (${lane_dir} already exists; refusing to reuse a directory this run did not create)" >&2
+            exit 1
+          fi
+          if ! git cat-file -e "${DEFINITION_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "${DEFINITION_SHA}" || true
+          fi
+          if ! git cat-file -e "${DEFINITION_SHA}^{commit}" 2>/dev/null; then
+            echo "release-lane: FAIL (github.sha ${DEFINITION_SHA} is not a commit in this repository, so this run's lane scripts cannot be materialized)" >&2
+            exit 1
+          fi
+          git clone --quiet --no-checkout "${GITHUB_WORKSPACE}" "${lane_dir}"
+          git -C "${lane_dir}" checkout --quiet --detach "${DEFINITION_SHA}"
+          materialized="$(git -C "${lane_dir}" rev-parse HEAD)"
+          if [[ "${materialized}" != "${DEFINITION_SHA}" ]]; then
+            echo "release-lane: FAIL (this run's lane tree stands at ${materialized}, not at github.sha ${DEFINITION_SHA})" >&2
+            exit 1
+          fi
+          if [[ -n "$(git -C "${lane_dir}" status --porcelain --untracked-files=all)" ]]; then
+            echo "release-lane: FAIL (${lane_dir} is not a clean checkout of ${DEFINITION_SHA})" >&2
+            exit 1
+          fi
+          echo "RELEASE_DEFINITION_DIR=${lane_dir}" >> "${GITHUB_ENV}"
+          echo "release-lane: scripts from ${DEFINITION_SHA} at ${lane_dir}; release tree ${GITHUB_WORKSPACE} at $(git rev-parse HEAD)"
+
+      - name: Download the built asset bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apptheory-prerelease-assets
+          path: dist
+
+      # Before anything is uploaded, and before the Go module tags exist: the
+      # release is bound to the commit this job stands on, and it is still a
+      # draft. The three proofs - the release merge, the version that merge's tree
+      # records, and the tag that names it - are the same three the release
+      # decision made, re-made here against the tree about to be published.
+      - name: Verify the draft targets the recorded release merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ needs.release-please.outputs.tag }}
+          RELEASE_BASE: premain
+          RELEASE_COMMIT: ${{ needs.release-please.outputs.release_commit }}
+        run: |
+          set -euo pipefail
+          proof="$(bash "${RELEASE_DEFINITION_DIR}/scripts/verify-release-draft-target.sh" "${TAG_NAME}" "${RELEASE_BASE}")"
+          printf '%s\n' "${proof}"
+
+          proven="$(printf '%s\n' "${proof}" | sed -n 's/^release-draft-target: RELEASE_COMMIT=//p' | tail -n 1)"
+          head_commit="$(git rev-parse HEAD)"
+          if [[ "${proven}" != "${head_commit}" ]]; then
+            echo "release-publish: FAIL (${TAG_NAME} is bound to ${proven} but this job stands on ${head_commit}; the bytes published must be the bytes of the release's commit)" >&2
+            exit 1
+          fi
+          if [[ "${proven}" != "${RELEASE_COMMIT}" ]]; then
+            echo "release-publish: FAIL (${TAG_NAME} is bound to ${proven} but this lane decided to publish ${RELEASE_COMMIT}; the release changed underneath the decision)" >&2
+            exit 1
+          fi
+          echo "release-publish: ${TAG_NAME} is a draft at ${proven}, proven to be the recorded release merge"
+
+      # The released tree's reviewed records, verified on the released tree by this
+      # run's verifier (THE-3780 rows 04 and 68): a publisher must not create a tag
+      # or an asset for a tree whose records are absent or stale. On a recovery
+      # dispatch the run's tree and the release tree are different commits, and the
+      # records that matter are the published tree's.
+      - name: Verify the release commit's recorded evidence
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG_NAME="v$(./scripts/read-version.sh)"
-          if [[ ! "${TAG_NAME}" =~ -rc(\.|$) ]]; then
-            echo "release-assets: SKIP (${TAG_NAME} is not a prerelease tag)"
-            exit 0
-          fi
+          set -euo pipefail
+          lane="${RELEASE_DEFINITION_DIR}/scripts"
+          bash "${lane}/evidence/verify-gate.sh" --gate rubric --profile default --root "${GITHUB_WORKSPACE}"
+          bash "${lane}/evidence/verify-gate.sh" --gate deterministic-builds --profile default --root "${GITHUB_WORKSPACE}"
+          bash "${lane}/evidence/verify-gate.sh" --gate security-refresh --profile default --root "${GITHUB_WORKSPACE}"
 
-          if ! gh release view "${TAG_NAME}" >/dev/null 2>&1; then
-            echo "release-assets: SKIP (${TAG_NAME} has no release to recover or verify)"
-            exit 0
-          fi
-
-          scripts/publish-release-assets.sh "${TAG_NAME}"
-
-      - name: Verify prerelease publication closure
-        env:
-          RELEASE_CREATED: ${{ steps.release.outputs.release_created }}
-          TAG_NAME: ${{ steps.release.outputs.tag_name }}
-        run: scripts/verify-release-publish-postcondition.sh prerelease "${RELEASE_CREATED}" "${TAG_NAME}" complete
-
-      - name: Diagnose failed prerelease state (read-only)
-        if: failure()
+      # Create-only, at the release commit, and verified - BEFORE the release is
+      # public, so no consumer can see a published release whose Go modules do not
+      # resolve yet. This ordering is a property of the retired publisher and it
+      # moves here unchanged.
+      - name: Create and verify the Go module tags
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG_NAME: ${{ steps.release.outputs.tag_name }}
+          TAG_NAME: ${{ needs.release-please.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.release-please.outputs.release_commit }}
+          RELEASE_TREE: ${{ github.workspace }}
         run: |
-          if [[ -z "${TAG_NAME}" ]]; then
-            TAG_NAME="v$(./scripts/read-version.sh)"
-          fi
+          set -euo pipefail
+          bash "${RELEASE_DEFINITION_DIR}/scripts/publish-go-module-tags.sh" "${TAG_NAME}" "${RELEASE_COMMIT}"
+          bash "${RELEASE_DEFINITION_DIR}/scripts/verify-go-module-tags.sh" "${TAG_NAME}" "${RELEASE_COMMIT}"
 
-          export TAG_NAME
-          scripts/diagnose-release-state.sh --tag "${TAG_NAME}"
+      # Fill the draft, prove its bytes while it is still a draft, then publish -
+      # at the release commit, which is the draft's own target.
+      - name: Publish the draft's assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ needs.release-please.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.release-please.outputs.release_commit }}
+        run: bash "${RELEASE_DEFINITION_DIR}/scripts/publish-draft-release-assets.sh" "${TAG_NAME}" dist
+
+      - name: Verify the published release tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ needs.release-please.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.release-please.outputs.release_commit }}
+        run: bash "${RELEASE_DEFINITION_DIR}/scripts/verify-published-release-tag.sh" "${TAG_NAME}" "${RELEASE_COMMIT}" dist

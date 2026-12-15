@@ -30,15 +30,34 @@ func laneTestEngine(id string) func(context.Context) (LaneEngine, error) {
 	}
 }
 
+// laneTestOwner is a live owner for a lane a test allocates: this test process and
+// the instant it started. L5's test decides whether a lane still holds its ports, so
+// a lane a test expects to hold a block must have an owner the operating system can
+// still find.
+func laneTestOwner(t *testing.T) (int, string) {
+	t.Helper()
+	startedAt, err := ProcessStartInstant(os.Getpid())
+	if err != nil {
+		t.Fatalf("read this process's start instant: %v", err)
+	}
+	return os.Getpid(), startedAt
+}
+
 // laneTestUp allocates one lane under a fresh root.
 func laneTestUp(t *testing.T, root, laneID string, roles ...string) *LaneRecord {
 	t.Helper()
+	// The owner is this test process and the instant it started, so the lane is
+	// live: L5's test is applied to a lane's port block too, which means a record
+	// whose owner no process can be found for does not hold its block any more. A
+	// test that needs a lane left behind by a dead owner rewrites the record's owner
+	// with rewriteLaneOwner.
+	ownerPID, ownerStartedAt := laneTestOwner(t)
 	record, err := AllocateLane(context.Background(), LaneUpRequest{
 		LaneID:         laneID,
 		Roles:          roles,
 		Root:           root,
-		OwnerPID:       4242,
-		OwnerStartedAt: "2026-01-01T00:00:00Z",
+		OwnerPID:       ownerPID,
+		OwnerStartedAt: ownerStartedAt,
 		engine:         laneTestEngine(laneTestEngineID),
 	})
 	if err != nil {
@@ -92,7 +111,7 @@ func TestLaneOwnsEveryNamespaceTwoLanesCouldShare(t *testing.T) {
 		}
 	}
 	// Owner: pid, start instant and a marker of this lane's own.
-	if first.Owner.PID != 4242 || first.Owner.StartedAt != "2026-01-01T00:00:00Z" {
+	if first.Owner.PID != os.Getpid() || first.Owner.StartedAt == "" {
 		t.Fatalf("owner = %+v", first.Owner)
 	}
 	if !strings.HasPrefix(first.Owner.Marker, "lane:synthetic-lane-a:") || len(first.Owner.Marker) != len("lane:synthetic-lane-a:")+16 {
@@ -418,6 +437,7 @@ func TestRoleAddressRefusesARoleThatIsNotARoleName(t *testing.T) {
 // claim names the lane that holds it.
 func TestConcurrentAllocationsClaimDistinctBlocks(t *testing.T) {
 	const lanes = 8
+	ownerPID, ownerStartedAt := laneTestOwner(t)
 	for round := 0; round < 3; round++ {
 		root := t.TempDir()
 		base := 41200
@@ -438,8 +458,8 @@ func TestConcurrentAllocationsClaimDistinctBlocks(t *testing.T) {
 					Root:           root,
 					PortBlock:      4,
 					PortBase:       base,
-					OwnerPID:       4242,
-					OwnerStartedAt: "2026-01-01T00:00:00Z",
+					OwnerPID:       ownerPID,
+					OwnerStartedAt: ownerStartedAt,
 					engine:         laneTestEngine(laneTestEngineID),
 				})
 				results[index] = struct {
@@ -480,6 +500,7 @@ func TestConcurrentAllocationsClaimDistinctBlocks(t *testing.T) {
 // block back and leaves a sibling's claim alone, and an allocation that cannot finish
 // gives its own claim back instead of holding a block the runner cannot attribute.
 func TestPortBlockClaimIsGivenBackOnlyByTheLaneThatMadeIt(t *testing.T) {
+	ownerPID, ownerStartedAt := laneTestOwner(t)
 	root := t.TempDir()
 	lane := laneTestUp(t, root, "synthetic-lane-a", "alpha")
 	sibling := laneTestUp(t, root, "synthetic-lane-b", "alpha")
@@ -511,8 +532,8 @@ func TestPortBlockClaimIsGivenBackOnlyByTheLaneThatMadeIt(t *testing.T) {
 		Root:           root,
 		PortBlock:      4,
 		PortBase:       sibling.Ports.Last + 1,
-		OwnerPID:       4242,
-		OwnerStartedAt: "2026-01-01T00:00:00Z",
+		OwnerPID:       ownerPID,
+		OwnerStartedAt: ownerStartedAt,
 		engine:         laneTestEngine(laneTestEngineID),
 	})
 	if err == nil {
@@ -644,5 +665,52 @@ func TestLoadLaneRefusesALaneIDThatIsNotALaneIdentifier(t *testing.T) {
 	}
 	if loaded.LaneID != "synthetic-lane-a" {
 		t.Fatalf("loaded lane %q, not the lane asked for", loaded.LaneID)
+	}
+}
+
+// TestTheRoleVerbsRefuseWhatTheirLaneCannotAnswer states the refusals around the
+// role verbs: a role the lane never declared cannot be published, a role that was
+// never published cannot be resolved or withdrawn, and a lane identifier that is
+// not one is refused before it becomes a path.
+func TestTheRoleVerbsRefuseWhatTheirLaneCannotAnswer(t *testing.T) {
+	root := t.TempDir()
+	lane := laneScopeRecord(t, root, "role-lane", "alpha")
+
+	// A role the lane did not declare is refused by name.
+	if _, err := PublishRoleAddress(root, lane.LaneID, "beta", lane.Ports.First, "c0ffee", "t0ffee"); err == nil {
+		t.Fatal("a role the lane did not declare was published")
+	} else if !strings.Contains(err.Error(), "beta") {
+		t.Fatalf("the refusal %q does not name the role", err)
+	}
+	// A declared role that was never published resolves as nothing published.
+	if _, err := ResolveRoleAddress(root, lane.LaneID, "alpha"); err == nil {
+		t.Fatal("an unpublished role resolved to an address")
+	}
+	// Nothing is listed for a lane with no published address.
+	addresses, err := ListRoleAddresses(root, lane.LaneID)
+	if err != nil {
+		t.Fatalf("list a lane's addresses: %v", err)
+	}
+	if len(addresses) != 0 {
+		t.Fatalf("a lane with no published role listed %d address(es)", len(addresses))
+	}
+	// A lane identifier that is not one is refused before it becomes a path.
+	for _, invalid := range []string{"", "Not A Lane", "../escape"} {
+		if _, err := ResolveRoleAddress(root, invalid, "alpha"); err == nil {
+			t.Fatalf("the lane id %q resolved a role", invalid)
+		}
+	}
+	// Listing is a read of one directory, so an identifier that names no lane
+	// lists nothing rather than inventing a lane.
+	none, listErr := ListRoleAddresses(root, "")
+	if listErr != nil {
+		t.Fatalf("list for an empty lane id: %v", listErr)
+	}
+	if len(none) != 0 {
+		t.Fatalf("an empty lane id listed %d address(es)", len(none))
+	}
+	// Withdrawal of a role that was never published names what it could not find.
+	if _, err := WithdrawRoleAddress(root, lane.LaneID, "alpha", "c0ffee", "t0ffee"); err == nil {
+		t.Fatal("an unpublished role was withdrawn")
 	}
 }

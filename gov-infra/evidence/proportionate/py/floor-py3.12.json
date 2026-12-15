@@ -5,17 +5,17 @@
         "bash",
         "scripts/verify-python-build.sh"
       ],
-      "durationSeconds": 3.956,
+      "durationSeconds": 4.895,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-13T15:25:40Z",
+      "finishedAt": "2026-12-15T00:12:52Z",
       "id": "py-build",
       "inputsDigest": "sha256:76e08ddc235df7bca0322cb2d5c9c4d3f0c07d634de9aca91c1e6869443c5fdd",
       "logAuthority": "host-local",
-      "logDigest": "sha256:62a9b0bc00b89f4b9119d2629a19e30b7edabdff481613019dfdde1f4b328fdf",
-      "logRef": "gov-infra/evidence/proportionate/local/py-py-build-20261213T152536Z-41607.log",
+      "logDigest": "sha256:002ad94011ccd04ecd98338301b208aa1b628bdfcdb5a9c6a8ed082237cb8a7e",
+      "logRef": "gov-infra/evidence/proportionate/local/py-py-build-20261215T001247Z-26887.log",
       "reused": false,
-      "startedAt": "2026-12-13T15:25:36Z"
+      "startedAt": "2026-12-15T00:12:47Z"
     }
   ],
   "consumed": [],
@@ -37,12 +37,12 @@
   },
   "profile": "floor-py3.12",
   "reason": "",
-  "recordedAt": "2026-12-13T15:25:40Z",
+  "recordedAt": "2026-12-15T00:12:52Z",
   "releaseOnly": {
-    "digest": "sha256:a2c2a42084f1b19ee5ee88bfda46f5392036eb7a90aeeb8a75071bc4ac11b776",
+    "digest": "sha256:73b6f14f1d6d31778889ce0f5d4be138c8ae88284251438397bc7d30cdbe6bc8",
     "fileCount": 566,
     "normalizedDigest": "sha256:00f60ec093745fce6e91ffcbdcac3c8319678ce8f5492033bfbcaada8024fece",
-    "version": "7.8.0"
+    "version": "7.9.0"
   },
   "reviews": [],
   "schemaVersion": 1,
@@ -57,8 +57,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:57413ff80faa488884ab82de41071ef1efc92d34433f25c663f1917635eee094",
-    "fileCount": 2971
+    "digest": "sha256:6413e1bcde7a09bac94a565b830efe70302ad1f545d7920e0c076eeb929b9df6",
+    "fileCount": 2998
   },
   "verdict": "PASS"
 }

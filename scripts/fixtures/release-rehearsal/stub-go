@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""A stubbed `go` for the release rehearsal.
+
+The lane's last publish step creates the Go module tags and then proves they
+resolve through the module proxy:
+
+    go mod download -json github.com/theory-cloud/apptheory/v7@v7.10.0-rc
+
+A pull request cannot reach the Go proxy, and reaching it would make the
+rehearsal depend on a network and on a tag that does not exist yet. This answers
+the one command the verifier issues, using the commit the rehearsal pushed into
+its sandboxed origin, so the step's own contract is exercised: the module path,
+the version, and the ref and commit the proxy would report.
+
+The toolchain
+-------------
+A stub that answered every download would have called run 49601923592 a pass.
+That run created both tags at the right commit and then the probe failed five
+times with the same answer:
+
+    go: go.mod requires go >= 1.27 (running go 1.26.11; GOTOOLCHAIN=local)
+
+because the publish job never installed the pinned Go. So this stub models the
+one thing Go enforces before it resolves anything: a module whose go.mod
+declares a newer Go than the one running is refused, in Go's own words, when
+GOTOOLCHAIN=local - the exact condition the lane's probe sets.
+
+STUB_GO_TOOLCHAIN names the Go this call runs as. The rehearsal sets it from the
+job's declared actions/setup-go, and to the hosted runner's default when the job
+declares none, so a job that runs `go` without installing it meets the stub
+exactly as it met the runner. The requirement is read from the module's own
+go.mod under STUB_GO_MODULE_TREE (the release tree) - the file the proxy would
+serve - rather than from a number written here, so a module floor that moves
+moves this check with it.
+
+Only `mod download -json` and `version` are answered. Anything else is a refusal,
+because a stub that pretends to be Go would hide a change in how the lane calls
+it.
+"""
+
+import json
+import os
+import pathlib
+import sys
+import tempfile
+
+COMMIT = os.environ.get("STUB_GO_COMMIT", "")
+ROOT_MODULE = os.environ.get("STUB_GO_ROOT_MODULE", "github.com/theory-cloud/apptheory/v7")
+CDK_MODULE = os.environ.get("STUB_GO_CDK_MODULE", "github.com/theory-cloud/apptheory/cdk-go/apptheorycdk")
+
+# The hosted ubuntu runner's default Go when the lane ran, and the only thing a
+# job gets for free. Named here because it is the fact the assertion is about.
+RUNNER_DEFAULT_GO = "1.26.11"
+
+TOOLCHAIN = os.environ.get("STUB_GO_TOOLCHAIN", RUNNER_DEFAULT_GO) or RUNNER_DEFAULT_GO
+MODULE_TREE = pathlib.Path(os.environ.get("STUB_GO_MODULE_TREE", os.getcwd()))
+
+
+def fail(message: str) -> None:
+    sys.stderr.write(f"stub-go: {message}\n")
+    raise SystemExit(2)
+
+
+def refuse(message: str) -> None:
+    """Answer as Go answers a refused module: message on stderr, exit 1."""
+    sys.stderr.write(f"{message}\n")
+    raise SystemExit(1)
+
+
+def version_tuple(text: str) -> tuple:
+    parts = []
+    for piece in text.strip().lstrip("go").split("."):
+        if not piece.isdigit():
+            break
+        parts.append(int(piece))
+    return tuple(parts) if parts else (0,)
+
+
+def go_mod_for(module: str) -> pathlib.Path:
+    """The go.mod the proxy would serve for one module: the release tree's own."""
+    relative = "cdk-go/apptheorycdk/go.mod" if "apptheorycdk" in module else "go.mod"
+    path = MODULE_TREE / relative
+    if not path.is_file():
+        fail(
+            f"no {relative} under {MODULE_TREE}, so this stub cannot tell what the module requires "
+            "(the rehearsal must point STUB_GO_MODULE_TREE at the release tree)"
+        )
+    return path
+
+
+def declared_directive(text: str, name: str) -> str:
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and fields[0] == name:
+            return fields[1]
+    return ""
+
+
+def enforce_toolchain(module: str) -> pathlib.Path:
+    """Refuse a module that needs a newer Go than this one, as Go refuses it."""
+    go_mod = go_mod_for(module)
+    text = go_mod.read_text(encoding="utf-8")
+    floor = declared_directive(text, "go")
+    toolchain = declared_directive(text, "toolchain")
+    if toolchain.startswith("go"):
+        toolchain = toolchain[2:]
+
+    toolchain_setting = os.environ.get("GOTOOLCHAIN", "") or "auto"
+    if toolchain_setting != "local":
+        # Any other setting lets Go fetch and switch to the newer toolchain, which
+        # is what the lane never does: it declares GOTOOLCHAIN=local, so the case
+        # this models is the local one.
+        return go_mod
+
+    running = version_tuple(TOOLCHAIN)
+    if floor and running < version_tuple(floor):
+        refuse(f"go: go.mod requires go >= {floor} (running go {TOOLCHAIN}; GOTOOLCHAIN=local)")
+    if toolchain and running < version_tuple(toolchain):
+        refuse(f"go: go.mod requires go >= {toolchain} (running go {TOOLCHAIN}; GOTOOLCHAIN=local)")
+    return go_mod
+
+
+def served_go_mod(module: str, source: pathlib.Path) -> str:
+    """The GoMod the proxy would hand back: the module's own file, verbatim."""
+    handle, path = tempfile.mkstemp(prefix="stub-go-mod-")
+    with os.fdopen(handle, "w", encoding="utf-8") as stream:
+        with source.open(encoding="utf-8") as original:
+            stream.write(original.read())
+    return path
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        fail("no command")
+    if argv[0] == "version":
+        print(f"go version go{TOOLCHAIN} linux/amd64")
+        return 0
+    if argv[0] == "mod" and len(argv) >= 3 and argv[1] == "download":
+        spec = argv[-1]
+        if "@" not in spec:
+            fail(f"expected module@version, got {spec!r}")
+        module, version = spec.rsplit("@", 1)
+        is_cdk = "apptheorycdk" in module
+        is_root = module == ROOT_MODULE or module.rstrip("/").endswith("/apptheory/v7")
+        if not (is_cdk or is_root):
+            fail(f"unknown module {module!r}")
+
+        # Before anything resolves: the module's floor against this Go, which is
+        # the check the live run failed - five times, with the same answer.
+        source = enforce_toolchain(module)
+
+        # The ref the proxy records for a nested module tag is the tag itself;
+        # for the root module it is the release tag. This mirrors what
+        # verify-go-module-tags.sh asks the proxy for.
+        if is_cdk:
+            expected_ref = f"refs/tags/cdk-go/apptheorycdk/{version}"
+        else:
+            expected_ref = f"refs/tags/{version}"
+
+        payload = {
+            "Path": module,
+            "Version": version,
+            "Origin": {"Hash": COMMIT, "Ref": expected_ref},
+            "GoMod": served_go_mod(module, source),
+            "Sum": "",
+            "GoModSum": "",
+        }
+        print(json.dumps(payload))
+        return 0
+    fail(f"unsupported command {argv}")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
