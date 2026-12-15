@@ -229,14 +229,56 @@ jobs:
             echo "release-preflight: FAIL (github.sha ${DEFINITION_SHA} is not a commit in this repository, so the definition tree's release scripts cannot be materialized)" >&2
             exit 1
           fi
-          mkdir -p "${definition_dir}"
-          git archive "${DEFINITION_SHA}" scripts .github/workflows | tar -x -C "${definition_dir}"
-          for required in resolve-release-commit.sh classify-release-phase.sh \
+          # The definition location is the definition tree, whole: a checkout of
+          # `github.sha`, not a listing of the paths this run believed it needed.
+          # A listing is a second fact to keep in step with the verifier's read
+          # set - and the round that shipped one drifted: the verifier reads the
+          # page and the lane declaration as well as `scripts/` and the
+          # workflows, so every publisher run died on a path the listing did not
+          # name. A checkout of the commit cannot drift from that commit. It is
+          # also a repository, which the verifier's controls need: they build
+          # their fixture trees from real objects, and an extracted copy carries
+          # no objects at all.
+          #
+          # The object database comes from the release checkout, which is the
+          # same repository at another commit: a local clone hardlinks it, so
+          # this costs one working tree and no network. The directory lives
+          # outside the workspace and is discarded with the runner.
+          git clone --quiet --no-checkout "${GITHUB_WORKSPACE}" "${definition_dir}"
+          git -C "${definition_dir}" checkout --quiet --detach "${DEFINITION_SHA}"
+          materialized="$(git -C "${definition_dir}" rev-parse HEAD)"
+          if [[ "${materialized}" != "${DEFINITION_SHA}" ]]; then
+            echo "release-preflight: FAIL (the definition location stands at ${materialized}, not at github.sha ${DEFINITION_SHA}; every script, and every file the definition verifier reads, must come from the definition tree)" >&2
+            exit 1
+          fi
+          if [[ "$(git -C "${definition_dir}" rev-parse "HEAD^{tree}")" != "$(git rev-parse "${DEFINITION_SHA}^{tree}")" ]]; then
+            echo "release-preflight: FAIL (the definition location's tree is not github.sha ${DEFINITION_SHA}'s tree)" >&2
+            exit 1
+          fi
+          if [[ -n "$(git -C "${definition_dir}" status --porcelain --untracked-files=all)" ]]; then
+            echo "release-preflight: FAIL (the definition location ${definition_dir} is not a clean checkout of ${DEFINITION_SHA}; the verifier would read files that commit does not carry)" >&2
+            exit 1
+          fi
+          # Every path the definition verifier reads outside `scripts/` and
+          # `.github/workflows/` - both carried whole by the checkout - is named
+          # here so a definition location that lacks one refuses by name before
+          # the verifier runs. `scripts/verify-release-workflows.sh` asserts that
+          # this list is exactly its own read set, in both directions: a read
+          # added without a name here fails the verifier, and a name nobody reads
+          # fails it too.
+          for required_path in docs/release-process.md .github/release-lane.json \
+            release-please-config.json release-please-config.premain.json; do
+            if [[ ! -f "${definition_dir}/${required_path}" ]]; then
+              echo "release-preflight: FAIL (the definition tree ${DEFINITION_SHA} does not carry ${required_path}, which the definition verifier reads)" >&2
+              exit 1
+            fi
+          done
+          for required_script in resolve-release-commit.sh classify-release-phase.sh \
             verify-release-dispatch-inputs.sh verify-release-publish-postcondition.sh \
             classify-release-state.sh recover-release-publish.sh publish-release-assets.sh \
             publish-release-tag.sh diagnose-release-state.sh verify-release-workflows.sh; do
-            if [[ ! -f "${definition_dir}/scripts/${required}" ]]; then
-              echo "release-preflight: FAIL (the definition tree ${DEFINITION_SHA} does not carry scripts/${required}; the publisher runs its release scripts from the definition tree)" >&2
+            if [[ ! -f "${definition_dir}/scripts/${required_script}" ]]; then
+              echo "release-preflight: FAIL (the definition tree ${DEFINITION_SHA} does not carry scripts/${required_script}; the publisher runs its release scripts from the definition tree)" >&2
               exit 1
             fi
           done

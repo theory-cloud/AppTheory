@@ -10,21 +10,36 @@ import subprocess
 import re
 from pathlib import Path
 
+# Every file this verifier reads goes through `read_text`, which records the path.
+# The recorded set is the truth about what a definition location must carry: the
+# materialization step's required-present list is pinned to it in both
+# directions, so a read added here without a matching name fails this verifier,
+# and a name nobody reads fails it too. The assertion at the end of the file
+# checks that no read bypasses this function.
+READ_PATHS = []
+
+
+def read_text(path) -> str:
+    name = Path(path).as_posix()
+    if name not in READ_PATHS:
+        READ_PATHS.append(name)
+    return Path(path).read_text(encoding="utf-8")
+
 
 def require_contains(path: str, needle: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     if needle not in text:
         raise SystemExit(f"release-workflows: FAIL ({description}; missing {needle!r} in {path})")
 
 
 def require_not_contains(path: str, needle: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     if needle in text:
         raise SystemExit(f"release-workflows: FAIL ({description}; unexpected {needle!r} in {path})")
 
 
 def require_order(path: str, first: str, second: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     first_index = text.find(first)
     second_index = text.find(second)
     if first_index == -1:
@@ -38,7 +53,7 @@ def require_order(path: str, first: str, second: str, description: str) -> None:
 
 
 def require_order_after(path: str, anchor: str, first: str, second: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     anchor_index = text.find(anchor)
     if anchor_index == -1:
         raise SystemExit(f"release-workflows: FAIL ({description}; missing anchor {anchor!r} in {path})")
@@ -55,7 +70,7 @@ def require_order_after(path: str, anchor: str, first: str, second: str, descrip
 
 
 def require_step_contains(path: str, step_name: str, needle: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     marker = f"      - name: {step_name}\n"
     start_index = text.find(marker)
     if start_index == -1:
@@ -69,7 +84,7 @@ def require_step_contains(path: str, step_name: str, needle: str, description: s
 
 
 def require_job_contains(path: str, job_name: str, needle: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     match = re.search(
         rf"(?ms)^  {re.escape(job_name)}:\n(?P<block>.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
         text,
@@ -83,7 +98,7 @@ def require_job_contains(path: str, job_name: str, needle: str, description: str
 
 
 def require_job_not_contains(path: str, job_name: str, needle: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     match = re.search(
         rf"(?ms)^  {re.escape(job_name)}:\n(?P<block>.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
         text,
@@ -154,7 +169,7 @@ PAIRING_INVOKERS = PAIRING_WORKFLOWS + (
 
 
 def require_pairing_invocations_are_unguarded(path: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     lines = [line.strip() for line in text.splitlines() if PAIRING_SCRIPT in line]
     if not lines:
         raise SystemExit(
@@ -179,7 +194,7 @@ for invoker in PAIRING_INVOKERS:
         "every pairing gate invocation must fail closed rather than exiting zero",
     )
 for workflow in PAIRING_WORKFLOWS:
-    step = step_block(Path(workflow).read_text(encoding="utf-8"), PAIRING_STEP_NAME)
+    step = step_block(read_text(workflow), PAIRING_STEP_NAME)
     if "continue-on-error" in step:
         raise SystemExit(
             f"release-workflows: FAIL (pairing gate step must not be continue-on-error in {workflow})"
@@ -595,7 +610,7 @@ for workflow, channel, recover_step in (
         "--event-name",
         f"the {channel} dispatch must be classified by commit provenance exactly like a push",
     )
-    classify_block = step_block(Path(workflow).read_text(encoding="utf-8"), "Classify release phase")
+    classify_block = step_block(read_text(workflow), "Classify release phase")
     if "if:" in classify_block:
         raise SystemExit(
             f"release-workflows: FAIL (the {channel} phase decision must not be conditional; a dispatch that "
@@ -614,7 +629,7 @@ for workflow, channel, recover_step in (
         f"the {channel} recover step must run whenever release-please did not create the release, which is exactly "
         "the state a failed publication leaves",
     )
-    recover_block = step_block(Path(workflow).read_text(encoding="utf-8"), recover_step)
+    recover_block = step_block(read_text(workflow), recover_step)
     if "github.ref ==" in recover_block:
         raise SystemExit(
             f"release-workflows: FAIL (the {channel} recover step must not be conditioned on a branch ref; a "
@@ -707,7 +722,7 @@ for workflow, channel, evidence_step, checkout_step, agree_step in (
         f"--channel {channel}",
         f"the {channel} resolver must resolve for its own lane",
     )
-    resolve_block = step_block(Path(workflow).read_text(encoding="utf-8"), "Resolve the release commit (release phase)")
+    resolve_block = step_block(read_text(workflow), "Resolve the release commit (release phase)")
     if "if:" in resolve_block:
         raise SystemExit(
             f"release-workflows: FAIL (the {channel} release commit must be resolved unconditionally; a "
@@ -719,7 +734,7 @@ for workflow, channel, evidence_step, checkout_step, agree_step in (
         '--head "${RELEASE_COMMIT}"',
         f"the {channel} phase decision must classify the commit the run acts on, not the dispatch ref's head",
     )
-    classify_block = step_block(Path(workflow).read_text(encoding="utf-8"), "Classify release phase")
+    classify_block = step_block(read_text(workflow), "Classify release phase")
     if "GITHUB_SHA" in classify_block:
         raise SystemExit(
             f"release-workflows: FAIL (the {channel} phase decision still classifies GITHUB_SHA; after a "
@@ -841,7 +856,7 @@ def strip_comments(text: str) -> str:
 
 
 def require_every_invocation_from_the_definition_tree(path: str, channel: str) -> None:
-    text = strip_comments(Path(path).read_text(encoding="utf-8"))
+    text = strip_comments(read_text(path))
     for name in PHASE_SCRIPTS:
         needle = f"scripts/{name}"
         start = 0
@@ -884,6 +899,42 @@ def require_every_invocation_from_the_definition_tree(path: str, channel: str) -
             )
 
 
+# `scripts/` and `.github/workflows/` are carried whole by the checkout, so a read
+# inside them is covered without a name. Every other read is a path the
+# materialization step has to name, and these two sets are compared above in both
+# directions.
+WHOLE_DIRECTORIES = ("scripts/", ".github/workflows/")
+
+
+def verbatim_definition_location_reads() -> list:
+    return sorted(
+        path for path in READ_PATHS
+        if not any(path == directory[:-1] or path.startswith(directory) for directory in WHOLE_DIRECTORIES)
+    )
+
+
+declared_paths_by_channel = {}
+
+
+def declared_required_paths(materialize_block: str) -> list:
+    """The paths the materialization step's required-present check names."""
+    marker = "for required_path in "
+    start = materialize_block.find(marker)
+    if start == -1:
+        raise SystemExit(
+            "release-workflows: FAIL (the materialization must name the paths the definition verifier reads "
+            "outside scripts/ and .github/workflows/, so a definition location that lacks one refuses by name)"
+        )
+    end = materialize_block.find("; do", start)
+    if end == -1:
+        raise SystemExit(
+            "release-workflows: FAIL (the materialization's required-present check is not a `for required_path "
+            "in ...; do` loop)"
+        )
+    body = materialize_block[start + len(marker):end].replace("\\\n", " ")
+    return body.split()
+
+
 for workflow, channel, materialize_step in (
     (
         ".github/workflows/prerelease.yml",
@@ -912,7 +963,7 @@ for workflow, channel, materialize_step in (
         "Release Please (",
         f"the {channel} lane must materialize the definition tree before release-please can create anything",
     )
-    materialize_block = step_block(Path(workflow).read_text(encoding="utf-8"), materialize_step)
+    materialize_block = step_block(read_text(workflow), materialize_step)
     # There is no separate path for the one-tree case: the same step, in the same
     # order, from the same commit - `github.sha` is the release commit then.
     if "if:" in materialize_block:
@@ -926,7 +977,11 @@ for workflow, channel, materialize_step in (
             "head of the ref the run is at)"
         )
     for needle in (
-        'git archive "${DEFINITION_SHA}" scripts .github/workflows',
+        'git clone --quiet --no-checkout "${GITHUB_WORKSPACE}" "${definition_dir}"',
+        'git -C "${definition_dir}" checkout --quiet --detach "${DEFINITION_SHA}"',
+        'materialized="$(git -C "${definition_dir}" rev-parse HEAD)"',
+        'git rev-parse "${DEFINITION_SHA}^{tree}"',
+        "status --porcelain --untracked-files=all",
         '"${GITHUB_WORKSPACE}"/*',
         "RUNNER_TEMP",
         "Scripts from",
@@ -934,13 +989,40 @@ for workflow, channel, materialize_step in (
     ):
         if needle not in materialize_block:
             raise SystemExit(
-                f"release-workflows: FAIL (the {channel} materialization must read the definition tree into a "
-                f"directory outside the workspace and name both trees; missing {needle!r})"
+                f"release-workflows: FAIL (the {channel} materialization must check the definition tree out "
+                f"into a directory outside the workspace and prove it is that commit, and name both trees; "
+                f"missing {needle!r})"
             )
+    # The definition location is the definition tree, whole. An enumerated set of
+    # paths is a second fact that has to be kept in step with what this verifier
+    # reads, and the round that shipped one drifted: the materialization carried
+    # `scripts` and `.github/workflows`, this verifier also reads the page and the
+    # lane declaration, and every publisher run died at `Verify release workflow
+    # invariants` on a path the listing did not name. Nothing is enumerated now.
+    if "git archive" in materialize_block:
+        raise SystemExit(
+            f"release-workflows: FAIL (the {channel} materialization must not enumerate paths; an extracted "
+            "subset cannot be kept in step with what the definition verifier reads, and it carries no objects "
+            "for the verifier's controls to build their fixture trees from)"
+        )
+    declared_paths = declared_required_paths(materialize_block)
+    if len(set(declared_paths)) != len(declared_paths):
+        raise SystemExit(
+            f"release-workflows: FAIL (the {channel} materialization's required-present list names a path twice; "
+            f"got {declared_paths!r})"
+        )
+    # Compared against this verifier's own read set at the end of the file, where
+    # that set is complete.
+    declared_paths_by_channel[channel] = declared_paths
+    if "for required_script in " not in materialize_block:
+        raise SystemExit(
+            f"release-workflows: FAIL (the {channel} materialization must check that the definition-location "
+            "scripts it runs are present, before the first one runs)"
+        )
     # The release tree stays the workspace root: the publisher checks out that
     # commit and never places a second checkout inside the workspace, which the
     # publisher's immutable-source guard would refuse.
-    if "\n          path:" in Path(workflow).read_text(encoding="utf-8"):
+    if "\n          path:" in read_text(workflow):
         raise SystemExit(
             f"release-workflows: FAIL (the {channel} publisher must not place a second checkout inside the "
             "release workspace; the definition tree's scripts live outside it)"
@@ -1415,7 +1497,7 @@ def checkout_has_full_history(text: str, step_name: str) -> bool:
 
 
 for release_pr_workflow in (".github/workflows/prerelease-pr.yml", ".github/workflows/release-pr.yml"):
-    if not checkout_has_full_history(Path(release_pr_workflow).read_text(encoding="utf-8"), RELEASE_PR_CHECKOUT_STEP):
+    if not checkout_has_full_history(read_text(release_pr_workflow), RELEASE_PR_CHECKOUT_STEP):
         raise SystemExit(
             f"release-workflows: FAIL ({release_pr_workflow} {RELEASE_PR_CHECKOUT_STEP!r} step must set fetch-depth: 0; "
             "a shallow checkout leaves the release-history reads unverified)"
@@ -2467,7 +2549,7 @@ require_not_contains(
 # build/src/factories/versioning-strategy-factory.js, which the publish lanes hit
 # too). The supported override is the explicit version the stable lane already
 # used, so both lanes now compute it from .github/release-lane.json.
-_lane_declaration = json.loads(Path(".github/release-lane.json").read_text(encoding="utf-8"))
+_lane_declaration = json.loads(read_text(".github/release-lane.json"))
 _release_lines = _lane_declaration.get("releaseLines") or {}
 for _channel, _config, _manifest in (
     (
@@ -2556,5 +2638,61 @@ require_not_contains(
 subprocess.run(["bash", "scripts/test-release-line-version.sh"], check=True)
 subprocess.run(["bash", "scripts/verify-release-generated-messages.sh"], check=True)
 
+# --- the definition location carries every path this verifier reads -----------
+# The materialization step's required-present list and this verifier's read set
+# are one fact, asserted in both directions. The round this repair follows is what
+# an unasserted pair costs: the step named `scripts` and `.github/workflows`, this
+# verifier read the page and the lane declaration as well, and every publisher run
+# - a push and a dispatch alike - died at `Verify release workflow invariants` with
+# FileNotFoundError before the evidence preflight, while CI stayed green because CI
+# runs this verifier from the full tree.
+mismatched = {}
+for channel, declared in declared_paths_by_channel.items():
+    read_set = verbatim_definition_location_reads()
+    if set(declared) != set(read_set):
+        mismatched[channel] = {
+            "reads with no entry": sorted(set(read_set) - set(declared)),
+            "entries nobody reads": sorted(set(declared) - set(read_set)),
+        }
+if not declared_paths_by_channel:
+    raise SystemExit("release-workflows: FAIL (no lane's materialization was checked)")
+if mismatched:
+    raise SystemExit(
+        "release-workflows: FAIL (the materialization's required-present list and this verifier's read set "
+        "must name the same paths, in both directions: a read added here needs a name in each lane's "
+        f"materialization step, and a name nothing reads is dead weight; {mismatched})"
+    )
+
+# A read of a path the definition commit does not track would work in a full
+# checkout and fail in the definition location - the shape of the block this
+# assertion exists to prevent. This verifier runs from whichever tree it stands
+# on: the full tree in CI, the definition location in a publisher run, and both
+# are the definition commit.
+read_paths = list(READ_PATHS)
+listed = subprocess.run(
+    ["git", "ls-files", "-z", "--"] + read_paths,
+    capture_output=True,
+    text=True,
+)
+if listed.returncode != 0:
+    raise SystemExit(
+        "release-workflows: FAIL (this verifier must run inside the definition commit; git ls-files failed: "
+        f"{listed.stderr.strip()})"
+    )
+tracked = {path for path in listed.stdout.split("\0") if path}
+untracked_reads = sorted(set(read_paths) - tracked)
+if untracked_reads:
+    raise SystemExit(
+        f"release-workflows: FAIL (this verifier reads {untracked_reads}, which the definition commit does not "
+        "track; a definition location is a checkout of that commit, so such a read succeeds in the full tree and "
+        "fails in the publisher)"
+    )
+
 print("release-workflows: PASS")
 PY
+# No read may bypass the recorder, or the set the pin above compares is
+# incomplete: exactly one `.read_text(` call site - the recorder's own body.
+if [[ "$(grep -c '\.read_text(' "${BASH_SOURCE[0]}")" != "1" ]]; then
+  echo "release-workflows: FAIL (a read bypasses read_text, so this verifier's read set is incomplete; every read goes through it)" >&2
+  exit 1
+fi

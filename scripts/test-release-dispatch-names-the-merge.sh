@@ -112,9 +112,12 @@ for pair in ".github/workflows/prerelease.yml:prerelease" ".github/workflows/rel
   elif [[ "${text}" != *'DEFINITION_SHA: ${{ github.sha }}'* ]]; then
     missing="no definition tree taken from github.sha"
     reason="a publication runs the release scripts of the ref it is at, never of the tree it recovers"
-  elif [[ "${text}" != *'git archive "${DEFINITION_SHA}" scripts .github/workflows'* ]]; then
-    missing="no archive of the definition tree"
-    reason="the definition tree's scripts are read out of the object database into a directory outside the workspace"
+  elif [[ "${text}" != *'git -C "${definition_dir}" checkout --quiet --detach "${DEFINITION_SHA}"'* ]]; then
+    missing="no checkout of the definition tree"
+    reason="the definition location is a checkout of github.sha outside the workspace, not a subset of it"
+  elif [[ "${text}" == *'git archive "${DEFINITION_SHA}"'* ]]; then
+    missing="the definition location is an enumerated subset again"
+    reason="a path list has to be kept in step with what the definition verifier reads, and the round that shipped one drifted"
   elif [[ "${text}" != *'RELEASE_DEFINITION_DIR}/scripts/recover-release-publish.sh'* ]]; then
     missing="no recovery invoked from the definition location"
     reason="the recovery must be the definition tree's copy"
@@ -173,8 +176,12 @@ mkdir -p "${release_tree}" "${definition_tree}"
 git -C "${repo_root}" archive "${release_commit}" | tar -x -C "${release_tree}"
 printf 'release-tree\n' >"${release_tree}/APPTHEORY_TREE_MARKER"
 
-# The definition tree is this checkout's scripts and workflows, exactly what the
-# workflow materializes with `git archive scripts .github/workflows`.
+# The definition tree is this checkout's scripts and workflows: this control
+# drives the release scripts themselves, so it needs their files rather than a
+# checkout of the definition commit. `scripts/test-release-definition-location.sh`
+# is the control that replays the publisher's steps from a real definition
+# location - the materialization step and the invariants step, read out of the
+# lane files and executed.
 cp -R "${repo_root}/scripts" "${definition_tree}/scripts"
 mkdir -p "${definition_tree}/.github"
 cp -R "${repo_root}/.github/workflows" "${definition_tree}/.github/workflows"

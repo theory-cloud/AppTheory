@@ -226,18 +226,48 @@ tree** - the same commit - when it does not. The same steps run in both cases; t
 | **definition tree** | `github.sha`, the head of the ref the run is at | every release *script*: `resolve-release-commit.sh`, `classify-release-phase.sh`, `verify-release-dispatch-inputs.sh`, `verify-release-publish-postcondition.sh`, `classify-release-state.sh`, `recover-release-publish.sh`, `publish-release-assets.sh`, `publish-release-tag.sh`, `diagnose-release-state.sh`, `verify-release-workflows.sh` | the release a recovery acts on may predate all of them. The merged RC at `f2bedd64` - the one that recorded `7.10.0-rc` - carries none of the scripts this publisher added, so a run that took its own code from the tree it was recovering died at `scripts/verify-release-dispatch-inputs.sh: No such file or directory` (exit 127) |
 | **release tree** | the commit the run acts on (`release_commit`, or the run head) | every *fact* about the release: `VERSION` (read by the release tree's own `scripts/read-version.sh`), the release-please configuration and manifest, the records the evidence preflight verifies, the version-sync and supply-chain pins, `SOURCE_DATE_EPOCH`, the source that is built, the git object that receives the tags, and the assets that are published | those are properties of the commit being released, not of the ref the run was dispatched at. `VERSION` differs between them in the ordinary case: at the stranded RC, the release tree records `7.10.0-rc` while the definition tree records the last stable version |
 
-The definition tree's scripts are materialized once, before the first release script runs, with
+The definition tree is materialized once, before the first release script runs, into `$RUNNER_TEMP`, **outside
+the workspace**, as a checkout of the definition commit:
 
 ```bash
-git archive "${DEFINITION_SHA}" scripts .github/workflows | tar -x -C "${RUNNER_TEMP}/release-definition-..."
+git clone --quiet --no-checkout "${GITHUB_WORKSPACE}" "${RUNNER_TEMP}/release-definition-..."
+git -C "${RUNNER_TEMP}/release-definition-..." checkout --quiet --detach "${DEFINITION_SHA}"
 ```
 
-into `$RUNNER_TEMP`, **outside the workspace**, and every release-script invocation names that directory
-(`"${RELEASE_DEFINITION_DIR}/scripts/..." --release-tree "${GITHUB_WORKSPACE}"`). A second `actions/checkout` is
-not usable for this: its `path` is relative to the workspace, and the publisher refuses a workspace that carries a
-file it did not check out - that refusal is what keeps the build the immutable source and nothing else. The
-release tree stays the workspace root exactly as before: `actions/checkout` at the resolved commit, the step that
-proves `HEAD` equals it, release-please reading its manifest from the workspace.
+Every release-script invocation names that directory (`"${RELEASE_DEFINITION_DIR}/scripts/..."
+--release-tree "${GITHUB_WORKSPACE}"`). A second `actions/checkout` is not usable for this: its `path` is relative
+to the workspace, and the publisher refuses a workspace that carries a file it did not check out - that refusal is
+what keeps the build the immutable source and nothing else. The release tree stays the workspace root exactly as
+before: `actions/checkout` at the resolved commit, the step that proves `HEAD` equals it, release-please reading
+its manifest from the workspace.
+
+**The definition location is the definition tree, not a subset of it.** An earlier revision extracted only
+`scripts/` and `.github/workflows/`, and the definition verifier reads two more files -
+`docs/release-process.md` and `.github/release-lane.json`, the page that describes the workflow and the lane
+declaration the release line is computed from - so every publisher run, push and dispatch alike, died at
+`Verify release workflow invariants` with `FileNotFoundError: 'docs/release-process.md'`, before the evidence
+preflight and before Release Please. It also needs a *repository*: the verifier's controls rebuild the real
+fixture trees (`git archive` of the recorded merge) and read their own root's `HEAD`, which an extraction cannot
+provide. A checkout of the definition commit carries every path the verifier can read and the objects its controls
+need, and - because nothing is enumerated - no list of paths can fall out of step with the verifier again.
+
+Four facts keep it honest, and the verifier asserts each:
+
+- the definition location stands at `github.sha`, its tree is that commit's tree, and it is clean, so the
+  verifier reads exactly the definition tree and no file that commit does not carry;
+- the paths the verifier reads outside `scripts/` and `.github/workflows/` (both carried whole) are named in the
+  materialization step's required-present check, and the verifier asserts that list **is** its own read set in
+  both directions: a read added without a matching name fails the verifier, and a name nobody reads fails it too;
+- every path the verifier reads is a tracked path of the definition commit, so a read of a generated or
+  untracked file fails the verifier in CI rather than in a publisher run;
+- the materialization precedes the first definition-location script, so no release script can run from the
+  release tree.
+
+`scripts/test-release-definition-location.sh` replays that: it executes the materialization step and the
+`Verify release workflow invariants` step **as they are written in each lane** - the step bodies are read out of
+the workflow files, not retyped - against a fixture release tree, and it runs each of the nine release scripts the
+publisher invokes from the definition location from a materialized definition location, so a script that derived
+its repository from its own path fails the control by name.
 
 Two rules follow, and the verifier asserts both:
 
@@ -268,7 +298,8 @@ any release state is read.
 
 The rest of the preflight then runs on the release tree - branch version sync, the release supply chain, the
 released commit's recorded evidence - and the workflow invariants run from the definition tree, because they
-verify the workflow that is running. `scripts/recover-release-publish.sh` refuses to act unless its checkout is
+verify the workflow that is running, the page that describes it, the lane declaration and the release scripts
+themselves. `scripts/recover-release-publish.sh` refuses to act unless its checkout is
 exactly the commit it was given, and `scripts/publish-release-assets.sh` refuses to build, tag or publish unless
 the source it resolved is that same commit, on every path. The phase job hands the resolved commit to the
 publisher, and the prepublish postcondition and the recover step classify the same commit; a dispatch at a later
