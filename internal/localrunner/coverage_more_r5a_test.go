@@ -103,7 +103,7 @@ func TestHTTPOriginReportsAnUnreachableMapping(t *testing.T) {
 	server.Close()
 	origin, err := newHTTPOrigin(&localcloudfront.DistributionOrigin{
 		ID: "api", DomainName: "api.example.com", LocalURL: url, Kind: localcloudfront.OriginCustom,
-	}, nil)
+	}, nil, nil)
 	if err != nil {
 		t.Fatalf("new origin: %v", err)
 	}

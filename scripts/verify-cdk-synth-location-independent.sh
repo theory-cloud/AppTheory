@@ -14,6 +14,8 @@ root="$(pwd -P)"
 
 # shellcheck source=scripts/lib/cleanup-safety.sh
 source "scripts/lib/cleanup-safety.sh"
+# shellcheck source=scripts/lib/copy-synth-tree.sh
+source "scripts/lib/copy-synth-tree.sh"
 
 keep=0
 for arg in "$@"; do
@@ -58,30 +60,16 @@ if ! cleanup_safety_rm_rf "${state_root_real}" "${scratch}" "synth copy scratch"
 fi
 mkdir -p "${copy}"
 
-# Exclude every dependency tree, build output and VCS/agent materialization so
-# the copy is a source tree, not a second checkout. ts/dist stays: it is
-# checked-in build output that the assets consume. The lambda-packaging example
-# commits a Lambda layer's node_modules content (Lambda reads it from
-# /opt/nodejs/node_modules), so that path is source and the include rules keep
-# it before the node_modules exclusion.
-rsync -a \
-  --exclude '.git' \
-  --include 'examples/cdk/lambda-packaging/layers/node/nodejs/node_modules/' \
-  --include 'examples/cdk/lambda-packaging/layers/node/nodejs/node_modules/**' \
-  --exclude 'node_modules' \
-  --exclude 'cdk.out' \
-  --exclude '.cdk-asset-stage' \
-  --exclude '.venv' \
-  --exclude '__pycache__' \
-  --exclude '.ruff_cache' \
-  --exclude '/dist' \
-  --exclude '.theorymcp' \
-  --exclude '.agents' \
-  --exclude '.claude' \
-  --exclude '.codex' \
-  --exclude '.kimi-code' \
-  --exclude 'gov-infra/evidence' \
-  "${root}/." "${copy}/"
+# The copy is a source tree, not a second checkout; scripts/lib/copy-synth-tree.sh
+# holds the one exclusion list (dependency trees, CDK output, asset staging,
+# virtualenvs, caches and agent materializations stay out, `.git` never travels, the
+# lambda-packaging example's committed layer node_modules stays in, and ts/dist is
+# kept because the staged assets consume it). The examples harness's `cdk-synth-all`
+# row copies its tree the same way, so the two cannot drift.
+if ! copy_synth_tree "${root}" "${copy}"; then
+  echo "cdk-synth-location-independent: FAIL (could not copy the tree into ${copy})" >&2
+  exit 2
+fi
 
 epoch="0"
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then

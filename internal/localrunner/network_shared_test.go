@@ -9,6 +9,7 @@ import (
 // TestSharedNetworkNamesTheRunNetwork covers the switch between a private and a
 // shared bridge: a run without --shared-network keeps today's name.
 func TestSharedNetworkNamesTheRunNetwork(t *testing.T) {
+	ownHome(t)
 	appDir := t.TempDir()
 	private, err := NewRunner(Options{AppDir: appDir})
 	if err != nil {
@@ -27,6 +28,7 @@ func TestSharedNetworkNamesTheRunNetwork(t *testing.T) {
 }
 
 func TestValidateCoResidence(t *testing.T) {
+	ownHome(t)
 	appDir := t.TempDir()
 	if _, err := NewRunner(Options{AppDir: appDir, PeerHosts: []string{"mcp.localhost"}}); err == nil ||
 		!strings.Contains(err.Error(), "--peer-host needs --tls") {

@@ -632,3 +632,37 @@ func TestEncodeHelpers(t *testing.T) {
 		t.Fatalf("encodeSegment round trip = %v", decoded)
 	}
 }
+
+// TestTheRefreshLegIsObservable states what a test can see about a refresh: the form
+// the last grant_type=refresh_token request presented is returned as a copy, so the
+// material and the client that leg carried can be asserted, and changing the copy
+// changes nothing the server kept.
+func TestTheRefreshLegIsObservable(t *testing.T) {
+	server := NewServer(t, Options{Issuer: "https://auth.example.test", RefreshTokenBody: map[string]any{"access_token": "rotated"}, RefreshTokenStatus: http.StatusOK})
+	defer server.Close()
+
+	if got := server.LastRefreshRequest(); len(got) != 0 {
+		t.Fatalf("a server that served no refresh reported %v", got)
+	}
+	response := postForm(t, server, url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {"upstream-refresh"},
+		"client_id":     {"client-1"},
+	})
+	defer closeBody(t, response)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("the refresh leg answered %d", response.StatusCode)
+	}
+	observed := server.LastRefreshRequest()
+	if observed.Get("grant_type") != "refresh_token" {
+		t.Fatalf("the observed form is %v", observed)
+	}
+	if observed.Get("refresh_token") != "upstream-refresh" || observed.Get("client_id") != "client-1" {
+		t.Fatalf("the observed form did not carry the material and the client: %v", observed)
+	}
+	// The copy is the caller's: changing it changes nothing the server kept.
+	observed.Set("refresh_token", "tampered")
+	if server.LastRefreshRequest().Get("refresh_token") != "upstream-refresh" {
+		t.Fatal("the returned form aliased the server's own record")
+	}
+}

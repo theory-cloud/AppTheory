@@ -514,12 +514,12 @@ func (s *codeBuildService) cleanupBuild(composeProject, containerName string) {
 	if err == nil {
 		for _, name := range strings.Split(strings.TrimSpace(names), "\n") {
 			if strings.TrimSpace(name) != "" {
-				s.runner.docker.RemoveContainer(ctx, strings.TrimSpace(name))
+				_ = s.runner.docker.RemoveContainer(ctx, strings.TrimSpace(name))
 			}
 		}
 	}
-	s.runner.docker.RemoveContainer(ctx, containerName)
-	s.runner.docker.RemoveNetwork(ctx, composeProject+"_default")
+	_ = s.runner.docker.RemoveContainer(ctx, containerName)
+	_ = s.runner.docker.RemoveNetwork(ctx, composeProject+"_default")
 	volumeCtx, volumeCancel := context.WithTimeout(ctx, 10*time.Second)
 	volumes, _, volumeErr := s.runner.docker.exec(volumeCtx, []string{
 		"docker", "volume", "ls", "--filter", "label=com.docker.compose.project=" + composeProject, "--format", "{{.Name}}",

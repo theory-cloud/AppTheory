@@ -78,7 +78,7 @@ func (r *Runner) cloudFrontOrigin(spec *Spec, origin *localcloudfront.Distributi
 			if err := r.validateOriginMapping(origin); err != nil {
 				return nil, err
 			}
-			return newHTTPOrigin(origin, r.tls)
+			return newHTTPOrigin(origin, r.tls, r.localHostScope())
 		}
 		return &refusedOrigin{
 			originID: origin.ID,

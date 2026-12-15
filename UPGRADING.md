@@ -17,6 +17,189 @@ or deprecation posture must add or update a section here before the release is p
 
 ### Unreleased
 
+- **The examples harness sizes its worker pool from admission, and every row's stack
+  declares what it reserves.** Nothing published changes: this is the local runner
+  and the local examples harness, no runtime API, import path or deployed resource
+  moves, and no consumer has to act. What an operator sees is that the harness no
+  longer runs "four workers because four slots exist" — it asks the engine what it
+  can carry and runs as many rows as the bounds allow.
+
+  - **A row starts only in a lane the runner admitted for it.** Each row gets its
+    own lane: `apptheory-local lane up`, then `apptheory-local lane admit
+    --reserve-bytes <n>`, then the row runs with `--lane <id>`, then
+    `apptheory-local lane down` takes the lane down with the row. A reservation
+    therefore never outlives its row, an idle lane holds none, and a row that
+    leaves a container behind is cleaned by the lane it started it in.
+  - **The pool is the smallest of four bounds and the caller's**, each printed with
+    the numbers it used: the engine's memory limit at the contract's `0.75`
+    fraction (contract `local-harness-lane` v0.2, L4), the engine's processor count
+    (`NCPU`, not the host's), the host's available memory against a 15% pressure
+    headroom, and the free lane blocks inside the profile's port range. `--workers
+    N` is an upper bound now, never a way past admission, and `--workers 1` stays
+    serial.
+  - **Each harness declares what its stack reserves**, in bytes, beside the rows in
+    `scripts/local/examples-local.json`; `python3
+    scripts/local/run_examples_local.py --measure-reserves` re-measures them and
+    prints the figures, and `scripts/local/reserves.md` records the conditions. A
+    row whose key has no declared reserve fails closed before anything starts, and
+    an explicit zero is refused.
+  - **`invoke` accepts `--lane` and `--lane-root`**, like `plan`, so no sub-command
+    a row makes admits itself again through a default reservation.
+  - **The profile's port range widens from `8130–8199` to `8130–8479`**, and a
+    row's block is as wide as the row needs: one `ports.stride` slot (10 ports) for
+    an ordinary row, 50 ports (`ports.laneBlock`) for a `ports:second-block` row
+    whose second co-resident run starts at `+40`, and one slot plus a second slot
+    held for the lanes a `lane-host-names` row starts itself. The port bound is
+    computed from those widths, so it no longer holds the pool to the number of
+    uniform blocks the range would have carried. `MAX_EXAMPLES_WORKERS`, the
+    slot-derived worker lanes and the per-run slot claims are gone; the lease is the
+    checkout lock and the one shared profile container, and the profile container is
+    accounted in a lane of its own.
+  - **The harness labels what it creates and proves it left nothing behind.**
+    Everything it makes with a plain `docker` or Compose command — the profile
+    container, its network, the lambda-asset proof's containers — carries
+    `theorycloud.harness=apptheory-examples-local` and an owner marker (`pid`, start
+    instant, run marker), and the run fails after its rows and census if anything
+    carrying that label has a dead owner. `--down` removes exactly the objects
+    carrying this checkout's own marker whose owner is gone. No application, stage or
+    deployed resource changes; this is host hygiene for the local tooling (Factory
+    docs/168).
+  - **The schedule document carries the pool's decisions**: each row's declared
+    reserve, the runner's admission decision with every number it recorded, and the
+    seconds it waited for admission; the summary adds the peak rows in flight, every
+    bound with the reason it applied, and the seconds each bound left idle. Rows are
+    dispatched longest-chain-first by the manifest's recorded typical seconds, so
+    two runs of one head dispatch in the same order, and they still report in
+    manifest order.
+
+  What this does not change: the row set, what each row verifies, the resource keys
+  that serialize rows sharing an example, the evidence record and its schema, or
+  the `0.75` fraction.
+
+- **`apptheory-local` gains `prune` and `census`: the local runner's book, and the
+  one command that removes a dead owner's item.** Nothing existing changes — no
+  command, flag, record shape, environment variable or cleanup behaviour of any
+  other invocation is altered.
+
+  - **`apptheory-local prune` is the plan, and a dry run by default.** It names the
+    window and the engine once, prints one line per item of the book (a lane, a
+    port-block claim, a reservation record, a run directory) with the item's
+    identity, its class, its owner state and its reason, and prints last the plan
+    digest: the SHA-256 of exactly those lines. It removes nothing. `--apply`
+    removes the plan's dead items only, and only with
+    `--direction <record>#<plan digest>`: a readable record whose text carries the
+    digest, over a plan that still hashes to it. It is refused inside a lane's, a
+    run's or an adopting harness row's environment
+    (`APPTHEORY_LOCAL_RUN_MARKER`, `APPTHEORY_LOCAL_LANE_MARKER`,
+    `APPTHEORY_LOCAL_HARNESS_MARKER`).
+  - **`apptheory-local census` reports the book and removes nothing.** By class and
+    by owner state, with counts and bytes; `--marker <m>` exits non-zero while
+    anything carrying that marker remains.
+  - **A run directory now carries an owner record**, `<run>/owner.json`, written by
+    `NewRunner` as it creates the directory and removed by the run's teardown. A
+    lane, a claim and a reservation record already carried theirs.
+  - **Every prune leaves a receipt** under `<cache root>/prune-receipts/`, naming the
+    plan digest, the direction, the window, the engine, every item and removal with
+    its proof, and the caller. The prune never removes a receipt.
+
+  What this does not do: it never stops, removes or rewrites anything a live owner
+  holds, and never touches a container, a network or a volume. It is not a schedule
+  and not a daemon, and no row invokes it. Run directories and claims are the host's
+  rather than an engine's, because the runner creates both without contacting a
+  daemon.
+
+- **A local run owns its own scratch directory, and no command's exit reads the
+  shared scratch base.** Since `v7.9.0` every `apptheory-local` invocation proved
+  the whole scratch base (`<user cache>/apptheory-local`) before it deleted its own
+  scratch, which walked every other run's directory on the host. On a host that
+  had accumulated leaked run directories that walk took tens of seconds per
+  command, so the cost of `plan`, `run`, `session` and `invoke` grew with state
+  the command does not own, and a run that deleted its own directory while another
+  proved the base made that other run's cleanup fail, which is how the directories
+  accumulated.
+
+  - **The run's owned root is now the run's own directory,**
+    `<scratch>/runs/<app>-<run>`, created exclusively, and the run's scratch is
+    `work` beneath it. Teardown proves and deletes `work`, then removes the empty
+    run directory without recursion.
+  - **`lane down` takes the same shape:** a lane's teardown proves the lane's own
+    directory and reads no sibling lane.
+  - **The examples harness cleans a row by the row's own child** of its state
+    directory (`cleanup_safety.remove_owned_directory`), not by the state directory.
+
+  What is not changed: what `--scratch` accepts (it must still be under `$HOME` or
+  the working directory), the strict-descendant proof, the symlink and git-checkout
+  refusals, and every existing cleanup error message. A `.git` inside a run's own
+  tree is still refused and the tree is left in place. Nothing is purged: the
+  directories earlier versions left in the scratch base are untouched, and no other
+  harness's files are read or removed. No exported SDK API changes.
+
+- **The local runner serves a lane at the lane's own host names, and a role
+  address can be withdrawn.** A harness that runs a stack in a lane had no way to
+  serve it: `apptheory-local` refused any `*.localhost` name with more than one
+  label, so a lane's own `<role>.<lane>.localhost` name was refused as
+  `--tls-host`, as `--tls-aux`, as an `--origin` target, as a declared origin
+  domain name and by `tls leaf`. Nothing is removed, renamed or given a new
+  meaning, and a run outside a lane behaves exactly as before.
+
+  - **A run joined to a lane (`--lane <id>`) is served at that lane's own host
+    names**: the names the lane's record declares at `lane up` are valid local TLS
+    hosts, the public leaf names them so a client connects by the lane name and
+    verifies the chain to the lane's CA, the containers receive the mapping, and
+    the origin hop's dial-time loopback pin is unchanged. A name of another lane,
+    or a role the lane never declared, is refused naming the lane and the name. A
+    multi-label `*.localhost` name outside a lane is refused with the message it
+    always printed, and there is no flag that disables host validation.
+  - **`tls leaf --lane-id <id>`** issues an auxiliary service's certificate for a
+    lane host name from the lane's own CA (its state directory, unless
+    `--shared-dir` names another). Without `--lane-id` the command is unchanged.
+  - **`plan` accepts `--lane` and `--lane-root`**, so a harness previews inside its
+    lane exactly what it then runs, and the preview reaches the same verdict on the
+    same names.
+  - **`lane role withdraw --lane-id <id> --role <role> --commit <sha> --tree <sha>`**
+    removes one lane's published address for one role, and only when the record
+    carries that commit and tree; otherwise it refuses and prints what is recorded.
+    It removes nothing else — not the lane, its reservation, its port-block claim or
+    another role's address — so a harness that joined a lane somebody else
+    allocated stops its own run and withdraws its own address instead of taking the
+    lane down. A role address is one role per port; withdrawing frees the port for
+    another role.
+  - **`plan` accepts the flags a TLS run takes** — `--tls`, `--tls-host`,
+    `--tls-aux`, `--mail`, `--mail-host` and `--data-dir` — and reaches the run's
+    verdict from one shared validator, so a plan accepts the joined lane's declared
+    names and refuses another lane's with the same message a run prints. A plan
+    creates no CA, opens no listener and starts no container. `down` still refuses
+    those flags and the lane selection.
+  - **A declared CloudFront origin that is another lane's host name is refused by
+    name** instead of being served through its mapped target. A declared origin of
+    the joined lane, and a single-label declared origin, still pass.
+  - **`lane role publish` and `lane role withdraw` take one advisory lock per lane**
+    (`<lane>/.lock`), so a publication cannot land between a withdrawal's
+    comparison and its removal, and **port-block claims take one lock over the
+    claims directory** (`<lanes root>/.claims/.lock`), so two lanes whose requested
+    blocks overlap at different alignments never share a port.
+  - **The examples harness writes one schedule document per run** to
+    `~/.cache/apptheory-examples-local/schedule/` (never committed) and prints busy
+    and idle seconds per lane, the five longest rows and the five longest
+    serialized chains before its `RESULT` line. Writing the document changes
+    nothing about which rows run or what each proves: the row set and the resource
+    keys are unchanged. The dispatch order and the worker count are the pool's,
+    described above — a row starts only in a lane the runner admitted for it, the
+    pool is what the bounds allow at that moment, and the longest-chain-first
+    dispatch is the one the manifest's recorded typical seconds decide. The
+    document measures one interval, from the
+    start of dispatch to the last teardown, and reports each lane's idle seconds as
+    that interval minus its busy seconds — so a lane busy for ten of 150 seconds
+    reports 140 and an unused lane reports 150; preflight, the parity suite and
+    reporting are recorded beside the interval, and every row records its wait for a
+    resource key, for the primary worker, for a free worker and for the runner's
+    admission, and its own setup, execution and cleanup. Resource totals overlap
+    across workers and are never summed.
+
+  No exported SDK API changes: `api-snapshots/` and `ts/dist/` are untouched. The
+  additions are on the `apptheory-local` command line, which is the surface a
+  harness uses.
+
 - **The local runner gains harness inputs at a derived revision, lanes and
   memory-aware admission, and one behaviour of `run` changes.** Every existing
   subcommand, flag and behaviour of `apptheory-local` is unchanged; nothing is

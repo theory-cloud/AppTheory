@@ -200,9 +200,18 @@ func (d *Docker) NetworkExists(ctx context.Context, name string) (bool, error) {
 }
 
 // RemoveNetwork removes a network the runner created. A missing network is not
-// an error: cleanup runs after failures too.
-func (d *Docker) RemoveNetwork(ctx context.Context, name string) {
-	_, _, _ = d.exec(ctx, []string{"docker", "network", "rm", name}) //nolint:errcheck // best-effort cleanup
+// an error: cleanup runs after failures too. Any other refusal is reported,
+// because the teardown's caller says what still holds the network.
+func (d *Docker) RemoveNetwork(ctx context.Context, name string) error {
+	stdout, stderr, err := d.exec(ctx, []string{"docker", "network", "rm", name})
+	if err == nil {
+		return nil
+	}
+	message := firstNonEmpty(stderr, stdout, err.Error())
+	if missingResource(message, "network") {
+		return nil
+	}
+	return fmt.Errorf("remove network %s: %s", name, message)
 }
 
 // ContainerOptions describes one function or probe container.
@@ -405,9 +414,37 @@ func (d *Docker) Logs(ctx context.Context, name string) string {
 	return strings.TrimSpace(stdout + stderr)
 }
 
-// RemoveContainer force-removes one container.
-func (d *Docker) RemoveContainer(ctx context.Context, name string) {
-	_, _, _ = d.exec(ctx, []string{"docker", "rm", "-f", name}) //nolint:errcheck // best-effort cleanup
+// RemoveContainer force-removes one container. A container that is already gone
+// is not an error: a teardown sweeps the same names more than once, and the
+// removal that arrives before the daemon finished creating the container is
+// expected. Every other refusal is reported, so a container that survives is
+// never mistaken for one that was removed.
+func (d *Docker) RemoveContainer(ctx context.Context, name string) error {
+	stdout, stderr, err := d.exec(ctx, []string{"docker", "rm", "-f", name})
+	if err == nil {
+		return nil
+	}
+	message := firstNonEmpty(stderr, stdout, err.Error())
+	if missingResource(message, "container") {
+		return nil
+	}
+	return fmt.Errorf("remove container %s: %s", name, message)
+}
+
+// missingResource reports whether Docker's answer says the named object does not
+// exist, which a teardown treats as the object being gone rather than as a
+// failure.
+func missingResource(message, kind string) bool {
+	lowered := strings.ToLower(message)
+	if strings.Contains(lowered, "no such "+kind) || strings.Contains(lowered, kind+" not found") {
+		return true
+	}
+	// Docker names the object between the kind and the verdict - "network
+	// r7-example-net not found" - which is the answer a run's own teardown reads when
+	// another invocation removed the object first. `down` is exactly that invocation:
+	// it removes a run's network while the run is still alive, and the run's stop must
+	// report it gone rather than failed.
+	return strings.Contains(lowered, kind+" ") && strings.HasSuffix(lowered, " not found")
 }
 
 // ListContainers returns container ids carrying a label.
@@ -415,6 +452,99 @@ func (d *Docker) ListContainers(ctx context.Context, label string) ([]string, er
 	stdout, stderr, err := d.exec(ctx, []string{"docker", "ps", "-aq", "--filter", "label=" + label})
 	if err != nil {
 		return nil, fmt.Errorf("list containers with label %s: %s", label, firstNonEmpty(stderr, err.Error()))
+	}
+	return splitLines(stdout), nil
+}
+
+// RunObject is one Docker object that carries an application's label, with the run
+// and lane labels the same object carries.
+//
+// It is what tells one run of an application apart from another: every object a run
+// creates carries `apptheory.local.run` with the run's own identifier, and in a lane
+// the lane's marker as well (`apptheory.local.lane`), so a listing that reads those
+// two values answers "which runs are on this engine" without a second request per
+// object.
+type RunObject struct {
+	// ID is what the removal takes: a container id, or a network id.
+	ID string
+	// Run is the value of the run label, empty when the object carries none.
+	Run string
+	// Lane is the value of the lane label, empty when the run is not in a lane.
+	Lane string
+}
+
+// runObjectFormat is the daemon's own template for one line per object: the id,
+// then the run and lane labels. The tab is the separator because neither a label
+// value nor an identifier can contain one.
+const runObjectFormat = `{{.ID}}` + "\t" + `{{.Label "` + labelRun + `"}}` + "\t" + `{{.Label "` + labelLane + `"}}`
+
+// ListRunContainers returns every container carrying a label, with the run and lane
+// labels each one carries.
+func (d *Docker) ListRunContainers(ctx context.Context, label string) ([]RunObject, error) {
+	stdout, stderr, err := d.exec(ctx, []string{"docker", "ps", "-a", "--filter", "label=" + label, "--format", runObjectFormat})
+	if err != nil {
+		return nil, fmt.Errorf("list containers with label %s: %s", label, firstNonEmpty(stderr, err.Error()))
+	}
+	return parseRunObjects(stdout), nil
+}
+
+// ListRunNetworks returns every network carrying a label, with the run and lane
+// labels each one carries.
+func (d *Docker) ListRunNetworks(ctx context.Context, label string) ([]RunObject, error) {
+	stdout, stderr, err := d.exec(ctx, []string{"docker", "network", "ls", "--filter", "label=" + label, "--format", runObjectFormat})
+	if err != nil {
+		return nil, fmt.Errorf("list networks with label %s: %s", label, firstNonEmpty(stderr, err.Error()))
+	}
+	return parseRunObjects(stdout), nil
+}
+
+// parseRunObjects reads one RunObject per line.
+//
+// A line the template did not produce (no tab at all) is read as an object whose
+// labels are unknown, so a caller that must not guess sees an empty run instead of
+// a wrong one.
+func parseRunObjects(stdout string) []RunObject {
+	lines := splitLines(stdout)
+	objects := make([]RunObject, 0, len(lines))
+	for _, line := range lines {
+		if line == "" {
+			continue
+		}
+		id, rest, found := strings.Cut(line, "\t")
+		if !found {
+			objects = append(objects, RunObject{ID: strings.TrimSpace(line)})
+			continue
+		}
+		run, lane, _ := strings.Cut(rest, "\t")
+		objects = append(objects, RunObject{ID: strings.TrimSpace(id), Run: strings.TrimSpace(run), Lane: strings.TrimSpace(lane)})
+	}
+	return objects
+}
+
+// ListContainersByLabels returns the container ids carrying every one of the labels.
+func (d *Docker) ListContainersByLabels(ctx context.Context, labels []string) ([]string, error) {
+	argv := make([]string, 0, 3+2*len(labels))
+	argv = append(argv, "docker", "ps", "-aq")
+	for _, label := range labels {
+		argv = append(argv, "--filter", "label="+label)
+	}
+	stdout, stderr, err := d.exec(ctx, argv)
+	if err != nil {
+		return nil, fmt.Errorf("list containers with labels %s: %s", strings.Join(labels, ", "), firstNonEmpty(stderr, err.Error()))
+	}
+	return splitLines(stdout), nil
+}
+
+// ListNetworkIDsByLabels returns the network ids carrying every one of the labels.
+func (d *Docker) ListNetworkIDsByLabels(ctx context.Context, labels []string) ([]string, error) {
+	argv := make([]string, 0, 4+2*len(labels))
+	argv = append(argv, "docker", "network", "ls", "-q")
+	for _, label := range labels {
+		argv = append(argv, "--filter", "label="+label)
+	}
+	stdout, stderr, err := d.exec(ctx, argv)
+	if err != nil {
+		return nil, fmt.Errorf("list networks with labels %s: %s", strings.Join(labels, ", "), firstNonEmpty(stderr, err.Error()))
 	}
 	return splitLines(stdout), nil
 }
@@ -593,8 +723,12 @@ func (d *Docker) TagImage(ctx context.Context, source, tag string) error {
 
 // RemoveImage removes an image the run built. A missing image is not an error:
 // cleanup runs after failures too.
-func (d *Docker) RemoveImage(ctx context.Context, tag string) {
-	_, _, _ = d.exec(ctx, []string{"docker", "image", "rm", "-f", tag}) //nolint:errcheck // best-effort cleanup
+func (d *Docker) RemoveImage(ctx context.Context, tag string) error {
+	stdout, stderr, err := d.exec(ctx, []string{"docker", "image", "rm", "-f", tag})
+	if err != nil {
+		return fmt.Errorf("remove image %s: %s", tag, firstNonEmpty(stderr, stdout, err.Error()))
+	}
+	return nil
 }
 
 // ImageReferences is what still names or uses an image: the repo tags and repo
@@ -699,9 +833,23 @@ func (d *Docker) RemoveImageByID(ctx context.Context, image string) error {
 
 // ListImages lists the images carrying one label.
 func (d *Docker) ListImages(ctx context.Context, label string) ([]string, error) {
-	stdout, stderr, err := d.exec(ctx, []string{
-		"docker", "image", "ls", "--filter", "label=" + label, "--format", "{{.Repository}}:{{.Tag}}",
-	})
+	return d.ListImagesByLabels(ctx, []string{label})
+}
+
+// ListImagesByLabels lists the images carrying every one of the labels.
+//
+// An image's labels are read through the filter rather than through a format
+// template: `docker image ls` prints no label columns, so the label set is the only
+// way to ask whose image it is. Every image a run builds carries its run, app and
+// lane labels, so the filter is the run's own identity and not a name prefix.
+func (d *Docker) ListImagesByLabels(ctx context.Context, labels []string) ([]string, error) {
+	argv := make([]string, 0, 4+2*len(labels))
+	argv = append(argv, "docker", "image", "ls")
+	for _, label := range labels {
+		argv = append(argv, "--filter", "label="+label)
+	}
+	argv = append(argv, "--format", "{{.Repository}}:{{.Tag}}")
+	stdout, stderr, err := d.exec(ctx, argv)
 	if err != nil {
 		return nil, fmt.Errorf("list docker images: %s", firstNonEmpty(stderr, err.Error()))
 	}

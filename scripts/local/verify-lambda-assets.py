@@ -313,6 +313,38 @@ def container_name(case: AssetCase, checkout: str) -> str:
     return f"apptheory-lambda-assets-{checkout}-{case.name}"
 
 
+# The same label and owner marker the examples harness puts on everything it
+# creates, so a container this proof leaves behind - a killed run's - can be proved
+# whose it is and removed by that label and no other (Factory docs/168).
+HARNESS_LABEL = "theorycloud.harness"
+HARNESS_NAME = "apptheory-examples-local"
+OWNER_PID_LABEL = "theorycloud.owner-pid"
+OWNER_STARTED_LABEL = "theorycloud.owner-started-at"
+
+
+def process_start_instant(pid: int) -> str:
+    """The instant the operating system reports a process started, in UTC."""
+    result = subprocess.run(
+        ["ps", "-o", "lstart=", "-p", str(pid)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "LC_ALL": "C", "LANG": "C"},
+    )
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def owner_labels() -> list[str]:
+    """This process's ownership of the container, as `docker --label` arguments."""
+    owner = os.getpid()
+    labels = {
+        HARNESS_LABEL: HARNESS_NAME,
+        OWNER_PID_LABEL: str(owner),
+        OWNER_STARTED_LABEL: process_start_instant(owner),
+    }
+    return [item for key in sorted(labels) for item in ("--label", f"{key}={labels[key]}")]
+
+
 def remove_container(name: str) -> None:
     subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True, check=False)
 
@@ -327,6 +359,7 @@ def start_container(case: AssetCase, asset: Path, name: str) -> None:
             "--rm",
             "--name",
             name,
+            *owner_labels(),
             "-p",
             "127.0.0.1:0:8080",
             "-v",

@@ -39,19 +39,45 @@ func TLSCA(dataDir string, sharedDir ...string) (string, string, error) {
 	return state.caPath, state.caKeyPath, nil
 }
 
-// TLSLeaf issues a server certificate for the given `*.localhost` names from the
-// CA the run at dataDir/sharedDir uses. It writes cert.pem and key.pem into
-// outDir and returns their paths.
-func TLSLeaf(dataDir string, names []string, outDir string, sharedDir ...string) (string, string, error) {
-	if strings.TrimSpace(outDir) == "" {
+// TLSLeafRequest states one auxiliary-service certificate: the names it must
+// cover, where its files go, and which CA signs it.
+type TLSLeafRequest struct {
+	// Names are the `*.localhost` names the certificate must cover.
+	Names []string
+	// OutDir receives cert.pem and key.pem.
+	OutDir string
+	// DataDir keeps the CA a run outside a lane loads.
+	DataDir string
+	// SharedDir names the directory co-resident runs share; its <SharedDir>/ca
+	// is the CA every run loads.
+	SharedDir string
+	// LaneID selects the lane the auxiliary service belongs to. With it the names
+	// may be that lane's declared host names, and the CA is the lane's own state
+	// directory unless SharedDir is given. Empty means no lane selection: only
+	// the single-label form is accepted and the CA resolves from DataDir and
+	// SharedDir exactly as before.
+	LaneID string
+	// LaneRoot is the directory lanes live under.
+	LaneRoot string
+}
+
+// TLSLeaf issues a server certificate for the given names from the CA the run at
+// the request's directories uses. It writes cert.pem and key.pem into OutDir and
+// returns their paths.
+func TLSLeaf(req TLSLeafRequest) (string, string, error) {
+	if strings.TrimSpace(req.OutDir) == "" {
 		return "", "", errors.New("an output directory is required (--out)")
 	}
-	normalized := make([]string, 0, len(names))
+	scope, dataDir, sharedDir, err := tlsLeafScope(req)
+	if err != nil {
+		return "", "", err
+	}
+	normalized := make([]string, 0, len(req.Names))
 	seen := map[string]struct{}{}
-	for _, name := range names {
+	for _, name := range req.Names {
 		name = strings.ToLower(strings.TrimSpace(name))
-		if err := validateTLSHost(name); err != nil {
-			return "", "", err
+		if nameErr := validateTLSHost(name, scope); nameErr != nil {
+			return "", "", nameErr
 		}
 		if _, ok := seen[name]; ok {
 			continue
@@ -62,7 +88,8 @@ func TLSLeaf(dataDir string, names []string, outDir string, sharedDir ...string)
 	if len(normalized) == 0 {
 		return "", "", errors.New("at least one --name is required")
 	}
-	state, err := openLocalCA(dataDir, sharedDir...)
+	outDir := req.OutDir
+	state, err := openLocalCA(dataDir, sharedDir)
 	if err != nil {
 		return "", "", err
 	}
@@ -86,6 +113,36 @@ func TLSLeaf(dataDir string, names []string, outDir string, sharedDir ...string)
 		return "", "", err
 	}
 	return certPath, keyPath, nil
+}
+
+// tlsLeafScope resolves one `tls leaf`'s name scope and CA directory. A lane
+// selection makes the lane record's declared host names the names the leaf may
+// carry, and the lane's own state directory the CA that signs it, so an
+// auxiliary service in a lane is signed by the CA every run in that lane loads.
+// Without a lane selection the returned scope is nil and the directory is the
+// caller's data directory, exactly as before.
+func tlsLeafScope(req TLSLeafRequest) (*laneHostScope, string, string, error) {
+	laneID := strings.TrimSpace(req.LaneID)
+	if laneID == "" {
+		if strings.TrimSpace(req.LaneRoot) != "" {
+			return nil, "", "", errors.New("--lane-root needs --lane-id: the root is where the named lane is read from")
+		}
+		return nil, req.DataDir, req.SharedDir, nil
+	}
+	lane, err := LoadLane(req.LaneRoot, laneID)
+	if err != nil {
+		return nil, "", "", err
+	}
+	// The lane's own CA is the one every run joined to the lane loads: the lane
+	// hands its state directory to those runs as --shared-dir, so the CA is
+	// <state-dir>/ca, not a second trust root beside it. An explicit --shared-dir
+	// still names the directory, because that is the flag a co-resident harness
+	// already passes.
+	sharedDir := strings.TrimSpace(req.SharedDir)
+	if sharedDir == "" {
+		sharedDir = lane.StateDir
+	}
+	return laneHostScopeFor(lane.LaneID, lane.Hostnames), req.DataDir, sharedDir, nil
 }
 
 // tlsCAStateDir is the one decision about where a CA lives, for a run and for

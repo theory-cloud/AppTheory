@@ -31,7 +31,10 @@ ambiguous:
 
 The owned root is the caller's declaration, not a guess: a run-scratch root is
 the state directory the harness created, and build output is owned by the tree
-that produces it.
+that produces it. Where a script owns one directory inside a shared one -
+a row's own scratch inside the harness state directory - the root it proves is
+that directory, not the shared tree around it, because the proof walks the root
+and a shared tree grows without bound.
 """
 
 from __future__ import annotations
@@ -48,6 +51,7 @@ __all__ = [
     "owned_root",
     "owned_work_root",
     "remove_file",
+    "remove_owned_directory",
     "remove_tree",
     "resolve_owned_target",
 ]
@@ -227,6 +231,58 @@ def remove_tree(
     _widen_for_removal(resolved)
     shutil.rmtree(resolved)
     return resolved
+
+
+def remove_owned_directory(
+    directory: str | os.PathLike[str],
+    root: str | os.PathLike[str],
+    *,
+    label: str = "owned directory",
+) -> Path:
+    """Recursively delete a directory the caller owns outright, proving it alone.
+
+    `remove_tree` proves the *root* before it deletes, and on a shared state
+    directory that proof walks everything the directory holds: every other row's
+    work, every scratch left behind by an earlier run, every published handler.
+    A row that only ever wrote one child of it then pays for - and, when another
+    row removes something mid-walk, fails on - state it does not own.
+
+    Here the directory is what the caller owns: it was created for this row
+    alone. The proof covers that directory and nothing beside it, and the delete
+    stays confined to it. `root` names the directory it must be a child of, so a
+    caller cannot fall back to naming a shared tree, and no part of `root` is
+    read.
+
+    The refusals are the ones a root is held to: a symlink, `/`, `$HOME`, the
+    working directory, a path that contains one of those, and a git checkout -
+    here, or anywhere beneath. A delete that fails reports the failure.
+    """
+    root_path = _canonical(_absolute(root, "owned root"))
+    directory_input = _absolute(directory, label)
+    if directory_input.is_symlink():
+        raise UnsafeCleanup(f"{label} {directory_input} is a symlink; a link is never followed or deleted")
+    path = _canonical(directory_input)
+    if path == root_path:
+        raise UnsafeCleanup(f"{label} {path} is the owned root itself, not a directory of its own")
+    if path.parent != root_path:
+        raise UnsafeCleanup(f"{label} {path} is not a directory of the owned root {root_path}")
+    for name, protected in _protected().items():
+        if path == protected:
+            raise UnsafeCleanup(f"{label} {path} is {name}")
+        if path in protected.parents:
+            raise UnsafeCleanup(f"{label} {path} contains {name} {protected}")
+    if (path / ".git").exists():
+        raise UnsafeCleanup(f"{label} {path} is a git checkout; its history is not cleanup state")
+    contained = contained_checkout(path)
+    if contained is not None:
+        raise UnsafeCleanup(f"{label} {path} contains the git checkout {contained}; an owned directory never carries one")
+    if not path.exists():
+        return path
+    if not path.is_dir():
+        raise UnsafeCleanup(f"{label} {path} is not a directory; a recursive delete needs a directory target")
+    _widen_for_removal(path)
+    shutil.rmtree(path)
+    return path
 
 
 def remove_file(
