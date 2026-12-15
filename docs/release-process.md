@@ -23,20 +23,26 @@ No branch may skip a leg of that cycle. `premain` only receives `staging`, `main
    `release-please-config.json` with `.release-please-manifest.json`). Its `release_created` output is the
    only authority on whether a release happened this run, and its `tag_name` and `version` outputs are the
    only names the later jobs use. Both configs set `"draft": true`, so what Release Please creates is a draft.
-2. **A separate job builds deterministically.** `build-assets` runs
-   `bash scripts/build-release-assets.sh "$(./scripts/read-version.sh)" dist`. That script refuses a workspace
-   that is not the hosted runner's own clean checkout standing on `RELEASE_COMMIT`, takes `SOURCE_DATE_EPOCH`
-   from that commit rather than the clock, clears only its owned `dist/` output root (through
-   `scripts/lib/cleanup-safety.sh`), and runs `scripts/verify-version-alignment.sh`, `make build`,
-   `scripts/generate-checksums.sh` and `scripts/render-release-notes.sh`. The bundle leaves the job as a
-   workflow artifact; nothing is published from it.
+2. **A separate job builds deterministically, at the release's commit.** `build-assets` checks out the commit
+   the release is bound to (the `release-please` job's `release_commit`) as the release tree, proves it with
+   `scripts/verify-release-tree.sh`, and runs
+   `bash "$RELEASE_DEFINITION_DIR/scripts/build-release-assets.sh" --release-tree "$GITHUB_WORKSPACE"
+   "$(./scripts/read-version.sh)" dist`. That script refuses a release tree that is not the hosted runner's own
+   clean checkout standing on the release commit, takes `SOURCE_DATE_EPOCH` from that commit rather than the
+   clock, clears only its owned `dist/` output root (through `scripts/lib/cleanup-safety.sh`), and runs that
+   tree's `scripts/verify-version-alignment.sh`, `make build`, `scripts/generate-checksums.sh` and
+   `scripts/render-release-notes.sh`. The bundle leaves the job as a workflow artifact; nothing is published
+   from it.
 3. **One small, tested script fills the draft, proves its bytes while it is still a draft, and publishes.**
-   `publish` runs `scripts/verify-release-draft-target.sh`, then `scripts/publish-draft-release-assets.sh`,
-   then `scripts/publish-go-module-tags.sh` with `scripts/verify-go-module-tags.sh`, then
-   `scripts/verify-published-release-tag.sh`.
+   `publish` stands on the release tree, proves the released tree's recorded evidence
+   (`scripts/evidence/verify-gate.sh --root "$GITHUB_WORKSPACE"`), runs
+   `scripts/verify-release-draft-target.sh <tag> <base-branch>` (the three proofs, naming the release commit),
+   then `scripts/publish-go-module-tags.sh` with `scripts/verify-go-module-tags.sh`,
+   `scripts/publish-draft-release-assets.sh`, and `scripts/verify-published-release-tag.sh` - all at that commit.
 4. **The lane rehearses itself on every pull request.** `ci.yml`'s `Release publish rehearsal` job runs the
-   lane's own publish steps against a stubbed GitHub, so the pull request that breaks the lane fails there and
-   not at a release.
+   lane's own publish steps against a stubbed GitHub, in the state a release strands in as well as the ordinary
+   push: a merged, tagged release pull request with no release and a run commit that is not its merge commit, and
+   the three twins that prove the binding refuses everything else.
 5. **The stable lane hands docs to `pages.yml`.** `pages-dispatch` dispatches the deploy at the published
    stable tag, because a release published with the default `GITHUB_TOKEN` cannot trigger another workflow by
    event.
@@ -45,9 +51,9 @@ The jobs are ordered by what they are allowed to touch:
 
 | Job | What it runs | The only thing it may change |
 | --- | --- | --- |
-| `release-please` | the missing-release recovery step, branch version sync, the release supply chain, the workflow invariants, the released commit's recorded evidence, Release Please, `scripts/verify-release-publish-postcondition.sh`, and the step that names the release and the action | the label on one merged release pull request (recovery only) |
-| `build-assets` | `scripts/build-release-assets.sh` | `dist/` inside the hosted runner, and the uploaded artifact |
-| `publish` | `scripts/verify-release-draft-target.sh`, `scripts/publish-draft-release-assets.sh`, `scripts/publish-go-module-tags.sh`, `scripts/verify-go-module-tags.sh`, `scripts/verify-published-release-tag.sh` | the draft's assets, its publication, and the two Go module tags |
+| `release-please` | the missing-release recovery step, branch version sync, the release supply chain, the workflow invariants, Release Please, `scripts/verify-release-publish-postcondition.sh`, and the step that proves the draft and names the release commit and the action | the label on one merged release pull request (recovery only) |
+| `build-assets` | `scripts/verify-release-tree.sh`, `scripts/build-release-assets.sh --release-tree` | `dist/` inside the hosted runner, and the uploaded artifact |
+| `publish` | `scripts/verify-release-draft-target.sh`, `scripts/evidence/verify-gate.sh --root`, `scripts/publish-go-module-tags.sh`, `scripts/verify-go-module-tags.sh`, `scripts/publish-draft-release-assets.sh`, `scripts/verify-published-release-tag.sh` | the draft's assets, its publication, and the two Go module tags |
 
 `build-assets` and `publish` run only when the `release-please` job's `Name the release and the action` step
 reported `action=publish`. Both workflows share one concurrency group, `release-publisher-<repository>`, with
@@ -93,6 +99,15 @@ exactly one action.
 | a draft | the publish job fills it, proves the uploaded bytes against the build, publishes, verifies the published tag, and creates the Go module tags create-only |
 | a published release | the lane verifies it and changes nothing |
 
+**The commit a release belongs to is the release's, not the run's.** Release Please binds a release to the merge
+commit of the merged release pull request: `buildRelease` sets the release's `sha` to that merge commit, and
+`createRelease` posts it as `target_commitish`. This repository's own history confirms it - `v7.9.0-rc` sits on
+the merge of #1415, `v7.9.0` on the merge of #1417 - and it is why a `workflow_dispatch` run, which stands at the
+head of the branch it was dispatched at, is not standing on the release's commit. The head moves; the release
+merge does not. Everything the lane judges about a release is therefore read from the release: the draft's
+`targetCommitish`, the merged release pull request's `mergeCommit`, and the version that commit's tree records in
+`VERSION`. The release's commit is asserted *to be* that merge, and never to be `github.sha`.
+
 **Nothing.** Release Please creates a release only from a push that changes the channel's manifest, which is the
 merge of the generated release pull request - so "only a release merge publishes" is true without a classifier.
 `scripts/verify-release-publish-postcondition.sh <prerelease|stable> <release_created> [tag_name]` runs
@@ -112,12 +127,36 @@ already exists, it says so and changes nothing. If no merged release pull reques
 either label, it fails by name, because then there is no release to recover and the promotion has not merged a
 release pull request for that version.
 
-**A draft.** The publish job fills it. `scripts/verify-release-draft-target.sh <tag> <commit>` runs first and
-passes only for a draft whose `targetCommitish` resolves to this run's commit; then
-`scripts/publish-draft-release-assets.sh` walks the seven steps above; then `scripts/publish-go-module-tags.sh`
-creates the root `v<version>` tag and the nested `cdk-go/apptheorycdk/v<version>` tag create-only at that commit
-(never moving a ref) and `scripts/verify-go-module-tags.sh` proves both modules resolve at the exact version;
-then `scripts/verify-published-release-tag.sh <tag> <commit> <dist-dir>` re-checks the published release, its
+**A draft.** The publish job fills it, at the commit the draft names.
+`scripts/verify-release-draft-target.sh <tag> <base-branch>` runs first, in the job that decides to publish and
+again in the job that publishes, and proves three things before anything is built or uploaded:
+
+- the draft's `targetCommitish` is the `mergeCommit` of the merged release pull request on the release-please
+  branch - found by the config's title pattern (`fix(premain): release <version>`, `fix(main): release
+  <version>`), its base branch and its release-please label;
+- that commit's tree records the draft's version in `VERSION`;
+- the tag the draft carries is `v<that version>`.
+
+The commit those proofs name is the run's `release_commit`, and the jobs act on it: `build-assets` and `publish`
+check that commit out as **the release tree** and stand on it, `scripts/lib/release-tree.sh` proves it (standing
+on the release commit, clean, a disposable runner workspace, recording the version being released) before
+`scripts/build-release-assets.sh --release-tree` clears `dist/` and builds, the released tree's own records are
+verified with `scripts/evidence/verify-gate.sh --root "$GITHUB_WORKSPACE"` before anything is published, and
+`scripts/publish-draft-release-assets.sh` fills the draft, proves its uploaded bytes while it is still a draft,
+and publishes with `gh release edit --target <that commit> --draft=false`.
+
+The scripts are a different matter from the facts, and the lane keeps them apart. `scripts/*.sh` come from the
+commit the run stands at (`github.sha`), materialized outside the release tree into
+`$RUNNER_TEMP/release-lane-<run>-<attempt>-<job>` (`RELEASE_DEFINITION_DIR`), because a release a recovery fills
+may predate every script the repair added - the RC at `f2bedd64` carries none of them - and a lane may not take
+its own code from the tree it is recovering. On the push that merges a release pull request the run's commit and
+the release's commit are the same commit, and the same steps run against the same tree.
+
+Then `scripts/publish-go-module-tags.sh` creates the root `v<version>` tag and the nested
+`cdk-go/apptheorycdk/v<version>` tag create-only at the release commit (never moving a ref), with
+`RELEASE_TREE` naming the release tree so the refs are created in the checkout whose `origin` is this repository,
+and `scripts/verify-go-module-tags.sh` proves both modules resolve at the exact version; then
+`scripts/verify-published-release-tag.sh <tag> <release-commit> <dist-dir>` re-checks the published release, its
 target commit and every asset's bytes.
 
 **Published.** The lane verifies and changes nothing. `scripts/verify-published-release-tag.sh` judges the tag,
@@ -131,9 +170,12 @@ through the release train. `v7.9.0` is a released example: it carries five asset
 
 The three situations are named once per run, in `release-please`'s `Name the release and the action` step, and
 the naming happens in the step that acts on it: `scripts/verify-release-draft-target.sh` passing means
-`action=publish`; otherwise `scripts/verify-published-release-tag.sh` must pass, which means `action=verify`; if
-neither passes the run fails by name and says to run the workflow again. There is no classifier script and no
-state vocabulary - only those two verifiers and their answers.
+`action=publish` and names the release commit; a missing release (exit 10) or a published one (exit 11) means
+`scripts/verify-published-release-tag.sh <tag> -` must pass, which means `action=verify` - it takes the
+release's own commit and proves the same binding, so a happy published release is not reported as damaged just
+because the run is standing at a later head; any other refusal fails the run by name instead of falling through
+to the published check. There is no classifier script and no state vocabulary - only those two verifiers and
+their answers.
 
 ### Recovering a missing release
 
@@ -144,8 +186,7 @@ gh workflow run prerelease.yml --repo theory-cloud/AppTheory --ref premain
 ```
 
 The stable equivalent is `gh workflow run release.yml --repo theory-cloud/AppTheory --ref main`. Neither
-dispatch takes an input: a dispatch is the recovery, and it acts on the version its own manifest records and on
-its own `github.sha`.
+dispatch takes an input: a dispatch is the recovery, and it acts on the version its own manifest records.
 
 Two things must be true of `premain` when that run starts:
 
@@ -153,14 +194,35 @@ Two things must be true of `premain` when that run starts:
   recovery step, by `scripts/verify-release-publish-postcondition.sh` and by the rehearsal to decide which
   version is due. A `premain` whose manifest records a later candidate recovers that candidate instead; a
   `premain` that records no version fails before release state is touched.
-- **the workflow definition carrying the fix is on `premain`.** A dispatch runs the workflow file at the ref it
-  names, so the repair has to be merged there first. A re-run is not a substitute: it reuses the workflow
-  definition from the original run's commit and cannot carry a fix.
+- **the workflow definition carrying the fix is on `premain`, and it must carry the release's own commit
+  binding.** A dispatch runs the workflow file at the ref it names, so the repair has to be merged there first.
+  A re-run is not a substitute: it reuses the workflow definition from the original run's commit and cannot
+  carry a fix. A definition that asserts the release's commit is the run's commit cannot complete a recovery at
+  all, and fails closed - which is what `v7.10.0-rc` did.
 
-The run then does one of the three things above: it creates the release through Release Please (the recovery
-step reset the release pull request's label), or it completes the existing draft, or - if the release is already
-published - it verifies it and changes nothing. Do not create a manual tag, do not publish a different head, and
-do not retag a tag that points elsewhere.
+What the run does, in the state `v7.10.0-rc` is actually in (checked against the repository, not assumed):
+
+| Fact | Value |
+| --- | --- |
+| merged release pull request | #1422, `fix(premain): release 7.10.0-rc`, labelled `autorelease: tagged` |
+| its merge commit | `f2bedd64` |
+| release for `v7.10.0-rc` | none (`gh release view v7.10.0-rc`, 404) |
+| tag `v7.10.0-rc` | none (`refs/tags/v7.10.0-rc`, 404) |
+| the dispatch run's commit | the head of `premain` when it runs - **not** `f2bedd64`, which no later run stands on |
+
+So: the recovery step finds the merged, tagged release pull request, proves its merge commit records `7.10.0-rc`,
+and moves it back to `autorelease: pending`; Release Please re-creates the release as a draft **bound to
+`f2bedd64`**, the merge commit of that pull request, because that is the commit a release belongs to; the draft
+proof reads that target, proves it is the recorded release merge whose tree records `7.10.0-rc`, and the lane
+checks `f2bedd64` out as the release tree, builds there, publishes there, and the tag lands on `f2bedd64`. The
+run's own commit supplies the scripts and nothing else about the release.
+
+That is why "run it again" works now and did not before: the release a recovery re-creates is never at the head
+of the branch dispatched at, so a lane that compared the two could not fill it on any run, ever. A published
+release is likewise verified at its own commit (`scripts/verify-published-release-tag.sh <tag> -`), so a second
+dispatch after publication reports what is true instead of damage.
+
+Do not create a manual tag, do not publish a different head, and do not retag a tag that points elsewhere.
 
 ### Why there is no state machine
 
@@ -175,13 +237,13 @@ the thing that observes it.
 | `scripts/classify-release-state.sh` | A publication never guessed what GitHub held for the expected tag, and an unreadable or ambiguous answer failed closed instead of being read as absence | The two verifiers the `Name the release and the action` step runs: `scripts/verify-release-draft-target.sh` passes only for a draft targeting this commit, `scripts/verify-published-release-tag.sh` passes only for a published release at this commit, and anything else fails by name. The vocabulary is gone; each script asks its one question of one `gh release view` and refuses when it cannot read it |
 | `scripts/recover-release-publish.sh` | A stranded release could be completed without hand-running `gh` | Two write paths, both inside the job that acts: the label reset in `Recover missing current <channel> Release Please state` (nothing) and `scripts/publish-draft-release-assets.sh` (draft), which re-uploads with `--clobber`, re-verifies and publishes. A published release needs neither |
 | `scripts/diagnose-release-state.sh` | A read-only account of where a failed publication stood | `gh release view <tag> --json tagName,isDraft,targetCommitish,assets` and `gh release download` show exactly the facts the lane judges, and the lane's refusals name them. `scripts/verify-published-release-tag.sh <tag> <commit> [dist-dir]` is the read-only verdict on a published release |
-| `scripts/resolve-release-commit.sh` | A dispatch could not act on a commit other than the ref head without saying so | Nothing needs resolving, because no run acts on a commit it is not standing on: the lane acts on `github.sha`, and a missing-release recovery acts on the manifest's version rather than on a commit. The draft's `targetCommitish` must already name this run's commit, which `scripts/verify-release-draft-target.sh` asserts before anything is built or uploaded |
+| `scripts/resolve-release-commit.sh` | A dispatch could not act on a commit other than the ref head without saying so | Turning that inside out: a *caller* may never name the commit, and the lane never assumes the run's commit is the release's. Release Please binds a release to the merged pull request's merge commit, so a missing-release recovery produces a release at a commit the run is not standing on - and the lane takes it from the release. `scripts/verify-release-draft-target.sh <tag> <base-branch>` proves three things before anything is built (the draft's target is that merge commit; its tree records the draft's version; the tag is `v<version>`), names the commit, and the jobs check it out, build at it and publish at it. There is still no dispatch input, no commit resolution from a caller, and no second opinion about which commit a release belongs to: the release is the only source of that fact |
 | `scripts/verify-release-dispatch-inputs.sh` | `tag_name` had to equal the `VERSION` of the commit the run acts on, and to be that lane's tag shape, before any release state was read | There is no input to reconcile. The tag is `v` + the version the channel's manifest records, or Release Please's own `tag_name` output; `scripts/verify-release-publish-postcondition.sh` refuses a created release whose tag is not `v` + the manifest version, and both release verifiers refuse a release whose `tagName` is not the tag the run acts on |
 | `scripts/publish-release-assets.sh` | A build and a publish from the immutable source, deterministically, with an exact asset set and a byte comparison | Split along the line that fails differently. `scripts/build-release-assets.sh` builds (hosted-runner workspace at `RELEASE_COMMIT`, clean tree, `SOURCE_DATE_EPOCH` from the commit, owned `dist/` only) in the `build-assets` job; `scripts/publish-draft-release-assets.sh` uploads, asserts the set in both directions, compares bytes as a draft and again after publication, and publishes. `scripts/test-publish-draft-release-assets.sh` controls it, and the rehearsal runs both halves |
 | `scripts/publish-release-tag.sh` | A release tag was created create-only and never moved | Release Please creates the tag with the release, and publication pins it with `gh release edit --target <commit>`. The create-only ref discipline that remains is the Go module tags: `scripts/publish-go-module-tags.sh` refuses a ref that points elsewhere and keeps a same-commit ref, and `scripts/verify-go-module-tags.sh` proves both modules resolve at the exact version |
-| dispatch input `release_commit` | A recovery acted on the recorded release merge rather than on whatever the ref had advanced to | The missing-release recovery acts on a version, not a commit: it moves the merged release pull request's label, so the branch head is irrelevant. A draft is completed wherever the run's `github.sha` is, and only after the draft's own `targetCommitish` has been proved to be that commit |
+| dispatch input `release_commit` | A recovery acted on the recorded release merge rather than on whatever the ref had advanced to | The need was real; the input was the wrong answer, because it let a caller assert a commit the lane could not check. The lane now derives that commit from the release itself and proves it, so the recovery still acts on the recorded release merge - the only commit a re-created release can be at - with nothing supplied by the caller. `scripts/verify-release-workflows.sh` bans `inputs.release_commit` by name and requires the derivation |
 | dispatch input `tag_name` | A recovery could not pick a tag independently of the tree it acts on | The tag is derived and never supplied: `v` + the channel's manifest version, or Release Please's `tag_name`, reconciled by `scripts/verify-release-publish-postcondition.sh` before any asset job runs |
-| `RELEASE_DEFINITION_DIR`, the definition tree materialized into `$RUNNER_TEMP`, and the definition/release two-tree split | A recovery could execute a fixed release script while acting on an older commit; without it, a run against a merged release whose own tree predates the scripts it invokes died at `scripts/...: No such file or directory` (exit 127) | There is no dispatch naming an older commit, so the run's tree is the tree it publishes and the two roles collapse into one. The requirement it encoded survives as the recovery's precondition: the fix must be on the branch the recovery is dispatched at (see Recovering a missing release), the one place the workflow definition and the release tree are guaranteed to agree. No release script comes from any commit other than `github.sha`, and the rehearsal runs the workflow's own `run:` blocks from the tree under test |
+| A second tree, as anything other than `$RUNNER_TEMP` materialization of this run's own tree | The release commit is not always the run's commit, so the lane must run its own scripts against another tree's facts | This survived, in the narrowest form that works. The scripts come from `github.sha` - materialized by the lane's own step into `$RUNNER_TEMP/release-lane-<run>-<attempt>-<job>`, never into the workspace - and every fact about the release comes from the release tree, which is the workspace. What was removed is everything that made the old split dangerous: no *listing* of required paths (a checkout of the commit cannot drift from that commit), no required-script inventory, no second publication path, and no caller-named commit. What was proved is what the build needs: `scripts/lib/release-tree.sh` refuses a tree that is not the release commit, is not clean, is not a disposable runner workspace, or does not record the version being released - and `scripts/verify-release-tree.sh` runs that same guard as its own step, so the rehearsal executes it against a release tree whose commit is not the run's |
 
 ### The token rule
 
