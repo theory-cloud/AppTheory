@@ -40,9 +40,11 @@ No branch may skip a leg of that cycle. `premain` only receives `staging`, `main
    then `scripts/publish-go-module-tags.sh` with `scripts/verify-go-module-tags.sh`,
    `scripts/publish-draft-release-assets.sh`, and `scripts/verify-published-release-tag.sh` - all at that commit.
 4. **The lane rehearses itself on every pull request.** `ci.yml`'s `Release publish rehearsal` job runs the
-   lane's own publish steps against a stubbed GitHub, in the state a release strands in as well as the ordinary
-   push: a merged, tagged release pull request with no release and a run commit that is not its merge commit, and
-   the three twins that prove the binding refuses everything else.
+   lane's own publish steps against a stubbed GitHub and a stubbed `go`, in the states a release strands in as well
+   as the ordinary push: a merged, tagged release pull request with no release and a run commit that is not its
+   merge commit; a draft at that commit with both module tags already there and no assets, which is the state run
+   49601923592 left; a publish job whose `go` never saw the pinned toolchain; and the three twins that prove the
+   binding refuses everything else.
 5. **The stable lane hands docs to `pages.yml`.** `pages-dispatch` dispatches the deploy at the published
    stable tag, because a release published with the default `GITHUB_TOKEN` cannot trigger another workflow by
    event.
@@ -58,6 +60,23 @@ The jobs are ordered by what they are allowed to touch:
 `build-assets` and `publish` run only when the `release-please` job's `Name the release and the action` step
 reported `action=publish`. Both workflows share one concurrency group, `release-publisher-<repository>`, with
 `cancel-in-progress: false`, so a queued run waits for a publication instead of cancelling it.
+
+### The toolchain the module probe runs on
+
+The publish job installs the repository's pinned Go as its first step, on both lanes, before anything in it can run
+`go`. That is not hygiene: `scripts/verify-go-module-tags.sh` proves resolution with `GOTOOLCHAIN=local` and
+`go mod download`, and `go.mod` declares `go 1.27` with `toolchain go1.27.5`, so a probe that runs at the hosted
+runner's own Go cannot resolve anything - and says so in the toolchain's own words. Run 49601923592 is the record:
+the recovery reset the label, Release Please re-created `v7.10.0-rc` at `f2bedd64`, the publish job proved the
+three proofs, checked `f2bedd64` out, verified its evidence, built and uploaded the assets and created both module
+tags at `f2bedd64` - and then failed the probe five times with `go: go.mod requires go >= 1.27 (running go 1.26.11;
+GOTOOLCHAIN=local)`, because `actions/setup-go` was declared in the two other jobs and not in `publish`. The tag was
+right; the toolchain was not there, and nothing in the repository could see it, because the rehearsal stubs `go`.
+`scripts/verify-release-workflows.sh` now reads each job's code surface - its own `run:` blocks and the scripts
+those run, following what they source - and fails **by name** any job that can reach `go` without declaring
+`actions/setup-go` with the pinned version before the step that reaches it. The pin is taken from `go.mod`'s own
+`toolchain` line rather than written into the verifier, so a module floor that moves without the runner moving
+fails on the pull request that moved it instead of at a release.
 
 ### The publish path
 
@@ -280,6 +299,12 @@ because a publisher that cannot read release state must not write. And
 - it clones the tree under test into a fixture, points `origin` at a bare repository of its own, deletes the
   clone's inherited tags so a created tag must be fresh, and stubs both external dependencies: `stub-gh` (release
   state in a JSON file) and the Go module proxy, whose one probe command is answered by `stub-go`;
+- it resolves each step's toolchain the way the runner does - the `go-version` of the last `actions/setup-go`
+  before that step in the same job, or the hosted runner's default (`1.26.11`) when the job installed none - and
+  hands it to `stub-go`, which refuses a module whose own `go.mod` needs a newer Go, in Go's own words. A publish
+  job that runs the probe without installing the pinned Go therefore fails here with the message the live run
+  produced, and the rehearsal names the toolchain as the cause rather than reporting a probe that "did not
+  resolve";
 - it builds the seven-asset fixture set from the channel's manifest version and asserts the end state from the
   stub's own records: still-a-draft is a failure, and the carried asset names must equal the rehearsed build,
   byte for byte - so a lane that runs but publishes nothing fails.
@@ -723,8 +748,10 @@ release states and one action each; everything else here is a precondition, not 
      nothing to recover and the train, not the release, needs attention.
    - **A draft.** Run the workflow again. The publish job proves the draft targets this run's commit, re-uploads
      every asset with `--clobber`, asserts the exact set, compares the bytes while the release is still a draft,
-     publishes, verifies the published tag, and creates the two Go module tags create-only. A draft left by a
-     partial run is completed by this, and no state vocabulary is needed to decide that.
+     publishes, verifies the published tag, and creates the two Go module tags create-only - keeping a tag an
+     earlier run already created at that commit, and never moving one. A draft left by a partial run is completed
+     by this, and no state vocabulary is needed to decide that. This is the state run 49601923592 left: a draft at
+     `f2bedd64` with no assets and both module tags already there.
    - **A published release.** Nothing to do. Run the workflow again only to verify: the lane's final
      `scripts/verify-published-release-tag.sh` compares the published tag, the target commit and every asset's
      bytes, and `scripts/verify-go-module-tags.sh` proves both module tags resolve. Nothing is uploaded and

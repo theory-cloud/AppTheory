@@ -309,6 +309,162 @@ for channel, token_steps in token_steps_by_lane.items():
             "matcher that stopped matching verifies nothing, so it fails this verifier instead of passing silently)"
         )
 
+# --- every job that can reach `go` declares the pinned toolchain --------------
+#
+# The token property above is stated per step, because a token is a property of
+# what a step runs. A toolchain is not: it is installed once for a job and is in
+# effect for every step after it, so this property is stated per job.
+#
+# Run 49601923592 is why it is stated at all. The publish job created both module
+# tags at the release commit and then failed the probe five times with the same
+# answer:
+#
+#   go: go.mod requires go >= 1.27 (running go 1.26.11; GOTOOLCHAIN=local)
+#
+# `actions/setup-go` with the pinned version was declared in the release-please
+# and build-assets jobs and not in `publish`, which runs
+# `scripts/verify-go-module-tags.sh` - a probe that sets GOTOOLCHAIN=local and
+# calls `go mod download`, and so ran at the hosted runner's default Go. The
+# rehearsal could not catch it either: it stubs `go`.
+#
+#   * the pinned version is read from `go.mod`'s own `toolchain` line, so a
+#     module floor that moves without the runner moving fails here, on the pull
+#     request, instead of at a release;
+#   * a job that can reach `go` - directly in a `run:` block, or through a script
+#     it runs that calls `go`, resolved by path and read by contents, following
+#     the files those scripts source - must declare `actions/setup-go` with that
+#     exact version in a step **before** the first step that can reach it. A job
+#     that runs `go` without it fails this verifier **by name**.
+#
+# The matcher is an invocation, not a parser: anything that reads as a `go`
+# command counts, so the cost of a false positive is one setup step in a job that
+# merely mentions one, and the failure it prevents is a release that cannot
+# resolve its own tags.
+GO_INVOCATION = re.compile(
+    r"(?<![A-Za-z0-9_.-])go[ \t]+(?:mod|build|test|list|version|env|install|run|work|toolchain|vet|generate)\b"
+)
+SOURCE_LINE = re.compile(r"(?m)^[ \t]*(?:source|\.)[ \t]+(\"[^\"]+\"|'[^']+'|[^\s;|&]+)")
+SETUP_GO_ACTION = "actions/setup-go@"
+
+# The lane's scripts live under scripts/; scanning there keeps the closure walk
+# off generated trees and third-party packages.
+REPO_SCRIPTS = tuple(sorted(str(path) for path in Path("scripts").rglob("*.sh")))
+
+
+def pinned_go_version() -> str:
+    """The toolchain `go.mod` itself declares, which is what the runner must install."""
+    text = read_text("go.mod")
+    toolchain = re.search(r"(?m)^toolchain go([0-9][0-9A-Za-z.]*)[ \t]*$", text)
+    if toolchain:
+        return toolchain.group(1)
+    floor = re.search(r"(?m)^go ([0-9][0-9.]*)[ \t]*$", text)
+    if floor:
+        return floor.group(1)
+    raise SystemExit(
+        "release-workflows: FAIL (go.mod declares neither a `toolchain` nor a `go` version, so the pinned "
+        "runner toolchain cannot be derived and no job's toolchain can be asserted)"
+    )
+
+
+def resolve_sourced_script(target: str, owner: str) -> str:
+    """The repo-relative script a `source` line names.
+
+    The lane writes the path through a variable - `${script_dir}/release/x.sh`,
+    `${script_tree}/scripts/y.sh` - so the variable is dropped and the remaining
+    tail is matched against the repository's own scripts. A target that resolves
+    to nothing, or to more than one file, fails closed: a verifier that silently
+    stopped reading a script would say PASS about code it never read.
+    """
+    tail = re.sub(r"\$\{[^}]*\}/?", "", target.strip("\"'"))
+    if not tail:
+        raise SystemExit(
+            f"release-workflows: FAIL ({owner} sources {target!r}, whose path carries no file name; the "
+            "verifier cannot read the script and will not assume it reaches nothing)"
+        )
+    matches = [path for path in REPO_SCRIPTS if path == tail or path.endswith("/" + tail)]
+    if len(matches) != 1:
+        raise SystemExit(
+            f"release-workflows: FAIL ({owner} sources {target!r}, which resolves to {matches or 'no file'} "
+            "under scripts/; the verifier reads every script a lane step can reach and will not guess)"
+        )
+    return matches[0]
+
+
+SCRIPT_CLOSURES = {}
+
+
+def script_closure(path: str) -> tuple:
+    """The script and every script it sources, transitively."""
+    if path in SCRIPT_CLOSURES:
+        return SCRIPT_CLOSURES[path]
+    seen = []
+    pending = [path]
+    while pending:
+        current = pending.pop(0)
+        if current in seen:
+            continue
+        seen.append(current)
+        for target in SOURCE_LINE.findall(read_text(current)):
+            resolved = resolve_sourced_script(target, current)
+            if resolved not in seen:
+                pending.append(resolved)
+    SCRIPT_CLOSURES[path] = tuple(seen)
+    return SCRIPT_CLOSURES[path]
+
+
+def setup_go_version(step: str) -> str:
+    """The go-version one step's actions/setup-go declares, or "" when it declares none."""
+    if SETUP_GO_ACTION not in step:
+        return ""
+    match = re.search(r"(?m)^[ \t]*go-version:[ \t]*[\"']?([0-9][0-9A-Za-z.]*)", step)
+    return match.group(1) if match else ""
+
+
+PINNED_GO = pinned_go_version()
+toolchain_jobs = {}
+for workflow, channel in RELEASE_LANES:
+    for job, job_body in job_blocks(read_text(workflow)).items():
+        steps = workflow_steps(job_body)
+        reaching = -1
+        reaching_step = ""
+        reaching_evidence = ""
+        for index, (step_name, step) in enumerate(steps):
+            reason = ""
+            run_body = step_run_body(step)
+            if run_body and GO_INVOCATION.search(run_body):
+                reason = "its own run block calls go"
+            else:
+                for script in scripts_a_step_runs(step):
+                    if not Path(script).is_file():
+                        continue
+                    if any(GO_INVOCATION.search(read_text(member)) for member in script_closure(script)):
+                        reason = f"it runs {script}, which calls go"
+                        break
+            if reason:
+                reaching = index
+                reaching_step = step_name
+                reaching_evidence = reason
+                break
+        if reaching < 0:
+            continue
+        declared = [
+            version
+            for _, step in steps[:reaching]
+            if SETUP_GO_ACTION in step
+            for version in (setup_go_version(step),)
+            if version
+        ]
+        if PINNED_GO not in declared:
+            raise SystemExit(
+                f"release-workflows: FAIL (the {channel} lane's {job} job runs go - {reaching_evidence}, at "
+                f"the step {reaching_step!r} - and no step before it declares actions/setup-go with "
+                f"go-version \"{PINNED_GO}\" (the setup-go versions declared before that step: "
+                f"{', '.join(declared) if declared else 'none'}); the hosted runner's default Go is older "
+                "than go.mod's floor, which is how run 49601923592 created the module tags and then failed "
+                "the probe five times)"
+            )
+        toolchain_jobs.setdefault(channel, []).append((job, reaching_step))
+
 # --- the lane's shape: three jobs, one publication path ----------------------
 #
 # Release Please creates the release, one job builds its bytes, one job fills the
@@ -2008,6 +2164,12 @@ subprocess.run(["bash", "scripts/verify-release-generated-messages.sh"], check=T
 print(
     "release-workflows: PASS (GH_TOKEN asserted on "
     + ", ".join(f"{len(steps)} {channel} release steps" for channel, steps in token_steps_by_lane.items())
-    + f"; {len(LANE_SCRIPTS)} lane scripts resolved by path and read by contents)"
+    + f"; {len(LANE_SCRIPTS)} lane scripts resolved by path and read by contents; "
+    + f"go-version \"{PINNED_GO}\" declared by every job that can reach go: "
+    + "; ".join(
+        f"{channel} " + ", ".join(f"{job} ({step})" for job, step in jobs)
+        for channel, jobs in toolchain_jobs.items()
+    )
+    + ")"
 )
 PY
