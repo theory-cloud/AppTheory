@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""A stubbed `go` for the release rehearsal.
+
+The lane's last publish step creates the Go module tags and then proves they
+resolve through the module proxy:
+
+    go mod download -json github.com/theory-cloud/apptheory/v7@v7.10.0-rc
+
+A pull request cannot reach the Go proxy, and reaching it would make the
+rehearsal depend on a network and on a tag that does not exist yet. This answers
+the one command the verifier issues, using the commit the rehearsal pushed into
+its sandboxed origin, so the step's own contract is exercised: the module path,
+the version, and the ref and commit the proxy would report.
+
+Only `mod download -json` and `version` are answered. Anything else is a refusal,
+because a stub that pretends to be Go would hide a change in how the lane calls
+it.
+"""
+
+import json
+import os
+import pathlib
+import sys
+import tempfile
+
+COMMIT = os.environ.get("STUB_GO_COMMIT", "")
+ROOT_MODULE = os.environ.get("STUB_GO_ROOT_MODULE", "github.com/theory-cloud/apptheory/v7")
+CDK_MODULE = os.environ.get("STUB_GO_CDK_MODULE", "github.com/theory-cloud/apptheory/cdk-go/apptheorycdk")
+
+
+def fail(message: str) -> None:
+    sys.stderr.write(f"stub-go: {message}\n")
+    raise SystemExit(2)
+
+
+def go_mod_file(module: str) -> str:
+    handle, path = tempfile.mkstemp(prefix="stub-go-mod-")
+    with os.fdopen(handle, "w", encoding="utf-8") as stream:
+        stream.write(f"module {module}\n\ngo 1.27.5\n")
+    return path
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        fail("no command")
+    if argv[0] == "version":
+        print("go version go1.27.5 darwin/arm64")
+        return 0
+    if argv[0] == "mod" and len(argv) >= 3 and argv[1] == "download":
+        spec = argv[-1]
+        if "@" not in spec:
+            fail(f"expected module@version, got {spec!r}")
+        module, version = spec.rsplit("@", 1)
+        is_cdk = "apptheorycdk" in module
+        is_root = module == ROOT_MODULE or module.rstrip("/").endswith("/apptheory/v7")
+        if not (is_cdk or is_root):
+            fail(f"unknown module {module!r}")
+
+        # The ref the proxy records for a nested module tag is the tag itself;
+        # for the root module it is the release tag. This mirrors what
+        # verify-go-module-tags.sh asks the proxy for.
+        if is_cdk:
+            expected_ref = f"refs/tags/cdk-go/apptheorycdk/{version}"
+        else:
+            expected_ref = f"refs/tags/{version}"
+
+        payload = {
+            "Path": module,
+            "Version": version,
+            "Origin": {"Hash": COMMIT, "Ref": expected_ref},
+            "GoMod": go_mod_file(module),
+            "Sum": "",
+            "GoModSum": "",
+        }
+        print(json.dumps(payload))
+        return 0
+    fail(f"unsupported command {argv}")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

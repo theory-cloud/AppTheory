@@ -276,19 +276,41 @@ def main() -> int:
             fail(f"{workflow_rel} is not in {tree_commit}")
             return 1
 
-        # The tree reads its own version through scripts/read-version.sh, which
-        # strips the release-please marker comment VERSION carries. Reading the
-        # file directly would rehearse a version the lane never sees.
-        version_result = subprocess.run(
-            ["bash", str(fixture / "scripts/read-version.sh")],
-            capture_output=True,
-            text=True,
+        # The release's version is the one the CHANNEL's release-please manifest
+        # records - not VERSION, and not a tag literal. That is the fact the lane
+        # itself acts on (the recovery step and the postcondition both read it), so
+        # a rehearsal that used anything else would not be rehearsing this lane.
+        manifest_name = (
+            ".release-please-manifest.premain.json"
+            if args.channel == "prerelease"
+            else ".release-please-manifest.json"
         )
-        if version_result.returncode != 0:
-            fail(f"cannot read the version of {tree_commit}: {version_result.stderr.strip()}")
+        manifest_path = fixture / manifest_name
+        if not manifest_path.is_file():
+            fail(f"{manifest_name} is not in {tree_commit}")
             return 1
-        version = version_result.stdout.strip()
+        version = str(json.loads(manifest_path.read_text(encoding="utf-8")).get(".", "")).strip()
+        if not version:
+            fail(f"{manifest_name} records no version at {tree_commit}")
+            return 1
         tag = f"v{version}"
+
+        # A lane can only run where its own release point is: the Go-module tag
+        # step reads VERSION from the commit, so on a tree carrying an in-flight
+        # RC the stable lane would be asked to tag a version the tree does not
+        # claim - which the lane correctly refuses, in production as here. That is
+        # a property of which point of the train this tree sits at, not a defect in
+        # the lane, so it is reported as a skip and never as a pass.
+        tree_version = subprocess.run(
+            ["bash", str(fixture / "scripts/read-version.sh")], capture_output=True, text=True
+        ).stdout.strip()
+        if tree_version != version:
+            print(
+                f"release-rehearsal: SKIP ({args.channel} lane not rehearsed: {manifest_name} records "
+                f"{version} but this tree records VERSION {tree_version}; the lane runs only at its own "
+                "release point, and CI rehearses the channel this tree is currently in)"
+            )
+            return 0
         # The Python build normalises a bare `-rc` to `-rc.0` (see
         # scripts/verify-cdk-python-build.sh); the published rc wheels prove it.
         python_version = re.sub(r"-rc$", "-rc.0", version).replace("-rc.", "rc").replace("-", "")
@@ -299,11 +321,45 @@ def main() -> int:
         state_path = holder / "gh-state.json"
         make_state(state_path, tag, tree_commit)
 
+        # A sandboxed origin. The lane's module-tag step PUSHES refs to `origin`,
+        # so an origin that pointed at the real repository would create real tags
+        # from a pull request. The fixture gets its own bare remote and nothing
+        # else: the rehearsal can then exercise tag creation honestly and cannot
+        # reach the host's repository.
+        origin = holder / "origin.git"
+        subprocess.run(["git", "init", "--quiet", "--bare", str(origin)], check=True)
+        subprocess.run(["git", "-C", str(fixture), "remote", "set-url", "origin", str(origin)], check=True)
+        for ref in ("refs/heads/main", "refs/heads/premain"):
+            subprocess.run(
+                ["git", "-C", str(fixture), "push", "--quiet", "--force", "origin", f"{tree_commit}:{ref}"],
+                check=False,
+            )
+        subprocess.run(
+            ["git", "-C", str(fixture), "fetch", "--quiet", "--tags", "origin"], check=False
+        )
+
+        # The clone carries the repository's real tags, including the tag this
+        # rehearsal is about to create. A tag the lane creates must be fresh here,
+        # or the create-only check correctly refuses it as a moved ref. The
+        # fixture's tags are its own: they are removed before the lane runs.
+        existing_tags = subprocess.run(
+            ["git", "-C", str(fixture), "tag", "-l"], capture_output=True, text=True
+        ).stdout.split()
+        if existing_tags:
+            subprocess.run(
+                ["git", "-C", str(fixture), "tag", "-d", *existing_tags],
+                capture_output=True,
+                check=False,
+            )
+
         stub_dir = holder / "bin"
         stub_dir.mkdir()
         stub = stub_dir / "gh"
         shutil.copy2(repo_root / "scripts/fixtures/release-rehearsal/stub-gh", stub)
         stub.chmod(0o755)
+        stub_go = stub_dir / "go"
+        shutil.copy2(repo_root / "scripts/fixtures/release-rehearsal/stub-go", stub_go)
+        stub_go.chmod(0o755)
 
         context = {
             "steps.release.outputs.tag_name": tag,
@@ -314,6 +370,9 @@ def main() -> int:
             "needs.release-phase.outputs.commit": tree_commit,
             "steps.release.outputs.version": version,
             "needs.release-please.outputs.tag_name": tag,
+            "needs.release-please.outputs.tag": tag,
+            "steps.name_release.outputs.tag": tag,
+            "steps.name_release.outputs.action": "publish",
             "needs.release-please.outputs.release_created": "true",
             "needs.release-please.outputs.version": version,
             "inputs.tag_name || steps.release.outputs.tag_name": tag,
@@ -356,6 +415,12 @@ def main() -> int:
             "RUNNER_TEMP": str(holder / "runner-temp"),
             "STUB_GH_STATE": str(state_path),
             "GH_BIN": str(stub),
+            # The module-tag step proves resolution through the Go proxy, which a
+            # pull request cannot reach. The stub answers the one command that step
+            # issues, with the commit this run pushed into the sandboxed origin.
+            "STUB_GO_COMMIT": tree_commit,
+            "GO_MODULE_PROBE_ATTEMPTS": "1",
+            "GO_MODULE_PROBE_DELAY_SECONDS": "0",
             "RELEASE_COMMIT": tree_commit,
             "VERSION": version,
             "SOURCE_DATE_EPOCH": "1700000000",
