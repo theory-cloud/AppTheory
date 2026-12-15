@@ -173,6 +173,21 @@ CASES = (
         "expect_release_commit_differs_from_run": False,
     },
     {
+        "name": "live-draft-with-module-tags",
+        "what": "the live state run 49601923592 left: a draft at the recorded merge with no assets and both module "
+        "tags already at that commit, so the run must bind to the draft, upload, verify its bytes, publish, verify "
+        "the tag - and keep the tags it finds",
+        "release_present": True,
+        "draft_target": "recorded",
+        "recorded_merge": "recorded",
+        "recorded_merge_version": "same",
+        "pr_label": "autorelease: tagged",
+        "expect": "pass",
+        "expect_label_reset": False,
+        "expect_release_commit_differs_from_run": True,
+        "module_tags_present": True,
+    },
+    {
         "name": "draft-not-the-recorded-merge",
         "what": "a draft whose target is not the recorded release merge",
         "release_present": True,
@@ -633,6 +648,32 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
             if existing_tags:
                 subprocess.run(["git", "-C", str(tree), "tag", "-d", *existing_tags], capture_output=True, check=False)
 
+        # The live state after run 49601923592: the release is a draft with no
+        # assets, and both Go module tags already exist at the release commit. The
+        # run must keep them - creating, or worse moving, one is the failure this
+        # case exists to catch - so they are placed here, before any step runs.
+        module_tag_refs = (f"refs/tags/{tag}", f"refs/tags/cdk-go/apptheorycdk/{tag}")
+        if case.get("module_tags_present"):
+            for ref in module_tag_refs:
+                subprocess.run(
+                    ["git", "-C", str(release_tree), "push", "--quiet", str(origin), f"{release_commit}:{ref}"],
+                    check=True,
+                )
+
+        def remote_module_tags() -> dict:
+            listing = subprocess.run(
+                ["git", "ls-remote", "--tags", str(origin)], capture_output=True, text=True, check=True
+            ).stdout.splitlines()
+            tags = {}
+            for line in listing:
+                if not line.strip() or line.endswith("^{}"):
+                    continue
+                sha, ref = line.split()
+                tags[ref] = sha
+            return {ref: tags[ref] for ref in module_tag_refs if ref in tags}
+
+        remote_tags_before = remote_module_tags()
+
         stub_dir = holder / "bin"
         stub_dir.mkdir()
         stub = stub_dir / "gh"
@@ -728,6 +769,7 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
         failed_step = ""
         failure_text = ""
         ran = 0
+        transcript: list[tuple[str, str]] = []
         for step in steps:
             job = step.get("job", "")
             workspace = release_tree if job in RELEASE_TREE_JOBS else definition_tree
@@ -773,6 +815,12 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
                 text=True,
             )
             ran += 1
+            transcript.append(
+                (
+                    step["name"],
+                    "\n".join(part for part in (completed.stdout, completed.stderr) if part).strip(),
+                )
+            )
 
             # The runner applies what a step wrote to GITHUB_ENV and GITHUB_OUTPUT
             # before the next step starts. So does this.
@@ -888,10 +936,38 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
             fail(f"[{case['name']}] the published release carries {carried}, not the rehearsed build {dist_names}")
             return False
 
+        kept_tags = ""
+        if case.get("module_tags_present"):
+            # The live state: the previous run created both module tags at the
+            # release commit. Re-creating one is impossible and moving one is
+            # forbidden, so the lane has to keep what it finds - and say so.
+            said = "\n".join(output for _, output in transcript)
+            if "go-module-tags: CREATE" in said:
+                fail(
+                    f"[{case['name']}] the run created a module tag although both already existed at "
+                    f"{release_commit}; a tag an earlier run created at this commit must be kept, never re-created"
+                )
+                return False
+            if said.count("go-module-tags: KEEP") < len(module_tag_refs):
+                fail(
+                    f"[{case['name']}] the run did not report both module tags as already at {release_commit}; this "
+                    "case exists because they are there, and the lane must verify them rather than assume them"
+                )
+                return False
+            remote_tags_after = remote_module_tags()
+            if remote_tags_after != remote_tags_before:
+                fail(
+                    f"[{case['name']}] the sandboxed origin's module tags moved from {remote_tags_before} to "
+                    f"{remote_tags_after}; the refs the live run created are immutable"
+                )
+                return False
+            kept_tags = ", both module tags kept at the release commit"
+
         note(
             f"[{case['name']}] PASS ({tag} published at {release_commit} from {ran} of {len(steps)} publish step(s), "
             f"{len(carried)} assets byte for byte"
             + (", label reset before Release Please re-created it" if label_edits else "")
+            + kept_tags
             + ")"
         )
         return True
