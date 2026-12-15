@@ -27,6 +27,12 @@ required_files=(
   "scripts/verify-release-publish-postcondition.sh"
   "scripts/verify-release-branch-signatures.sh"
   "scripts/publish-release-assets.sh"
+  # The publisher's recovery: the state machine that names the state of the
+  # expected tag, the create-only tag transaction the "nothing" state needs, and
+  # the recover entry point both lanes call.
+  "scripts/classify-release-state.sh"
+  "scripts/publish-release-tag.sh"
+  "scripts/recover-release-publish.sh"
   "scripts/go-module-release-contract.sh"
   "scripts/publish-go-module-tags.sh"
   "scripts/verify-go-module-tags.sh"

@@ -4,10 +4,16 @@ name: Release (main)
 # generated `release-please--branches--main` PR. Every other push to main is
 # generation phase and belongs to release-pr.yml; the publisher classifies that
 # commit and skips publication instead of treating an expected Release Please
-# no-op as a failed publish. A `workflow_dispatch` with `tag_name` keeps the
-# existing asset-upload path unchanged; a publisher dispatch without it runs
-# only at a recorded release-PR merge and otherwise fails closed with a recovery
-# instruction.
+# no-op as a failed publish.
+#
+# `workflow_dispatch` is the publication/recovery action, and it is classified
+# exactly like a push: it runs only at that recorded release-PR merge and
+# otherwise fails closed with a recovery instruction. A dispatch may name the
+# expected release tag with `tag_name`; that input selects *which* tag the
+# recovery acts on, it never selects a commit. The recovery itself is the state
+# machine in scripts/classify-release-state.sh: a stranded draft is uploaded and
+# published, and a tag with no release at all is created create-only at this
+# recorded merge. A publish path never runs without this job's preflight.
 
 on:
   push:
@@ -15,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Optional: upload assets to an existing tag's *draft* release (fails if already published/immutable) (e.g., v0.2.0)"
+        description: "Optional: the release tag this recovery acts on (must be this tree's VERSION, e.g. v7.10.0). The run must be at the recorded merge of the generated release PR."
         required: false
 
 concurrency:
@@ -28,36 +34,26 @@ permissions:
   pull-requests: write
 
 jobs:
-  # Single authority for the release phase. A main push is publication-
-  # authoritative only when GitHub records it as the merge commit of the trusted
-  # generated release PR (base `main`, head `release-please--branches--main`,
-  # merge_commit_sha == this commit). Every other push is generation phase:
-  # release-pr.yml owns it and this publisher must neither publish nor report a
-  # failed publish. An `inputs.tag_name` dispatch keeps the asset-only path and
-  # does not consult the phase. An unreadable or ambiguous provenance response
-  # fails closed before any release state is touched.
+  # Single authority for the release phase. A main push - and a recovery
+  # dispatch - is publication-authoritative only when GitHub records it as the
+  # merge commit of the trusted generated release PR (base `main`, head
+  # `release-please--branches--main`, merge_commit_sha == this commit). Every
+  # other push is generation phase: release-pr.yml owns it and this publisher
+  # must neither publish nor report a failed publish. The dispatch is classified
+  # unconditionally: a tag_name input names the tag, never the commit, so there
+  # is no unclassified path into a publication. An unreadable or ambiguous
+  # provenance response fails closed before any release state is touched.
   release-phase:
     runs-on: ubuntu-latest
     outputs:
-      phase: ${{ steps.assets_only.outputs.phase || steps.classify.outputs.phase }}
+      phase: ${{ steps.classify.outputs.phase }}
     steps:
-      - name: Existing-tag upload (no publication phase)
-        if: github.event_name == 'workflow_dispatch' && inputs.tag_name != ''
-        id: assets_only
-        run: |
-          echo "phase=assets-only" >> "${GITHUB_OUTPUT}"
-          echo "release-phase: assets-only (existing tag ${INPUT_TAG_NAME})" >> "${GITHUB_STEP_SUMMARY}"
-        env:
-          INPUT_TAG_NAME: ${{ inputs.tag_name }}
-
       - name: Checkout (release phase)
-        if: github.event_name != 'workflow_dispatch' || inputs.tag_name == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Classify release phase
-        if: github.event_name != 'workflow_dispatch' || inputs.tag_name == ''
         id: classify
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -81,54 +77,42 @@ jobs:
 
   release-please:
     needs: release-phase
-    if: needs.release-phase.outputs.phase != 'generation'
+    if: needs.release-phase.outputs.phase == 'publish'
     runs-on: ubuntu-latest
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
-      - name: Checkout (for tag-triggered assets)
-        if: startsWith(github.ref, 'refs/tags/') || inputs.tag_name != ''
+      - name: Checkout (stable release preflight)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           # The publish script resolves and checks out the immutable tag or draft-release target.
 
-      - name: Checkout (stable release preflight)
-        if: github.ref == 'refs/heads/main' && inputs.tag_name == ''
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-
       - name: Fetch main + premain (stable release preflight)
-        if: github.ref == 'refs/heads/main' && inputs.tag_name == ''
         run: git fetch origin main premain --force
 
       - name: Verify branch version sync (stable release preflight)
-        if: github.ref == 'refs/heads/main' && inputs.tag_name == ''
         run: scripts/verify-branch-version-sync.sh
 
       - name: Verify release supply chain (stable release preflight)
-        if: github.ref == 'refs/heads/main' && inputs.tag_name == ''
         run: bash scripts/verify-branch-release-supply-chain.sh
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: github.ref == 'refs/heads/main' && inputs.tag_name == ''
         with:
           go-version: "1.27.5"
 
       - name: Verify release workflow invariants (stable release preflight)
-        if: github.ref == 'refs/heads/main' && inputs.tag_name == ''
         run: bash scripts/verify-release-workflows.sh
 
-      # A stable release publishes the commit it is standing on. Publishing is
-      # not a re-verification, so the tree's reviewed records have to be present
-      # and fresh before a tag or an asset exists: without this step release.yml
-      # ships whatever reached main, and the dependency-scan freshness bound the
-      # staging lane enforces stops applying the moment the content changes
-      # branches (THE-3780 rows 04 and 68).
+      # A stable release publishes the commit it is standing on, and a recovery
+      # publishes the same commit. Publishing is not a re-verification, so the
+      # tree's reviewed records have to be present and fresh before a tag or an
+      # asset exists - on the recovery path exactly as on the push path: without
+      # this step a dispatch could publish a tree whose records are stale, and
+      # the dependency-scan freshness bound the staging lane enforces would stop
+      # applying the moment the content changed branches (THE-3780 rows 04, 68).
       - name: Verify the release commit's recorded evidence (stable release preflight)
-        if: github.ref == 'refs/heads/main' && inputs.tag_name == ''
         run: |
           set -euo pipefail
           bash scripts/evidence/verify-gate.sh --gate rubric --profile default
@@ -136,52 +120,21 @@ jobs:
           bash scripts/evidence/verify-gate.sh --gate security-refresh --profile default
 
       - name: Set SOURCE_DATE_EPOCH (stable release preflight)
-        if: github.ref == 'refs/heads/main' && inputs.tag_name == ''
         run: echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
 
       - name: Install golangci-lint (pinned) (stable release preflight)
-        if: github.ref == 'refs/heads/main' && inputs.tag_name == ''
         run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: github.ref == 'refs/heads/main' && inputs.tag_name == ''
         with:
           node-version: "24.13.1"
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: github.ref == 'refs/heads/main' && inputs.tag_name == ''
         with:
           python-version: "3.14.7"
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: startsWith(github.ref, 'refs/tags/') || inputs.tag_name != ''
-        with:
-          go-version: "1.27.5"
-
-      - name: Install golangci-lint (pinned) (for tag-triggered assets)
-        if: startsWith(github.ref, 'refs/tags/') || inputs.tag_name != ''
-        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: startsWith(github.ref, 'refs/tags/') || inputs.tag_name != ''
-        with:
-          node-version: "24.13.1"
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: startsWith(github.ref, 'refs/tags/') || inputs.tag_name != ''
-        with:
-          python-version: "3.14.7"
-
-      - name: Upload assets for existing tag release
-        if: startsWith(github.ref, 'refs/tags/') || inputs.tag_name != ''
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG_NAME: ${{ inputs.tag_name || github.ref_name }}
-        run: scripts/publish-release-assets.sh "${TAG_NAME}"
 
       - name: Release Please (Stable)
         id: release
-        if: github.ref == 'refs/heads/main' && inputs.tag_name == ''
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -193,7 +146,6 @@ jobs:
           skip-github-pull-request: true
 
       - name: Verify stable publish postcondition
-        if: github.ref == 'refs/heads/main' && inputs.tag_name == ''
         env:
           RELEASE_CREATED: ${{ steps.release.outputs.release_created }}
           TAG_NAME: ${{ steps.release.outputs.tag_name }}
@@ -206,26 +158,20 @@ jobs:
           TAG_NAME: ${{ steps.release.outputs.tag_name }}
         run: scripts/publish-release-assets.sh "${TAG_NAME}"
 
+      # Reachable in exactly the states a failed publication leaves: release
+      # please creates the release only on the push that merges the release PR,
+      # so a rerun and a recovery dispatch both no-op here. The prepublish gate
+      # above names the state and admits the two recoverable ones, and this step
+      # acts on that same state machine - it is the one step that can still
+      # publish after a rerun.
       - name: Recover or verify existing stable release
-        if: github.ref == 'refs/heads/main' && inputs.tag_name == '' && steps.release.outputs.release_created != 'true'
+        if: needs.release-phase.outputs.phase == 'publish' && steps.release.outputs.release_created != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG_NAME="v$(./scripts/read-version.sh)"
-          if [[ "${TAG_NAME}" =~ -rc(\.|$) ]]; then
-            echo "release-assets: SKIP (${TAG_NAME} is not a stable tag)"
-            exit 0
-          fi
-
-          if ! gh release view "${TAG_NAME}" >/dev/null 2>&1; then
-            echo "release-assets: SKIP (${TAG_NAME} has no release to recover or verify)"
-            exit 0
-          fi
-
-          scripts/publish-release-assets.sh "${TAG_NAME}"
+          TAG_NAME: ${{ inputs.tag_name || steps.release.outputs.tag_name }}
+        run: scripts/recover-release-publish.sh stable "${TAG_NAME}"
 
       - name: Verify stable publication closure
-        if: github.ref == 'refs/heads/main' && inputs.tag_name == ''
         env:
           RELEASE_CREATED: ${{ steps.release.outputs.release_created }}
           TAG_NAME: ${{ steps.release.outputs.tag_name }}
@@ -237,10 +183,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ inputs.tag_name || steps.release.outputs.tag_name }}
         run: |
-          if [[ -z "${TAG_NAME}" && "${GITHUB_REF:-}" == refs/tags/* ]]; then
-            TAG_NAME="${GITHUB_REF_NAME}"
-          fi
-
           if [[ -z "${TAG_NAME}" ]]; then
             TAG_NAME="v$(./scripts/read-version.sh)"
           fi
@@ -257,7 +199,7 @@ jobs:
   pages-dispatch:
     name: Dispatch docs deploy
     needs: release-please
-    if: github.ref == 'refs/heads/main' && inputs.tag_name == '' && needs.release-please.outputs.release_created == 'true'
+    if: github.ref == 'refs/heads/main' && needs.release-please.outputs.release_created == 'true'
     runs-on: ubuntu-latest
     permissions:
       actions: write

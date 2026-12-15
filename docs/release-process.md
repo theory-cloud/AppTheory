@@ -181,17 +181,52 @@ branch in this repository, and its `merge_commit_sha` is exactly the pushed comm
 identities, labels, and the future head of a mutable branch are never authority. A missing, malformed, or
 ambiguous provenance response fails the phase job closed before release state is touched.
 
-`prerelease.yml` and `release.yml` run that classifier first. A generation-phase push records the phase and skips
-the publisher. A publication-phase push must create exactly the intended release; its existing prepublish
-postcondition still fails when a recorded release-PR merge yields no release, a tag differs from the merge commit,
-or the immutable assets do not verify. A retry that finds the exact published release and no user-facing commit
-after its tag passes as already complete and performs no duplicate mutation.
+`prerelease.yml` and `release.yml` run that classifier first, and they run it unconditionally: a push and a
+`workflow_dispatch` reach the same decision, in both lanes. A generation-phase push records the phase and skips
+the publisher. A publication-phase push, and a publication-phase dispatch, must create exactly the intended
+release.
 
-`workflow_dispatch` remains a publication/recovery action. A dispatch without an existing-tag input runs only at a
-recorded release-PR merge; at any other head it fails closed with the recovery action. A `release.yml` dispatch
-with `tag_name` keeps the unchanged existing-tag asset-upload path. To recover a failed publisher, rerun that
-publisher run (or dispatch at its release-PR merge commit); do not create a manual tag or republish a different
-head.
+`workflow_dispatch` is a publication/recovery action. It runs only at a recorded release-PR merge; at any other
+head it fails closed with the recovery action. It may name the expected tag with `tag_name`, which selects *which*
+tag the recovery acts on and never *which* commit publishes: the recorded release merge is the run's own commit,
+and a dispatch naming any other commit, a fork, or a malformed tag fails closed in `scripts/classify-release-phase.sh`
+exactly as a push does. Both lanes carry that input.
+
+### Publication state machine
+
+A failed publication leaves the expected tag in one of four states, and one script names them:
+`scripts/classify-release-state.sh`, called by the prepublish postcondition (which decides whether the job
+continues) and by the recover step (which decides what to do). It never guesses: an unreadable answer fails
+closed, because absence and an outage are different facts.
+
+| State | Meaning | The publisher's action |
+| --- | --- | --- |
+| `published` | a non-draft release exists for the tag | verify its immutable assets and both Go module refs; mutate nothing (the no-op is a publication only when no user-facing commit follows the tag) |
+| `draft` | a draft release exists for the tag | **recover**: upload every missing asset with `--clobber`, verify the exact uploaded set, publish, and verify the closure |
+| `nothing` | no release exists for the tag, and the tag is absent or already at the recorded merge | **recover only through a `workflow_dispatch` naming the tag at the recorded release merge**: create the tag there create-only (never move a ref), then the draft, the upload, the exact set, the publication and the closure. A push in this state still fails closed |
+| `elsewhere` | the tag exists at another commit, or the release is pinned to another commit | fail closed, naming both commits; the answer is a new version through the train, never a retag |
+
+The recover step therefore runs whenever release-please did not create the release - which is exactly the state a
+failed publication leaves, because release-please creates a release only from the push that merges the release PR.
+Before this, the prepublish postcondition failed every no-op, so a rerun died before the recover step and the
+recovery written for a stranded draft was unreachable. The complete leg now requires the `published` state whether
+release-please created the release or the recovery did, so a recovery that silently does nothing cannot pass.
+
+`scripts/recover-release-publish.sh` is the recover step in both lanes; `scripts/publish-release-tag.sh` is the
+create-only tag transaction the `nothing` state needs; `scripts/publish-release-assets.sh` owns the upload. Neither
+recovery path runs without the lane's own preflight: branch version sync, the release supply chain, the release
+workflow invariants, and the released commit's recorded evidence (`rubric`, `deterministic-builds`,
+`security-refresh`) all run at the recorded merge before a ref, an asset or a release exists, on a dispatch exactly
+as on a push. There is no unclassified asset-upload path and no path that publishes from a branch head.
+
+The upload retries a *narrow* transient answer - `release not found` on a draft release created moments earlier, or
+a 5xx - a bounded three attempts with 1 s doubling to 2 s, logging each attempt, and fails closed with the count
+when the bound is exhausted. A 4xx is an answer GitHub gave on purpose and is never retried. Because the draft's
+uploaded names are compared against this run's built set before the release becomes public, and because the public
+release is downloaded and checksum-verified after, a retried upload cannot publish a partial set.
+
+To recover a failed publisher, rerun that publisher run, or dispatch it at its release-PR merge commit naming the
+tag. Do not create a manual tag, do not republish a different head, and do not retag a tag that points elsewhere.
 
 ### Release credential boundary
 
@@ -458,7 +493,7 @@ Do not use any of these actions to recover a release lane:
 - Merging a stale Release Please PR after `main` has advanced.
 - Manually marking protected checks successful or weakening workflow permissions so a release PR can self-attest.
 - Running a stable release from `staging` or a prerelease from `main`.
-- Creating manual tags or GitHub Releases instead of letting the generated Release Please PR merge publish the expected tag.
+- Creating manual tags or GitHub Releases instead of letting the generated Release Please PR merge publish the expected tag. The one exception is not manual: a `workflow_dispatch` at the recorded release merge naming the tag lets `scripts/publish-release-tag.sh` create that single tag at that exact commit, create-only, when no release and no tag exist. Do not run `git tag`, `git push --tags`, or `gh release create` against a release tag by hand.
 - Moving, deleting, force-updating, or manually repairing either the root release tag or the nested
   `cdk-go/apptheorycdk/vX.Y.Z[-rc[.N]]` Go module tag.
 - Adding CI-held private signing material so workflow runners can manufacture generated release-artifact sync commits.
@@ -480,7 +515,9 @@ When the release lane is blocked, recover by preserving evidence and re-entering
    ```
 
 2. Classify the blocker.
-   - Draft GitHub Release with missing or partial assets: rerun the same publisher workflow; the publisher replaces draft assets safely and verifies branch provenance before publication.
+   - Draft GitHub Release with missing or partial assets: rerun the same publisher workflow. The prepublish gate
+     names the state (`draft`) and passes, the recover step replaces every draft asset with the bytes this run
+     built, verifies the exact uploaded set, publishes, and the closure gate then requires the published state.
    - Root or nested Go tag missing after a partial publisher run: rerun the same serialized publisher. It creates
      only the absent ref at the already-verified release commit, retains any same-commit ref, and then proves exact
      root/CDK module resolution.
@@ -488,6 +525,10 @@ When the release lane is blocked, recover by preserving evidence and re-entering
      version through the normal train.
    - Published GitHub Release already exists: rerun the publisher only to verify immutable assets and both Go module
      refs match the source build; do not upload or edit assets.
+   - No release and no tag at all (a failed publication whose draft and tag were removed): dispatch the publisher
+     with `tag_name` at the recorded release-PR merge. It creates the tag at that merge create-only, then the draft,
+     the upload and the publication, and it refuses any other commit, any fork, and any tag that already points
+     elsewhere. A tag at another commit is never moved; cut a new version through the train instead.
    - Stale Release Please PR: regenerate or sync Release Please state from the current branch baseline; do not merge the stale PR.
    - Publisher reported a failed publish on an ordinary promotion or back-merge push: classify the head with
      `bash scripts/classify-release-phase.sh --channel prerelease|stable --head <sha>`. A generation-phase head is

@@ -116,6 +116,11 @@ def step_block(text: str, step_name: str) -> str:
 
 PAIRING_SCRIPT = "verify-release-pairing.sh"
 
+# The one place the publisher uploads a draft asset. The function that does the
+# retrying is defined above the build, so the ordering assertions below pin the
+# invocation that actually runs rather than the helper's body.
+DRAFT_UPLOAD_CALL_SITE = 'if ! upload_draft_asset "${asset_path}"; then'
+
 # Shapes that let a pairing invocation report success while still containing the exact
 # invocation string the positive pins below match: swallowing the exit status, exiting
 # through the usage path (`-h`/`--help` exits 0 before any pairing is checked), or
@@ -346,16 +351,33 @@ require_job_contains(
     "scripts/evidence/verify-gate.sh --gate examples-local --profile default",
     "the examples harness job must verify the recorded local-harness evidence",
 )
-require_not_contains(
-    ".github/workflows/release.yml",
-    "if: github.ref == 'refs/heads/main'\n",
-    "workflow_dispatch existing-tag uploads must not run stable main preflight from branch HEAD",
-)
-require_contains(
-    ".github/workflows/release.yml",
-    "if: github.ref == 'refs/heads/main' && inputs.tag_name == ''",
-    "stable release branch preflight must be skipped for workflow_dispatch existing-tag uploads",
-)
+# The publisher used to carry an unclassified "existing-tag upload" dispatch path
+# on the stable lane and none on the prerelease lane. A recovery that publishes
+# without the phase decision and without the evidence preflight is the gate hole
+# this state machine closes, so both shapes are forbidden on both lanes.
+for workflow in (".github/workflows/prerelease.yml", ".github/workflows/release.yml"):
+    require_not_contains(
+        workflow,
+        "assets-only",
+        "a dispatch must be classified by commit provenance like a push; there is no unclassified asset-upload phase",
+    )
+    require_job_not_contains(
+        workflow,
+        "release-please",
+        "github.ref ==",
+        "the publisher job's steps must not be conditioned on a branch ref; the phase decision admits a push and a "
+        "recovery dispatch at the same recorded merge, so the preflight runs on every publishing path",
+    )
+    require_not_contains(
+        workflow,
+        "inputs.tag_name != ''",
+        "a tag_name input must never select a publication path that skips the phase decision and the preflight",
+    )
+    require_not_contains(
+        workflow,
+        "Upload assets for existing tag release",
+        "existing-tag uploads must go through the state machine and the evidence preflight, not a bespoke step",
+    )
 require_not_contains(
     ".github/workflows/release.yml",
     "ref: ${{ steps.release.outputs.tag_name }}",
@@ -436,8 +458,8 @@ require_contains(
 )
 require_contains(
     ".github/workflows/release.yml",
-    "needs.release-phase.outputs.phase != 'generation'",
-    "the stable publisher must run only in the publish or asset-only phase",
+    "needs.release-phase.outputs.phase == 'publish'",
+    "the stable publisher must run only in the publish phase, exactly like the prerelease publisher",
 )
 require_contains(
     "scripts/verify-release-publish-postcondition.sh",
@@ -464,6 +486,7 @@ require_contains(
     "Recover or verify existing stable release",
     "stable reruns must recover drafts and verify already-published immutable releases",
 )
+
 for workflow, channel, closure_step in (
     (".github/workflows/prerelease.yml", "prerelease", "Verify prerelease publication closure"),
     (".github/workflows/release.yml", "stable", "Verify stable publication closure"),
@@ -618,11 +641,19 @@ require_order(
     "scripts/generate-checksums.sh",
     "release asset publisher must build dist artifacts before generating checksums",
 )
+# The upload itself lives in the retrying helper, which is defined above the
+# build; what must be ordered is the call site, so this pins the invocation that
+# actually publishes and not the function body.
 require_order(
     "scripts/publish-release-assets.sh",
     "scripts/generate-checksums.sh",
-    'gh release upload "${tag}"',
+    "upload_draft_asset \"${asset_path}\"",
     "release asset publisher must checksum artifacts before upload",
+)
+require_contains(
+    "scripts/publish-release-assets.sh",
+    DRAFT_UPLOAD_CALL_SITE,
+    "the only draft upload path must be the bounded-retry helper",
 )
 require_order_after(
     "scripts/publish-release-assets.sh",
@@ -641,7 +672,7 @@ require_order_after(
     "scripts/publish-release-assets.sh",
     "collect_release_assets asset_paths",
     "publish_and_verify_go_modules",
-    'gh release upload "${tag}"',
+    DRAFT_UPLOAD_CALL_SITE,
     "release asset publisher must prove Go modules before uploading draft assets",
 )
 require_order_after(
@@ -742,19 +773,19 @@ require_order_after(
     "scripts/publish-release-assets.sh",
     "collect_release_assets asset_paths",
     "verify_published_release_assets",
-    'gh release upload "${tag}" "${asset_path}" --clobber',
+    DRAFT_UPLOAD_CALL_SITE,
     "release asset publisher must verify-and-skip published releases before any clobbering draft upload",
 )
 require_order_after(
     "scripts/publish-release-assets.sh",
-    'if ! gh release upload "${tag}" "${asset_path}" --clobber; then',
+    DRAFT_UPLOAD_CALL_SITE,
     "verify_published_release_assets",
     "failed to upload draft asset",
     "release asset publisher must re-check immutable publication races before failing an upload rerun",
 )
 require_order(
     "scripts/publish-release-assets.sh",
-    'gh release upload "${tag}"',
+    DRAFT_UPLOAD_CALL_SITE,
     'gh release edit "${tag}" --target "${source_commit}" --draft=false',
     "release asset publisher must upload assets before publishing the immutable release",
 )

@@ -6,14 +6,26 @@ name: Prerelease (premain)
 # generated `release-please--branches--premain` PR. Every other push to premain
 # is generation phase and belongs to prerelease-pr.yml; the publisher classifies
 # that commit and skips publication instead of treating an expected Release
-# Please no-op as a failed publish. `workflow_dispatch` is a publication/recovery
-# action: it runs only at a recorded release-PR merge and otherwise fails closed
-# with a recovery instruction.
+# Please no-op as a failed publish.
+#
+# `workflow_dispatch` is the publication/recovery action, and it is classified
+# exactly like a push: it runs only at that recorded release-PR merge and
+# otherwise fails closed with a recovery instruction. A dispatch may name the
+# expected release tag with `tag_name`; that input selects *which* tag the
+# recovery acts on, it never selects a commit. The recovery itself is the state
+# machine in scripts/classify-release-state.sh: a stranded draft is uploaded and
+# published, and a tag with no release at all is created create-only at this
+# recorded merge. It is the same recovery release.yml carries, in both
+# directions.
 
 on:
   push:
     branches: ["premain"]
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Optional: the release tag this recovery acts on (must be this tree's VERSION, e.g. v7.10.0-rc). The run must be at the recorded merge of the generated release PR."
+        required: false
 
 concurrency:
   group: release-publisher-${{ github.repository }}
@@ -139,23 +151,18 @@ jobs:
           TAG_NAME: ${{ steps.release.outputs.tag_name }}
         run: scripts/publish-release-assets.sh "${TAG_NAME}"
 
+      # Reachable in exactly the states a failed publication leaves: release
+      # please creates the release only on the push that merges the release PR,
+      # so a rerun and a recovery dispatch both no-op here. The prepublish gate
+      # above names the state and admits the two recoverable ones, and this step
+      # acts on that same state machine - it is the one step that can still
+      # publish after a rerun.
       - name: Recover or verify existing prerelease
         if: steps.release.outputs.release_created != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG_NAME="v$(./scripts/read-version.sh)"
-          if [[ ! "${TAG_NAME}" =~ -rc(\.|$) ]]; then
-            echo "release-assets: SKIP (${TAG_NAME} is not a prerelease tag)"
-            exit 0
-          fi
-
-          if ! gh release view "${TAG_NAME}" >/dev/null 2>&1; then
-            echo "release-assets: SKIP (${TAG_NAME} has no release to recover or verify)"
-            exit 0
-          fi
-
-          scripts/publish-release-assets.sh "${TAG_NAME}"
+          TAG_NAME: ${{ inputs.tag_name || steps.release.outputs.tag_name }}
+        run: scripts/recover-release-publish.sh prerelease "${TAG_NAME}"
 
       - name: Verify prerelease publication closure
         env:

@@ -1,5 +1,20 @@
 #!/usr/bin/env bash
 # Purpose: upload already-built release assets to an existing GitHub Release.
+#
+# The upload is the one publisher step that talks to a release that was created
+# seconds earlier, and GitHub answers a draft release inconsistently inside that
+# window: run 49451004841 uploaded four of seven assets and was answered
+# "release not found" for the fifth, against a draft that existed, which ended
+# the publication and left the release stranded. One transient answer is not a
+# failed release, so the upload retries a *narrow* transient predicate - the
+# `release not found` answer and a 5xx - a bounded number of times with backoff.
+# Anything else (a 4xx, an auth error, a validation error) is an answer GitHub
+# gave on purpose and is never retried. Exhausting the bound fails closed with
+# the attempt count.
+#
+# A retried upload can never publish a partial set: the draft's uploaded asset
+# names are compared against this run's built set before the release becomes
+# public, and the published release is downloaded and checksum-verified after.
 set -euo pipefail
 
 # assert_exact_published_asset_set compares the uploaded asset names on a
@@ -44,6 +59,214 @@ assert_exact_published_asset_set() {
   return 0
 }
 
+# --- bounded upload retry -------------------------------------------------
+#
+# The bound is deliberately small: a publisher job must not approach the job
+# timeout because GitHub was briefly inconsistent, and the failure this repairs
+# is a sub-second read-after-create race, not an outage. Three attempts with 1 s
+# doubling to 2 s is 3 s of waiting per asset in the worst case.
+upload_max_attempts=3
+upload_initial_backoff_seconds=1
+
+# The transient predicate is narrow on purpose. `release not found` is what a
+# draft looks like while GitHub's read path catches up with its write; a 5xx is
+# the same load condition. Everything else is an answer, not a load failure.
+upload_answer_is_transient() {
+  local answer="$1"
+
+  grep -Eqi 'release not found|HTTP 5[0-9][0-9]' <<<"${answer}"
+}
+
+# upload_draft_asset uploads one asset to the draft release, retrying only a
+# transient answer, and logs every attempt. It never retries a non-transient
+# answer and never exceeds upload_max_attempts.
+upload_draft_asset() {
+  local asset_path="$1"
+  local asset_name=""
+  local attempt=1
+  local delay="${upload_initial_backoff_seconds}"
+  local output=""
+  local status=0
+
+  asset_name="$(basename "${asset_path}")"
+
+  while :; do
+    set +e
+    output="$(gh release upload "${tag}" "${asset_path}" --clobber 2>&1)"
+    status=$?
+    set -e
+
+    if (( status == 0 )); then
+      if (( attempt > 1 )); then
+        echo "release-assets: RETRY (${tag} ${asset_name} uploaded on attempt ${attempt}/${upload_max_attempts})"
+      fi
+      return 0
+    fi
+
+    if ! upload_answer_is_transient "${output}"; then
+      printf '%s\n' "${output}" >&2
+      echo "release-assets: FAIL (${tag} failed to upload draft asset ${asset_name} on attempt ${attempt}/${upload_max_attempts}; the answer is not transient, so it is not retried)" >&2
+      return 1
+    fi
+
+    if (( attempt >= upload_max_attempts )); then
+      printf '%s\n' "${output}" >&2
+      echo "release-assets: FAIL (${tag} failed to upload draft asset ${asset_name}: transient answer on ${upload_max_attempts} attempt(s), the bound, so the publication fails closed)" >&2
+      return 1
+    fi
+
+    echo "release-assets: RETRY (${tag} ${asset_name} attempt ${attempt}/${upload_max_attempts} answered transiently; retrying in ${delay}s)"
+    sleep "${delay}"
+    delay=$(( delay * 2 ))
+    attempt=$(( attempt + 1 ))
+  done
+}
+
+# The upload self-test proves the retry against a stub gh that fails on the path,
+# both directions: a bounded number of transient answers still completes the
+# upload and the exact uploaded set still verifies, and exhausting the bound
+# fails closed with the count. A non-transient answer is never retried.
+run_upload_self_test() {
+  local tmp failures=0 asset_names published_names
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "${tmp}"' RETURN
+
+  mkdir -p "${tmp}/bin" "${tmp}/state" "${tmp}/dist"
+  asset_names=(
+    "apptheory-7.10.0rc0.tar.gz"
+    "apptheory-7.10.0rc0-py3-none-any.whl"
+    "SHA256SUMS.txt"
+  )
+  local name
+  for name in "${asset_names[@]}"; do
+    printf 'asset %s\n' "${name}" >"${tmp}/dist/${name}"
+  done
+
+  cat >"${tmp}/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "${1:-}" == "release" && "${2:-}" == "upload" ]] || {
+  echo "stub gh: unexpected call: $*" >&2
+  exit 1
+}
+asset_path="${4:-}"
+count_file="${STUB_STATE}/count.$(basename "${asset_path}")"
+attempt=0
+if [[ -f "${count_file}" ]]; then
+  attempt="$(cat "${count_file}")"
+fi
+attempt=$((attempt + 1))
+printf '%s
+' "${attempt}" >"${count_file}"
+printf '%s
+' "$(basename "${asset_path}")" >>"${STUB_STATE}/attempts.log"
+
+STUB_MODE="${STUB_MODE:-notfound}"
+if [[ "${STUB_MODE}" == "reject" ]]; then
+  echo "HTTP 422: Validation Failed" >&2
+  exit 1
+fi
+if (( attempt <= STUB_FAILURES )); then
+  if [[ "${STUB_MODE}" == "server" ]]; then
+    echo "gh: Server Error (HTTP 502)" >&2
+  else
+    echo "release not found" >&2
+  fi
+  exit 1
+fi
+printf '%s
+' "$(basename "${asset_path}")" >>"${STUB_STATE}/uploaded.log"
+STUB
+  chmod +x "${tmp}/bin/gh"
+
+  tag="v7.10.0-rc"
+
+  # Case 1: two transient answers per asset, then success. The upload completes
+  # and the exact uploaded set still verifies.
+  rm -f "${tmp}/state"/*.log "${tmp}/state"/count.*
+  local output status
+  for name in "${asset_names[@]}"; do
+    set +e
+    output="$(PATH="${tmp}/bin:${PATH}" STUB_STATE="${tmp}/state" STUB_FAILURES=2 STUB_MODE=notfound \
+      upload_draft_asset "${tmp}/dist/${name}" 2>&1)"
+    status=$?
+    set -e
+    if (( status != 0 )); then
+      printf '%s\n' "${output}" >&2
+      echo "release-assets: upload self-test FAIL (a transient answer within the bound must still upload ${name})" >&2
+      failures=$((failures + 1))
+    fi
+    if [[ "${output}" != *"RETRY"*"attempt 1/${upload_max_attempts}"* ]] || \
+      [[ "${output}" != *"uploaded on attempt 3/${upload_max_attempts}"* ]]; then
+      printf '%s\n' "${output}" >&2
+      echo "release-assets: upload self-test FAIL (the retry of ${name} must log each attempt and the successful one)" >&2
+      failures=$((failures + 1))
+    fi
+  done
+  published_names="$(cat "${tmp}/state/uploaded.log")"
+  if ! assert_exact_published_asset_set "${published_names}" \
+    "apptheory-7.10.0rc0.tar.gz" "apptheory-7.10.0rc0-py3-none-any.whl" "SHA256SUMS.txt" >/dev/null 2>&1; then
+    echo "release-assets: upload self-test FAIL (a retried upload must still produce the exact uploaded set)" >&2
+    failures=$((failures + 1))
+  fi
+  if (( failures == 0 )); then
+    echo "release-assets: upload self-test PASS (a transient answer is retried within the bound and the exact uploaded set verifies)"
+  fi
+
+  # Case 2: a 5xx is the same load condition and is retried too.
+  rm -f "${tmp}/state"/*.log "${tmp}/state"/count.*
+  set +e
+  output="$(PATH="${tmp}/bin:${PATH}" STUB_STATE="${tmp}/state" STUB_FAILURES=1 STUB_MODE=server \
+    upload_draft_asset "${tmp}/dist/SHA256SUMS.txt" 2>&1)"
+  status=$?
+  set -e
+  if (( status != 0 )) || [[ "${output}" != *"uploaded on attempt 2/${upload_max_attempts}"* ]]; then
+    printf '%s\n' "${output}" >&2
+    echo "release-assets: upload self-test FAIL (a 5xx must be retried like the release-not-found answer)" >&2
+    failures=$((failures + 1))
+  else
+    echo "release-assets: upload self-test PASS (a 5xx is retried within the bound)"
+  fi
+
+  # Case 3: exhausting the bound fails closed and states the count.
+  rm -f "${tmp}/state"/*.log "${tmp}/state"/count.*
+  set +e
+  output="$(PATH="${tmp}/bin:${PATH}" STUB_STATE="${tmp}/state" STUB_FAILURES=99 STUB_MODE=notfound \
+    upload_draft_asset "${tmp}/dist/SHA256SUMS.txt" 2>&1)"
+  status=$?
+  set -e
+  if (( status == 0 )) || [[ "${output}" != *"on ${upload_max_attempts} attempt(s), the bound"* ]]; then
+    printf '%s\n' "${output}" >&2
+    echo "release-assets: upload self-test FAIL (exhausting the retry bound must fail closed with the count)" >&2
+    failures=$((failures + 1))
+  else
+    echo "release-assets: upload self-test PASS (exhausting the bound fails closed with the count)"
+  fi
+
+  # Case 4: a non-transient answer is an answer, not a load failure: one call.
+  rm -f "${tmp}/state"/*.log "${tmp}/state"/count.*
+  set +e
+  output="$(PATH="${tmp}/bin:${PATH}" STUB_STATE="${tmp}/state" STUB_FAILURES=99 STUB_MODE=reject \
+    upload_draft_asset "${tmp}/dist/SHA256SUMS.txt" 2>&1)"
+  status=$?
+  set -e
+  calls="$(wc -l <"${tmp}/state/attempts.log" | tr -d ' ')"
+  if (( status == 0 )) || [[ "${calls}" != "1" ]] || [[ "${output}" != *"not transient, so it is not retried"* ]]; then
+    printf '%s\n' "${output}" >&2
+    echo "release-assets: upload self-test FAIL (a 4xx must be answered once, never retried; calls=${calls})" >&2
+    failures=$((failures + 1))
+  else
+    echo "release-assets: upload self-test PASS (a non-transient answer is never retried)"
+  fi
+
+  if (( failures > 0 )); then
+    echo "release-assets: upload self-test FAIL (${failures} case(s))" >&2
+    return 1
+  fi
+  echo "release-assets: upload self-test PASS"
+  return 0
+}
+
 self_test() {
   local failures=0
 
@@ -79,6 +302,13 @@ self_test() {
 
 if [[ "${1:-}" == "--self-test" ]]; then
   if self_test; then
+    exit 0
+  fi
+  exit 1
+fi
+
+if [[ "${1:-}" == "--self-test-upload" ]]; then
+  if run_upload_self_test; then
     exit 0
   fi
   exit 1
@@ -397,7 +627,7 @@ for asset_path in "${asset_paths[@]}"; do
   # Draft recovery must never trust pre-existing asset bytes by filename.
   # Always replace the draft asset with the artifact built and checksummed
   # from source_commit in this run before publishing the immutable release.
-  if ! gh release upload "${tag}" "${asset_path}" --clobber; then
+  if ! upload_draft_asset "${asset_path}"; then
     is_draft="$(release_is_draft)"
     if [[ "${is_draft}" != "true" ]]; then
       verify_published_release_assets
@@ -426,10 +656,41 @@ if [[ "${is_draft}" != "true" ]]; then
   exit 0
 fi
 
+# The draft carries exactly this run's build before it becomes public. Both
+# directions are checked, so neither a partial upload (the state a transient
+# failure used to leave) nor an asset this run did not build can be published.
+assert_draft_uploaded_asset_set() {
+  local uploaded_names=""
+  local expected_names=()
+  local asset_path=""
+
+  if ! uploaded_names="$(gh release view "${tag}" --json assets --jq '.assets[].name')"; then
+    echo "release-assets: FAIL (${tag} draft uploaded asset list could not be read; refusing to publish an unverified set)" >&2
+    exit 1
+  fi
+
+  for asset_path in "${asset_paths[@]}"; do
+    expected_names+=("$(basename "${asset_path}")")
+  done
+
+  if ! assert_exact_published_asset_set "${uploaded_names}" "${expected_names[@]}"; then
+    echo "release-assets: FAIL (${tag} draft asset set is not exactly the current build; refusing to publish it)" >&2
+    exit 1
+  fi
+
+  echo "release-assets: PASS (${tag} draft carries exactly ${#expected_names[@]} uploaded assets)"
+}
+
+assert_draft_uploaded_asset_set
+
 gh release edit "${tag}" --target "${source_commit}" --draft=false "${prerelease_flag[@]}" --notes-file dist/RELEASE_NOTES.md
 
 git fetch "${remote}" tag "${tag}" --force
 scripts/verify-release-branch.sh "${tag}"
 verify_go_modules
+
+# Publication closure: the public release downloads back to exactly the bytes
+# this run built, and carries exactly this run's asset set.
+verify_published_release_assets
 
 echo "release-assets: PASS (${tag} source=${source_commit})"
