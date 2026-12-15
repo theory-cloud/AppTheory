@@ -225,6 +225,12 @@ jobs:
       # published release is a named dead end, and the token is required.
       - name: Control the release publisher
         run: bash scripts/test-publish-draft-release-assets.sh
+      # The proof that decides whether a release can be filled at all, and the one
+      # that stranded v7.10.0-rc: the draft's target, the version its tree records,
+      # and the merged release pull request that binds them - plus the bounded
+      # first-read retry, in both directions.
+      - name: Control the release's own commit binding
+        run: bash scripts/test-verify-release-draft-target.sh
       - name: Rehearse the release publish steps
         run: bash scripts/rehearse-release-publish.sh --channel prerelease
       - name: Rehearse the stable publish steps
