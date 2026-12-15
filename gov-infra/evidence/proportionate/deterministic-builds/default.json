@@ -5,24 +5,24 @@
         "bash",
         "scripts/verify-builds.sh"
       ],
-      "durationSeconds": 76.233,
+      "durationSeconds": 76.661,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-14T19:10:18Z",
+      "finishedAt": "2026-12-15T00:17:58Z",
       "id": "deterministic-builds",
       "inputsDigest": "sha256:4a587590baad084893354f1b959c7e0646b6ee6623427298ee3dc045726b6997",
       "logAuthority": "host-local",
-      "logDigest": "sha256:9884776446e82e747b14c19d78cfb01bbc2193a566a77263fcf13339cbb76f37",
-      "logRef": "gov-infra/evidence/proportionate/local/deterministic-builds-deterministic-builds-20261214T190902Z-64384.log",
+      "logDigest": "sha256:f0e7cbb1185a93e7f990b94c1bafc57d44e9e1b9971b46bb2c475ee90f4c82ba",
+      "logRef": "gov-infra/evidence/proportionate/local/deterministic-builds-deterministic-builds-20261215T001641Z-28318.log",
       "reused": false,
-      "startedAt": "2026-12-14T19:09:02Z"
+      "startedAt": "2026-12-15T00:16:41Z"
     }
   ],
   "consumed": [],
   "description": "Deterministic release artifact builds (built twice and compared) on the approved producing host",
   "environment": {
     "go": "go1.27.5",
-    "node": "v24.21.0",
+    "node": "v24.13.1",
     "platform": {
       "arch": "arm64",
       "os": "darwin"
@@ -37,7 +37,7 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-14T19:10:18Z",
+  "recordedAt": "2026-12-15T00:17:58Z",
   "releaseOnly": {
     "digest": "sha256:73b6f14f1d6d31778889ce0f5d4be138c8ae88284251438397bc7d30cdbe6bc8",
     "fileCount": 566,
@@ -70,8 +70,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:4d9de9b51b170b3f941d8598289dbed3f0a13597428d08b845413472891b5dd0",
-    "fileCount": 2994
+    "digest": "sha256:6413e1bcde7a09bac94a565b830efe70302ad1f545d7920e0c076eeb929b9df6",
+    "fileCount": 2998
   },
   "verdict": "PASS"
 }

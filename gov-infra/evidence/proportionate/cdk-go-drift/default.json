@@ -5,17 +5,17 @@
         "bash",
         "scripts/verify-cdk-go-drift.sh"
       ],
-      "durationSeconds": 18.418,
+      "durationSeconds": 22.002,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-13T13:24:00Z",
+      "finishedAt": "2026-12-15T00:18:38Z",
       "id": "cdk-go-drift",
       "inputsDigest": "sha256:5f18340af434b2712700ab73f3e5034dc04d1b20f4417476f4969d47a12aa058",
       "logAuthority": "host-local",
-      "logDigest": "sha256:237ab031575e9dd08e1b4e6b81fa3a1294e765c7d1dae540ac8da13d5d177375",
-      "logRef": "gov-infra/evidence/proportionate/local/cdk-go-drift-cdk-go-drift-20261213T132342Z-54988.log",
+      "logDigest": "sha256:37767d4719f91f46ee02eb04e1ff019790aa45ca6b6064158bc7e33e63a4dbcf",
+      "logRef": "gov-infra/evidence/proportionate/local/cdk-go-drift-cdk-go-drift-20261215T001816Z-29418.log",
       "reused": false,
-      "startedAt": "2026-12-13T13:23:42Z"
+      "startedAt": "2026-12-15T00:18:16Z"
     }
   ],
   "consumed": [],
@@ -37,12 +37,12 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-13T13:24:00Z",
+  "recordedAt": "2026-12-15T00:18:38Z",
   "releaseOnly": {
-    "digest": "sha256:ece1890efc2d914b16afa2a0fa19a39a9263e9142036e7d43f4fcebe583b3efd",
+    "digest": "sha256:73b6f14f1d6d31778889ce0f5d4be138c8ae88284251438397bc7d30cdbe6bc8",
     "fileCount": 566,
-    "normalizedDigest": "sha256:fc2c39e22d6bbe8d0b5ca997caf4b9639fe004526f8764df5b9d5b6272a16cbf",
-    "version": "7.8.0"
+    "normalizedDigest": "sha256:00f60ec093745fce6e91ffcbdcac3c8319678ce8f5492033bfbcaada8024fece",
+    "version": "7.9.0"
   },
   "reviews": [],
   "schemaVersion": 1,
@@ -60,8 +60,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:03f8d35d95110d8d5abc675659ff23e81236ca38580fa618d446e0cbd6a66ec7",
-    "fileCount": 2971
+    "digest": "sha256:6413e1bcde7a09bac94a565b830efe70302ad1f545d7920e0c076eeb929b9df6",
+    "fileCount": 2998
   },
   "verdict": "PASS"
 }

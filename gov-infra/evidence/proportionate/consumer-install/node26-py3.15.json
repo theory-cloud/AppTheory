@@ -6,17 +6,17 @@
         "scripts/verify-consumer-install.sh",
         "ts"
       ],
-      "durationSeconds": 10.112,
+      "durationSeconds": 10.397,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-14T21:12:49Z",
+      "finishedAt": "2026-12-15T00:11:29Z",
       "id": "consumer-install-ts",
       "inputsDigest": "sha256:edacdf65912520bbd41ead73189279cbcf4732c1ea975b7423e404d01e7cda84",
       "logAuthority": "host-local",
       "logDigest": "sha256:a13a0e43233a534dfeead03ff3ffc489dab33c2cb0b39b4d054c96c6add2f6c5",
-      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-ts-20261214T211239Z-65712.log",
+      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-ts-20261215T001118Z-26091.log",
       "reused": false,
-      "startedAt": "2026-12-14T21:12:39Z"
+      "startedAt": "2026-12-15T00:11:18Z"
     },
     {
       "argv": [
@@ -24,17 +24,17 @@
         "scripts/verify-consumer-install.sh",
         "py"
       ],
-      "durationSeconds": 15.592,
+      "durationSeconds": 15.218,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-14T21:13:05Z",
+      "finishedAt": "2026-12-15T00:11:44Z",
       "id": "consumer-install-py",
       "inputsDigest": "sha256:b400a76263ef3819db2a7efe09ec963969e328acb1fcc3c6def6f5136d74d428",
       "logAuthority": "host-local",
       "logDigest": "sha256:3406107ef98f6e66cb59e32b7d1103f2faa6ad9d870db45c8812d9e9dc1b2fa9",
-      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-py-20261214T211249Z-65712.log",
+      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-py-20261215T001129Z-26091.log",
       "reused": false,
-      "startedAt": "2026-12-14T21:12:49Z"
+      "startedAt": "2026-12-15T00:11:29Z"
     },
     {
       "argv": [
@@ -42,17 +42,17 @@
         "scripts/verify-consumer-install.sh",
         "cdk"
       ],
-      "durationSeconds": 36.252,
+      "durationSeconds": 35.139,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-14T21:13:41Z",
+      "finishedAt": "2026-12-15T00:12:19Z",
       "id": "consumer-install-cdk",
       "inputsDigest": "sha256:9ddfcadcf11bc6f595c62e7a5cef91f06cfa92b13d6615143c9688edce9d3163",
       "logAuthority": "host-local",
-      "logDigest": "sha256:8f5de86b5505de39e531c922e70371db1f70b98ce0de99d733f747abab3da51b",
-      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-cdk-20261214T211305Z-65712.log",
+      "logDigest": "sha256:8ac2909c87bb8649e6fbbf528e7001d1f6e54ac3474fca304d664714458a2ab0",
+      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-cdk-20261215T001144Z-26091.log",
       "reused": false,
-      "startedAt": "2026-12-14T21:13:05Z"
+      "startedAt": "2026-12-15T00:11:44Z"
     }
   ],
   "consumed": [],
@@ -74,7 +74,7 @@
   },
   "profile": "node26-py3.15",
   "reason": "",
-  "recordedAt": "2026-12-14T21:13:41Z",
+  "recordedAt": "2026-12-15T00:12:19Z",
   "releaseOnly": {
     "digest": "sha256:73b6f14f1d6d31778889ce0f5d4be138c8ae88284251438397bc7d30cdbe6bc8",
     "fileCount": 566,
@@ -100,8 +100,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:3a14954a95e8610644d9f03d006522915cd8dddb7d0ff18fa18c700ab8fb47fe",
-    "fileCount": 2997
+    "digest": "sha256:6413e1bcde7a09bac94a565b830efe70302ad1f545d7920e0c076eeb929b9df6",
+    "fileCount": 2998
   },
   "verdict": "PASS"
 }

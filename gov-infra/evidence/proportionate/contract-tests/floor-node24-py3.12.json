@@ -5,34 +5,34 @@
         "bash",
         "scripts/verify-api-snapshots.sh"
       ],
-      "durationSeconds": 0.469,
+      "durationSeconds": 0.482,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-14T21:11:24Z",
+      "finishedAt": "2026-12-15T00:09:25Z",
       "id": "api-snapshots",
       "inputsDigest": "sha256:b3ddb8fe9947a12ecf1bf89e736630419e413627126c7e925509365bb95a2e3c",
       "logAuthority": "host-local",
       "logDigest": "sha256:b17e1296373b7df42af02ec9c5b739b85a211832a965a53883d2195a43e69d35",
-      "logRef": "gov-infra/evidence/proportionate/local/contract-tests-api-snapshots-20261214T211123Z-65481.log",
+      "logRef": "gov-infra/evidence/proportionate/local/contract-tests-api-snapshots-20261215T000924Z-25632.log",
       "reused": false,
-      "startedAt": "2026-12-14T21:11:23Z"
+      "startedAt": "2026-12-15T00:09:24Z"
     },
     {
       "argv": [
         "bash",
         "scripts/verify-contract-tests.sh"
       ],
-      "durationSeconds": 35.951,
+      "durationSeconds": 36.237,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-14T21:12:00Z",
+      "finishedAt": "2026-12-15T00:10:01Z",
       "id": "contract-fixtures",
       "inputsDigest": "sha256:9afa4f3c036ebaaa1ad369ccc0dac7059604075e6cf48074c23b1b1101d95bf6",
       "logAuthority": "host-local",
-      "logDigest": "sha256:c7c25e08be7c4c0542ce6505e31ae2b2d111e31e24a16e1b41c90ded84bad1c4",
-      "logRef": "gov-infra/evidence/proportionate/local/contract-tests-contract-fixtures-20261214T211124Z-65481.log",
+      "logDigest": "sha256:f63381e3bb70d28f4b4e2d6d388a571d5ccc0707b746a13884eb722fdf879fdf",
+      "logRef": "gov-infra/evidence/proportionate/local/contract-tests-contract-fixtures-20261215T000925Z-25632.log",
       "reused": false,
-      "startedAt": "2026-12-14T21:11:24Z"
+      "startedAt": "2026-12-15T00:09:25Z"
     }
   ],
   "consumed": [],
@@ -54,7 +54,7 @@
   },
   "profile": "floor-node24-py3.12",
   "reason": "",
-  "recordedAt": "2026-12-14T21:12:00Z",
+  "recordedAt": "2026-12-15T00:10:01Z",
   "releaseOnly": {
     "digest": "sha256:73b6f14f1d6d31778889ce0f5d4be138c8ae88284251438397bc7d30cdbe6bc8",
     "fileCount": 566,
@@ -84,8 +84,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:3a14954a95e8610644d9f03d006522915cd8dddb7d0ff18fa18c700ab8fb47fe",
-    "fileCount": 2997
+    "digest": "sha256:6413e1bcde7a09bac94a565b830efe70302ad1f545d7920e0c076eeb929b9df6",
+    "fileCount": 2998
   },
   "verdict": "PASS"
 }
