@@ -186,7 +186,7 @@ run_lane() {
     [[ -f "${repo_root}/scripts/${required}" ]] || missing="${missing} scripts/${required}"
   done
   if [[ -n "${missing}" ]]; then
-    fail "${channel} a dispatch naming the recorded release merge recovers from nothing while the dispatch ref's head is a later commit:${missing} is missing, so a dispatch can only be classified at the ref's head and the later-head recovery cannot be expressed"
+    fail "${channel} a dispatch naming the recorded release merge recovers from nothing while the dispatch ref's head is a later commit (missing:${missing}); a dispatch can only be classified at the ref's head, so the later-head recovery cannot be expressed"
     return
   fi
 
