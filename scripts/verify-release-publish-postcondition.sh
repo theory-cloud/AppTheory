@@ -1,8 +1,75 @@
 #!/usr/bin/env bash
 # Purpose: verify published release tags/assets satisfy immutable release postconditions.
+#
+# The prepublish leg is where a failed publication used to be unrecoverable. A
+# rerun of the publisher finds release-please no-oping (the release exists), and
+# this gate treated every no-op as a failed publish, so it failed before the
+# publisher's own recovery step could run. The gate now names the state of the
+# expected tag through scripts/classify-release-state.sh and acts on it:
+#
+#   published  the release is public: the no-op is a publication if nothing
+#              user-facing followed the tag (unchanged rule)
+#   draft      a stranded draft: the prepublish leg passes so the recover step
+#              runs, and the complete leg then requires the published state
+#   nothing    no release at the recorded merge: a workflow_dispatch naming the
+#              tag may create it, a push still fails closed (unchanged rule)
+#   elsewhere  the tag or release belongs to another commit: fail closed, naming
+#              both commits
+#
+# No state weakens a gate: the complete leg requires the published state whether
+# release-please created the release or the recovery did.
+#
+# Two trees. This script is materialized from the workflow definition's tree,
+# because a release it verifies may predate it; every fact it judges is a fact
+# about the release tree - the commit the run acts on - so it works there. The
+# release tree is the workspace, never this script's own path; the state machine
+# it consults travels with it from the definition tree.
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+release_tree="${RELEASE_TREE:-${GITHUB_WORKSPACE:-$(pwd -P)}}"
+
+args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --release-tree)
+      release_tree="${2:-}"
+      shift 2
+      ;;
+    *)
+      args+=("$1")
+      shift
+      ;;
+  esac
+done
+if [[ ! -d "${release_tree}" ]]; then
+  echo "release-publish-postcondition: FAIL (the release tree ${release_tree} is not a directory; pass --release-tree or set GITHUB_WORKSPACE)" >&2
+  exit 1
+fi
+cd "$(cd "${release_tree}" && pwd -P)"
+set -- "${args[@]}"
+
+# The recorded release merge for the state machine is the commit this run acts
+# on: a push's own commit, or the commit a recovery dispatch names and the job
+# checks out (RELEASE_COMMIT). A dispatch at a later head must classify the
+# commit it names, not the head of the ref it runs at, or every tag at the named
+# merge would look like a tag "elsewhere".
+recovery_event_name="${GITHUB_EVENT_NAME:-push}"
+expected_commit="${RELEASE_COMMIT:-${GITHUB_SHA:-}}"
+
+classify_release_state() {
+  local commit="${expected_commit}"
+
+  if [[ -z "${commit}" ]]; then
+    commit="$(git rev-parse HEAD)"
+  fi
+
+  "${script_dir}/classify-release-state.sh" \
+    --tag "${expected_tag}" \
+    --expected-commit "${commit}" \
+    --event-name "${recovery_event_name}" \
+    --repo "${GITHUB_REPOSITORY:-}"
+}
 
 releasable_subject_re='^(feat|fix|perf)(\([^)]+\))?(!)?: '
 
@@ -250,17 +317,50 @@ prerelease_already_published_noop_is_legitimate() {
 
 require_created_tag() {
   local expected_shape="$1"
+  local phase_name="${2:-${phase:-prepublish}}"
 
   if [[ "${release_created}" != "true" ]]; then
-    if [[ "${expected_shape}" == "stable" ]] && stable_already_published_noop_is_legitimate; then
-      return 0
-    fi
-    if [[ "${expected_shape}" == "RC" ]] && prerelease_already_published_noop_is_legitimate; then
-      return 0
+    local state_line=""
+    local state=""
+    local action=""
+
+    # One authority names the state; this gate only decides what the state
+    # means for the phase it is in.
+    if ! state_line="$(classify_release_state)"; then
+      echo "release-publish-postcondition: FAIL (publication state refused for ${expected_tag} at ${expected_commit:-<unknown>}; release_created=${release_created:-<empty>})" >&2
+    else
+      read -r state action <<<"${state_line}"
     fi
 
+    case "${state} ${action}" in
+      "published verify")
+        if [[ "${expected_shape}" == "stable" ]] && stable_already_published_noop_is_legitimate; then
+          return 0
+        fi
+        if [[ "${expected_shape}" == "RC" ]] && prerelease_already_published_noop_is_legitimate; then
+          return 0
+        fi
+        ;;
+      "draft recover")
+        if [[ "${phase_name}" == "prepublish" ]]; then
+          echo "release-publish-postcondition: PASS (state=draft: ${expected_tag} has a stranded draft release, so this run's recover step uploads every missing asset, verifies the exact uploaded set, publishes, and the complete leg then requires the published state)"
+          return 0
+        fi
+        echo "release-publish-postcondition: FAIL (state=draft after the publisher ran: the recovery did not publish ${expected_tag}. Inspect with 'scripts/diagnose-release-state.sh --tag ${expected_tag}' and rerun the recover step)" >&2
+        return 1
+        ;;
+      "nothing create")
+        if [[ "${phase_name}" == "prepublish" ]]; then
+          echo "release-publish-postcondition: PASS (state=nothing: ${expected_tag} has no release at the recorded release merge ${expected_commit}, so this dispatch's recover step creates the tag there create-only, then the draft, the upload and the publication)"
+          return 0
+        fi
+        echo "release-publish-postcondition: FAIL (state=nothing after the publisher ran: the recovery did not create and publish ${expected_tag} at ${expected_commit}. Inspect with 'scripts/diagnose-release-state.sh --tag ${expected_tag}' and rerun the recover step)" >&2
+        return 1
+        ;;
+    esac
+
     echo "release-publish-postcondition: FAIL (release-please no-op is a failed ${expected_shape} publish gate; release_created=${release_created:-<empty>})" >&2
-    echo "release-publish-postcondition: recovery (confirm this publisher ran at the recorded merge of release-please--branches-${channel_base_branch}; if ${expected_tag} has no published release, merge the generated release PR; if it is published, no user-facing commit may follow it. Inspect with 'scripts/diagnose-release-state.sh --tag ${expected_tag}' and rerun the publisher run for that release-PR merge)" >&2
+    echo "release-publish-postcondition: recovery (confirm this publisher ran at the recorded merge of release-please--branches-${channel_base_branch}; if ${expected_tag} has no published release, merge the generated release PR or dispatch this publisher with tag_name=${expected_tag} at that merge; if it is published, no user-facing commit may follow it. Inspect with 'scripts/diagnose-release-state.sh --tag ${expected_tag}' and rerun the publisher run for that release-PR merge)" >&2
     return 1
   fi
 
@@ -328,13 +428,15 @@ verify_release_pairing_postcondition() {
     return 0
   fi
 
-  # Pair only the release this run published. The closure runs in the tagged tree, so
-  # the shipped templates and the shipped asset belong to the same release, and
-  # require_created_tag has already pinned tag_name to the VERSION tag. Re-verifying a
-  # previously published release against a newer branch would fail on the
-  # known-unfixable v4.2.4 asset while the next version is still being prepared; that
-  # window is covered by scripts/verify-release-branch.sh on the next publish.
-  if [[ "${release_created}" != "true" ]]; then
+  # Pair every release this run published - the one release-please created and
+  # the one the recovery published - because the release that exists is then the
+  # release this run published. Only an already-published release this run merely
+  # verified is skipped: re-pairing a release from an earlier cycle against the
+  # current tree would report skew in a release nobody changed (the
+  # known-unfixable v4.2.4 asset), and that window is covered by
+  # scripts/verify-release-branch.sh on the next publish.
+  if [[ "${release_created}" != "true" ]] && [[ "${recovery_action:-}" != "recover" ]] &&
+    [[ "${recovery_action:-}" != "create" ]]; then
     return 0
   fi
 
@@ -381,6 +483,9 @@ self_test_stable_already_published_noop() {
 
     is_published_release() {
       [[ "${1:-}" == "v1.0.0" ]]
+    }
+    classify_release_state() {
+      echo "published verify"
     }
 
     commit_self_test_change "docs: internal release note" "self-test.txt" "docs"
@@ -470,6 +575,9 @@ self_test_prerelease_already_published_noop() {
 
     is_published_prerelease() {
       [[ "${1:-}" == "v1.0.0-rc" ]]
+    }
+    classify_release_state() {
+      echo "published verify"
     }
 
     commit_self_test_change "docs: internal RC note" "self-test.txt" "docs"
@@ -597,6 +705,11 @@ channel="${1:-}"
 release_created="${2:-}"
 tag_name="${3:-}"
 phase="${4:-prepublish}"
+# The action the recovery took in this job (`recover`, `create`, `verify`, or
+# empty when the recover step did not run because release-please created the
+# release). It is how the closure knows whether the release that exists is the
+# one this run published.
+recovery_action="${RELEASE_RECOVERY_ACTION:-}"
 
 case "${channel}" in
   prerelease)
@@ -627,7 +740,7 @@ expected_tag="v$(./scripts/read-version.sh)"
 case "${channel}" in
   prerelease)
     if is_rc_tag "${expected_tag}"; then
-      require_created_tag "RC" || exit 1
+      require_created_tag "RC" "${phase}" || exit 1
       verify_go_module_postcondition || exit 1
       verify_release_pairing_postcondition "${tag_name:-${expected_tag}}" || exit 1
       if [[ "${release_created}" != "true" ]]; then
@@ -658,7 +771,7 @@ case "${channel}" in
       exit 0
     fi
 
-    require_created_tag "stable" || exit 1
+    require_created_tag "stable" "${phase}" || exit 1
     verify_go_module_postcondition || exit 1
     verify_release_pairing_postcondition "${tag_name:-${expected_tag}}" || exit 1
     if [[ "${release_created}" != "true" ]]; then

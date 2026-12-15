@@ -5,46 +5,20 @@
         "make",
         "rubric"
       ],
-      "durationSeconds": 605.492,
+      "durationSeconds": 1103.107,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-15T00:02:10Z",
+      "finishedAt": "2026-12-15T10:49:26Z",
       "id": "rubric",
-      "inputsDigest": "sha256:aeffbedaea0eb0da640b6d4e7b62e8f211ccb9fb5986f479dfeee51244dc207f",
+      "inputsDigest": "sha256:5c5fc44d7335a873ef8af44bec09b755c10bb8397b7cee385dc305d1da465dc2",
       "logAuthority": "host-local",
-      "logDigest": "sha256:0906c7217ba2c6c3e4c0519688f66e5985626ac0afa76a7d49321b90b11250f6",
-      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261214T235204Z-90797.log",
+      "logDigest": "sha256:7e0f3f6fc5ec9dd1a298b5cc3ee1b4c6e0644e336d5812ac0248c391c9c2ac69",
+      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261215T103103Z-34473.log",
       "reused": false,
-      "startedAt": "2026-12-14T23:52:04Z"
+      "startedAt": "2026-12-15T10:31:03Z"
     }
   ],
-  "consumed": [
-    {
-      "digest": "sha256:4628f366629a03fa05a1b5423687f28f1f86e23e3a92ee7d56ce046ee46507d8",
-      "gate": "cdk-go-drift",
-      "recordedAt": "2026-12-13T13:24:00Z"
-    },
-    {
-      "digest": "sha256:7e3837c5d3b9c652fe4c9b0de584cce25a085416392af8a3d99e300875aeb501",
-      "gate": "contract-tests",
-      "recordedAt": "2026-12-14T20:09:33Z"
-    },
-    {
-      "digest": "sha256:885cce21a40f28b9b48900d8fb07e6f57d470d49c165c78b16fd65c9c9cbf21c",
-      "gate": "deterministic-builds",
-      "recordedAt": "2026-12-14T19:10:18Z"
-    },
-    {
-      "digest": "sha256:bea8a741249fb0e88666ba954912468fd0edbd02fa9e59b18f091fc594857c68",
-      "gate": "go",
-      "recordedAt": "2026-12-14T23:51:15Z"
-    },
-    {
-      "digest": "sha256:602f6dc30bfdef63e7061d96e9b27f088948e3146fb8cd4895ae9d94f9c437de",
-      "gate": "unit",
-      "recordedAt": "2026-12-14T23:41:57Z"
-    }
-  ],
+  "consumed": [],
   "description": "Full local rubric gate used by the staging required context; composes independently produced product records and executes only rubric-unique checks",
   "environment": {
     "go": "go1.27.5",
@@ -63,7 +37,7 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-15T00:02:10Z",
+  "recordedAt": "2026-12-15T10:49:26Z",
   "releaseOnly": {
     "digest": "sha256:73b6f14f1d6d31778889ce0f5d4be138c8ae88284251438397bc7d30cdbe6bc8",
     "fileCount": 566,
@@ -73,16 +47,16 @@
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:f0fa61dad5258979b92243dcee692cf17e4d8e301b57ea8003e33b46e14eceea",
-    "fileCount": 3564,
+    "digest": "sha256:f813c7e887a91ac35fac17e3a3db3f7b1046a98e53e211d26df0e4f6472654b3",
+    "fileCount": 3574,
     "paths": [
       "**"
     ],
     "version": 1
   },
   "source": {
-    "digest": "sha256:6413e1bcde7a09bac94a565b830efe70302ad1f545d7920e0c076eeb929b9df6",
-    "fileCount": 2998
+    "digest": "sha256:4bb7d263b65acbb8c4fc82d25b88b5c518345224af1ef0b7ee1ccc762830ca34",
+    "fileCount": 3008
   },
   "verdict": "PASS"
 }

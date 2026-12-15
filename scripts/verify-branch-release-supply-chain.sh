@@ -27,6 +27,16 @@ required_files=(
   "scripts/verify-release-publish-postcondition.sh"
   "scripts/verify-release-branch-signatures.sh"
   "scripts/publish-release-assets.sh"
+  # The publisher's recovery: the state machine that names the state of the
+  # expected tag, the create-only tag transaction the "nothing" state needs, and
+  # the recover entry point both lanes call.
+  "scripts/classify-release-state.sh"
+  "scripts/publish-release-tag.sh"
+  "scripts/recover-release-publish.sh"
+  # Which commit a publisher run acts on: a push's own head, or the recorded
+  # release merge a recovery dispatch names. A dispatch cannot name a commit
+  # without it, so a recovery after the branch moved has no other route in.
+  "scripts/resolve-release-commit.sh"
   "scripts/go-module-release-contract.sh"
   "scripts/publish-go-module-tags.sh"
   "scripts/verify-go-module-tags.sh"
@@ -102,7 +112,7 @@ if [[ -f ".github/workflows/prerelease.yml" ]]; then
     echo "branch-release: prerelease workflow must not run the full rubric"
     failures=$((failures + 1))
   fi
-  grep -Eq 'scripts/verify-release-publish-postcondition\.sh prerelease' ".github/workflows/prerelease.yml" || {
+  grep -Eq 'scripts/verify-release-publish-postcondition\.sh"? prerelease' ".github/workflows/prerelease.yml" || {
     echo "branch-release: prerelease workflow must verify release publish postconditions"
     failures=$((failures + 1))
   }
@@ -151,7 +161,7 @@ if [[ -f ".github/workflows/release.yml" ]]; then
     echo "branch-release: release workflow must not run the full rubric"
     failures=$((failures + 1))
   fi
-  grep -Eq 'scripts/verify-release-publish-postcondition\.sh stable' ".github/workflows/release.yml" || {
+  grep -Eq 'scripts/verify-release-publish-postcondition\.sh"? stable' ".github/workflows/release.yml" || {
     echo "branch-release: release workflow must verify release publish postconditions"
     failures=$((failures + 1))
   }

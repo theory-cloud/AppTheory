@@ -6,25 +6,41 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 python3 - <<'PY'
 import json
+import os
 import subprocess
 import re
 from pathlib import Path
 
+# Every file this verifier reads goes through `read_text`, which records the path.
+# The recorded set is the truth about what a definition location must carry: the
+# materialization step's required-present list is pinned to it in both
+# directions, so a read added here without a matching name fails this verifier,
+# and a name nobody reads fails it too. The assertion at the end of the file
+# checks that no read bypasses this function.
+READ_PATHS = []
+
+
+def read_text(path) -> str:
+    name = Path(path).as_posix()
+    if name not in READ_PATHS:
+        READ_PATHS.append(name)
+    return Path(path).read_text(encoding="utf-8")
+
 
 def require_contains(path: str, needle: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     if needle not in text:
         raise SystemExit(f"release-workflows: FAIL ({description}; missing {needle!r} in {path})")
 
 
 def require_not_contains(path: str, needle: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     if needle in text:
         raise SystemExit(f"release-workflows: FAIL ({description}; unexpected {needle!r} in {path})")
 
 
 def require_order(path: str, first: str, second: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     first_index = text.find(first)
     second_index = text.find(second)
     if first_index == -1:
@@ -38,7 +54,7 @@ def require_order(path: str, first: str, second: str, description: str) -> None:
 
 
 def require_order_after(path: str, anchor: str, first: str, second: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     anchor_index = text.find(anchor)
     if anchor_index == -1:
         raise SystemExit(f"release-workflows: FAIL ({description}; missing anchor {anchor!r} in {path})")
@@ -55,7 +71,7 @@ def require_order_after(path: str, anchor: str, first: str, second: str, descrip
 
 
 def require_step_contains(path: str, step_name: str, needle: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     marker = f"      - name: {step_name}\n"
     start_index = text.find(marker)
     if start_index == -1:
@@ -69,7 +85,7 @@ def require_step_contains(path: str, step_name: str, needle: str, description: s
 
 
 def require_job_contains(path: str, job_name: str, needle: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     match = re.search(
         rf"(?ms)^  {re.escape(job_name)}:\n(?P<block>.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
         text,
@@ -83,7 +99,7 @@ def require_job_contains(path: str, job_name: str, needle: str, description: str
 
 
 def require_job_not_contains(path: str, job_name: str, needle: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     match = re.search(
         rf"(?ms)^  {re.escape(job_name)}:\n(?P<block>.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
         text,
@@ -115,6 +131,11 @@ def step_block(text: str, step_name: str) -> str:
 
 
 PAIRING_SCRIPT = "verify-release-pairing.sh"
+
+# The one place the publisher uploads a draft asset. The function that does the
+# retrying is defined above the build, so the ordering assertions below pin the
+# invocation that actually runs rather than the helper's body.
+DRAFT_UPLOAD_CALL_SITE = 'if ! upload_draft_asset "${asset_path}"; then'
 
 # Shapes that let a pairing invocation report success while still containing the exact
 # invocation string the positive pins below match: swallowing the exit status, exiting
@@ -149,7 +170,7 @@ PAIRING_INVOKERS = PAIRING_WORKFLOWS + (
 
 
 def require_pairing_invocations_are_unguarded(path: str, description: str) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    text = read_text(path)
     lines = [line.strip() for line in text.splitlines() if PAIRING_SCRIPT in line]
     if not lines:
         raise SystemExit(
@@ -174,7 +195,7 @@ for invoker in PAIRING_INVOKERS:
         "every pairing gate invocation must fail closed rather than exiting zero",
     )
 for workflow in PAIRING_WORKFLOWS:
-    step = step_block(Path(workflow).read_text(encoding="utf-8"), PAIRING_STEP_NAME)
+    step = step_block(read_text(workflow), PAIRING_STEP_NAME)
     if "continue-on-error" in step:
         raise SystemExit(
             f"release-workflows: FAIL (pairing gate step must not be continue-on-error in {workflow})"
@@ -346,16 +367,33 @@ require_job_contains(
     "scripts/evidence/verify-gate.sh --gate examples-local --profile default",
     "the examples harness job must verify the recorded local-harness evidence",
 )
-require_not_contains(
-    ".github/workflows/release.yml",
-    "if: github.ref == 'refs/heads/main'\n",
-    "workflow_dispatch existing-tag uploads must not run stable main preflight from branch HEAD",
-)
-require_contains(
-    ".github/workflows/release.yml",
-    "if: github.ref == 'refs/heads/main' && inputs.tag_name == ''",
-    "stable release branch preflight must be skipped for workflow_dispatch existing-tag uploads",
-)
+# The publisher used to carry an unclassified "existing-tag upload" dispatch path
+# on the stable lane and none on the prerelease lane. A recovery that publishes
+# without the phase decision and without the evidence preflight is the gate hole
+# this state machine closes, so both shapes are forbidden on both lanes.
+for workflow in (".github/workflows/prerelease.yml", ".github/workflows/release.yml"):
+    require_not_contains(
+        workflow,
+        "assets-only",
+        "a dispatch must be classified by commit provenance like a push; there is no unclassified asset-upload phase",
+    )
+    require_job_not_contains(
+        workflow,
+        "release-please",
+        "github.ref ==",
+        "the publisher job's steps must not be conditioned on a branch ref; the phase decision admits a push and a "
+        "recovery dispatch at the same recorded merge, so the preflight runs on every publishing path",
+    )
+    require_not_contains(
+        workflow,
+        "inputs.tag_name != ''",
+        "a tag_name input must never select a publication path that skips the phase decision and the preflight",
+    )
+    require_not_contains(
+        workflow,
+        "Upload assets for existing tag release",
+        "existing-tag uploads must go through the state machine and the evidence preflight, not a bespoke step",
+    )
 require_not_contains(
     ".github/workflows/release.yml",
     "ref: ${{ steps.release.outputs.tag_name }}",
@@ -364,7 +402,7 @@ require_not_contains(
 for workflow in (".github/workflows/prerelease.yml", ".github/workflows/release.yml"):
     require_contains(
         workflow,
-        'scripts/publish-release-assets.sh "${TAG_NAME}"',
+        '"${RELEASE_DEFINITION_DIR}/scripts/publish-release-assets.sh" "${TAG_NAME}"',
         "release workflows must publish assets through the shared draft-release-safe path",
     )
     require_not_contains(
@@ -436,8 +474,8 @@ require_contains(
 )
 require_contains(
     ".github/workflows/release.yml",
-    "needs.release-phase.outputs.phase != 'generation'",
-    "the stable publisher must run only in the publish or asset-only phase",
+    "needs.release-phase.outputs.phase == 'publish'",
+    "the stable publisher must run only in the publish phase, exactly like the prerelease publisher",
 )
 require_contains(
     "scripts/verify-release-publish-postcondition.sh",
@@ -446,12 +484,12 @@ require_contains(
 )
 require_contains(
     ".github/workflows/prerelease.yml",
-    "scripts/verify-release-publish-postcondition.sh prerelease",
+    '"${RELEASE_DEFINITION_DIR}/scripts/verify-release-publish-postcondition.sh" prerelease',
     "prerelease publisher must fail closed when a generated RC release PR merge does not create an RC release",
 )
 require_contains(
     ".github/workflows/release.yml",
-    "scripts/verify-release-publish-postcondition.sh stable",
+    '"${RELEASE_DEFINITION_DIR}/scripts/verify-release-publish-postcondition.sh" stable',
     "stable publisher must fail closed when a generated stable release PR merge does not create a stable release",
 )
 require_contains(
@@ -464,6 +502,603 @@ require_contains(
     "Recover or verify existing stable release",
     "stable reruns must recover drafts and verify already-published immutable releases",
 )
+
+# --- the publisher's recovery state machine ------------------------------
+#
+# A failed publication leaves the expected tag in one of four states, and both
+# lanes must act on the same one. scripts/classify-release-state.sh is the only
+# authority; the publish postcondition consults it to decide whether the job
+# continues, and the recover step consults it to decide what to do. Neither a
+# workflow nor a second classifier may restate the decision.
+for needle, description in (
+    ("published verify", "the state machine must admit a published release as a legitimate no-op"),
+    ("draft recover", "the state machine must admit a stranded draft release for recovery"),
+    ("nothing create", "the state machine must admit creation, and only through a dispatch naming the tag"),
+    ("nothing refuse", "a push that finds no release and no tag must still fail closed"),
+    ("elsewhere refuse", "a tag or a release at another commit must be refused by name"),
+):
+    require_contains("scripts/classify-release-state.sh", needle, description)
+require_contains(
+    "scripts/classify-release-state.sh",
+    "--expected-commit",
+    "every classification must be bound to the recorded release merge commit, never a branch tip",
+)
+require_not_contains(
+    "scripts/classify-release-state.sh",
+    "git push",
+    "the state machine observes and decides; it never writes a ref",
+)
+require_contains(
+    "scripts/verify-release-publish-postcondition.sh",
+    '"${script_dir}/classify-release-state.sh"',
+    "the publish postcondition must act on the named state instead of failing every release-please no-op",
+)
+require_contains(
+    "scripts/verify-release-publish-postcondition.sh",
+    "the recovery did not publish",
+    "the complete leg must require the published state, so a recovery that does nothing cannot pass the closure gate",
+)
+require_contains(
+    "scripts/recover-release-publish.sh",
+    '"${script_dir}/classify-release-state.sh"',
+    "the recover step must act on the same state authority as the postcondition",
+)
+require_contains(
+    "scripts/recover-release-publish.sh",
+    '"${script_dir}/publish-release-tag.sh"',
+    "the nothing state must create the tag through the create-only tag transaction",
+)
+require_contains(
+    "scripts/publish-release-tag.sh",
+    '"${target}:refs/tags/${tag}"',
+    "the tag creator must push the exact recorded commit onto the tag ref",
+)
+for forbidden in ("push --force", "push -f", "update-ref -d", "tag -d", "release delete"):
+    require_not_contains(
+        "scripts/publish-release-tag.sh",
+        forbidden,
+        "the tag creator must never move, force or delete a ref",
+    )
+# The upload retry: bounded, decided by a narrow transient predicate, and unable
+# to publish a partial set afterwards.
+require_contains(
+    "scripts/publish-release-assets.sh",
+    "upload_max_attempts=3",
+    "the upload retry must stay bounded so a publisher job never approaches the job timeout",
+)
+require_contains(
+    "scripts/publish-release-assets.sh",
+    "release not found|HTTP 5[0-9][0-9]",
+    "the upload retry must repeat only a transient answer: release-not-found and 5xx, never a 4xx",
+)
+require_contains(
+    "scripts/publish-release-assets.sh",
+    DRAFT_UPLOAD_CALL_SITE,
+    "the only draft upload path must be the bounded-retry helper",
+)
+require_contains(
+    "scripts/publish-release-assets.sh",
+    "assert_draft_uploaded_asset_set",
+    "a retried upload must verify the exact uploaded set before the release becomes public",
+)
+# Both lanes: the same dispatch recovery, the same recover condition, the same
+# preflight before anything publishes.
+for workflow, channel, recover_step in (
+    (
+        ".github/workflows/prerelease.yml",
+        "prerelease",
+        "Recover or verify existing prerelease",
+    ),
+    (
+        ".github/workflows/release.yml",
+        "stable",
+        "Recover or verify existing stable release",
+    ),
+):
+    require_contains(
+        workflow,
+        "workflow_dispatch:\n    inputs:",
+        f"the {channel} publisher must carry the dispatch recovery, not only the stable lane",
+    )
+    require_contains(
+        workflow,
+        "tag_name:",
+        f"the {channel} dispatch must let the recovery name the expected release tag",
+    )
+    require_step_contains(
+        workflow,
+        "Classify release phase",
+        "--event-name",
+        f"the {channel} dispatch must be classified by commit provenance exactly like a push",
+    )
+    classify_block = step_block(read_text(workflow), "Classify release phase")
+    if "if:" in classify_block:
+        raise SystemExit(
+            f"release-workflows: FAIL (the {channel} phase decision must not be conditional; a dispatch that "
+            "skips classification is an unclassified publication path)"
+        )
+    require_step_contains(
+        workflow,
+        recover_step,
+        f'"${{RELEASE_DEFINITION_DIR}}/scripts/recover-release-publish.sh" {channel}',
+        f"the {channel} recover step must act on the shared state machine",
+    )
+    require_step_contains(
+        workflow,
+        recover_step,
+        "release_created != 'true'",
+        f"the {channel} recover step must run whenever release-please did not create the release, which is exactly "
+        "the state a failed publication leaves",
+    )
+    recover_block = step_block(read_text(workflow), recover_step)
+    if "github.ref ==" in recover_block:
+        raise SystemExit(
+            f"release-workflows: FAIL (the {channel} recover step must not be conditioned on a branch ref; a "
+            "recovery dispatch is admitted by the phase decision at the recorded release merge)"
+        )
+    require_order(
+        workflow,
+        "Verify the release commit's recorded evidence",
+        f'"${{RELEASE_DEFINITION_DIR}}/scripts/recover-release-publish.sh" {channel}',
+        f"the {channel} recovery must run after the same evidence preflight the push path runs, so no path "
+        "publishes a tree whose records are stale",
+    )
+    require_order(
+        workflow,
+        "Verify the release commit's recorded evidence",
+        '"${RELEASE_DEFINITION_DIR}/scripts/publish-release-assets.sh" "${TAG_NAME}"',
+        f"no {channel} publishing path may run before the evidence preflight",
+    )
+require_contains(
+    ".github/workflows/release.yml",
+    "TAG_NAME: ${{ inputs.tag_name || steps.release.outputs.tag_name }}",
+    "the stable recovery must act on the tag the dispatch names, defaulting to the tag release-please reported",
+)
+require_contains(
+    ".github/workflows/prerelease.yml",
+    "TAG_NAME: ${{ inputs.tag_name || steps.release.outputs.tag_name }}",
+    "the prerelease recovery must act on the tag the dispatch names, defaulting to the tag release-please reported",
+)
+
+# --- the dispatch names the recorded release merge it recovers ------------
+#
+# A dispatch runs the workflow definition at a branch or tag ref, so the commit
+# it stands on is that ref's head - and the head moves. After a promotion it is
+# the promotion merge, which the phase classifier answers honestly as generation
+# phase, so the stranded release cannot be recovered at all; a re-run cannot
+# help because it reuses the workflow definition from the original run's commit.
+# Both lanes therefore accept the recorded release merge as `release_commit`,
+# resolve it before anything reads release state, check it out, and classify
+# *that* commit. The proof does not weaken: it is still GitHub's
+# commit-to-pull-request provenance, applied to the named commit.
+for workflow, channel, evidence_step, checkout_step, agree_step in (
+    (
+        ".github/workflows/prerelease.yml",
+        "prerelease",
+        "Verify the release commit's recorded evidence (release preflight)",
+        "Verify the checkout is the release commit (release preflight)",
+        "Verify the dispatch inputs agree (release preflight)",
+    ),
+    (
+        ".github/workflows/release.yml",
+        "stable",
+        "Verify the release commit's recorded evidence (stable release preflight)",
+        "Verify the checkout is the release commit (stable release preflight)",
+        "Verify the dispatch inputs agree (stable release preflight)",
+    ),
+):
+    require_contains(
+        workflow,
+        "      release_commit:\n",
+        f"the {channel} dispatch must be able to name the recorded release merge it recovers; the ref's head "
+        "moves past that commit and a dispatch at a moved head publishes nothing",
+    )
+    require_job_contains(
+        workflow,
+        "release-phase",
+        "commit: ${{ steps.resolve.outputs.commit }}",
+        f"the {channel} phase job must hand the resolved release commit to the publisher",
+    )
+    require_step_contains(
+        workflow,
+        "Resolve the release commit (release phase)",
+        '--release-commit "${RELEASE_COMMIT_INPUT}"',
+        f"the {channel} dispatch input must reach the resolver",
+    )
+    require_step_contains(
+        workflow,
+        "Resolve the release commit (release phase)",
+        '--head "${GITHUB_SHA}"',
+        f"the {channel} resolver must fall back to the run head when the dispatch names no commit",
+    )
+    require_step_contains(
+        workflow,
+        "Resolve the release commit (release phase)",
+        "--event-name",
+        f"the {channel} resolver must know whether this run is a push or a recovery dispatch",
+    )
+    require_step_contains(
+        workflow,
+        "Resolve the release commit (release phase)",
+        f"--channel {channel}",
+        f"the {channel} resolver must resolve for its own lane",
+    )
+    resolve_block = step_block(read_text(workflow), "Resolve the release commit (release phase)")
+    if "if:" in resolve_block:
+        raise SystemExit(
+            f"release-workflows: FAIL (the {channel} release commit must be resolved unconditionally; a "
+            "conditional resolution is an unclassified publication path)"
+        )
+    require_step_contains(
+        workflow,
+        "Classify release phase",
+        '--head "${RELEASE_COMMIT}"',
+        f"the {channel} phase decision must classify the commit the run acts on, not the dispatch ref's head",
+    )
+    classify_block = step_block(read_text(workflow), "Classify release phase")
+    if "GITHUB_SHA" in classify_block:
+        raise SystemExit(
+            f"release-workflows: FAIL (the {channel} phase decision still classifies GITHUB_SHA; after a "
+            "promotion that is the promotion merge, so a recovery naming the recorded release merge would be "
+            "answered as generation phase and publish nothing)"
+        )
+    require_order(
+        workflow,
+        "Resolve the release commit (release phase)",
+        "Classify release phase",
+        f"the {channel} run must settle the commit it acts on before classifying it",
+    )
+    # The phase job stands on the definition tree - the tree its scripts come
+    # from - and never checks the release commit out: the phase decision is
+    # GitHub's provenance for the named commit and reads no checkout. The single
+    # checkout of the release commit is the publisher's, below.
+    require_not_contains(
+        workflow,
+        "ref: ${{ steps.resolve.outputs.commit }}",
+        f"the {channel} phase job must not check the release commit out; it stands on the definition tree, whose "
+        "scripts it runs, and classifies the named commit from provenance",
+    )
+    require_step_contains(
+        workflow,
+        "Fetch the named release commit (release phase)",
+        '"${RELEASE_COMMIT_INPUT}"',
+        f"the {channel} phase job must fetch a named commit it does not already carry, without checking it out",
+    )
+    require_contains(
+        workflow,
+        "ref: ${{ needs.release-phase.outputs.commit }}",
+        f"the {channel} publisher must publish the tree the phase job proved, so the checkout is that commit",
+    )
+    require_step_contains(
+        workflow,
+        checkout_step,
+        "git rev-parse HEAD",
+        f"the {channel} publisher must prove its checkout is the resolved release commit",
+    )
+    require_step_contains(
+        workflow,
+        checkout_step,
+        '"${RELEASE_COMMIT}"',
+        f"the {channel} checkout proof must name the resolved commit",
+    )
+    require_order(
+        workflow,
+        checkout_step,
+        evidence_step,
+        f"the {channel} evidence preflight must read the named commit's records, before any publish step",
+    )
+    require_step_contains(
+        workflow,
+        agree_step,
+        f'"${{RELEASE_DEFINITION_DIR}}/scripts/verify-release-dispatch-inputs.sh"',
+        f"the {channel} publisher must reconcile tag_name with the checked-out tree's VERSION",
+    )
+    require_step_contains(
+        workflow,
+        agree_step,
+        f"--channel {channel}",
+        f"the {channel} agreement must be read for its own lane",
+    )
+    require_order(
+        workflow,
+        agree_step,
+        evidence_step,
+        f"the {channel} inputs must agree before the evidence preflight and before release-please runs",
+    )
+    require_order(
+        workflow,
+        agree_step,
+        "Release Please (",
+        f"the {channel} inputs must agree before release-please can create anything",
+    )
+    require_step_contains(
+        workflow,
+        evidence_step,
+        "verify-gate.sh --gate rubric",
+        f"the {channel} named commit's records must be verified before it publishes, on every path",
+    )
+# --- the two trees ---------------------------------------------------------
+#
+# A publication runs on two trees when the dispatch names a commit the dispatch
+# ref has moved past, and on one tree - the same commit - when it does not. The
+# definition tree (`github.sha`) supplies every release *script*, because the
+# release a recovery acts on may predate them (the stranded RC at f2bedd64 has
+# none of the publisher's current scripts, so a run that took its own code from
+# that tree could not recover it). The release tree - the commit the run acts on,
+# checked out as the workspace - supplies every *fact* about the release.
+# The phase job's own scripts run on the definition tree by construction - its
+# checkout is the ref head and it never checks the release commit out - so they
+# are invoked relative to that workspace, with no directory prefix.
+PHASE_SCRIPTS = (
+    "resolve-release-commit.sh",
+    "classify-release-phase.sh",
+)
+# Everything the publisher invokes is materialized from the definition tree.
+DEFINITION_SCRIPTS = (
+    "verify-release-dispatch-inputs.sh",
+    "verify-release-publish-postcondition.sh",
+    "classify-release-state.sh",
+    "recover-release-publish.sh",
+    "publish-release-assets.sh",
+    "publish-release-tag.sh",
+    "diagnose-release-state.sh",
+    "verify-release-workflows.sh",
+)
+RELEASE_TREE_SCRIPTS = (
+    "scripts/evidence/verify-gate.sh",
+    "scripts/verify-branch-version-sync.sh",
+    "scripts/verify-branch-release-supply-chain.sh",
+    "scripts/read-version.sh",
+)
+
+
+def strip_comments(text: str) -> str:
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
+def require_every_invocation_from_the_definition_tree(path: str, channel: str) -> None:
+    text = strip_comments(read_text(path))
+    for name in PHASE_SCRIPTS:
+        needle = f"scripts/{name}"
+        start = 0
+        while True:
+            index = text.find(needle, start)
+            if index == -1:
+                break
+            prefix = text[:index]
+            if prefix.endswith("/"):
+                raise SystemExit(
+                    f"release-workflows: FAIL (the {channel} lane invokes {needle} through a path prefix; the phase "
+                    "job's scripts run on the definition tree it stands on, and the phase job must not check the "
+                    "release commit out)"
+                )
+            start = index + 1
+    for name in DEFINITION_SCRIPTS:
+        needle = f"scripts/{name}"
+        start = 0
+        while True:
+            index = text.find(needle, start)
+            if index == -1:
+                break
+            if not text[:index].endswith('"${RELEASE_DEFINITION_DIR}/'):
+                raise SystemExit(
+                    f"release-workflows: FAIL (the {channel} lane invokes {needle} from somewhere other than the "
+                    "definition tree; a release script must come from the ref the run is at, never from the tree "
+                    "it recovers)"
+                )
+            start = index + 1
+    for needle in RELEASE_TREE_SCRIPTS:
+        if needle not in text:
+            raise SystemExit(
+                f"release-workflows: FAIL (the {channel} lane never reads a release fact in the workspace: {needle} "
+                "is missing)"
+            )
+        if f"${{RELEASE_DEFINITION_DIR}}/{needle}" in text:
+            raise SystemExit(
+                f"release-workflows: FAIL (the {channel} lane reads {needle} from the definition tree; a fact about "
+                "the release comes from the release tree)"
+            )
+
+
+# `scripts/` and `.github/workflows/` are carried whole by the checkout, so a read
+# inside them is covered without a name. Every other read is a path the
+# materialization step has to name, and these two sets are compared above in both
+# directions.
+WHOLE_DIRECTORIES = ("scripts/", ".github/workflows/")
+
+
+def verbatim_definition_location_reads() -> list:
+    return sorted(
+        path for path in READ_PATHS
+        if not any(path == directory[:-1] or path.startswith(directory) for directory in WHOLE_DIRECTORIES)
+    )
+
+
+declared_paths_by_channel = {}
+
+
+def declared_required_paths(materialize_block: str) -> list:
+    """The paths the materialization step's required-present check names."""
+    marker = "for required_path in "
+    start = materialize_block.find(marker)
+    if start == -1:
+        raise SystemExit(
+            "release-workflows: FAIL (the materialization must name the paths the definition verifier reads "
+            "outside scripts/ and .github/workflows/, so a definition location that lacks one refuses by name)"
+        )
+    end = materialize_block.find("; do", start)
+    if end == -1:
+        raise SystemExit(
+            "release-workflows: FAIL (the materialization's required-present check is not a `for required_path "
+            "in ...; do` loop)"
+        )
+    body = materialize_block[start + len(marker):end].replace("\\\n", " ")
+    return body.split()
+
+
+for workflow, channel, materialize_step in (
+    (
+        ".github/workflows/prerelease.yml",
+        "prerelease",
+        "Materialize the definition tree's release scripts (release preflight)",
+    ),
+    (
+        ".github/workflows/release.yml",
+        "stable",
+        "Materialize the definition tree's release scripts (stable release preflight)",
+    ),
+):
+    require_every_invocation_from_the_definition_tree(workflow, channel)
+    # The materialization precedes the first release script, or that script would
+    # run from the release tree again.
+    require_order(
+        workflow,
+        materialize_step,
+        '"${RELEASE_DEFINITION_DIR}/scripts/',
+        f"the {channel} lane must materialize the definition tree before the first release script runs",
+    )
+    # ... and before release-please, which is what can create a release.
+    require_order(
+        workflow,
+        materialize_step,
+        "Release Please (",
+        f"the {channel} lane must materialize the definition tree before release-please can create anything",
+    )
+    materialize_block = step_block(read_text(workflow), materialize_step)
+    # There is no separate path for the one-tree case: the same step, in the same
+    # order, from the same commit - `github.sha` is the release commit then.
+    if "if:" in materialize_block:
+        raise SystemExit(
+            f"release-workflows: FAIL (the {channel} materialization must be unconditional; a conditional "
+            "definition tree is a second path for the case where both trees are one commit)"
+        )
+    if "DEFINITION_SHA: ${{ github.sha }}" not in materialize_block:
+        raise SystemExit(
+            f"release-workflows: FAIL (the {channel} materialization must take its scripts from github.sha, the "
+            "head of the ref the run is at)"
+        )
+    for needle in (
+        'git clone --quiet --no-checkout "${GITHUB_WORKSPACE}" "${definition_dir}"',
+        'git -C "${definition_dir}" checkout --quiet --detach "${DEFINITION_SHA}"',
+        'materialized="$(git -C "${definition_dir}" rev-parse HEAD)"',
+        'git rev-parse "${DEFINITION_SHA}^{tree}"',
+        "status --porcelain --untracked-files=all",
+        '"${GITHUB_WORKSPACE}"/*',
+        "RUNNER_TEMP",
+        "Scripts from",
+        "Release from",
+    ):
+        if needle not in materialize_block:
+            raise SystemExit(
+                f"release-workflows: FAIL (the {channel} materialization must check the definition tree out "
+                f"into a directory outside the workspace and prove it is that commit, and name both trees; "
+                f"missing {needle!r})"
+            )
+    # The definition location is the definition tree, whole. An enumerated set of
+    # paths is a second fact that has to be kept in step with what this verifier
+    # reads, and the round that shipped one drifted: the materialization carried
+    # `scripts` and `.github/workflows`, this verifier also reads the page and the
+    # lane declaration, and every publisher run died at `Verify release workflow
+    # invariants` on a path the listing did not name. Nothing is enumerated now.
+    if "git archive" in materialize_block:
+        raise SystemExit(
+            f"release-workflows: FAIL (the {channel} materialization must not enumerate paths; an extracted "
+            "subset cannot be kept in step with what the definition verifier reads, and it carries no objects "
+            "for the verifier's controls to build their fixture trees from)"
+        )
+    declared_paths = declared_required_paths(materialize_block)
+    if len(set(declared_paths)) != len(declared_paths):
+        raise SystemExit(
+            f"release-workflows: FAIL (the {channel} materialization's required-present list names a path twice; "
+            f"got {declared_paths!r})"
+        )
+    # Compared against this verifier's own read set at the end of the file, where
+    # that set is complete.
+    declared_paths_by_channel[channel] = declared_paths
+    if "for required_script in " not in materialize_block:
+        raise SystemExit(
+            f"release-workflows: FAIL (the {channel} materialization must check that the definition-location "
+            "scripts it runs are present, before the first one runs)"
+        )
+    # The release tree stays the workspace root: the publisher checks out that
+    # commit and never places a second checkout inside the workspace, which the
+    # publisher's immutable-source guard would refuse.
+    if "\n          path:" in read_text(workflow):
+        raise SystemExit(
+            f"release-workflows: FAIL (the {channel} publisher must not place a second checkout inside the "
+            "release workspace; the definition tree's scripts live outside it)"
+        )
+
+require_contains(
+    "scripts/resolve-release-commit.sh",
+    'commit="${release_commit:-${head}}"',
+    "a dispatch naming no commit must fall back to the run head, exactly as before the input existed",
+)
+require_contains(
+    "scripts/resolve-release-commit.sh",
+    "a push names no release commit",
+    "a push publishes the commit it pushes; it must never be told to act on another commit",
+)
+require_contains(
+    "scripts/resolve-release-commit.sh",
+    "is not a full 40-character commit SHA",
+    "an abbreviated or malformed release_commit must be refused by name, never expanded or guessed",
+)
+require_contains(
+    "scripts/resolve-release-commit.sh",
+    "is not a commit in this repository",
+    "a release_commit this repository does not have must be refused before any state is read",
+)
+require_contains(
+    "scripts/resolve-release-commit.sh",
+    "unsupported event",
+    "the resolver must only act on a push and on a versioned pull request event",
+)
+require_not_contains(
+    "scripts/resolve-release-commit.sh",
+    "gh api",
+    "the resolver stays offline: trusting the commit is the phase classifier's proof, not the resolver's",
+)
+require_contains(
+    "scripts/recover-release-publish.sh",
+    'expected_commit="${RELEASE_COMMIT:-${GITHUB_SHA:-}}"',
+    "the recover step must act on the commit the run resolved, not on the dispatch ref's head",
+)
+require_contains(
+    "scripts/recover-release-publish.sh",
+    'git -C "${release_tree}" rev-parse HEAD',
+    "the recover step must refuse to publish from a checkout that is not the recorded release merge",
+)
+require_contains(
+    "scripts/recover-release-publish.sh",
+    "is not the recorded release merge",
+    "a checkout that is not the named merge must be refused by name",
+)
+require_contains(
+    "scripts/verify-release-publish-postcondition.sh",
+    'expected_commit="${RELEASE_COMMIT:-${GITHUB_SHA:-}}"',
+    "the publish postcondition must classify the same commit the recovery acts on, or a tag at the named "
+    "merge would look like a tag elsewhere",
+)
+# The two inputs must agree, and the agreement is read on the tree that will
+# publish: tag_name has to be the VERSION the named commit records. That check
+# lives in its own script because it has to run after the checkout and before
+# release-please, and because the version reader is a declared input of the
+# build gates whose records are produced per environment - the reader is not
+# modified to serve it.
+for needle, description in (
+    ("must agree", "tag_name and release_commit must agree, or the publisher would publish a build that commit never produced"),
+    ("read-version.sh", "the agreement must be read with the one version reader, at the tree that will publish"),
+    ("prerelease lane publishes RC tags", "the prerelease lane must only act on its own tag shape"),
+    ("stable lane publishes stable tags", "the stable lane must only act on its own tag shape"),
+):
+    require_contains("scripts/verify-release-dispatch-inputs.sh", needle, description)
+require_not_contains(
+    "scripts/read-version.sh",
+    "--at",
+    "the version reader stays a plain tree reader: it is a declared input of the build gates, whose records "
+    "are produced per environment, so it is not grown to read another commit",
+)
 for workflow, channel, closure_step in (
     (".github/workflows/prerelease.yml", "prerelease", "Verify prerelease publication closure"),
     (".github/workflows/release.yml", "stable", "Verify stable publication closure"),
@@ -475,12 +1110,12 @@ for workflow, channel, closure_step in (
     )
     require_contains(
         workflow,
-        f'scripts/verify-release-publish-postcondition.sh {channel} "${{RELEASE_CREATED}}" "${{TAG_NAME}}" prepublish',
+        f'"${{RELEASE_DEFINITION_DIR}}/scripts/verify-release-publish-postcondition.sh" {channel} "${{RELEASE_CREATED}}" "${{TAG_NAME}}" prepublish',
         "release workflows must validate Release Please output before the publisher mutates tag state",
     )
     require_contains(
         workflow,
-        f'scripts/verify-release-publish-postcondition.sh {channel} "${{RELEASE_CREATED}}" "${{TAG_NAME}}" complete',
+        f'"${{RELEASE_DEFINITION_DIR}}/scripts/verify-release-publish-postcondition.sh" {channel} "${{RELEASE_CREATED}}" "${{TAG_NAME}}" complete',
         "release workflows must prove Go module publication closure after the publisher",
     )
     require_order(
@@ -491,14 +1126,14 @@ for workflow, channel, closure_step in (
     )
     require_order(
         workflow,
-        'scripts/publish-release-assets.sh "${TAG_NAME}"',
+        '"${RELEASE_DEFINITION_DIR}/scripts/publish-release-assets.sh" "${TAG_NAME}"',
         closure_step,
         "release workflows must finish the serialized publisher before the complete postcondition",
     )
 for workflow in (".github/workflows/prerelease.yml", ".github/workflows/release.yml"):
     require_contains(
         workflow,
-        "scripts/diagnose-release-state.sh --tag",
+        '"${RELEASE_DEFINITION_DIR}/scripts/diagnose-release-state.sh" --tag',
         "failed release publisher jobs must print read-only release diagnostics",
     )
 require_contains(
@@ -618,11 +1253,19 @@ require_order(
     "scripts/generate-checksums.sh",
     "release asset publisher must build dist artifacts before generating checksums",
 )
+# The upload itself lives in the retrying helper, which is defined above the
+# build; what must be ordered is the call site, so this pins the invocation that
+# actually publishes and not the function body.
 require_order(
     "scripts/publish-release-assets.sh",
     "scripts/generate-checksums.sh",
-    'gh release upload "${tag}"',
+    "upload_draft_asset \"${asset_path}\"",
     "release asset publisher must checksum artifacts before upload",
+)
+require_contains(
+    "scripts/publish-release-assets.sh",
+    DRAFT_UPLOAD_CALL_SITE,
+    "the only draft upload path must be the bounded-retry helper",
 )
 require_order_after(
     "scripts/publish-release-assets.sh",
@@ -641,7 +1284,7 @@ require_order_after(
     "scripts/publish-release-assets.sh",
     "collect_release_assets asset_paths",
     "publish_and_verify_go_modules",
-    'gh release upload "${tag}"',
+    DRAFT_UPLOAD_CALL_SITE,
     "release asset publisher must prove Go modules before uploading draft assets",
 )
 require_order_after(
@@ -719,7 +1362,7 @@ require_contains(
 )
 require_contains(
     "scripts/publish-release-assets.sh",
-    "does not match source build",
+    "does not match the build",
     "release asset publisher must fail closed when a published release asset checksum differs from the source build",
 )
 require_contains(
@@ -742,19 +1385,19 @@ require_order_after(
     "scripts/publish-release-assets.sh",
     "collect_release_assets asset_paths",
     "verify_published_release_assets",
-    'gh release upload "${tag}" "${asset_path}" --clobber',
+    DRAFT_UPLOAD_CALL_SITE,
     "release asset publisher must verify-and-skip published releases before any clobbering draft upload",
 )
 require_order_after(
     "scripts/publish-release-assets.sh",
-    'if ! gh release upload "${tag}" "${asset_path}" --clobber; then',
+    DRAFT_UPLOAD_CALL_SITE,
     "verify_published_release_assets",
     "failed to upload draft asset",
     "release asset publisher must re-check immutable publication races before failing an upload rerun",
 )
 require_order(
     "scripts/publish-release-assets.sh",
-    'gh release upload "${tag}"',
+    DRAFT_UPLOAD_CALL_SITE,
     'gh release edit "${tag}" --target "${source_commit}" --draft=false',
     "release asset publisher must upload assets before publishing the immutable release",
 )
@@ -802,10 +1445,23 @@ require_order(
     "bash scripts/verify-release-pairing.sh --published",
     "publish postcondition verifier must only pair against the published asset once publication completes",
 )
+# The pairing check runs for every release this run published - the one
+# release-please created and the one the recovery published - and is skipped only
+# for an already-published release the run merely verified.
 require_contains(
     "scripts/verify-release-publish-postcondition.sh",
+    'if [[ "${release_created}" != "true" ]] && [[ "${recovery_action:-}" != "recover" ]]',
+    "the publication closure must pair a release the recovery published, not only one release-please created",
+)
+require_contains(
+    "scripts/verify-release-publish-postcondition.sh",
+    '[[ "${recovery_action:-}" != "create" ]]',
+    "the publication closure must pair a release the recovery created from nothing",
+)
+require_not_contains(
+    "scripts/verify-release-publish-postcondition.sh",
     'if [[ "${release_created}" != "true" ]]; then\n    return 0\n  fi\n\n  # Post-publish leg',
-    "publish postcondition verifier must pair only the release created by the run, not a republished older release",
+    "the closure must not skip the pairing check on the whole recovery path",
 )
 require_contains(
     "scripts/verify-release-gates.sh",
@@ -842,7 +1498,7 @@ def checkout_has_full_history(text: str, step_name: str) -> bool:
 
 
 for release_pr_workflow in (".github/workflows/prerelease-pr.yml", ".github/workflows/release-pr.yml"):
-    if not checkout_has_full_history(Path(release_pr_workflow).read_text(encoding="utf-8"), RELEASE_PR_CHECKOUT_STEP):
+    if not checkout_has_full_history(read_text(release_pr_workflow), RELEASE_PR_CHECKOUT_STEP):
         raise SystemExit(
             f"release-workflows: FAIL ({release_pr_workflow} {RELEASE_PR_CHECKOUT_STEP!r} step must set fetch-depth: 0; "
             "a shallow checkout leaves the release-history reads unverified)"
@@ -1651,6 +2307,76 @@ require_not_contains(
 
 subprocess.run(["bash", "scripts/verify-branch-version-sync.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/classify-release-phase.sh", "--self-test"], check=True)
+# The publication state machine, the create-only tag transaction and the recover
+# path each prove themselves offline, and the two controls below prove the retry
+# and the reachability against the real scripts with a stub gh.
+subprocess.run(["bash", "scripts/classify-release-state.sh", "--self-test"], check=True)
+subprocess.run(["bash", "scripts/publish-release-tag.sh", "--self-test"], check=True)
+subprocess.run(["bash", "scripts/recover-release-publish.sh", "--self-test"], check=True)
+subprocess.run(["bash", "scripts/resolve-release-commit.sh", "--self-test"], check=True)
+subprocess.run(["bash", "scripts/verify-release-dispatch-inputs.sh", "--self-test"], check=True)
+subprocess.run(["bash", "scripts/test-release-publish-assets-retry.sh"], check=True)
+# A control invokes release scripts directly, and those scripts default
+# `--release-tree` to `$GITHUB_WORKSPACE` - which the runner sets and a
+# developer's machine does not. A control that left it in place read this
+# checkout's VERSION on CI and its fixture's locally: the reachability control
+# passed here and failed in the Release/security gates at 3d104463e. Each control
+# must pin the environment it runs in, and this asserts it rather than trusting it.
+for control in (
+    "scripts/test-release-recovery-reachability.sh",
+    "scripts/test-release-dispatch-names-the-merge.sh",
+    "scripts/test-release-publish-guards.sh",
+    "scripts/test-release-definition-location.sh",
+):
+    require_contains(
+        control,
+        "unset GITHUB_WORKSPACE RELEASE_TREE RELEASE_RECOVERY_ACTION",
+        f"{control} must not inherit the runner's release tree: a control reads its own fixture",
+    )
+# This verifier is the subject of the definition-location control, which replays
+# the `Verify release workflow invariants` step - that is, this script - from a
+# materialized definition location. The replay runs one level down: the replayed
+# run is what is being tested, and the run the gate starts is the test. The
+# control must say so when it is skipped, and the invocation below must remove
+# the variable, so no environment can skip the control in the gate.
+require_contains(
+    "scripts/test-release-definition-location.sh",
+    'if [[ "${RELEASE_WORKFLOW_REPLAY_DEPTH:-0}" != "0" ]]; then',
+    "the definition-location control must stop the replay from replaying itself",
+)
+require_contains(
+    "scripts/test-release-definition-location.sh",
+    "this run is the replayed invariants step itself",
+    "a skipped replay must say why it was skipped, not pass silently",
+)
+require_contains(
+    "scripts/test-release-definition-location.sh",
+    'if grep -q \'git archive\' "${materialize_block}"; then',
+    "the definition-location control must refuse a materialization that enumerates paths",
+)
+subprocess.run(["bash", "scripts/test-release-recovery-reachability.sh"], check=True)
+# The recovery a dispatch can only reach by naming the recorded release merge:
+# the state after a promotion, where the dispatch ref's head is a later commit.
+subprocess.run(["bash", "scripts/test-release-dispatch-names-the-merge.sh"], check=True)
+# The four publication guards the round-0 head did not have: the source guard,
+# `published-damaged`, the draft's bytes before publication, and the pairing
+# check on the recovery path.
+subprocess.run(["bash", "scripts/test-release-publish-guards.sh"], check=True)
+# The definition location itself, replayed: the materialization step and the
+# `Verify release workflow invariants` step are read out of each lane and
+# executed, and every release script the publisher takes from that location runs
+# from a materialized one. The round before this one materialized the location but
+# never ran a step from it, so the step's FileNotFoundError on
+# `docs/release-process.md` reached every publisher run before it reached a
+# control.
+definition_location_control = ["bash", "scripts/test-release-definition-location.sh"]
+if not os.environ.get("RELEASE_WORKFLOW_REPLAY_DEPTH"):
+    # The run the gate starts must not be skippable from the environment, so its
+    # copy of that variable is removed. A replayed run - this verifier executed as
+    # the invariants step of a definition location - passes its depth down
+    # instead, or the control would replay itself forever.
+    definition_location_control = ["env", "-u", "RELEASE_WORKFLOW_REPLAY_DEPTH"] + definition_location_control
+subprocess.run(definition_location_control, check=True)
 subprocess.run(["bash", "scripts/verify-release-pr-postcondition.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/verify-release-publish-postcondition.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/publish-go-module-tags.sh", "--self-test"], check=True)
@@ -1861,7 +2587,7 @@ require_not_contains(
 # build/src/factories/versioning-strategy-factory.js, which the publish lanes hit
 # too). The supported override is the explicit version the stable lane already
 # used, so both lanes now compute it from .github/release-lane.json.
-_lane_declaration = json.loads(Path(".github/release-lane.json").read_text(encoding="utf-8"))
+_lane_declaration = json.loads(read_text(".github/release-lane.json"))
 _release_lines = _lane_declaration.get("releaseLines") or {}
 for _channel, _config, _manifest in (
     (
@@ -1950,5 +2676,62 @@ require_not_contains(
 subprocess.run(["bash", "scripts/test-release-line-version.sh"], check=True)
 subprocess.run(["bash", "scripts/verify-release-generated-messages.sh"], check=True)
 
+# --- the definition location carries every path this verifier reads -----------
+# The materialization step's required-present list and this verifier's read set
+# are one fact, asserted in both directions. The round this repair follows is what
+# an unasserted pair costs: the step named `scripts` and `.github/workflows`, this
+# verifier read the page and the lane declaration as well, and every publisher run
+# - a push and a dispatch alike - died at `Verify release workflow invariants` with
+# FileNotFoundError before the evidence preflight, while CI stayed green because CI
+# runs this verifier from the full tree.
+mismatched = {}
+for channel, declared in declared_paths_by_channel.items():
+    read_set = verbatim_definition_location_reads()
+    if set(declared) != set(read_set):
+        mismatched[channel] = {
+            "reads with no entry": sorted(set(read_set) - set(declared)),
+            "entries nobody reads": sorted(set(declared) - set(read_set)),
+        }
+if not declared_paths_by_channel:
+    raise SystemExit("release-workflows: FAIL (no lane's materialization was checked)")
+if mismatched:
+    raise SystemExit(
+        "release-workflows: FAIL (the materialization's required-present list and this verifier's read set "
+        "must name the same paths, in both directions: a read added here needs a name in each lane's "
+        f"materialization step, and a name nothing reads is dead weight; {mismatched})"
+    )
+
+# A read of a path the definition commit does not track would work in a full
+# checkout and fail in the definition location - the shape of the block this
+# assertion exists to prevent. This verifier runs from whichever tree it stands
+# on: the full tree in CI, the definition location in a publisher run, and both
+# are the definition commit.
+read_paths = list(READ_PATHS)
+listed = subprocess.run(
+    ["git", "ls-files", "-z", "--"] + read_paths,
+    capture_output=True,
+    text=True,
+)
+if listed.returncode != 0:
+    raise SystemExit(
+        "release-workflows: FAIL (this verifier must run inside the definition commit; git ls-files failed: "
+        f"{listed.stderr.strip()})"
+    )
+tracked = {path for path in listed.stdout.split("\0") if path}
+untracked_reads = sorted(set(read_paths) - tracked)
+if untracked_reads:
+    raise SystemExit(
+        f"release-workflows: FAIL (this verifier reads {untracked_reads}, which the definition commit does not "
+        "track; a definition location is a checkout of that commit, so such a read succeeds in the full tree and "
+        "fails in the publisher)"
+    )
+
 print("release-workflows: PASS")
 PY
+# No read may bypass the recorder, or the set the pin above compares is
+# incomplete. The file's only `.read_text` call is the recorder's own body, and
+# the pattern below is written so it does not match its own source line.
+if [[ "$(grep -c '[.]read_text(' "${BASH_SOURCE[0]}")" != "1" ]]; then
+  echo "release-workflows: FAIL (a read bypasses read_text, so this verifier's read set is incomplete; every read must go through it)" >&2
+  exit 1
+fi
