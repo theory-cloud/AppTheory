@@ -5,17 +5,17 @@
         "make",
         "rubric"
       ],
-      "durationSeconds": 627.678,
+      "durationSeconds": 605.492,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-14T21:36:05Z",
+      "finishedAt": "2026-12-15T00:02:10Z",
       "id": "rubric",
-      "inputsDigest": "sha256:557c4388dcf20966dd36062f0a4356268ea802b70477f099562779c916e207bc",
+      "inputsDigest": "sha256:aeffbedaea0eb0da640b6d4e7b62e8f211ccb9fb5986f479dfeee51244dc207f",
       "logAuthority": "host-local",
-      "logDigest": "sha256:2946135cb061e813c67a9ffdfe0f767deade137dc58d30c5c67868548fde3471",
-      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261214T212537Z-4522.log",
+      "logDigest": "sha256:0906c7217ba2c6c3e4c0519688f66e5985626ac0afa76a7d49321b90b11250f6",
+      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261214T235204Z-90797.log",
       "reused": false,
-      "startedAt": "2026-12-14T21:25:37Z"
+      "startedAt": "2026-12-14T23:52:04Z"
     }
   ],
   "consumed": [
@@ -35,20 +35,20 @@
       "recordedAt": "2026-12-14T19:10:18Z"
     },
     {
-      "digest": "sha256:75e8bd4f33d2f8f4838f7552929363e697b48ac42d5ffd21e91bfc5b1b49467a",
+      "digest": "sha256:bea8a741249fb0e88666ba954912468fd0edbd02fa9e59b18f091fc594857c68",
       "gate": "go",
-      "recordedAt": "2026-12-14T20:37:35Z"
+      "recordedAt": "2026-12-14T23:51:15Z"
     },
     {
-      "digest": "sha256:3e3c99256af53bffd55b39d076e5d870a5a62a80561b056fc0d335deef16a1c3",
+      "digest": "sha256:602f6dc30bfdef63e7061d96e9b27f088948e3146fb8cd4895ae9d94f9c437de",
       "gate": "unit",
-      "recordedAt": "2026-12-14T20:38:34Z"
+      "recordedAt": "2026-12-14T23:41:57Z"
     }
   ],
   "description": "Full local rubric gate used by the staging required context; composes independently produced product records and executes only rubric-unique checks",
   "environment": {
     "go": "go1.27.5",
-    "node": "v24.21.0",
+    "node": "v24.13.1",
     "platform": {
       "arch": "arm64",
       "os": "darwin"
@@ -63,7 +63,7 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-14T21:36:05Z",
+  "recordedAt": "2026-12-15T00:02:10Z",
   "releaseOnly": {
     "digest": "sha256:73b6f14f1d6d31778889ce0f5d4be138c8ae88284251438397bc7d30cdbe6bc8",
     "fileCount": 566,
@@ -73,16 +73,16 @@
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:cb6697c18742b3ccb24d0e54e99fb67c2bc723de9e8d2adaad6c407048b95c0e",
-    "fileCount": 3563,
+    "digest": "sha256:f0fa61dad5258979b92243dcee692cf17e4d8e301b57ea8003e33b46e14eceea",
+    "fileCount": 3564,
     "paths": [
       "**"
     ],
     "version": 1
   },
   "source": {
-    "digest": "sha256:3a14954a95e8610644d9f03d006522915cd8dddb7d0ff18fa18c700ab8fb47fe",
-    "fileCount": 2997
+    "digest": "sha256:6413e1bcde7a09bac94a565b830efe70302ad1f545d7920e0c076eeb929b9df6",
+    "fileCount": 2998
   },
   "verdict": "PASS"
 }
