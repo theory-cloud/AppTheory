@@ -6,7 +6,7 @@
     "synth": "cdk synth"
   },
   "devDependencies": {
-    "@aws-cdk/cloud-assembly-schema": "54.8.0",
+    "@aws-cdk/cloud-assembly-schema": "55.7.0",
     "@types/node": "25.5.0",
     "aws-cdk": "2.1147.0",
     "aws-cdk-lib": "2.279.0",

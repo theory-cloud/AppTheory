@@ -12,7 +12,7 @@
     "synth:py": "npm run build:controller && cdk synth -c microvmLanguage=py -c microvmDemoBearerToken=\"${MICROVM_DEMO_BEARER_TOKEN:?set MICROVM_DEMO_BEARER_TOKEN}\""
   },
   "devDependencies": {
-    "@aws-cdk/cloud-assembly-schema": "54.8.0",
+    "@aws-cdk/cloud-assembly-schema": "55.7.0",
     "@theory-cloud/apptheory-cdk": "file:../../../cdk",
     "@types/node": "25.5.0",
     "aws-cdk": "2.1147.0",

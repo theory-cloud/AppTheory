@@ -13,7 +13,7 @@
     "constructs": "10.8.1"
   },
   "devDependencies": {
-    "@aws-cdk/cloud-assembly-schema": "54.8.0",
+    "@aws-cdk/cloud-assembly-schema": "55.7.0",
     "@types/node": "25.5.0",
     "aws-cdk": "2.1147.0",
     "ts-node": "10.9.2",
