@@ -54,6 +54,24 @@ require_not_contains() {
   fi
 }
 
+# require_matches: the same fail-closed requirement as require_contains, for an
+# invocation whose exact spelling is not pinned. A release script is spelled
+# with the definition tree's location in front of it and the path quoted
+# (apptheory/AppTheory#1423: the publishers run their scripts from the head of
+# the dispatch ref, not from the release tree), so a literal "script name, space,
+# argument" needle would stop matching an invocation that is still there - and a
+# check that cannot see the invocation is worse than no check. The pattern still
+# requires the script name and the argument, adjacent but for the path prefix and
+# the closing quote, so removing the invocation fails here as it did before.
+require_matches() {
+  local path="$1"
+  local pattern="$2"
+  local description="$3"
+
+  grep -Eq -- "${pattern}" "${path}" ||
+    fail "${description}; no line of ${path} matches /${pattern}/"
+}
+
 require_job_contains() {
   local path="$1"
   local job="$2"
@@ -327,9 +345,11 @@ for release_path in \
     "release build/publish paths must not run deterministic builds"
 done
 
-require_contains ".github/workflows/prerelease.yml" "scripts/verify-release-publish-postcondition.sh prerelease" \
+require_matches ".github/workflows/prerelease.yml" \
+  'scripts/verify-release-publish-postcondition\.sh"?[[:space:]]+prerelease[[:space:]]' \
   "prerelease publisher must fail closed on release-please no-op after generated RC release PR merges"
-require_contains ".github/workflows/release.yml" "scripts/verify-release-publish-postcondition.sh stable" \
+require_matches ".github/workflows/release.yml" \
+  'scripts/verify-release-publish-postcondition\.sh"?[[:space:]]+stable[[:space:]]' \
   "stable publisher must fail closed on release-please no-op after generated stable release PR merges"
 require_contains ".github/workflows/prerelease-pr.yml" "scripts/verify-release-pr-postcondition.sh prerelease" \
   "premain release PR generation must fail closed on release-please no-op"

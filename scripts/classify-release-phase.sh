@@ -22,9 +22,11 @@
 #   scripts/classify-release-phase.sh --self-test
 #
 # Prints exactly `publish` or `generation` on stdout. Diagnostics go to stderr.
+#
+# It reads no checkout at all - the proof is GitHub's commit-to-pull-request
+# provenance - so it is materialized from the workflow definition's tree and is
+# never run from a tree it derives from its own path.
 set -euo pipefail
-
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 fail() {
   echo "classify-release-phase: FAIL ($*)" >&2

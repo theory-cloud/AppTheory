@@ -611,11 +611,13 @@ printf 'untracked operator work\n' >"${publisher_repo}/untracked.txt"
 expect_refusal "the publisher refuses a checkout that is not a hosted workspace" "not a hosted runner workspace" \
   env -u GITHUB_ACTIONS GIT_REMOTE="${publisher_gitdir}" GIT_DIR="${publisher_gitdir}" GIT_WORK_TREE="${publisher_repo}" \
   PATH="${publisher_repo}/bin:${PATH}" FIXTURE_TARGET="${publisher_target}" \
+  RELEASE_COMMIT="${publisher_target}" \
   bash "${publisher_repo}/scripts/publish-release-assets.sh" v9.9.9
 expect_refusal "the publisher refuses a workspace carrying surviving work" "carries modified or untracked files" \
   env GITHUB_ACTIONS=true GITHUB_WORKSPACE="${publisher_real}" GIT_REMOTE="${publisher_gitdir}" \
   GIT_DIR="${publisher_gitdir}" GIT_WORK_TREE="${publisher_repo}" \
   PATH="${publisher_repo}/bin:${PATH}" FIXTURE_TARGET="${publisher_target}" \
+  RELEASE_COMMIT="${publisher_target}" \
   bash "${publisher_repo}/scripts/publish-release-assets.sh" v9.9.9
 
 if [[ -f "${publisher_repo}/untracked.txt" ]] &&
@@ -640,6 +642,7 @@ publisher_status=0
 publisher_output="$(env GITHUB_ACTIONS=true GITHUB_WORKSPACE="${publisher_real}" GIT_REMOTE="${publisher_gitdir}" \
   GIT_DIR="${publisher_gitdir}" GIT_WORK_TREE="${publisher_repo}" \
   PATH="${publisher_repo}/bin:${PATH}" FIXTURE_TARGET="${publisher_target}" \
+  RELEASE_COMMIT="${publisher_target}" \
   bash "${publisher_repo}/scripts/publish-release-assets.sh" v9.9.9 2>&1)" || publisher_status=$?
 if [[ "${publisher_status}" -eq 3 && "${publisher_output}" == *"fixture reached verify-release-branch"* ]]; then
   # dist/ is the publisher's owned root, so the stale artifact is gone and the
