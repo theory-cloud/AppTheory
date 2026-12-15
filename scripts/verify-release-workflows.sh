@@ -6,6 +6,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 python3 - <<'PY'
 import json
+import os
 import subprocess
 import re
 from pathlib import Path
@@ -2325,12 +2326,34 @@ for control in (
     "scripts/test-release-recovery-reachability.sh",
     "scripts/test-release-dispatch-names-the-merge.sh",
     "scripts/test-release-publish-guards.sh",
+    "scripts/test-release-definition-location.sh",
 ):
     require_contains(
         control,
         "unset GITHUB_WORKSPACE RELEASE_TREE RELEASE_RECOVERY_ACTION",
         f"{control} must not inherit the runner's release tree: a control reads its own fixture",
     )
+# This verifier is the subject of the definition-location control, which replays
+# the `Verify release workflow invariants` step - that is, this script - from a
+# materialized definition location. The replay runs one level down: the replayed
+# run is what is being tested, and the run the gate starts is the test. The
+# control must say so when it is skipped, and the invocation below must remove
+# the variable, so no environment can skip the control in the gate.
+require_contains(
+    "scripts/test-release-definition-location.sh",
+    'if [[ "${RELEASE_WORKFLOW_REPLAY_DEPTH:-0}" != "0" ]]; then',
+    "the definition-location control must stop the replay from replaying itself",
+)
+require_contains(
+    "scripts/test-release-definition-location.sh",
+    "this run is the replayed invariants step itself",
+    "a skipped replay must say why it was skipped, not pass silently",
+)
+require_contains(
+    "scripts/test-release-definition-location.sh",
+    'if grep -q \'git archive\' "${materialize_block}"; then',
+    "the definition-location control must refuse a materialization that enumerates paths",
+)
 subprocess.run(["bash", "scripts/test-release-recovery-reachability.sh"], check=True)
 # The recovery a dispatch can only reach by naming the recorded release merge:
 # the state after a promotion, where the dispatch ref's head is a later commit.
@@ -2339,6 +2362,21 @@ subprocess.run(["bash", "scripts/test-release-dispatch-names-the-merge.sh"], che
 # `published-damaged`, the draft's bytes before publication, and the pairing
 # check on the recovery path.
 subprocess.run(["bash", "scripts/test-release-publish-guards.sh"], check=True)
+# The definition location itself, replayed: the materialization step and the
+# `Verify release workflow invariants` step are read out of each lane and
+# executed, and every release script the publisher takes from that location runs
+# from a materialized one. The round before this one materialized the location but
+# never ran a step from it, so the step's FileNotFoundError on
+# `docs/release-process.md` reached every publisher run before it reached a
+# control.
+definition_location_control = ["bash", "scripts/test-release-definition-location.sh"]
+if not os.environ.get("RELEASE_WORKFLOW_REPLAY_DEPTH"):
+    # The run the gate starts must not be skippable from the environment, so its
+    # copy of that variable is removed. A replayed run - this verifier executed as
+    # the invariants step of a definition location - passes its depth down
+    # instead, or the control would replay itself forever.
+    definition_location_control = ["env", "-u", "RELEASE_WORKFLOW_REPLAY_DEPTH"] + definition_location_control
+subprocess.run(definition_location_control, check=True)
 subprocess.run(["bash", "scripts/verify-release-pr-postcondition.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/verify-release-publish-postcondition.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/publish-go-module-tags.sh", "--self-test"], check=True)
@@ -2691,8 +2729,9 @@ if untracked_reads:
 print("release-workflows: PASS")
 PY
 # No read may bypass the recorder, or the set the pin above compares is
-# incomplete: exactly one `.read_text(` call site - the recorder's own body.
-if [[ "$(grep -c '\.read_text(' "${BASH_SOURCE[0]}")" != "1" ]]; then
-  echo "release-workflows: FAIL (a read bypasses read_text, so this verifier's read set is incomplete; every read goes through it)" >&2
+# incomplete. The file's only `.read_text` call is the recorder's own body, and
+# the pattern below is written so it does not match its own source line.
+if [[ "$(grep -c '[.]read_text(' "${BASH_SOURCE[0]}")" != "1" ]]; then
+  echo "release-workflows: FAIL (a read bypasses read_text, so this verifier's read set is incomplete; every read must go through it)" >&2
   exit 1
 fi
