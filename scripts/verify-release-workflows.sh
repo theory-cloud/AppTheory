@@ -2237,6 +2237,10 @@ subprocess.run(["bash", "scripts/test-release-recovery-reachability.sh"], check=
 # The recovery a dispatch can only reach by naming the recorded release merge:
 # the state after a promotion, where the dispatch ref's head is a later commit.
 subprocess.run(["bash", "scripts/test-release-dispatch-names-the-merge.sh"], check=True)
+# The four publication guards the round-0 head did not have: the source guard,
+# `published-damaged`, the draft's bytes before publication, and the pairing
+# check on the recovery path.
+subprocess.run(["bash", "scripts/test-release-publish-guards.sh"], check=True)
 subprocess.run(["bash", "scripts/verify-release-pr-postcondition.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/verify-release-publish-postcondition.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/publish-go-module-tags.sh", "--self-test"], check=True)
