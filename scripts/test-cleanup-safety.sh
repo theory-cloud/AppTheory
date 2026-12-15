@@ -564,12 +564,17 @@ expect_refusal "the TypeScript scaffold bundler refuses the filesystem root" "re
 # delete, are both refused.
 printf 'cleanup-safety: release build workspace\n'
 build_repo="${case_root}/release-build/repo"
-mkdir -p "${build_repo}/scripts/lib" "${build_repo}/bin"
+mkdir -p "${build_repo}/scripts/lib" "${build_repo}/scripts/release" "${build_repo}/bin"
 cp scripts/build-release-assets.sh "${build_repo}/scripts/build-release-assets.sh"
 cp scripts/read-version.sh "${build_repo}/scripts/read-version.sh"
 if [[ -f scripts/lib/cleanup-safety.sh ]]; then
   cp scripts/lib/cleanup-safety.sh "${build_repo}/scripts/lib/cleanup-safety.sh"
 fi
+# The release tree's guard: the build sources it, so the fixture carries it whole -
+# the same rule, run against the fixture's workspace.
+for release_lib in scripts/release/*.sh; do
+  cp "${release_lib}" "${build_repo}/scripts/release/"
+done
 # The version-alignment check before the build is stubbed and the build itself is
 # a stub, so this case reaches the dist/ clear without building anything: what it
 # judges is the workspace that clear leaves behind. The make stub names itself,
