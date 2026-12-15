@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""A stubbed `gh` for the release lane's tests and its pull-request rehearsal.
+
+The rehearsal runs the release workflow's own `run:` blocks - byte for byte -
+against this program instead of GitHub. That is the only way a control can prove
+the publish path works: the real path talks to GitHub, so a control that
+re-implements the path proves nothing about the path.
+
+What it reproduces, and why each part matters:
+
+* **The token requirement.** With no GH_TOKEN/GITHUB_TOKEN, `gh` refuses inside a
+  GitHub Actions workflow:
+
+      gh: To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN environment variable
+
+  and exits 4. This is not decoration: run 49552765086 published nothing because
+  six workflow steps invoked definition scripts without a token, `gh` answered
+  exactly this, and a gate that cannot read release state failed closed. The
+  rehearsal's job is to fail on that shape, so the stub must produce it verbatim.
+
+* **Just enough of the release API** for the lane's publish steps:
+  `release view --json ...`, `release upload --clobber`,
+  `release download --pattern ... --dir ... --clobber`, `release edit
+  --draft=false [--prerelease] [--target ...] [--notes-file ...]`, and
+  `api user --jq .login`.
+
+State lives in a JSON file named by STUB_GH_STATE, with asset bytes under
+<state>.d/assets/<tag>/<name>. Asset bytes are content-addressed by name, so a
+download that disagrees with what was uploaded is a tampering the caller can
+detect by checksum.
+
+Fault injection, for the controls that need a failure the real service produces:
+
+  STUB_GH_UPLOAD_FAIL_NAME   answer this asset's upload with STUB_GH_UPLOAD_FAIL
+                             (an answer string), STUB_GH_UPLOAD_FAIL_TIMES times
+  STUB_GH_UPLOAD_CORRUPT     when set, store bytes that differ from the upload,
+                             so the draft-byte gate has something to refuse
+  STUB_GH_MISSING_ASSET      omit this asset name from `release view --json assets`
+  STUB_GH_EXTRA_ASSET        add this asset name to `release view --json assets`
+"""
+
+import hashlib
+import json
+import os
+import pathlib
+import sys
+
+TOKEN_MESSAGE = (
+    "gh: To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN environment variable"
+)
+
+
+def state_path():
+    raw = os.environ.get("STUB_GH_STATE", "")
+    if not raw:
+        sys.stderr.write("stub-gh: STUB_GH_STATE is not set\n")
+        raise SystemExit(2)
+    return pathlib.Path(raw)
+
+
+def asset_root():
+    return pathlib.Path(str(state_path()) + ".d") / "assets"
+
+
+def load():
+    return json.loads(state_path().read_text(encoding="utf-8"))
+
+
+def save(state):
+    state_path().write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def token_present():
+    return bool(os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN"))
+
+
+def require_token():
+    if token_present():
+        return
+    sys.stderr.write(TOKEN_MESSAGE + "\n")
+    raise SystemExit(4)
+
+
+def release_or_die(state, tag):
+    releases = state.get("releases", {})
+    if tag not in releases:
+        sys.stderr.write("stub-gh: release not found\n")
+        raise SystemExit(1)
+    return releases[tag]
+
+
+def visible_assets(state, tag, release):
+    """The asset names `gh release view --json assets` reports.
+
+    Fault injection sits here rather than in the publisher, so the controls can
+    prove the publisher refuses a missing or an unexpected asset.
+    """
+    names = list(release.get("assets", {}).keys())
+    missing = os.environ.get("STUB_GH_MISSING_ASSET")
+    if missing:
+        names = [name for name in names if name != missing]
+    extra = os.environ.get("STUB_GH_EXTRA_ASSET")
+    if extra and extra not in names:
+        names.append(extra)
+    return names
+
+
+def emit_json(payload, jq_expr):
+    if not jq_expr:
+        print(json.dumps(payload))
+        return
+    expr = jq_expr.strip()
+    if expr == ".":
+        print(json.dumps(payload))
+        return
+    # `.assets[].name` / `.[].name` - the shape that lists an asset set.
+    if expr.endswith("[].name"):
+        for item in payload.get("assets", []):
+            print(item.get("name", ""))
+        return
+    # `.["field"] // empty` - the shape the publisher's release_field helper uses.
+    if expr.startswith(".[") and expr.endswith("] // empty"):
+        field = expr[3:-len("] // empty")].strip().strip('"').strip("'")
+        value = payload.get(field)
+        print("" if value is None else value)
+        return
+    # A bare field path, as in `.isDraft`.
+    if expr.startswith(".") and all(ch.isalnum() or ch in "_.-" for ch in expr):
+        value = payload.get(expr.lstrip("."))
+        if isinstance(value, bool):
+            print("true" if value else "false")
+        else:
+            print("" if value is None else value)
+        return
+    sys.stderr.write(f"stub-gh: unsupported --jq expression {jq_expr!r}\n")
+    raise SystemExit(2)
+
+
+def cmd_release_view(args):
+    require_token()
+    tag = args[0]
+    fields = []
+    jq_expr = None
+    index = 1
+    while index < len(args):
+        if args[index] == "--json":
+            fields = [field for field in args[index + 1].split(",") if field]
+            index += 2
+        elif args[index] == "--jq":
+            jq_expr = args[index + 1]
+            index += 2
+        elif args[index] == "--repo":
+            index += 2
+        else:
+            index += 1
+
+    state = load()
+    release = release_or_die(state, tag)
+    view = dict(release)
+    if "assets" in fields or (jq_expr and "name" in (jq_expr or "")):
+        view["assets"] = [{"name": name} for name in visible_assets(state, tag, release)]
+    if fields:
+        view = {key: val for key, val in view.items() if key in fields}
+    emit_json(view, jq_expr)
+
+
+def cmd_release_upload(args):
+    require_token()
+    tag = args[0]
+    path = None
+    index = 1
+    while index < len(args):
+        if args[index] == "--clobber" or args[index] == "--repo":
+            index += 2 if args[index] == "--repo" else 1
+        elif args[index].startswith("--"):
+            index += 1
+        else:
+            path = args[index]
+            index += 1
+    if path is None:
+        sys.stderr.write("stub-gh: release upload needs a file\n")
+        raise SystemExit(2)
+
+    source = pathlib.Path(path)
+    name = source.name
+
+    fail_name = os.environ.get("STUB_GH_UPLOAD_FAIL_NAME")
+    if fail_name == name:
+        counter_path = pathlib.Path(str(state_path()) + ".failcount")
+        attempts = int(counter_path.read_text(encoding="utf-8")) if counter_path.exists() else 0
+        limit = int(os.environ.get("STUB_GH_UPLOAD_FAIL_TIMES", "1"))
+        if attempts < limit:
+            counter_path.write_text(str(attempts + 1), encoding="utf-8")
+            answer = os.environ.get("STUB_GH_UPLOAD_FAIL", "HTTP 502: Bad Gateway")
+            sys.stderr.write(answer + "\n")
+            raise SystemExit(1)
+
+    state = load()
+    release = release_or_die(state, tag)
+    if release.get("isDraft") is not True:
+        sys.stderr.write("stub-gh: 422 Validation Failed: release is not a draft\n")
+        raise SystemExit(1)
+
+    payload = source.read_bytes()
+    if os.environ.get("STUB_GH_UPLOAD_CORRUPT"):
+        payload = payload + b"tampered"
+
+    target = asset_root() / tag
+    target.mkdir(parents=True, exist_ok=True)
+    (target / name).write_bytes(payload)
+    release.setdefault("assets", {})[name] = hashlib.sha256(payload).hexdigest()
+    save(state)
+    print(f"stub-gh: uploaded {name}")
+
+
+def cmd_release_download(args):
+    require_token()
+    tag = args[0]
+    pattern = None
+    directory = None
+    index = 1
+    while index < len(args):
+        if args[index] == "--pattern":
+            pattern = args[index + 1]
+            index += 2
+        elif args[index] == "--dir":
+            directory = args[index + 1]
+            index += 2
+        elif args[index] == "--repo" or args[index] == "--clobber":
+            index += 2 if args[index] == "--repo" else 1
+        else:
+            index += 1
+    if not pattern or not directory:
+        sys.stderr.write("stub-gh: release download needs --pattern and --dir\n")
+        raise SystemExit(2)
+
+    state = load()
+    release_or_die(state, tag)
+    source = asset_root() / tag / pattern
+    if not source.exists():
+        sys.stderr.write("stub-gh: no asset matched\n")
+        raise SystemExit(1)
+    destination = pathlib.Path(directory)
+    destination.mkdir(parents=True, exist_ok=True)
+    (destination / pattern).write_bytes(source.read_bytes())
+
+
+def cmd_release_edit(args):
+    require_token()
+    tag = args[0]
+    draft = None
+    prerelease = None
+    target = None
+    index = 1
+    while index < len(args):
+        arg = args[index]
+        if arg == "--draft=false":
+            draft = False
+            index += 1
+        elif arg == "--draft=true":
+            draft = True
+            index += 1
+        elif arg == "--prerelease":
+            prerelease = True
+            index += 1
+        elif arg == "--target":
+            target = args[index + 1]
+            index += 2
+        elif arg == "--notes-file":
+            notes = pathlib.Path(args[index + 1])
+            if not notes.exists():
+                sys.stderr.write(f"stub-gh: notes file {notes} not found\n")
+                raise SystemExit(1)
+            index += 2
+        elif arg == "--repo":
+            index += 2
+        else:
+            index += 1
+
+    state = load()
+    release = release_or_die(state, tag)
+    if draft is False:
+        if release.get("isDraft") is not True:
+            sys.stderr.write("stub-gh: 422 Validation Failed: release is already published\n")
+            raise SystemExit(1)
+        release["isDraft"] = False
+    if prerelease is not None:
+        release["isPrerelease"] = prerelease
+    if target:
+        release["targetCommitish"] = target
+    save(state)
+    print(f"stub-gh: release {tag} edited")
+
+
+def cmd_api(args):
+    require_token()
+    if args and args[0] == "user":
+        print("stub-user")
+        return
+    sys.stderr.write(f"stub-gh: unsupported api call {args}\n")
+    raise SystemExit(2)
+
+
+def main(argv):
+    if not argv:
+        sys.stderr.write("stub-gh: no command\n")
+        return 2
+    if argv[0] == "release":
+        if len(argv) < 3:
+            sys.stderr.write("stub-gh: incomplete release command\n")
+            return 2
+        sub = argv[1]
+        rest = argv[2:]
+        if sub == "view":
+            cmd_release_view(rest)
+        elif sub == "upload":
+            cmd_release_upload(rest)
+        elif sub == "download":
+            cmd_release_download(rest)
+        elif sub == "edit":
+            cmd_release_edit(rest)
+        else:
+            sys.stderr.write(f"stub-gh: unsupported release subcommand {sub}\n")
+            return 2
+        return 0
+    if argv[0] == "api":
+        cmd_api(argv[1:])
+        return 0
+    sys.stderr.write(f"stub-gh: unsupported command {argv[0]}\n")
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main(sys.argv[1:]))
+    except SystemExit:
+        raise
+    except Exception as error:  # noqa: BLE001 - a stub must not hide its own crash
+        sys.stderr.write(f"stub-gh: {type(error).__name__}: {error}\n")
+        raise SystemExit(2)
