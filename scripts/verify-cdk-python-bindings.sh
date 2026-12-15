@@ -42,8 +42,47 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# jsii-pacmak requires a prerelease label to be followed by a positive integer for
+# its Python mapping: `7.10.0-rc.1` maps, a bare `7.10.0-rc` does not
+# ("Label rc must be followed by a positive integer"). The release path already
+# normalizes a bare `-rc` to `-rc.0` for exactly this reason - see the comment on
+# `jsii_version` in scripts/verify-cdk-python-build.sh - and this harness runs at
+# the same versions, so it must do the same. The standing premain -> staging
+# back-merge is what puts a bare `-rc` on a branch that runs the rubric, so without
+# this the gate could not execute at a version the release train routinely
+# produces. The normalization is confined to a copy: the tracked tree is never
+# rewritten to record a version it does not declare.
+version="$(./scripts/read-version.sh)"
+jsii_version="${version}"
+if [[ "${jsii_version}" =~ -rc$ ]]; then
+  jsii_version="${jsii_version}.0"
+fi
+cdk_dir="cdk"
+if [[ "${jsii_version}" != "${version}" ]]; then
+  cdk_dir="${tmp_dir}/cdk"
+  cp -a cdk "${tmp_dir}/cdk"
+  CDK_DIR="${cdk_dir}" JSII_VERSION="${jsii_version}" python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+root = Path(os.environ["CDK_DIR"])
+version = os.environ["JSII_VERSION"]
+for name in ("package.json", "package-lock.json", ".jsii"):
+  path = root / name
+  if not path.exists():
+    continue
+  data = json.loads(path.read_text(encoding="utf-8"))
+  data["version"] = version
+  packages = data.get("packages")
+  if isinstance(packages, dict) and isinstance(packages.get(""), dict):
+    packages[""]["version"] = version
+  path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+PY
+fi
+
 # jsii writes the assembly the Python target consumes.
-(cd cdk && npm run build >/dev/null)
+(cd "${cdk_dir}" && npm run build >/dev/null)
 
 # This step is a FAIL whatever its cause: `jsii-pacmak` builds the Python
 # distribution inside this gate, and it fetches its own Python build toolchain
@@ -51,7 +90,7 @@ trap cleanup EXIT
 # wheel install below BLOCKED, because that step's failure is always a missing
 # or unreachable runtime rather than a defect in what this repository builds.
 pacmak_log="${tmp_dir}/jsii-pacmak.log"
-if ! (cd cdk && npx jsii-pacmak -t python -o "${tmp_dir}/dist" --force >"${pacmak_log}" 2>&1); then
+if ! (cd "${cdk_dir}" && npx jsii-pacmak -t python -o "${tmp_dir}/dist" --force >"${pacmak_log}" 2>&1); then
   cat "${pacmak_log}" >&2
   echo "cdk-python-bindings: FAIL (jsii-pacmak could not build the CDK Python distribution; this window is a FAIL for every cause, including an offline host that cannot fetch pacmak's own Python build toolchain)" >&2
   exit 1
