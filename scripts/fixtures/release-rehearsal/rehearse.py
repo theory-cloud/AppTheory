@@ -65,6 +65,21 @@ release commit - is ``scripts/verify-release-tree.sh``, it runs in seconds, and 
 is rehearsed here; the lane puts the build in its own job so the publish job is
 exactly the publish path.
 
+What is "a toolchain"
+---------------------
+Run 49601923592 is the same class of blind spot as the token, on another axis: the
+publish job created both module tags at the right commit and then failed the
+probe five times with ``go: go.mod requires go >= 1.27 (running go 1.26.11;
+GOTOOLCHAIN=local)``, because the job never installed the pinned Go. The stub
+answered at whatever version it liked, so the rehearsal could not see it.
+
+A job's toolchain is therefore resolved the way the runner resolves it: the
+``go-version`` of the last ``actions/setup-go`` step before a step, or the hosted
+runner's default (``1.26.11``) when the job never installed one. ``stub-go`` is
+handed that version and enforces the module's floor before it resolves anything,
+so a job that runs ``go`` without installing it fails here with the message the
+live run produced.
+
 Two trees
 ----------
 The steps run the way the runner runs them: each job gets its own workspace and
@@ -112,6 +127,10 @@ STUB_SUBSTITUTIONS = {
 # The jobs whose workspace is the release tree rather than this run's tree.
 RELEASE_TREE_JOBS = ("build-assets", "publish", "pages-dispatch")
 
+# The hosted ubuntu runner's default Go: what a job gets without actions/setup-go,
+# and the version the live probe ran as when the publish job declared none.
+RUNNER_DEFAULT_GO = "1.26.11"
+
 # The cases, in the order they run. Each names the state a release is in, the
 # commit the release pull request records as its merge, and what the lane must do.
 CASES = (
@@ -138,6 +157,35 @@ CASES = (
         "expect": "pass",
         "expect_label_reset": True,
         "expect_release_commit_differs_from_run": True,
+    },
+    {
+        "name": "publish-without-setup-go",
+        "what": "the publish path runs go, so it must run the repository's pinned toolchain: a job with no "
+        "actions/setup-go meets the module probe at the hosted runner's default and is refused by the probe - the "
+        "failure of run 49601923592, which this case re-runs at 12dac4c2",
+        "release_present": True,
+        "draft_target": "run",
+        "recorded_merge": "run",
+        "recorded_merge_version": "same",
+        "pr_label": "autorelease: tagged",
+        "expect": "pass",
+        "expect_label_reset": False,
+        "expect_release_commit_differs_from_run": False,
+    },
+    {
+        "name": "live-draft-with-module-tags",
+        "what": "the live state run 49601923592 left: a draft at the recorded merge with no assets and both module "
+        "tags already at that commit, so the run must bind to the draft, upload, verify its bytes, publish, verify "
+        "the tag - and keep the tags it finds",
+        "release_present": True,
+        "draft_target": "recorded",
+        "recorded_merge": "recorded",
+        "recorded_merge_version": "same",
+        "pr_label": "autorelease: tagged",
+        "expect": "pass",
+        "expect_label_reset": False,
+        "expect_release_commit_differs_from_run": True,
+        "module_tags_present": True,
     },
     {
         "name": "draft-not-the-recorded-merge",
@@ -225,11 +273,55 @@ def parse_steps(workflow_path: pathlib.Path) -> list[dict]:
         if match:
             if current is not None:
                 steps.append(current)
-            current = {"job": job, "name": match.group(1).strip(), "env": {}, "run": "", "if": "", "id": ""}
+            current = {
+                "job": job,
+                "name": match.group(1).strip(),
+                "env": {},
+                "run": "",
+                "if": "",
+                "id": "",
+                "uses": "",
+                "with": {},
+            }
+            index += 1
+            continue
+
+        # An action step is part of the job's order even when it has no name: the
+        # toolchain a job installs is one of these, and a job that never installs
+        # one is what the live run proved nobody notices.
+        uses_match = re.match(r"^      - uses: (.+)$", line)
+        if uses_match:
+            if current is not None:
+                steps.append(current)
+            current = {
+                "job": job,
+                "name": f"<{uses_match.group(1).strip()}>",
+                "env": {},
+                "run": "",
+                "if": "",
+                "id": "",
+                "uses": uses_match.group(1).strip(),
+                "with": {},
+            }
             index += 1
             continue
         if current is None:
             index += 1
+            continue
+
+        if re.match(r"^        uses: ", line):
+            current["uses"] = line.split("uses:", 1)[1].strip()
+            index += 1
+            continue
+
+        if re.match(r"^        with:$", line):
+            index += 1
+            while index < len(lines):
+                with_match = re.match(r"^          ([A-Za-z0-9_.-]+): (.*)$", lines[index])
+                if not with_match:
+                    break
+                current["with"][with_match.group(1)] = with_match.group(2).strip().strip("\"'")
+                index += 1
             continue
 
         if re.match(r"^        if: (.+)$", line):
@@ -556,6 +648,32 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
             if existing_tags:
                 subprocess.run(["git", "-C", str(tree), "tag", "-d", *existing_tags], capture_output=True, check=False)
 
+        # The live state after run 49601923592: the release is a draft with no
+        # assets, and both Go module tags already exist at the release commit. The
+        # run must keep them - creating, or worse moving, one is the failure this
+        # case exists to catch - so they are placed here, before any step runs.
+        module_tag_refs = (f"refs/tags/{tag}", f"refs/tags/cdk-go/apptheorycdk/{tag}")
+        if case.get("module_tags_present"):
+            for ref in module_tag_refs:
+                subprocess.run(
+                    ["git", "-C", str(release_tree), "push", "--quiet", str(origin), f"{release_commit}:{ref}"],
+                    check=True,
+                )
+
+        def remote_module_tags() -> dict:
+            listing = subprocess.run(
+                ["git", "ls-remote", "--tags", str(origin)], capture_output=True, text=True, check=True
+            ).stdout.splitlines()
+            tags = {}
+            for line in listing:
+                if not line.strip() or line.endswith("^{}"):
+                    continue
+                sha, ref = line.split()
+                tags[ref] = sha
+            return {ref: tags[ref] for ref in module_tag_refs if ref in tags}
+
+        remote_tags_before = remote_module_tags()
+
         stub_dir = holder / "bin"
         stub_dir.mkdir()
         stub = stub_dir / "gh"
@@ -579,7 +697,8 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
             "github.event_name": "push",
         }
 
-        steps = [step for step in parse_steps(workflow_path) if is_publish_step(step)]
+        all_steps = parse_steps(workflow_path)
+        steps = [step for step in all_steps if is_publish_step(step)]
         if not steps:
             fail(f"no publish step found in {workflow_rel} at {tree_commit}; the rehearsal would prove nothing")
             return False
@@ -596,6 +715,19 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
 
         note(f"[{case['name']}] {len(steps)} publish step(s) from {workflow_rel} at {tree_commit}")
         note(f"[{case['name']}] {case['what']}")
+
+        # The toolchain each step runs as, resolved the way the runner resolves it:
+        # the last actions/setup-go before the step in the same job, or the hosted
+        # runner's default when the job never installed one. A job that runs `go`
+        # without installing it therefore meets the stub at 1.26.11 - the version
+        # the live probe ran as - instead of at the repository's pin.
+        installed: dict = {}
+        for step in all_steps:
+            job_name = step.get("job", "")
+            if "actions/setup-go@" in step.get("uses", ""):
+                installed[job_name] = step.get("with", {}).get("go-version", "") or RUNNER_DEFAULT_GO
+            step["toolchain"] = installed.get(job_name, RUNNER_DEFAULT_GO)
+            step["setup_go"] = job_name in installed
 
         python_version = re.sub(r"-rc$", "-rc.0", version).replace("-rc.", "rc").replace("-", "")
         dist = release_tree / "dist"
@@ -619,6 +751,10 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
             # pull request cannot reach. The stub answers the one command that step
             # issues, with the commit this run pushed into the sandboxed origin.
             "STUB_GO_COMMIT": release_commit,
+            # The toolchain in effect (per step, below) and the release tree whose
+            # go.mod is the module floor the proxy would serve.
+            "STUB_GO_TOOLCHAIN": RUNNER_DEFAULT_GO,
+            "STUB_GO_MODULE_TREE": str(release_tree),
             "GO_MODULE_PROBE_ATTEMPTS": "1",
             "GO_MODULE_PROBE_DELAY_SECONDS": "0",
             # The transient retry is a production behaviour, not a wait to sit
@@ -633,6 +769,7 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
         failed_step = ""
         failure_text = ""
         ran = 0
+        transcript: list[tuple[str, str]] = []
         for step in steps:
             job = step.get("job", "")
             workspace = release_tree if job in RELEASE_TREE_JOBS else definition_tree
@@ -650,6 +787,9 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
             step_env = dict(runner_env)
             step_env["GITHUB_WORKSPACE"] = str(workspace)
             step_env["GITHUB_JOB"] = job
+            # What this job installed before this step; the stub refuses a module
+            # that needs a newer Go, exactly as `go` refuses it under GOTOOLCHAIN=local.
+            step_env["STUB_GO_TOOLCHAIN"] = step.get("toolchain", RUNNER_DEFAULT_GO)
             summary = holder / f"summary-{ran}"
             env_file = holder / f"env-{ran}"
             output_file = holder / f"output-{ran}"
@@ -675,6 +815,12 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
                 text=True,
             )
             ran += 1
+            transcript.append(
+                (
+                    step["name"],
+                    "\n".join(part for part in (completed.stdout, completed.stderr) if part).strip(),
+                )
+            )
 
             # The runner applies what a step wrote to GITHUB_ENV and GITHUB_OUTPUT
             # before the next step starts. So does this.
@@ -701,7 +847,22 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
                 tail = "\n".join(combined.splitlines()[-12:]) if combined else "<no output>"
                 # Name the cause when it is the one that broke every release: a
                 # step that runs a script reading GitHub state without a token.
-                if "set the GH_TOKEN environment variable" in combined:
+                if "requires go >=" in combined:
+                    # The live failure of run 49601923592, named as the cause rather
+                    # than left as a probe that "did not resolve".
+                    provenance = (
+                        f"the {step.get('job')} job declares no actions/setup-go before it, so it ran at the "
+                        "hosted runner's default"
+                        if not step.get("setup_go")
+                        else f"the {step.get('job')} job declares actions/setup-go {step.get('toolchain')}, which "
+                        "is older than the module's floor"
+                    )
+                    fail(
+                        f"[{case['name']}] step {step['name']!r} ran go as {step.get('toolchain')} and the module "
+                        f"refused it: {provenance}. The probe resolves only on the repository's pinned toolchain, "
+                        f"which is what the workflow must install before this job runs go.\n{tail}"
+                    )
+                elif "set the GH_TOKEN environment variable" in combined:
                     fail(
                         f"[{case['name']}] step {step['name']!r} failed (exit {completed.returncode}) because it runs a "
                         "script that reads release state with no GH_TOKEN; the workflow must declare "
@@ -775,10 +936,38 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
             fail(f"[{case['name']}] the published release carries {carried}, not the rehearsed build {dist_names}")
             return False
 
+        kept_tags = ""
+        if case.get("module_tags_present"):
+            # The live state: the previous run created both module tags at the
+            # release commit. Re-creating one is impossible and moving one is
+            # forbidden, so the lane has to keep what it finds - and say so.
+            said = "\n".join(output for _, output in transcript)
+            if "go-module-tags: CREATE" in said:
+                fail(
+                    f"[{case['name']}] the run created a module tag although both already existed at "
+                    f"{release_commit}; a tag an earlier run created at this commit must be kept, never re-created"
+                )
+                return False
+            if said.count("go-module-tags: KEEP") < len(module_tag_refs):
+                fail(
+                    f"[{case['name']}] the run did not report both module tags as already at {release_commit}; this "
+                    "case exists because they are there, and the lane must verify them rather than assume them"
+                )
+                return False
+            remote_tags_after = remote_module_tags()
+            if remote_tags_after != remote_tags_before:
+                fail(
+                    f"[{case['name']}] the sandboxed origin's module tags moved from {remote_tags_before} to "
+                    f"{remote_tags_after}; the refs the live run created are immutable"
+                )
+                return False
+            kept_tags = ", both module tags kept at the release commit"
+
         note(
             f"[{case['name']}] PASS ({tag} published at {release_commit} from {ran} of {len(steps)} publish step(s), "
             f"{len(carried)} assets byte for byte"
             + (", label reset before Release Please re-created it" if label_edits else "")
+            + kept_tags
             + ")"
         )
         return True

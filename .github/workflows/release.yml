@@ -391,6 +391,17 @@ jobs:
     if: needs.release-please.outputs.action == 'publish'
     runs-on: ubuntu-latest
     steps:
+      # The pinned Go, before anything in this job can run it. The module-tag step
+      # ends in `go mod download` with GOTOOLCHAIN=local, and the hosted runner's
+      # default Go is older than this repository's module floor: run 49601923592
+      # created both tags at the release commit and then failed the probe five
+      # times with `go: go.mod requires go >= 1.27 (running go 1.26.11;
+      # GOTOOLCHAIN=local)`. The tag was right; the toolchain was not there.
+      # Declared here first, exactly as the release-please and build-assets jobs
+      # declare it, so no step of this job can reach `go` before it exists.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
       # The same release tree, again: the publish job proves the release and fills
       # it, and it proves it against the tree it is standing on.
       - name: Checkout the release tree
