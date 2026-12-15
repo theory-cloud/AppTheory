@@ -2041,6 +2041,9 @@ subprocess.run(["bash", "scripts/recover-release-publish.sh", "--self-test"], ch
 subprocess.run(["bash", "scripts/resolve-release-commit.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/test-release-publish-assets-retry.sh"], check=True)
 subprocess.run(["bash", "scripts/test-release-recovery-reachability.sh"], check=True)
+# The recovery a dispatch can only reach by naming the recorded release merge:
+# the state after a promotion, where the dispatch ref's head is a later commit.
+subprocess.run(["bash", "scripts/test-release-dispatch-names-the-merge.sh"], check=True)
 subprocess.run(["bash", "scripts/verify-release-pr-postcondition.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/verify-release-publish-postcondition.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/publish-go-module-tags.sh", "--self-test"], check=True)
