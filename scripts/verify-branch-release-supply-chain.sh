@@ -27,18 +27,28 @@ required_files=(
   "scripts/verify-release-publish-postcondition.sh"
   "scripts/verify-release-branch-signatures.sh"
   # The release lane's four steps, each a fact about one release and nothing
-  # else: build the assets from the commit being released, prove the draft
-  # targets that commit, fill the draft and prove its bytes while it is still a
-  # draft, then verify the published tag. There is no phase classifier, no state
-  # machine and no recovery entry point naming a commit, because a control that
-  # classifies release state meets GitHub for the first time at a release.
+  # else: build the assets from the commit being released, prove the draft is that
+  # release (its target is the merged release pull request's merge commit, whose
+  # tree records its version), fill the draft and prove its bytes while it is
+  # still a draft, then verify the published tag. There is no phase classifier, no
+  # state machine and no recovery entry point naming a commit, because a control
+  # that classifies release state meets GitHub for the first time at a release.
   "scripts/build-release-assets.sh"
   "scripts/publish-draft-release-assets.sh"
   "scripts/verify-release-draft-target.sh"
   "scripts/verify-published-release-tag.sh"
+  # The release tree's guard, and the one reader of the release pull request and
+  # the version its merge commit records. The guard is its own step because the
+  # build needs a toolchain the rehearsal does not have, and a guard the rehearsal
+  # cannot run meets a moved branch head for the first time at a release.
+  "scripts/verify-release-tree.sh"
+  "scripts/lib/release-tree.sh"
+  "scripts/lib/release-pull-request.sh"
+  "scripts/lib/gh-retry.sh"
   # The publish path is small enough to test and is rehearsed on every pull
   # request, so a defect in it meets the lane on a PR instead of at a release.
   "scripts/test-publish-draft-release-assets.sh"
+  "scripts/test-verify-release-draft-target.sh"
   "scripts/rehearse-release-publish.sh"
   "scripts/go-module-release-contract.sh"
   "scripts/publish-go-module-tags.sh"
