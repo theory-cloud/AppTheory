@@ -70,7 +70,7 @@ func TestHTTPOriginVerifiesTheRunCAForADeclaredOriginName(t *testing.T) {
 		Kind:       localcloudfront.OriginCustom,
 		LocalURL:   "https://127.0.0.1:" + parsed.Port(),
 		Custom:     &localcloudfront.CustomOrigin{ProtocolPolicy: "https-only"},
-	}, state)
+	}, state, nil)
 	if err != nil {
 		t.Fatalf("new origin: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestHTTPOriginVerifiesTheMappedHostForANonLocalOriginName(t *testing.T) {
 		Kind:       localcloudfront.OriginCustom,
 		LocalURL:   "https://api.localhost:" + parsed.Port(),
 		Custom:     &localcloudfront.CustomOrigin{ProtocolPolicy: "https-only"},
-	}, state)
+	}, state, nil)
 	if err != nil {
 		t.Fatalf("new origin: %v", err)
 	}
@@ -149,7 +149,7 @@ func TestHTTPOriginRefusesAnUntrustedOriginCertificate(t *testing.T) {
 		DomainName: "auth-api.localhost",
 		Kind:       localcloudfront.OriginCustom,
 		LocalURL:   "https://127.0.0.1:" + parsed.Port(),
-	}, state)
+	}, state, nil)
 	if err != nil {
 		t.Fatalf("new origin: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestHTTPOriginReportsPlainHTTPToATLSListener(t *testing.T) {
 		Kind:       localcloudfront.OriginCustom,
 		LocalURL:   "http://127.0.0.1:" + parsed.Port(),
 		Custom:     &localcloudfront.CustomOrigin{ProtocolPolicy: "http-only"},
-	}, nil)
+	}, nil, nil)
 	if err != nil {
 		t.Fatalf("new origin: %v", err)
 	}
@@ -235,11 +235,11 @@ func TestTLSOriginNamesNamesMappedLocalOriginsOnly(t *testing.T) {
 			{ID: "e", DomainName: "auth-api.localhost", Kind: localcloudfront.OriginCustom, LocalURL: "https://app.localhost:9000"},
 		}},
 	}}
-	got := tlsOriginNames(spec)
+	got := tlsOriginNames(spec, nil)
 	if strings.Join(got, ",") != "auth-api.localhost" {
 		t.Fatalf("origin names = %v, want the one mapped local name", got)
 	}
-	if tlsOriginNames(nil) != nil {
+	if tlsOriginNames(nil, nil) != nil {
 		t.Fatal("a nil spec has no origin names")
 	}
 }
@@ -271,10 +271,10 @@ func TestInitTLSIssuesTheDeclaredOriginNames(t *testing.T) {
 			t.Fatal("the leaf must not name a public origin domain")
 		}
 	}
-	if got := originServerName(&localcloudfront.DistributionOrigin{DomainName: "auth-api.localhost"}, mustParseURL(t, "https://127.0.0.1:9000")); got != "auth-api.localhost" {
+	if got := originServerName(&localcloudfront.DistributionOrigin{DomainName: "auth-api.localhost"}, mustParseURL(t, "https://127.0.0.1:9000"), nil); got != "auth-api.localhost" {
 		t.Fatalf("originServerName = %q", got)
 	}
-	if got := originServerName(&localcloudfront.DistributionOrigin{DomainName: "api.example.com"}, mustParseURL(t, "https://app.localhost:9000")); got != "app.localhost" {
+	if got := originServerName(&localcloudfront.DistributionOrigin{DomainName: "api.example.com"}, mustParseURL(t, "https://app.localhost:9000"), nil); got != "app.localhost" {
 		t.Fatalf("originServerName fallback = %q", got)
 	}
 }

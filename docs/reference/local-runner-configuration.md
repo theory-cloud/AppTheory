@@ -17,7 +17,8 @@ apptheory-local plan   --app <cdk-app-dir> [flags]   synthesize and print the de
 apptheory-local invoke --app <cdk-app-dir> --function <id> [flags]
 apptheory-local invoke --handler-dir <dir> --runtime <runtime> --handler <name> [flags]
 apptheory-local session --app <cdk-app-dir> [flags]   run every target with a JSON command channel
-apptheory-local down   --app <cdk-app-dir> [flags]   remove this app's leftover containers and networks
+apptheory-local down   --app <cdk-app-dir> [flags]   remove one run's leftover containers, networks and images
+                                                       (--all-runs lists every run of the app and needs --direction)
 apptheory-local docker-profile [--arch arm64|amd64] [--docker-host ENDPOINT] [--format json|env]
                                                        print the container daemon every docker command uses
 apptheory-local input resolve --repository OWNER/NAME --into DIR [--base-branch BRANCH | --tag VERSION]
@@ -26,9 +27,10 @@ apptheory-local lane up   --lane-id ID --role ROLE [--role ROLE...] [flags]
 apptheory-local lane admit --lane-id ID [--reserve-bytes N] [--wait DURATION] [flags]
 apptheory-local lane check --lane-id ID [flags]
 apptheory-local lane hosts --lane-id ID [--json]
-apptheory-local lane role publish --lane-id ID --role ROLE --port N --commit SHA --tree SHA
-apptheory-local lane role resolve --lane-id ID --role ROLE [--json]
-apptheory-local lane role list    --lane-id ID [--json]
+apptheory-local lane role publish  --lane-id ID --role ROLE --port N --commit SHA --tree SHA [--json]
+apptheory-local lane role withdraw --lane-id ID --role ROLE --commit SHA --tree SHA [--json]
+apptheory-local lane role resolve  --lane-id ID --role ROLE [--json]
+apptheory-local lane role list     --lane-id ID [--json]
 apptheory-local lane arbiter [--json] [flags]
 apptheory-local lane down --lane-id ID
 ```
@@ -48,11 +50,11 @@ function the CDK definition targets and reads one JSON command per line.
 | `--app DIR` | required | CDK app directory (contains `cdk.json`). |
 | `-c`, `--context key=value` | none | Passed to `cdk synth` unchanged. Repeatable. |
 | `--assembly DIR` | none | Read an existing cloud assembly instead of synthesizing. |
-| `--scratch DIR` | `<user cache>/apptheory-local` | Synthesis output and materialized inline code. Must be under `$HOME` or the working directory. Each run's subdirectory is `<scratch>/runs/<app>-<run>` and is removed when the command exits. |
+| `--scratch DIR` | `<user cache>/apptheory-local` | The scratch base, shared by every run on the host. Synthesis output and materialized inline code live in the run's own directory beneath it: `<scratch>/runs/<app>-<run>/work`. Must be under `$HOME` or the working directory. See [Run scratch ownership](#run-scratch-ownership) for exactly what is removed when a command exits. |
 | `--profile PATH` | none | Local execution profile with digest-pinned images and endpoint names. Required for `run`, `invoke` and `session`: the in-container preflight needs the Python pin. |
 | `--image class=ref` | profile | Override a runtime image pin (`go`, `node`, `python`). The reference must be `…@sha256:<64 hex>`. |
 | `--endpoint service=url` | none | Inject a local AWS endpoint for `service` (`dynamodb`, `sqs`, `s3`, …). Repeatable. |
-| `--origin domain=url` | none | Map a CloudFront external custom origin's domain to a loopback URL. An unmapped external origin refuses the distribution at plan time; a non-loopback URL is refused. Repeatable. |
+| `--origin domain=url` | none | Map a CloudFront external custom origin's domain to a loopback URL. An unmapped external origin refuses the distribution at plan time; a non-loopback URL is refused. Repeatable. A declared origin domain may be one of the joined lane's own host names — a role the lane declared at `lane up` — and then the distribution is served under the lane's own name. Another lane's host name is refused by name, and so is every lane host name for a run that joined no lane: the name would be served under a certificate this run does not carry. A single-label declared origin is unaffected. |
 | `--front-door-parameter NAME` | none | A well-known SSM parameter a `FRONTED` app reads by name. The run creates it in its local SSM store when absent, with a generated value of the documented `[A-Za-z0-9._~-]` alphabet and 32-128 length, never overwrites an existing one, and resolves a CloudFront origin custom header that references it through `{{resolve:ssm:…}}`. No AWS call. Repeatable. |
 | `--viewer-country XX` | unset (undetermined) | CloudFront geo restriction's viewer country: an ISO 3166-1 alpha-2 code in upper case. Without it the viewer's location is undetermined and CloudFront serves the content. Also feeds `CloudFront-Viewer-Country` when a policy forwards it. |
 | `--add-host name=address` | none | Extra `/etc/hosts` entry inside function containers. Repeatable. |
@@ -77,19 +79,21 @@ function the CDK definition targets and reads one JSON command per line.
 | `--memory MB` | 128 | `invoke --handler-dir`: function memory. |
 | `--timeout SECONDS` | 3 | `invoke --handler-dir`: function timeout. |
 | `--watch` | off | `run`/`session`: follow `cdk.json`'s `watch` include/exclude (or the app directory), re-synthesize on a change and apply the new surface without restarting the listeners. See [Dev loop](#dev-loop). |
-| `--lane ID` | none | `run`/`session`: join this admitted lane — take its name prefix, state directory, host mappings and ownership marker, after comparing the daemon's identity with the lane's. The lane must hold a live reservation (`lane admit`). Without `--lane` the run is a lane of its own and reserves the runner's default reserve before it starts. |
-| `--lane-root DIR` | `<user cache>/apptheory-local/lanes` | `run`/`session`: the directory lanes live under. The reservation registry is one level above it, at `<cache root>/arbiter/<engine identifier>/`. |
-| `--data-dir DIR` | none (ephemeral) | `run`/`session`/`invoke`: keep DynamoDB Local, s3proxy and ElasticMQ state under `DIR`, plus the runner's KMS key material, S3 SSE-S3 records and the versioned buckets' version log; the declared SQS queues are created by ElasticMQ's restore and their attributes and redrive policy are reconciled on the next start; moto stays in memory. See [Dev loop](#dev-loop). |
+| `--lane ID` | none | `run`/`session`/`plan`/`invoke`: join this admitted lane — take its name prefix, state directory, host names, host mappings and ownership marker, after comparing the daemon's identity with the lane's. The lane must hold a live reservation (`lane admit`). Without `--lane` the run is a lane of its own and reserves the runner's default reserve before it starts. `plan` joins it too, so a harness previews inside its lane exactly what it then runs, and both reach the same verdict on the same names. `invoke` joins it for the same reason: a harness hands every command a row makes the lane it admitted for that row, so no command reserves the runner's default a second time. |
+| `--all-runs` | off | `down`: remove every run of the application, in every lane. It prints the runs it would remove - one line per run, with the lane and what the run left - and the digest of exactly those lines, and removes nothing until `--direction` names that digest. |
+| `--direction RECORD#DIGEST` | none | `down --all-runs`: the confirmation of the list the sweep printed. The record must be readable and its text must carry the digest, and the runs of the application must still hash to it; anything else is refused and nothing is removed. It is the shape `prune --apply` uses, for the same reason. |
+| `--lane-root DIR` | `<user cache>/apptheory-local/lanes` | `run`/`session`/`plan`/`invoke` and `tls leaf --lane-id`: the directory lanes live under. The reservation registry is one level above it, at `<cache root>/arbiter/<engine identifier>/`. |
+| `--data-dir DIR` | none (ephemeral) | `run`/`session`/`plan`/`invoke`: keep DynamoDB Local, s3proxy and ElasticMQ state under `DIR`, plus the runner's KMS key material, S3 SSE-S3 records and the versioned buckets' version log; the declared SQS queues are created by ElasticMQ's restore and their attributes and redrive policy are reconciled on the next start; moto stays in memory. See [Dev loop](#dev-loop). |
 | `--seed COMMAND` | none | `run`/`session`: run `sh -c COMMAND` after provisioning and before `local-run: ready`. See [Dev loop](#dev-loop). |
 | `--port LOGICALID=PORT` | none | `run`/`session`/`plan`: pin a served public surface (API, Function URL, WebSocket API or CloudFront distribution) to a declared port. Repeatable; needs `--port-base`. Pinned ports are reserved first and the counter skips them; a collision, an out-of-range port, a repeated surface or an unknown id fails closed. |
-| `--tls` | off | `run`/`session`: serve every public listener over HTTPS from a certificate the run's local CA signs. |
-| `--tls-host HOST` | `app.localhost` | `run`/`session` with `--tls`: the public `*.localhost` host name. |
-| `--tls-aux HOST` | none | `run`/`session` with `--tls`: an auxiliary `*.localhost` name a function container must reach (for example a local test IdP). Repeatable. |
+| `--tls` | off | `run`/`session`/`plan`: serve every public listener over HTTPS from a certificate the run's local CA signs. A `plan` validates the name and starts nothing: it creates no CA, opens no listener and starts no container. |
+| `--tls-host HOST` | `app.localhost` | `run`/`session`/`plan` with `--tls`: the public `*.localhost` host name. In a lane (`--lane`) it may be one of that lane's own host names — `<role>.<lane>.localhost`, for a role the lane declared at `lane up` — and the leaf names it, so a client that connects by the lane name verifies the chain to the lane's CA. Any other multi-label `*.localhost` name is refused, outside a lane and inside it. |
+| `--tls-aux HOST` | none | `run`/`session`/`plan` with `--tls`: an auxiliary `*.localhost` name a function container must reach (for example a local test IdP). Repeatable. The run maps the name into its function containers, so a handler resolves it by that name and connects to the loopback listener behind it. In a lane it may be another of the lane's declared host names; its certificate comes from `tls leaf --lane-id` — the lane's CA, not the run's public leaf — so the container trusts the chain the auxiliary service presents. |
 | `--shared-dir DIR` | none | `run`/`session`/`invoke`: the directory co-resident runs share: the IAM plane at `<DIR>/iam` and the CA at `<DIR>/ca`. `tls ca` and `tls leaf` accept it too, so an auxiliary-service certificate is signed by the CA the run actually loads. |
 | `--shared-network NAME` | none | `run`/`session`: join every co-resident run's containers to one Docker bridge, so a run reaches a sibling's listener at the host address this run also binds. Backend aliases and the endpoints injected into functions carry the run's name prefix (`<prefix>-moto`), so two runs never resolve one Docker DNS name and the preflight resolves the same name a function sees. A run's cleanup leaves the network; remove it with `down --shared-network`. |
 | `--peer-host HOST` | none | `run`/`session` with `--tls`: map a co-resident run's public `*.localhost` name into this run's function containers. Repeatable. |
-| `--mail` | off | `run`/`session`: start the local mail surface: the profile's digest-pinned Mailpit sink, an SMTP ingress that runs the app's SES receipt rules, and the sink's HTTPS read API. |
-| `--mail-host HOST` | `mail.localhost` | `run`/`session` with `--mail`: the mail surface's public `*.localhost` name. |
+| `--mail` | off | `run`/`session`/`plan`: start the local mail surface: the profile's digest-pinned Mailpit sink, an SMTP ingress that runs the app's SES receipt rules, and the sink's HTTPS read API. |
+| `--mail-host HOST` | `mail.localhost` | `run`/`session`/`plan` with `--mail`: the mail surface's public `*.localhost` name, or one of the joined lane's own host names when the run is in a lane. |
 | `--docker-host ENDPOINT` | discovered | Select this container daemon endpoint explicitly. It is verified against the architecture the command needs like any other selection (an explicit choice names a daemon; it does not relax the architecture), and it is applied to the environment of every Docker command the command runs. Empty discovers the one daemon of the required architecture. See [The container daemon](#the-container-daemon). |
 
 Exit codes: `0` success, `1` a run/plan failure, `2` a usage error.
@@ -383,7 +387,10 @@ treated as that shared directory and its CA is reopened, never replaced, so a
 command cannot mint a second trust root beside an existing one; otherwise the CA
 is `<data-dir>/tls`. `tls ca`, `tls leaf` and `run --tls` all resolve through the
 same rule, so an auxiliary service's certificate always chains to the CA a
-function container trusts.
+function container trusts. `tls leaf --lane-id ID` resolves the lane's own state
+directory as that shared directory, so an auxiliary service in a lane is signed by
+the CA every run joined to the lane loads; an explicit `--shared-dir` still wins,
+and without `--lane-id` nothing about the command changes.
 
 The data directory must be under `$HOME` or the working directory so Docker can
 bind-mount it. The pinned emulator images run as their own non-root users
@@ -2053,17 +2060,65 @@ every remaining difference between the two modes.
   provision buckets, keys, tables and queues and to serve a session's data
   operations; function containers reach the backend over the run network.
 - On success, failure or `SIGTERM`/`SIGINT`, the runner removes exactly its own
-  containers and network, then deletes `<scratch>/runs/<app>-<run>`. Shutdown
+  containers and network, then deletes the run's own scratch directory (see
+  [Run scratch ownership](#run-scratch-ownership)). Shutdown
   is ordered: close the listeners (stop accepting requests), force-remove every
   container labelled with the run id (including one whose start was
   interrupted), close any connections still in flight, then remove the network.
   It never waits for a handler before removing containers, so a request that is
   still running cannot hold cleanup past its budget.
 - `SIGKILL` cannot run cleanup. `apptheory-local down --app <dir>` is the
-  recovery path: it removes containers and networks labelled with that app. It
-  does not delete the stale run scratch directory, `<scratch>/runs/<app>-<run>`
-  (`--scratch` defaults to `<user cache>/apptheory-local`); it is safe to delete
-  by hand.
+  recovery path, and it removes **one run's** objects: the containers, networks
+  and images carrying that run's `apptheory.local.run` label, plus the lane's
+  `apptheory.local.lane` marker when the run is in a lane. A caller names its run
+  with `--lane <id>` (the lane the run joined) or through the data directory the
+  run used, whose leftover `runs/<app>-<run>/owner.json` attributes a run whose
+  owner died. A `down` that names neither acts only when the engine holds exactly
+  one run of the application and that run is in no lane: it is the quiet host a
+  caller that knows nothing of lanes sees. With more than one run it refuses,
+  names each run and its lane, and removes nothing; the app-wide sweep is the
+  explicit `down --all-runs`, which prints every run of the application across
+  runs and lanes with the plan's digest and removes nothing until `--direction
+  <record>#<plan digest>` names a record carrying that digest. It does not delete
+  the stale run scratch directory, `<scratch>/runs/<app>-<run>` (`--scratch`
+  defaults to `<user cache>/apptheory-local`); it is safe to delete by hand.
+
+## Run scratch ownership
+
+The scratch base is shared: every run of every app on this host writes beneath it,
+and so does every other harness that uses the local runner. A run's *ownership* is
+narrower than the base. Each command creates one directory for itself, exclusively:
+
+```
+<scratch base>/runs/<app>-<run>/          the run's own directory
+<scratch base>/runs/<app>-<run>/work/     the run's scratch
+```
+
+`<app>` is the app directory's hash and `<run>` is the run id; `work` is what
+`<scratch>` means everywhere else in this document (`<scratch>/cdk.out`,
+`<scratch>/inline/`, `<scratch>/codebuild/`, `<scratch>/cfn-shim/`,
+`<scratch>/iam/`, `<scratch>/elasticmq/`).
+
+When a command exits — on success, on failure, or on `SIGTERM`/`SIGINT` — it proves
+and removes only that:
+
+1. `work` is proved to sit strictly inside the run's own directory and to carry no
+   git checkout, and is then deleted recursively (the docs/162 R3 proof).
+2. The now-empty run directory is removed without recursion. Anything a run left
+   beside `work` therefore fails visibly (`remove the run's own scratch
+   directory …`) instead of being swept away.
+
+Nothing else is removed, and nothing else is read: the scratch base, its `runs/`
+container, another run's directory and any other harness's files are outside the
+proof. Their number, size and contents cannot slow a command's exit, and a run
+deleted at that moment cannot fail another run's proof. A `.git` planted inside a
+run's own tree still refuses its removal and leaves the whole tree in place for
+inspection.
+
+`--scratch` validation is unchanged: the base must be under `$HOME` or the working
+directory, and a base outside them is refused before anything is created. A killed
+run (`SIGKILL`) runs no cleanup at all; the directory it leaves behind is safe to
+delete by hand, and `down --app` cannot remove it.
 
 ## Harness inputs at a derived revision
 
@@ -2154,6 +2209,31 @@ block, and carries the commit and tree of what serves it — so the lane shows w
 runs in it. A process resolves only a role of its own lane; a role of another lane
 is refused.
 
+`lane role withdraw` removes exactly that lane's published address for that one
+role, and nothing else: not the lane record, the reservation, the port-block
+claim, a directory, a container or another role's address. It compares no pid, so
+a harness's stop command — a later process than the one that published — can
+withdraw what it built. It removes the address only when the stored record carries
+the commit and tree the caller names, because the address names what serves it;
+otherwise it refuses and prints what is recorded. After it the role is not
+published, `lane role list` omits it, and its port can serve another role. `lane
+down` still removes everything the lane started.
+
+One role per port: a port in a lane's block serves one role at a time, so a
+product whose front door and API share a listener gives one of them another port
+in the block rather than publishing two roles on one address.
+
+Publication, its port-uniqueness check and withdrawal are one step, under one
+advisory file lock per lane (`<lane>/.lock`). The lock is a file lock, so it
+serialises processes and not only threads — a stop command is never the process
+that started the run — and a publication that carries another tree can no longer
+land between a withdrawal's comparison of the record and its removal. Taking a
+port block is one step for the same reason: `<lanes root>/.claims/.lock` covers
+the scan of the claims already made and the creation of this lane's claim, so two
+lanes whose requested blocks overlap at different alignments (8200–8211 and
+8206–8217, which a claim file per exact block alone would both accept) never share
+a port.
+
 ### Admit the lane against the engine's memory
 
 ```
@@ -2227,4 +2307,118 @@ record counts, and prints one remedy for one named record; it deletes nothing.
 `lane down` removes exactly what the lane started — the containers and networks
 carrying its marker, its published role addresses, its reservation record and its
 own directories — and nothing else. A sibling lane's resources, record and
-addresses are untouched.
+addresses are untouched. Its teardown proves the lane's own directory and reads no
+other: a lane directory carrying a git checkout is refused, and a sibling lane
+coming up or going down cannot fail the proof.
+
+## The book: `prune` and `census`
+
+Everything the local runner creates is one **book**, and every item of it carries
+its owner record from the moment it exists. The book has four classes:
+
+| Class | Where it lives | Its owner record |
+| --- | --- | --- |
+| lane | `<lanes>/<lane>/` | `lane.json`: `owner` (pid, start instant, marker) and `created_at` |
+| port-block claim | `<lanes>/.claims/<first>-<last>` | the record of the lane the claim names: the file's content is the lane identifier, so a claim's owner and age are that lane's |
+| reservation record | `<cache>/arbiter/<engine>/<lane>.json` | `owner` and `created_at` in the record itself |
+| run directory | `<cache>/runs/<app>-<run>/` | `owner.json`: `owner`, `created_at`, and the harness marker the run inherited, if any |
+
+`<lanes>` is the lanes root (`--lane-root`, default `<user cache>/apptheory-local/lanes`)
+and `<cache>` is its parent. A run directory's `owner.json` is written by
+`NewRunner` as it creates the directory, once, and never rewritten; the teardown
+removes it, non-recursively, only when it carries that run's own marker, and then
+removes the directory. A record a run did not write is reported, never swept.
+
+### Print the plan: `prune`
+
+```
+apptheory-local prune --lane-root DIR [--engine ID] [--older-than DURATION]
+apptheory-local prune --lane-root DIR --apply --direction RECORD#DIGEST
+```
+
+A dry run is the plan. It names the window and the engine in force once, prints one
+line per item in a stable order, and prints last the **plan digest**. An item's line
+is the fields the digest covers — the item's identity (its path, or for a reservation
+record its engine and key), its class, its owner state and the action the prune takes
+— and then, after `  # `, why the item is in that state. That reason is commentary
+and is **outside** the digest: the digest is the SHA-256 of the window line, the
+engine line and the item lines without it, in the order printed. No field of it is
+read from the clock, so a dry run of an unchanged book hashes to one digest however
+long the operator waits before directing the apply; the ages appear only in the
+commentary. A dry run removes nothing.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--lane-root DIR` | `<user cache>/apptheory-local/lanes` | the lanes root; the book is derived from it exactly as the lane commands derive theirs. |
+| `--engine ID` | the daemon's `Id` | the engine whose book this is. Naming it reports a book without a daemon; without it the runner reads the daemon, which is L7's rule. |
+| `--older-than DURATION` | `24h` | only an item older than this window is dead. An item's age is counted from the creation instant its owner record carries. A window of `0` is refused. |
+| `--apply` | off | remove the plan's dead items. Needs `--direction`. |
+| `--direction RECORD#DIGEST` | none | the operator's direction: a readable record whose text carries the plan digest, and the digest the plan must hash to. |
+| `--docker-host`, `--arch` | the selected daemon | as the lane commands take them. |
+
+An apply removes a lane, a port-block claim, a reservation record or a run directory
+only when **all** of these hold:
+
+- its owner record is readable;
+- **no process with its recorded pid exists at all** — a pid that exists with
+  another start time is dead for L5 and is **kept**, and the line says so;
+- it is older than `--older-than`, counted from its owner record's creation instant;
+- the item itself is not a link; a link inside a dead run tree is never followed and
+  is removed with the tree as one entry;
+- no checkout lies within it: a `.git`, directory or file, anywhere within the tree.
+
+Everything else is **live**, **unreadable** or **unknown** and is never removed; each
+is printed with its reason. Each item is re-proved immediately before its removal and
+kept when it is no longer dead. Every removal goes through the runner's ownership
+proof with its root scoped to that one item (`removeOwnedDirectory`, or `os.Remove`
+for a record); the prune never issues a bare recursive delete, and it never touches a
+container, a network or a volume.
+
+An applied plan appends `direction=<record>#<digest>` to every line, so the digest an
+apply must match is the one the dry run printed. The apply recomputes the plan and is
+refused when the digest differs; the refusal prints the plan it found, so the line
+that changed is readable.
+
+The prune is refused inside a lane's, a run's or an adopting harness row's
+environment, which it knows by `APPTHEORY_LOCAL_RUN_MARKER`,
+`APPTHEORY_LOCAL_LANE_MARKER` and `APPTHEORY_LOCAL_HARNESS_MARKER`. A lane started
+before this version and a harness that has not adopted the contract set no marker,
+and no local tool can see a marker that was never set: for those, the direction gate
+is the control. A local tool also cannot tell a person from another process of the
+same user; a same-user process that writes its own record carrying its own dry run's
+digest can still apply, which is a deliberate violation visible in the receipt
+afterwards.
+
+### Read the receipt
+
+Every prune, dry or applied, writes a receipt under
+`<cache root>/prune-receipts/`, named for the instant and the plan digest. It records
+the plan digest, the direction's record and digest, the window, the engine, every item
+with its class and reason, every removal with the proof it passed, and the caller the
+runner observed: pid, parent pid, user, whether a terminal is attached, and the host's
+boot time. The prune never removes a receipt.
+
+### Report the book: `census`
+
+```
+apptheory-local census --lane-root DIR [--engine ID] [--marker MARKER] [--json]
+```
+
+It reports what the book holds for one engine, by class and by owner state (live,
+dead, unreadable, unknown), with counts and bytes, and removes nothing. Given
+`--marker`, it exits non-zero when anything carrying that marker remains. An item
+carries a marker when the marker appears in its identity, in the owner marker its
+record carries, or in the harness marker a run's own record kept.
+
+A harness sets its own marker in the environment of every row it runs and runs the
+census for it after its rows: the examples harness does exactly that, under the
+marker `ex-<checkout>-<pid>`, which is also the token the `lane-host-names` row builds
+its lane identifiers from so that a lane it left behind is named by the same marker.
+
+### What the book cannot show
+
+Lanes and reservation records are per-engine, because each record carries the engine
+that admitted it. A run directory and a port-block claim are not: the runner creates
+both without contacting a daemon, deliberately, so neither carries an engine. They
+are the host's, and every engine's book lists them — which is what the plan's engine
+line says.

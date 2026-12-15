@@ -17,11 +17,15 @@ import (
 // not evidence on its own, because the value that reaches the delete can be a
 // caller-controlled override.
 //
-// The runner owns one root - the scratch root the run was configured with, or the
-// data root a persistent backend was told to use - and every recursive delete
-// below is confined to it. `removeOwnedTree` refuses a symlinked target, a target
-// outside the owned root, and a target that is or contains `/`, the user's home,
-// the working directory or the checkout.
+// The runner owns one root - the directory of the run it serves,
+// `<scratch>/runs/<app>-<run>`, or the data root a persistent backend was told to
+// use - and every recursive delete below is confined to it. A lane likewise owns
+// the one directory it names. Confining a root to the run or lane it belongs to
+// keeps every proof that runs at exit over a tree the caller owns: a shared cache
+// base is never walked, so its size cannot become the cost of a command and a
+// sibling's deletion cannot fail this one. `removeOwnedTree` refuses a symlinked
+// target, a target outside the owned root, and a target that is or contains `/`,
+// the user's home, the working directory or the checkout.
 //
 // The root is held to the same list from the other side (Factory docs/162 R3,
 // AT1384-CLN-ROOT-CLAIM): a root that *is* `/`, the home directory, the working
@@ -275,6 +279,62 @@ func removeOwnedTree(root, target string) error {
 	}
 	if err := os.RemoveAll(targetPath); err != nil {
 		return fmt.Errorf("remove the owned tree %s: %w", targetPath, err)
+	}
+	return nil
+}
+
+// removeOwnedDirectory removes a directory that is itself the owned root, after
+// the same proof a descendant delete needs.
+//
+// A lane owns one directory of its own - `<lanes>/<lane>` - exactly as a run owns
+// `<scratch>/runs/<app>-<run>`, so a lane's teardown proves and removes that
+// directory and reads nothing beside it. Proving the lanes root instead made one
+// lane's teardown walk every sibling lane, and a sibling removed mid-walk failed
+// the proof and left the first lane's files behind.
+//
+// The refusals are the docs/162 R3 ones, unchanged: an empty or relative path, a
+// symlink, a protected path or a path that contains one, and a git checkout -
+// here, or anywhere beneath. The entries are then deleted and the directory
+// itself is removed without recursion, so a failure to empty it is reported
+// rather than hidden.
+func removeOwnedDirectory(directory string) error {
+	if err := requireAbsoluteCleanupPath("target", directory); err != nil {
+		return err
+	}
+	info, statErr := os.Lstat(directory)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			return nil
+		}
+		return fmt.Errorf("inspect the cleanup target %s: %w", directory, statErr)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("the cleanup target %s is a symlink; a link is never followed or deleted", directory)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("the cleanup target %s is not a directory; a recursive delete needs a directory target", directory)
+	}
+	path, err := resolveAllowingMissing(directory)
+	if err != nil {
+		return fmt.Errorf("resolve the cleanup target %q: %w", directory, err)
+	}
+	if protectedErr := refuseProtectedTarget(path); protectedErr != nil {
+		return protectedErr
+	}
+	if rootErr := refuseUnownedRoot(path); rootErr != nil {
+		return rootErr
+	}
+	entries, readErr := os.ReadDir(path)
+	if readErr != nil {
+		return fmt.Errorf("read the owned directory %s: %w", path, readErr)
+	}
+	for _, entry := range entries {
+		if removeErr := os.RemoveAll(filepath.Join(path, entry.Name())); removeErr != nil {
+			return fmt.Errorf("remove %s inside the owned directory %s: %w", entry.Name(), path, removeErr)
+		}
+	}
+	if removeErr := os.Remove(path); removeErr != nil {
+		return fmt.Errorf("remove the owned directory %s: %w", path, removeErr)
 	}
 	return nil
 }

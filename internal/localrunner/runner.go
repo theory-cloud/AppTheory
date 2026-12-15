@@ -29,14 +29,23 @@ const (
 	defaultMaxConcurrent = maxConcurrency
 	// cleanupTimeout bounds the run-wide container listing. Each removal has its
 	// own cleanupStepTimeout so one slow Docker call cannot starve the rest.
-	cleanupTimeout      = 10 * time.Second
-	cleanupStepTimeout  = 5 * time.Second
-	labelRun            = "apptheory.local.run"
-	labelApp            = "apptheory.local.app"
-	labelManaged        = "apptheory.local.managed"
-	labelSharedNetwork  = "apptheory.local.shared"
-	backendDynamoDB     = "dynamodb"
-	backendDynamoDBName = "dynamodb-local"
+	cleanupTimeout     = 10 * time.Second
+	cleanupStepTimeout = 5 * time.Second
+	// cleanupRetryPause is how long a sweep that removed nothing waits before it
+	// lists the run's containers again, so a container Docker will not release
+	// is retried at a readable pace instead of in a hot loop.
+	cleanupRetryPause = 25 * time.Millisecond
+	// cleanupWaitLogPrefix is the line the teardown prints when it waits for the
+	// container starts a stop interrupted. It is a constant because it is also
+	// how a test and a harness read the teardown's order: the line comes before
+	// the first listing, and no listing happens while a start is still in flight.
+	cleanupWaitLogPrefix = "cleanup: waiting for "
+	labelRun             = "apptheory.local.run"
+	labelApp             = "apptheory.local.app"
+	labelManaged         = "apptheory.local.managed"
+	labelSharedNetwork   = "apptheory.local.shared"
+	backendDynamoDB      = "dynamodb"
+	backendDynamoDBName  = "dynamodb-local"
 )
 
 // Options configure one local run.
@@ -180,6 +189,11 @@ type Options struct {
 	Lane string
 	// LaneMarker is the marker the lane's containers and networks carry.
 	LaneMarker string
+	// LaneHosts are the host names the joined lane's record declares. They are
+	// the only names beyond the single-label form the run accepts, and they are
+	// read from the lane record, never from a flag. A run outside a lane leaves
+	// this empty.
+	LaneHosts []string
 }
 
 // Runner owns one local run: the derived surface, the Docker network, the
@@ -193,10 +207,15 @@ type Runner struct {
 	appHash    string
 	namePrefix string
 	scratch    string
-	// scratchRoot is the owned root the run scratch is created under. Every
-	// recursive delete of run state is proved to sit inside it (docs/162).
+	// scratchRoot is the directory this run owns - `<scratch base>/runs/<app>-<run>`
+	// - and `scratch` is the work tree inside it. Every recursive delete of run
+	// state is proved to sit inside it (docs/162), so no proof reads a tree beside
+	// it and no sibling's deletion can fail it.
 	scratchRoot string
-	images      map[string]string
+	// marker is this run's ownership marker, minted with its owner record and
+	// carried in the environment of every process it starts.
+	marker string
+	images map[string]string
 	// imageEnvs caches the environment each runtime image declares, so layer
 	// paths can be prepended to the image's own PATH and LD_LIBRARY_PATH.
 	imageEnvs map[string]map[string]string
@@ -210,7 +229,12 @@ type Runner struct {
 	profileEndpointServices map[string]bool
 	invokers                map[string]*FunctionProcess
 	backends                map[string]backendProcess
-	resourceValues          resourceValues
+	// starts is the ledger of container starts in flight. The teardown waits on
+	// it, so a start the stop interrupted is finished before the run's
+	// containers are swept, and a start that would begin after that wait is
+	// refused.
+	starts         *startLedger
+	resourceValues resourceValues
 	// sqsStartupPlans are the queues a --data-dir run wrote into ElasticMQ's
 	// startup configuration, and sqsStartupQueues is the same set by name.
 	// Provisioning waits for each member instead of creating it through the API
@@ -376,6 +400,8 @@ func dockerSelectionFor(options Options) DockerSelection {
 
 // NewRunner validates the options and prepares the run. It contacts no Docker
 // and synthesizes nothing yet.
+//
+//nolint:gocyclo // the constructor validates each group of options in the order a caller reads them.
 func NewRunner(options Options) (*Runner, error) {
 	options, err := normalizeOptions(options)
 	if err != nil {
@@ -393,6 +419,7 @@ func NewRunner(options Options) (*Runner, error) {
 		runID:                   shortID(),
 		invokers:                map[string]*FunctionProcess{},
 		backends:                map[string]backendProcess{},
+		starts:                  newStartLedger(),
 		tables:                  map[string]tableInfo{},
 		localSecrets:            map[string]string{},
 		apiURLs:                 map[string]string{},
@@ -423,11 +450,34 @@ func NewRunner(options Options) (*Runner, error) {
 	} else {
 		runner.network = runner.namePrefix + "-net"
 	}
-	runner.scratchRoot = options.ScratchDir
-	runner.scratch = filepath.Join(options.ScratchDir, "runs", runner.appHash+"-"+runner.runID)
-	if err := ensureSharedPath(runner.scratch); err != nil {
+	// A run owns one directory of its own - `<scratch>/runs/<app>-<run>` - and
+	// keeps every tree it writes in `work` beneath it. Ownership is therefore the
+	// run's own directory, not the scratch base: the teardown proof reads that
+	// directory and nothing beside it. Proving the base instead meant every
+	// invocation walked every other run's tree (3,157 of them, 77 GB on this host),
+	// which made the exit dominate the harness, and it let one run's deletion make
+	// a concurrent run's proof fail mid-walk, which is how runs leaked.
+	if err := ensureSharedPath(options.ScratchDir); err != nil {
 		return nil, err
 	}
+	runner.scratchRoot = filepath.Join(options.ScratchDir, "runs", runner.appHash+"-"+runner.runID)
+	if err := os.MkdirAll(filepath.Dir(runner.scratchRoot), 0o750); err != nil {
+		return nil, fmt.Errorf("create the run scratch parent %s: %w", filepath.Dir(runner.scratchRoot), err)
+	}
+	// Created exclusively, so no two runs ever share an owned root and no teardown
+	// can reach a tree another run is still using.
+	if err := os.Mkdir(runner.scratchRoot, 0o750); err != nil {
+		return nil, fmt.Errorf("create the run's own scratch directory %s: %w", runner.scratchRoot, err)
+	}
+	// From here the run owns a directory, so it carries its owner record (L9) and a
+	// construction that fails releases what it created instead of leaving an item
+	// of the book behind with nobody to attribute it.
+	constructed := false
+	defer runner.releaseUnbuilt(&constructed)
+	if err := runner.markOwnRunDirectory(); err != nil {
+		return nil, err
+	}
+	runner.scratch = filepath.Join(runner.scratchRoot, workDirName)
 	if err := runner.loadProfile(); err != nil {
 		return nil, err
 	}
@@ -507,7 +557,28 @@ func NewRunner(options Options) (*Runner, error) {
 	runner.delivery.RegisterDeliverer(DeliveryKindS3Notification, func(source DeliverySource) (Deliverer, error) {
 		return NewS3NotificationDeliverer(source, runner.s3Notifications)
 	})
+	constructed = true
 	return runner, nil
+}
+
+// releaseUnbuilt releases a run's own directory when its construction failed after
+// creating it, so a failed construction leaves no item of the book behind.
+func (r *Runner) releaseUnbuilt(constructed *bool) {
+	if *constructed {
+		return
+	}
+	r.cleanRunScratch()
+}
+
+// markOwnRunDirectory mints the run's marker and writes its owner record into the
+// directory it owns, before anything else is built inside it.
+func (r *Runner) markOwnRunDirectory() error {
+	marker, err := runMarker(r.appHash + "-" + r.runID)
+	if err != nil {
+		return err
+	}
+	r.marker = marker
+	return r.writeRunOwner()
 }
 
 // deliveryS3Client builds the host-side S3 client the notification watcher
@@ -625,7 +696,7 @@ func normalizeOptions(options Options) (Options, error) {
 	if options.SynthTimeout <= 0 {
 		options.SynthTimeout = 30 * time.Minute
 	}
-	if err := validateOriginOverrides(options.Origins); err != nil {
+	if err := validateOriginOverrides(options.Origins, options.localHostScope()); err != nil {
 		return Options{}, err
 	}
 	country, countryErr := validateViewerCountry(options.ViewerCountry)
@@ -775,14 +846,38 @@ func (r *Runner) Scratch() string {
 	return r.scratch
 }
 
-// CleanScratch removes the run's scratch directory. It is safe to call more than
-// once and never touches containers or the network.
+// workDirName is the single tree a run keeps inside the directory it owns.
+const workDirName = "work"
+
+// CleanScratch removes the run's own scratch directory. It is safe to call more
+// than once and never touches containers or the network.
 //
-// The delete is proved to sit inside the configured scratch root before it runs,
-// so an unsafe target is reported instead of removed (docs/162).
+// The delete is proved to sit inside the run's own directory before it runs, so
+// an unsafe target is reported instead of removed (docs/162). Nothing beside that
+// directory is read: the shared scratch base, which every run and every other
+// harness on the host writes to, is never walked.
 func (r *Runner) CleanScratch() {
+	r.cleanRunScratch()
+}
+
+// cleanRunScratch removes the run's work tree and then the run's own directory.
+//
+// The proof is the unchanged docs/162 R3 one (`removeOwnedTree`), run over the
+// run's own tree only. The run's owner record (L9) is removed next - non
+// recursively, and only when it carries this run's own marker - and then the
+// directory that held them is removed without recursion, so anything a run left
+// beside its work tree or its record is reported instead of swept away.
+func (r *Runner) cleanRunScratch() {
 	if err := removeOwnedTree(r.scratchRoot, r.scratch); err != nil {
 		r.logf("clean the run scratch directory: %v", err)
+		return
+	}
+	if err := removeOwnRunOwner(r.scratchRoot, r.marker); err != nil {
+		r.logf("clean the run's owner record: %v", err)
+		return
+	}
+	if err := os.Remove(r.scratchRoot); err != nil && !os.IsNotExist(err) {
+		r.logf("remove the run's own scratch directory %s: %v", r.scratchRoot, err)
 	}
 }
 
@@ -824,6 +919,13 @@ func (r *Runner) Plan(ctx context.Context) (*Spec, error) {
 	}
 	if err := r.applyOriginOverrides(spec); err != nil {
 		return nil, err
+	}
+	// A plan previews the run's TLS verdict without creating a CA, a listener or a
+	// container: the host, the auxiliary names and the mail host its flags carry
+	// are validated by the one function the run validates them with, so a plan
+	// and the run it previews accept and refuse the same names.
+	if _, tlsErr := r.planTLS(spec); tlsErr != nil {
+		return nil, tlsErr
 	}
 	localcloudfront.ReportViewerCountry(spec.CloudFront, r.options.ViewerCountry != "")
 	if err := r.materializeKeyValueStores(spec); err != nil {
@@ -1103,131 +1205,6 @@ func (r *Runner) runtimeFunctions(spec *Spec) ([]string, error) {
 	}
 	sort.Strings(out)
 	return out, nil
-}
-
-// cleanupFunc removes everything the run created. It drains and stops the
-// delivery engine first, while the containers can still accept a delivery that
-// is in flight; then it stops accepting requests, then force-removes the
-// containers (which also aborts an in-flight RIE invocation), then closes any
-// transport connections that are still open. The order matters: waiting for a
-// graceful HTTP shutdown before touching Docker can consume the whole cleanup
-// budget and leave containers and the network behind when a handler is still
-// running.
-func (r *Runner) cleanupFunc() func() {
-	return func() {
-		if r.delivery != nil {
-			stopCtx, cancel := context.WithTimeout(context.Background(), cleanupStepTimeout)
-			if err := r.delivery.Stop(stopCtx); err != nil {
-				r.logf("delivery engine shutdown: %v", err)
-			}
-			cancel()
-		}
-		if r.webSocketManagement != nil {
-			r.webSocketManagement.close()
-		}
-		for _, listener := range r.listeners {
-			_ = listener.Close() //nolint:errcheck // shutting down the run's own listeners
-		}
-		r.removeRunContainers()
-		for _, server := range r.servers {
-			_ = server.Close() //nolint:errcheck // abort connections whose containers are gone
-		}
-		if !r.sharedNetwork {
-			networkCtx, cancel := context.WithTimeout(context.Background(), cleanupStepTimeout)
-			r.docker.RemoveNetwork(networkCtx, r.network)
-			cancel()
-		}
-		r.stopIAMPlane()
-		if err := removeOwnedTree(r.scratchRoot, r.scratch); err != nil {
-			r.logf("clean the run scratch directory: %v", err)
-		}
-	}
-}
-
-// removeRunContainers removes every container the run created. It lists by the
-// run label instead of trusting the tracked map, because a `docker run` that
-// was interrupted by the signal can create the container before the runner has
-// finished registering it. A second listing catches a container the daemon
-// created while the first sweep was running. Tracked names are attempted too,
-// so a failed listing cannot leak a known container.
-func (r *Runner) removeRunContainers() {
-	deadline := time.Now().Add(cleanupTimeout)
-	removed := map[string]struct{}{}
-	for pass := 0; pass < 2; pass++ {
-		pending := map[string]struct{}{}
-		listCtx, cancel := cleanupOperationContext(deadline)
-		names, err := r.docker.ListContainers(listCtx, labelRun+"="+r.runID)
-		cancel()
-		if err == nil {
-			for _, name := range names {
-				pending[name] = struct{}{}
-			}
-		}
-		for _, process := range r.invokers {
-			pending[process.Container] = struct{}{}
-		}
-		for _, backend := range r.backends {
-			pending[backend.Container] = struct{}{}
-		}
-		var wait sync.WaitGroup
-		for name := range pending {
-			if _, alreadyRemoved := removed[name]; alreadyRemoved {
-				continue
-			}
-			removed[name] = struct{}{}
-			wait.Add(1)
-			go func(name string) {
-				defer wait.Done()
-				removeCtx, removeCancel := cleanupOperationContext(deadline)
-				defer removeCancel()
-				r.docker.RemoveContainer(removeCtx, name)
-			}(name)
-		}
-		wait.Wait()
-	}
-	for _, process := range r.invokers {
-		process.closeRuntimeAPI()
-	}
-	r.removeRunImages(deadline)
-	r.invokers = map[string]*FunctionProcess{}
-	r.backends = map[string]backendProcess{}
-}
-
-// removeRunImages removes every image the run built for a container-image
-// function, including one whose function failed before it was tracked.
-func (r *Runner) removeRunImages(deadline time.Time) {
-	removed := map[string]struct{}{}
-	imageCtx, cancel := cleanupOperationContext(deadline)
-	images, err := r.docker.ListImages(imageCtx, labelRun+"="+r.runID)
-	cancel()
-	if err == nil {
-		for _, image := range images {
-			removed[image] = struct{}{}
-		}
-	}
-	for _, tag := range r.builtImages {
-		removed[tag] = struct{}{}
-	}
-	for image := range removed {
-		removeCtx, removeCancel := cleanupOperationContext(deadline)
-		r.docker.RemoveImage(removeCtx, image)
-		removeCancel()
-	}
-	r.builtImages = map[string]string{}
-}
-
-// cleanupOperationContext returns a context bounded by both the remaining
-// run-wide budget and one step, so a single slow Docker call cannot consume the
-// budget needed to remove the rest.
-func cleanupOperationContext(deadline time.Time) (context.Context, context.CancelFunc) {
-	remaining := time.Until(deadline)
-	if remaining <= 0 {
-		remaining = time.Millisecond
-	}
-	if remaining > cleanupStepTimeout {
-		remaining = cleanupStepTimeout
-	}
-	return context.WithTimeout(context.Background(), remaining)
 }
 
 // resolveImages pins every target function's runtime image and checks the
@@ -1760,43 +1737,6 @@ func (r *Runner) serve(ctx context.Context) error {
 	<-ctx.Done()
 	r.logf("shutting down: removing %d container(s) and network %s", len(r.invokers), r.network)
 	return nil
-}
-
-// Down removes containers and networks a previous run of this app left behind.
-func (r *Runner) Down(ctx context.Context) (int, error) {
-	if err := r.docker.Available(ctx); err != nil {
-		return 0, err
-	}
-	containers, err := r.docker.ListContainers(ctx, labelApp+"="+r.appHash)
-	if err != nil {
-		return 0, err
-	}
-	for _, container := range containers {
-		r.docker.RemoveContainer(ctx, container)
-	}
-	networks, err := r.docker.ListNetworks(ctx, labelApp+"="+r.appHash)
-	if err != nil {
-		return 0, err
-	}
-	for _, network := range networks {
-		r.docker.RemoveNetwork(ctx, network)
-	}
-	images, err := r.docker.ListImages(ctx, labelApp+"="+r.appHash)
-	if err != nil {
-		return 0, err
-	}
-	for _, image := range images {
-		r.docker.RemoveImage(ctx, image)
-	}
-	if r.sharedNetwork {
-		// A cleanup never removes a shared network; `down --shared-network` is
-		// the explicit last step once every co-resident run has stopped. Docker
-		// refuses while any container is still attached.
-		removeCtx, cancel := context.WithTimeout(ctx, cleanupStepTimeout)
-		r.docker.RemoveNetwork(removeCtx, r.network)
-		cancel()
-	}
-	return len(containers) + len(networks) + len(images), nil
 }
 
 // PlanJSON renders the derived surface for machines (the examples harness and

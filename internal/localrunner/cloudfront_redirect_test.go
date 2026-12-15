@@ -52,7 +52,7 @@ func mustTestHTTPOrigin(t *testing.T, state *localTLS, scheme, port string) *htt
 		Kind:       localcloudfront.OriginCustom,
 		LocalURL:   scheme + "://127.0.0.1:" + port,
 		Custom:     &localcloudfront.CustomOrigin{ProtocolPolicy: "https-only"},
-	}, state)
+	}, state, nil)
 	if err != nil {
 		t.Fatalf("new origin: %v", err)
 	}

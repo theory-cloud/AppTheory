@@ -662,7 +662,10 @@ fi
 # standalone filter omitted it, so the one named regression the cleanup work
 # introduced was covered by the full Go gate and hosted CI but not by this gate
 # (ADV-1384-R3-01).
-cleanup_go_tests='TestRemoveOwnedTree|TestNormalizeDataDir|TestOwnedRootRefusesAncestorsAndCheckouts'
+# The prune's own guard is here too: TestPruneRemovalsGoThroughTheOwnershipProof
+# fails when the prune's source reaches for a bare recursive delete instead of the
+# ownership proof with its root scoped to the one item it removes (L9, LN-P13).
+cleanup_go_tests='TestRemoveOwnedTree|TestNormalizeDataDir|TestOwnedRootRefusesAncestorsAndCheckouts|TestPruneRemovalsGoThroughTheOwnershipProof'
 expect_success "the local runner's ownership tests pass" \
   env GOCACHE="${go_cache}" GOMODCACHE="${go_module_cache}" GOPATH="${go_path}" \
   go test ./internal/localrunner -run "${cleanup_go_tests}" -count=1

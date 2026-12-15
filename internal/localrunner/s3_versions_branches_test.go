@@ -138,3 +138,57 @@ func TestDeployTimeEnvironmentEdges(t *testing.T) {
 		t.Fatalf("a closure over unknown seeds = %v", got)
 	}
 }
+
+// TestTheVersionStoreArchivesOneBlobOrRefusesIt states the store's contract for
+// one archived object, in both of the modes it has: an in-memory store keeps the
+// bytes and answers their size, a store with a blob directory writes them under
+// the bucket's own directory and renames them into place, and an object name the
+// store cannot safely turn into a path is refused before anything is written.
+func TestTheVersionStoreArchivesOneBlobOrRefusesIt(t *testing.T) {
+	memory := &s3VersionStore{memory: map[string][]byte{}, buckets: map[string]*s3BucketVersions{}}
+	name, size, err := memory.writeBlob("bucket", "v1", strings.NewReader("archived"))
+	if err != nil {
+		t.Fatalf("write a blob in memory: %v", err)
+	}
+	if name != "bucket/v1" || size != int64(len("archived")) {
+		t.Fatalf("the memory blob is %q of %d bytes", name, size)
+	}
+	if string(memory.memory["bucket/v1"]) != "archived" {
+		t.Fatalf("the memory store holds %q", memory.memory["bucket/v1"])
+	}
+
+	directory := t.TempDir()
+	disk := &s3VersionStore{blobDir: directory, memory: map[string][]byte{}, buckets: map[string]*s3BucketVersions{}}
+	name, size, err = disk.writeBlob("bucket", "v2", strings.NewReader("on disk"))
+	if err != nil {
+		t.Fatalf("write a blob on disk: %v", err)
+	}
+	// The store answers the version's blob name, and the bytes live under the
+	// bucket's own directory.
+	if name != "v2" || size != int64(len("on disk")) {
+		t.Fatalf("the disk blob is %q of %d bytes", name, size)
+	}
+	body, err := os.ReadFile(filepath.Join(directory, "bucket", name)) //nolint:gosec // a path this test built
+	if err != nil {
+		t.Fatalf("read the archived blob: %v", err)
+	}
+	if string(body) != "on disk" {
+		t.Fatalf("the archived blob holds %q", body)
+	}
+	// No temporary of the write survives it.
+	entries, err := os.ReadDir(filepath.Join(directory, "bucket"))
+	if err != nil {
+		t.Fatalf("read the bucket's directory: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "v2" {
+		t.Fatalf("the bucket's directory holds %d entrie(s), want only the blob", len(entries))
+	}
+
+	// A name that cannot be a path component is refused, in either mode, and it
+	// writes nothing.
+	for _, bucket := range []string{"", "..", "../escape", "with space", strings.Repeat("b", 256)} {
+		if _, _, err := disk.writeBlob(bucket, "v3", strings.NewReader("x")); err == nil {
+			t.Fatalf("the store accepted the bucket name %q", bucket)
+		}
+	}
+}

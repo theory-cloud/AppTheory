@@ -121,10 +121,11 @@ recreate each other's DynamoDB. The harness therefore derives, per checkout:
 
 - a **checkout identifier** from the absolute checkout path (SHA-256, 8 hex
   characters);
-- a **compose project** `apptheory-examples-local-<id>-s<slot>`;
-- a **port slot** from the dedicated `8130–8199` range (`stride` 10: DynamoDB
-  plus the example HTTP and auxiliary ports), never `:8000` and never
-  TableTheory's `:8123`;
+- a **compose project** `apptheory-examples-local-<id>`, one per checkout: the
+  profile container is the thing the lease alone serves;
+- a **lane** for the profile container, `<id>-p<lease>`, which holds a whole
+  block of ports from the dedicated `8130–8479` range and is admitted for what
+  the profile stack declares it reserves;
 - an exclusive `flock` under `~/.cache/apptheory-examples-local/`, so the same
   checkout cannot run twice at once.
 
@@ -136,91 +137,313 @@ container that would fight for it.
 
 ## Worker concurrency
 
-An ordinary run uses four workers. `make examples-local` and
-`python3 scripts/local/run_examples_local.py` are both that four-worker run; the
-Makefile only forwards `EXAMPLES_WORKERS=N` when a developer selects another
-count. A smaller station can use one or two without weakening any assertion:
+A row starts only in a lane the runner admitted for that row's reserve. The run
+asks the engine what it can carry, prints every bound it computed with the reason
+it applied, and sizes the pool as the smallest of them:
 
 ```bash
-make examples-local                       # four workers
-make examples-local EXAMPLES_WORKERS=2    # two workers
+make examples-local                       # the pool the bounds allow
+make examples-local EXAMPLES_WORKERS=4    # four rows in flight at most
 make examples-local EXAMPLES_WORKERS=1    # serial reference
 python3 scripts/local/run_examples_local.py --workers 2
 ```
 
 `EXAMPLES_WORKERS` is harness-only. It is not an operator environment variable
 for deploys, no example reads it, and the Makefile only forwards it to this
-harness as `--workers`. The harness refuses anything that is not a whole number
-from 1 to 4 before it takes a lease, creates a container or claims a port.
+harness as `--workers`. `--workers N` is an **upper bound**: it never lets a row
+past admission, and the pool is what the four bounds allow when it is absent. The
+harness refuses anything that is not a whole number of at least 1 before it takes
+a lease or creates a lane. `--workers 1` stays serial.
 
-The run never silently lowers the count: the header prints `N requested, M
-effective`. If fewer than N free lanes are available — the profile has fewer
-adjacent slots left, a slot belongs to a container another run left behind, or a
-port already answers — the run exits 2 before it writes a lease, starts a
-container or claims a port, and names the slot or port. Run
-`make examples-local-down` (or lower `EXAMPLES_WORKERS`) and retry; a partial or
-serial run is never reported as N-way execution.
+The header prints the pool and one line per bound, with the binding bound
+marked:
 
-Each worker is one **lane**, and a lane is one port slot: a multi-worker run
-reserves a contiguous span of free slots from the profile range (`8130–8199` by
-default), lane 1 takes the first slot of that span, and each extra lane takes
-the next one. The availability decision preflights every port a lane's rows can
-bind, not just the DynamoDB/HTTP/aux triple: the primary HTTP listener, the
-auxiliary listener, and the next port for an unpinned Function URL
-(`port_base + 2`, for example `8193` on a lane whose port base is `8191`). A
-listener on any of them makes the slot unavailable.
+```
+  pool:       6 row(s) in flight, within 5 bound(s)
+    * memory      4 rows  floor(0.75 x 12514787328) = 9386090496 bytes; usage when the run started ...
+      processors  6 rows  the engine reports 6 processors (NCPU); the rows' containers run on the
+                           engine, not on the host, so the engine's count is the one that bounds the pool
+      host       37 rows  the host reports ... bytes available (vm_stat free + inactive + speculative
+                           pages) against ... total; 15% of it (...) is kept as pressure headroom ...
+      ports      30 rows  the profile's range 8130-8479 holds 35 slots of 10 ports, and a block is as
+                           wide as the row that asks for it (1 slot(s), 2 slot(s), 5 slot(s) pending);
+                           30 slots are free now (1 span(s) this run already holds, 0 held by another
+                           lane, and any slot with a listener on it is not counted); the smallest
+                           needs first, 30 row(s) fit, and the widest need is 5 slot(s) (50 ports)
+      workers     4 rows  --workers 4 is an upper bound on rows in flight, whatever the other bounds allow
+  binding:    memory
+```
 
-A multi-worker run never reclaims a slot whose container is already running, so
-a fixture another run left behind is left alone. That rule includes the
-**primary** lane when `--slot` pins it: `--slot 2 --workers 4` is refused before
-a lease is written or preflight can run `compose down -v` when s2 still owns a
-fixture. The supported reuse paths are unchanged: `--workers 1` keeps the
-historical serial behavior and may reclaim this checkout's own profile
-container, and `--external` reuses the externally supplied DynamoDB Local on the
-pinned slot without starting or tearing down a compose project. A pinned
-multi-worker slot whose extra lanes are occupied, or whose primary is busy, is
-refused with the lane, slot and port named.
+- **memory** — the contract's arithmetic (`local-harness-lane` v0.2, L4): the
+  engine's memory limit, its usage when the run started, the live reservations of
+  lanes that are not this run's, this run's own profile stack, and the reserves of
+  the rows pending. The runner counts every live reservation including the run's
+  own profile lane, so the rows' share is what the fraction leaves after it. The
+  fraction is `0.75` and it is not configurable; no flag, environment variable or
+  argument lets a row past it.
+- **processors** — the **engine's** processor count as the daemon reports it
+  (`NCPU`), not the host's: the rows' containers run on the engine.
+- **host** — the builds run on the host (`npm ci`, TypeScript, the CDK synth,
+  `go build`), so the host's own memory is read too. The reading is `vm_stat`'s
+  free, inactive and speculative pages on macOS and `MemAvailable` on Linux; 15%
+  of the host's total is kept as pressure headroom, one row is charged 512 MiB,
+  and no new row starts while the reading is under the headroom. Rows already in
+  flight finish, and the seconds the reading held a dispatch back are recorded
+  against the host bound.
+- **ports** — a row's ports are its lane's block, and **a block is as wide as the
+  row needs**. The profile is `8130–8479`: 350 ports, counted in `35` slots of
+  `ports.stride` = `10` ports, every block starting on a slot boundary. The width
+  each row shape asks for:
 
-A run binds its listeners from its lane's port base upward, so two rows never
+  | Row shape | Its lane's block | Why |
+  | --- | --- | --- |
+  | an ordinary row | **1 slot** (`10` ports) | it binds its listeners from `port_base` upward, and one slot is that budget |
+  | a `ports:second-block` row | **5 slots** (`SECOND_BLOCK_OFFSET + stride` = `50` ports) | its second co-resident run starts at `port_base + 40`, and its own claim has to cover that range |
+  | a row that starts lanes of its own (`lane-host-names`) | **1 slot for itself, and a second slot held for the lanes it starts** | a nested lane cannot be allocated inside the row's own claim |
+
+  `ports.laneBlock` (`50`) is the **widest** block the harness hands out: the
+  profile container's own lane takes it, and a row whose shape would ask for more
+  is refused before anything starts, so no shape can outgrow the manifest.
+
+  The bound is the **largest number of pending rows that fit, the smallest needs
+  first**, placed by the same allocator the dispatch then uses — so the number the
+  run prints is a number the run can start, and a row it cannot place is a wait,
+  not a failure. A slot is free when no span this run holds covers it (the profile
+  container's, the blocks of the rows in flight, a nested row's second slot), no
+  span another lane holds covers it, and nothing holds any of its ports. A port is
+  free only when a connection to it is **refused**: a listener that answers, and a
+  forwarder with nothing behind it, both hold the port the runner would refuse to
+  bind. The reading of *another lane* is the runner's own (`apptheory-local lane
+  ports`):
+  a claim whose lane is live or cannot be tested holds its span, and a dead lane's
+  claim is ignored — the same rule admission applies to a dead owner's reservation
+  (L5) — so a lane that died without taking its namespaces down neither shrinks
+  the pool nor makes a row wait. A listener still answers, so a leftover container
+  still takes its slot out.
+
+  A `ports:second-block` row's second run is inside its own block by construction,
+  so no row is pinned to a particular lane and no two lanes can be handed
+  overlapping ports. The range is loopback, unprivileged and outside the operating
+  system's ephemeral range; widening it is what removed the pin, and it is why
+  `MAX_EXAMPLES_WORKERS` and the slot claims are gone.
+
+  If any bound leaves no row at all, the run stops before anything starts, prints
+  every bound and the reason it applied, and exits non-zero.
+
+Every row gets its own **lane**, created for it and taken down with it:
+
+```
+apptheory-local lane up     --lane-id <id> --role app --port-base <the block's first port> \
+                            --port-block <what the row binds: 10, or 50 for a ports:second-block row> --json
+apptheory-local lane admit  --lane-id <id> --reserve-bytes <reserve> --wait 20s --json
+  ... the row runs, every sub-invocation it makes passing --lane <id> ...
+apptheory-local lane down   --lane-id <id>
+```
+
+So a reservation never covers more than what is running in it, an idle lane holds
+no reservation at all, and a row that leaves a container behind is cleaned by the
+lane it started it in. The id starts with this run's marker, so the census that
+closes the run finds anything a row left behind.
+
+**A refusal is a wait, not a failure.** When the runner refuses a lane after its
+bounded wait (20 s), or the allocator finds no free block, the row goes back to
+the pending set and is offered again after a 2 s backoff; the run continues, and
+the wait is recorded in the schedule document. After 60 refusals a row is
+recorded as a failure that names the numbers, so a permanent shortage is a
+verdict rather than a hang. A row whose reserve alone exceeds what the fraction
+leaves can never be admitted, so the run stops before anything starts and prints
+the numbers instead.
+
+### What the harness labels, and the proof it left nothing behind
+
+Everything the harness itself creates with a plain `docker` or Compose command —
+the profile container, its network, and the lambda-asset proof's containers —
+carries the harness's own label and the owner marker the rows already carry:
+
+| Label | Value |
+| --- | --- |
+| `theorycloud.harness` | `apptheory-examples-local` |
+| `theorycloud.owner-pid` | the pid of the process that created it |
+| `theorycloud.owner-started-at` | the instant that process started (`ps -o lstart=`) |
+| `theorycloud.marker` | this run's marker, `ex-<checkout>-<pid>` |
+
+Ownership is the pid **and** that instant, exactly as a lane's owner is: a pid that
+answers with another start instant is a reused pid and its owner is gone, and a pid
+whose start instant cannot be read is unknown, so it holds. `scripts/local/docker-compose.yml`
+carries the four labels on the service and on the profile's network, and the harness
+passes their values to Compose.
+
+After the rows and the lane census the run proves its own: **no container, network
+or volume carrying this harness's label has a dead owner** — a leftover is named
+with its class, id, name, owner pid and marker, and the run fails. The proof reads
+and removes nothing. A live owner's objects belong to a session using them and are
+left alone, and an object without the label is never listed at all, because the
+listing is by label. `run_examples_local.py --down` removes exactly the objects
+carrying this checkout's own marker whose owner is gone and reports every object it
+keeps, with the reason.
+
+### What each row's stack reserves
+
+Each harness declares what its stack reserves, in bytes, beside the rows in
+`scripts/local/examples-local.json` (`reserves.bytes`): one figure per resource
+key a row can hold, plus the profile stack's own. The figure is the family's
+measured peak with three times the headroom, in whole 64 MiB granules, never
+below 256 MiB, and the conditions it was measured under are in
+`scripts/local/reserves.md`. A row that holds two keys is admitted on the largest
+of them. A key with no declared reserve fails closed before anything starts, and
+an explicit zero is refused: a stack that reserves nothing is a stack nobody
+measured.
+
+One key's figure is not three times a peak. `lanes:host-names` starts lanes of its
+own, and the containers those lanes start carry the nested lanes' name prefixes,
+not the row's: the pool charges the row its declaration and the row's own lane is
+admitted at that declaration less one arbiter default for each nested lane it holds
+at once, so the figure the engine holds for the row and the figure the pool counts
+for it are the same figure. `scripts/local/reserves.md` states the arithmetic.
+
+To re-measure, from a quiet engine:
+
+```bash
+python3 scripts/local/run_examples_local.py --measure-reserves
+```
+
+It runs the rows one at a time, reads the peak each row's own containers reached
+on the engine (identified by the row's lane marker, so a lane another harness is
+running at the same time is not counted — and neither is a lane the row itself
+started, which is why the nested-lane key's entry adds the nested admissions to a
+0.0 MiB reading and says so in a note), and prints the block the manifest
+carries: per resource key its peak, its sample count and the reserve it suggests,
+then the same figures as a paste-ready `reserves.bytes` fragment. It writes the
+measurement to `~/.cache/apptheory-examples-local/reserves/measured-<timestamp>.json`
+so a reviewer can see what the figures came from. The run it needs is a serial
+one on a machine holding no other lane; record the engine identifier, its memory
+limit, its processor count and the date beside the figures.
+
+### Dispatch order
+
+Among the rows a lane may take, the one whose chain has the most **unfinished
+typical seconds** goes first, ties broken by manifest index. A chain is every
+pending row that shares a resource key with this one, this row included: rows
+that share an example serialize, so the lane that starts the longest chain keeps
+the whole run short. The figures are `typicalSeconds` in the manifest, carried
+from one recorded measurement and used for order only — never to decide whether
+a row runs, and never learned from a previous run, so two runs of one head
+dispatch in the same order. No row can be starved: the chain figure changes only
+as rows finish, every row's figure is positive, and a row that is the last of its
+chain is still the head of that chain, so each pending row is reached in turn
+until the set is empty. Rows still report in manifest order with stable ids.
+
+A run binds its listeners from its lane's port block upward, so two rows never
 bind the same listener, and the outer Docker-validation and checkout locks stay
 where they were — outside this harness, held once per run, never per worker.
-The extra lanes are ports only: they start no container and leave nothing behind
-when they exit.
 
 To retry one failed row without running the full harness, pass `--only` with its
-runner name and `--workers 1`:
+runner name:
 
 ```bash
 python3 scripts/local/run_examples_local.py --only examples/cdk/local-iam/scripts/port-pinning.sh --workers 1
 ```
 
-The filter selects the row set; it is kept separate from the integer lane
-count, so the selected row is still reported and dispatched exactly once.
+The filter selects the row set; it is kept separate from the integer upper bound,
+so the selected row is still reported and dispatched exactly once.
 
 Rows are allowed to overlap only when they hold no common resource:
 
 | Resource key | Held by |
 | --- | --- |
 | `app:<example>` | every row that drives that CDK example: its DynamoDB tables, queues, buckets, `node_modules` and CDK staging tree |
-| `synth:all` plus every `app:` key | `cdk-synth-all`, which runs `npm ci` in each example and removes its `node_modules` |
+| `synth:all` | `cdk-synth-all`, which works on its own copy of the tree: one install per example, and it synthesizes there |
 | `host:sns-18120` | `sqs-sns-targets`, which binds the fixed SNS capture port |
-| `ports:second-block` | the four co-residence rows that start a second run at `port_base + 40`; they run only on lane 1, so the extra block stays outside every other lane |
+| `ports:second-block` | the four co-residence rows that start a second run at `port_base + 40`: such a row asks for a 50-port block, so its second run is inside the block its own lane claimed |
 | `mcp:*`, `testkit:*`, `microvm:workloads`, `table:rate-limits`, `runtime:conformance` | the standalone rows that use that surface |
 
-Dispatch order is the manifest order: a lane takes the lowest-index pending row
-whose resources are free, so rows that share an example run one at a time and
-the row set is exactly the manifest's rows, each once. One row is special:
-`cdk-synth-all` holds every example, so it cannot start while any app row is in
-flight. It would otherwise be starved behind a continuous stream of app rows and
-run last, leaving lanes idle once the stream drained, so while it is pending
-lanes still start standalone rows but no longer start a conflicting app row; it
-begins as soon as the in-flight rows finish. A row without a declared resource
-set fails closed before the run starts, so a new example cannot become
-concurrent by accident. The header reports the requested and effective worker
-count, and every row line ends with its own elapsed seconds (plus the lane when
-more than one is active), so a developer can see which rows overlap and where
-the time goes. The summary, `counts:` line and exit code are the same as a serial
-run.
+`cdk-synth-all` installs and synthesizes each example on a copy of the tree it
+creates under the harness state directory and removes when the row ends, so it
+touches no tree of the checkout and holds only its own `synth:all` key: a lane may
+run it while another lane runs an app row, and no app row ever finds a dependency
+tree removed underneath it. A row without a declared resource set fails closed
+before the run starts, so a new example cannot become concurrent by accident. The
+header reports the pool and every bound, and every row line ends with its own
+elapsed seconds and the lane it ran in, so a developer can see which rows overlap
+and where the time goes. The summary, `counts:` line, schedule document and exit
+code are the same as a serial run.
+
+### The schedule document
+
+Every run writes one schedule document to
+`~/.cache/apptheory-examples-local/schedule/` — under the harness's state
+directory, never committed — and prints a summary of it before its `RESULT` line.
+It is the record of where the run's seconds went, and the only place the run says
+why it was not faster:
+
+- the **pool**, its size, the bound that set it, and every bound the run computed
+  with the reason it applied (`memory`, `processors`, `host`, `ports`, and
+  `workers` when the caller passed `--workers`), each with the numbers it used;
+- the **peak number of rows in flight**, and the seconds each bound held a row
+  back: the lane waits admission refused, the dispatch waits under a bound, and
+  the waits for a resource key, for the primary worker and for a free worker are
+  each recorded against the row that waited;
+- **busy and idle seconds per lane**, measured over one interval — the start of
+  dispatch to the last teardown — so a lane busy for ten of 150 seconds reports
+  140 idle and an unused lane reports the whole interval. Preflight, the parity
+  suite and reporting are recorded beside the interval and are not folded into it;
+- the **five longest rows** and the **five longest serialized chains**, which are
+  what a reader starts from when deciding whether a row or a chain is the critical
+  path;
+- every row's own record: its index, label, runner, resource keys, the lane it ran
+  in, its start, end, duration and status, and its setup, execution and cleanup
+  seconds, so the document replays the run.
+
+Resource totals overlap across workers and are never summed. A document that
+cannot be written is reported and drops the summary; it never turns a passing run
+into a failing one, and it cannot hide a failing one either, because the verdict
+is the rows' and the exit code is unchanged.
+
+### The two-lane scenario
+
+`scripts/local/lane_host_names.py` is the scenario that proves a run is served at
+its lane's own host names and that a role address can be withdrawn. It is also a
+row of the harness (`lane-host-names`), so every harness run proves it; run it
+alone when you are changing lane host-name handling, the certificate a lane
+issues, or withdrawal:
+
+```bash
+python3 scripts/local/lane_host_names.py             # both parts
+python3 scripts/local/lane_host_names.py --part a     # two lanes at once
+python3 scripts/local/lane_host_names.py --part b     # a joined peer and its withdrawal
+python3 scripts/local/lane_host_names.py --self-test  # the scenario's own unit tests
+python3 scripts/local/lane_host_names.py --runner <path to apptheory-local>
+```
+
+Part A allocates two lanes inside the port span the caller hands in, admits both,
+and runs the same small entrypoint in each with `--tls --tls-host
+<role>.<lane>.localhost`. For each lane an HTTPS client that trusts only that
+lane's CA gets the answer at the lane's own name, resolved by the operating
+system; each lane's CA does not verify the other lane's leaf, and the same address
+answers under its own CA immediately before and after, so a refused connection or
+a timeout is a failure of the scenario and not evidence. The two lanes' ports,
+host names and state directories are disjoint, and taking one lane down leaves the
+other serving.
+
+Part B joins a second role to one lane, publishes its address with a commit and
+tree, and runs a peer that joins the lane and maps that lane host name into its
+function containers. Three things are required, and the part's proved list names
+them as what they are: the joined run's log carries the mapping; the joined run's
+containers were **created** with the peer's lane host name in their own
+configuration (`docker inspect`, `HostConfig.ExtraHosts`), which is what a process
+inside one resolves; and the peer answers at its lane host name over the lane's CA.
+The request itself is made from this host — a request made from inside a function
+container is not made and not claimed. The peer is then stopped by what started it,
+its address is withdrawn from a separate process, and the first role's address is
+still published.
+
+Two ownership rules bind it. The lanes registry is the daemon's unless the caller
+names `--lane-root`, so every admission counts every other live reservation on the
+engine; lane identifiers carry a per-run token so they are unique in a root other
+runs also use. And it removes exactly one directory — its own — on success and on
+every failure, through `scripts/local/cleanup_safety.py`; the lanes it allocates
+are taken down by their own `lane down`, which is what releases a lane's
+reservation, its port-block claim and its directory.
 
 ## Discovery and the manifest
 
@@ -407,16 +630,16 @@ build.
 | `examples/cdk/local-iam/scripts/co-residence-iam.sh` | L2 | Cross-run co-residence: two apps run in two sessions on one shared Docker network and one shared CA with pinned ports; run A's function signs with run A's credential and calls run B's AWS_IAM route at https://mcp.localhost:<pinned>, and run B verifies it and resolves run A's role. | IAM policy evaluation is narrow (docs/127 W3-D1); the two runs are processes on one host sharing a directory and a bridge, not two deployments. |
 | `examples/cdk/local-resources/scripts/mail-send-read.sh` | L2 | Local mail surface: STARTTLS to the SMTP ingress verifies the aux leaf, an outbound message is accepted, and the sink's HTTPS read API returns it with its recipient and body. | The sink is a digest-pinned local test server, not Migadu or SES; the SMTP ingress is the runner's listener because it must reach both the sink and the receipt rules. |
 | `examples/cdk/local-resources/scripts/mail-receipt.sh` | L2 | Real SMTP ingress to the derived SES receipt rule: a message to ingress@local-resources.test runs the rule's S3 then Lambda actions with SES's received-message record (no body), and the sink's read API returns the same message. | The receipt record is built locally from the received SMTP message and verified against the SES event docs; the SMTP transport is local, not SES's. |
-| `examples/cdk/local-mcp-auth-facade/handlers/go/main.go` | L2 | The facade app the refresh rows run: the runtime-bearer MCP tool surface, the facade's front channel, the example-only state/legacy/revocation routes, and the in-process upstream. | The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); TMS proves the Autheory path. Each row runs one container on this host, not a deployment. |
-| `examples/cdk/local-mcp-auth-facade/scripts/seam-refusals.py` | L2 | The example-only `/_state*` test seam is gated, over real HTTP: four anonymous calls (state read, legacy seed that would mint a handle bound to live upstream material, family revocation, upstream-grant revocation) and one wrong-credential call are refused with 401 and disclose no state document or credential, the admin read returns the document, and the same client then completes the authorization-code + PKCE exchange and one refresh. | The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); TMS proves the Autheory path. The row runs one container on this host, not a deployment. |
-| `examples/cdk/local-mcp-auth-facade/scripts/rotation-chain.py` | L2 | Rotation chain: four generations of one family over real HTTP, one upstream rotation per refresh, the last access token initializing the MCP transport. | The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); TMS proves the Autheory path. Each row runs one container on this host, not a deployment. |
-| `examples/cdk/local-mcp-auth-facade/scripts/stale-predecessor.py` | L2 | The lab pattern: a predecessor presented past its grace window is served fresh credentials by rotating the family's live head; the family stays live and one upstream rotation happens. | The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); TMS proves the Autheory path. Each row runs one container on this host, not a deployment. |
-| `examples/cdk/local-mcp-auth-facade/scripts/concurrent-refresh.py` | L2 | Two processes refresh one handle at the same time: both are served, exactly one upstream rotation happens, and the family keeps one successor. | The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); TMS proves the Autheory path. Each row runs one container on this host, not a deployment. |
-| `examples/cdk/local-mcp-auth-facade/scripts/restart-mid-chain.py` | L2 | A client restarts holding the predecessor: the stored successor body is replayed without a second upstream call and the session continues from it. | The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); TMS proves the Autheory path. Each row runs one container on this host, not a deployment. |
-| `examples/cdk/local-mcp-auth-facade/scripts/retry-storm.py` | L2 | Twelve identical presentations of a dead predecessor: all served, the re-armed window costs one upstream rotation, the family stays live. | The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); TMS proves the Autheory path. Each row runs one container on this host, not a deployment. |
-| `examples/cdk/local-mcp-auth-facade/scripts/genuine-replay.py` | L2 | A replayed authorization code revokes its family, and the family's handle then answers 400 invalid_grant with no credentials — the token endpoint's re-authorize signal. | The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); TMS proves the Autheory path. Each row runs one container on this host, not a deployment. |
-| `examples/cdk/local-mcp-auth-facade/scripts/legacy-continuity.py` | L2 | A family-less pre-policy record is adopted in code onto a generation-1 family root, which the next refresh rotates to generation 2. | The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); TMS proves the Autheory path. Each row runs one container on this host, not a deployment. |
-| `examples/cdk/local-mcp-auth-facade/scripts/replay_lib.py` | L2 | Shared replay client and assertions for the seven sequences (discovery, DCR, PKCE authorize chain, code exchange, refresh, state document). | The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); TMS proves the Autheory path. Each row runs one container on this host, not a deployment. |
+| `examples/cdk/local-mcp-auth-facade/handlers/go/main.go` | L2 | The facade app the refresh rows run: the runtime-bearer MCP tool surface, the facade's front channel, the example-only state/legacy/revocation routes, and the in-process upstream. | The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); an application harness that pins this release proves the full authorization-server path, not this row. Each row runs one container on this host, not a deployment. |
+| `examples/cdk/local-mcp-auth-facade/scripts/seam-refusals.py` | L2 | The example-only `/_state*` test seam is gated, over real HTTP: four anonymous calls (state read, legacy seed that would mint a handle bound to live upstream material, family revocation, upstream-grant revocation) and one wrong-credential call are refused with 401 and disclose no state document or credential, the admin read returns the document, and the same client then completes the authorization-code + PKCE exchange and one refresh. | The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); an application harness that pins this release proves the full authorization-server path, not this row. The row runs one container on this host, not a deployment. |
+| `examples/cdk/local-mcp-auth-facade/scripts/rotation-chain.py` | L2 | Rotation chain: four generations of one family over real HTTP, one upstream rotation per refresh, the last access token initializing the MCP transport. | The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); an application harness that pins this release proves the full authorization-server path, not this row. Each row runs one container on this host, not a deployment. |
+| `examples/cdk/local-mcp-auth-facade/scripts/stale-predecessor.py` | L2 | The lab pattern: a predecessor presented past its grace window is served fresh credentials by rotating the family's live head; the family stays live and one upstream rotation happens. | The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); an application harness that pins this release proves the full authorization-server path, not this row. Each row runs one container on this host, not a deployment. |
+| `examples/cdk/local-mcp-auth-facade/scripts/concurrent-refresh.py` | L2 | Two processes refresh one handle at the same time: both are served, exactly one upstream rotation happens, and the family keeps one successor. | The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); an application harness that pins this release proves the full authorization-server path, not this row. Each row runs one container on this host, not a deployment. |
+| `examples/cdk/local-mcp-auth-facade/scripts/restart-mid-chain.py` | L2 | A client restarts holding the predecessor: the stored successor body is replayed without a second upstream call and the session continues from it. | The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); an application harness that pins this release proves the full authorization-server path, not this row. Each row runs one container on this host, not a deployment. |
+| `examples/cdk/local-mcp-auth-facade/scripts/retry-storm.py` | L2 | Twelve identical presentations of a dead predecessor: all served, the re-armed window costs one upstream rotation, the family stays live. | The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); an application harness that pins this release proves the full authorization-server path, not this row. Each row runs one container on this host, not a deployment. |
+| `examples/cdk/local-mcp-auth-facade/scripts/genuine-replay.py` | L2 | A replayed authorization code revokes its family, and the family's handle then answers 400 invalid_grant with no credentials — the token endpoint's re-authorize signal. | The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); an application harness that pins this release proves the full authorization-server path, not this row. Each row runs one container on this host, not a deployment. |
+| `examples/cdk/local-mcp-auth-facade/scripts/legacy-continuity.py` | L2 | A family-less pre-policy record is adopted in code onto a generation-1 family root, which the next refresh rotates to generation 2. | The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); an application harness that pins this release proves the full authorization-server path, not this row. Each row runs one container on this host, not a deployment. |
+| `examples/cdk/local-mcp-auth-facade/scripts/replay_lib.py` | L2 | Shared replay client and assertions for the seven sequences (discovery, DCR, PKCE authorize chain, code exchange, refresh, state document). | The upstream authorization server is the example's own in-process OAuth 2.1 implementation (no local OIDC provider path ships with the runner); an application harness that pins this release proves the full authorization-server path, not this row. Each row runs one container on this host, not a deployment. |
 
 ### I rows
 
@@ -631,7 +854,8 @@ client binary. A profile that cannot be exercised for an environmental reason
 (no model credential configured, no headless login surface) is reported
 `BLOCKED` with the exact reason and is not counted as proof; a profile that acts
 wrongly is a failure. A `BLOCKED` profile means the authoritative proof must come
-from TMS's real-client run, which exercises the same facade against Autheory.
+from a real client against the real authorization server, which exercises the same
+facade outside this host.
 
 ## Running more than one harness at once
 
@@ -651,22 +875,49 @@ apptheory-local lane up --lane-id <id> --role <role> [--role <role>...]
 # 2. Reserve the stack's claim on the engine and read the decision.
 apptheory-local lane admit --lane-id <id> [--reserve-bytes <n>]
 
-# 3. Bring the stack up inside the lane, one run per role.
-apptheory-local run --app <cdk-app-dir> --lane <id> ...
+# 3. Bring the stack up inside the lane, one run per role, at the lane's own host
+#    name. The name is the lane's, not the harness's: <role>.<lane>.localhost, for a
+#    role the lane declared at step 1.
+apptheory-local run --app <cdk-app-dir> --lane <id> --tls \
+    --tls-host <role>.<lane>.localhost ...
 
 # 4. Publish what serves each role, with the commit and tree of what serves it.
 apptheory-local lane role publish --lane-id <id> --role <role> --port <n> \
     --commit <sha> --tree <sha>
 
-# 5. Resolve a role address, in its own lane only.
+# 5. When this harness stops its own run, withdraw its address. It is a later
+#    process than the one that published, and it removes that one record only.
+apptheory-local lane role withdraw --lane-id <id> --role <role> \
+    --commit <sha> --tree <sha>
+
+# 6. Resolve a role address, in its own lane only.
 apptheory-local lane role resolve --lane-id <id> --role <role>
 
-# 6. Before each command the lane runs, compare the daemon's identity.
+# 7. Before each command the lane runs, compare the daemon's identity.
 apptheory-local lane check --lane-id <id>
 
-# 7. Take the lane down: exactly what it started, and nothing else.
+# 8. Take the lane down: exactly what it started, and nothing else.
 apptheory-local lane down --lane-id <id>
 ```
+
+This is the sequence the examples harness runs for every row — `lane up`, `lane
+admit --reserve-bytes <the row's declared reserve>`, the row with `--lane`, `lane
+down` — so a reservation lasts exactly its row and an idle lane holds none (see
+[Worker concurrency](#worker-concurrency)).
+
+A run that died before it could tear itself down is removed by **the run's own
+identity, never by the application's**: `apptheory-local down --app <cdk-app-dir>
+--lane <id>` removes that lane's copy of the application — the containers,
+networks and images carrying that run's `apptheory.local.run` label and the
+lane's `apptheory.local.lane` marker — and reports the other runs it left alone.
+`down` without a lane selection removes one run only when the engine holds
+exactly one run of the application and that run is in no lane; with more than one
+run it refuses by name, listing the runs and lanes it sees, and removes nothing,
+because a lane owns every namespace two lanes could otherwise share (L1) and
+teardown is one of them. The app-wide sweep is explicit: `down --all-runs` prints
+every run of the application, lane by lane, with the plan's digest, and removes
+nothing until `--direction <record>#<plan digest>` names a record carrying that
+digest.
 
 What the lane gives each run:
 
@@ -678,9 +929,41 @@ What the lane gives each run:
   two cookie jars;
 - an **ownership marker**, so teardown removes exactly what the lane started.
 
-`run --lane <id>` takes the lane's prefix, state directory, host mappings and
-marker, and refuses to start when the lane holds no live reservation or when the
-daemon's identity differs from the lane's.
+`run --lane <id>` takes the lane's prefix, state directory, host names, host
+mappings and marker, and refuses to start when the lane holds no live reservation
+or when the daemon's identity differs from the lane's.
+
+A run joined to a lane is **served at the lane's own host name**. `--tls-host`
+accepts `<role>.<lane>.localhost` for a role the lane declared, `--tls-aux`
+accepts another of them, and `--origin` and a declared origin domain name may
+name one — so an application whose issuer, portal, API base, redirect URIs and
+WebAuthn RP ID are `https` runs in a lane and is reached at the lane's name over
+the lane's CA. The **public leaf names the `--tls-host` and the declared origin
+domains only**: a name given to `--tls-aux` is not in it, and connecting to an
+auxiliary name expecting the listener's certificate to verify fails. An auxiliary
+service's certificate comes from that same CA with `tls leaf --lane-id <id>
+--name <role>.<lane>.localhost`, and the container that must reach it loads that
+leaf. This is measured, not assumed: a harness that published a role address at
+an auxiliary name found its clients refusing the listener's certificate while the
+same address answered under the auxiliary service's own leaf. So publish a role's
+address at the `--tls-host` or a declared origin domain, never at an auxiliary
+name.
+A name of another lane, or a role the lane never declared, is refused naming both;
+a multi-label `*.localhost` name outside a lane is refused exactly as before.
+`plan` joins the lane too, so step 3 can be previewed with the same arguments and
+reaches the same verdict.
+
+A joining harness stops its own runs and then **withdraws its own address**: `lane
+role withdraw` removes that one record, and only when it carries the commit and
+tree the harness published, because the address names what serves it. It touches
+nothing else — not the lane, its reservation, its port-block claim, or another
+role's address — so a harness that joins a lane somebody else allocated does not
+take the lane down. One role per port: a port in the lane's block serves one role
+at a time, so a product whose front door and API share a listener gives one of
+them another port in the block.
+
+Nothing in any lane record is application-specific. The harness states its roles
+and its reserve; the runner names no consumer.
 
 ### What a harness declares
 
@@ -710,8 +993,11 @@ decision is printed with every number.
 
 A `run` that is not part of an admitted lane reserves the runner's default before
 it starts, because admission holds for every process that goes through the runner.
-Every other invocation behaves as it did before; `plan`, `invoke`, `session`,
-`down`, `tls` and `docker-profile` take no lane.
+`plan`, `invoke` and `session` join the lane the run does. `down` takes the lane
+selection to name the run it removes (see [Joining a lane](#joining-a-lane)), and
+needs no live reservation to do it: a killed harness leaves a dead one, and the
+objects its run left are exactly what `down` is for. `tls` and `docker-profile`
+take no lane.
 
 ### Running a dependency at its derived revision
 

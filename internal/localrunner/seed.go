@@ -172,6 +172,10 @@ func (r *Runner) seedEnvironment(spec *Spec) map[string]string {
 	if err == nil {
 		env["APPTHEORY_LOCAL_APIS"] = string(encoded)
 	}
+	// A seed script is a process of this run, so it carries the run's marker (L9).
+	for name, value := range r.markerEnvironment() {
+		env[name] = value
+	}
 	return env
 }
 

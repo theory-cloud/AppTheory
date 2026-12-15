@@ -225,6 +225,11 @@ func (r *Runner) securityEnvironment(class string) map[string]string {
 	} else {
 		env["AWS_ENDPOINT_URL"] = ClosedEndpoint
 	}
+	// Every process this run starts carries the run's own marker, so a process
+	// descended from a run can tell the prune it is inside one (L9).
+	for name, value := range r.markerEnvironment() {
+		env[name] = value
+	}
 	return env
 }
 

@@ -5,26 +5,20 @@
         "bash",
         "scripts/verify-python-build.sh"
       ],
-      "durationSeconds": 0.501,
+      "durationSeconds": 5.319,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-13T15:25:35Z",
+      "finishedAt": "2026-12-15T00:18:15Z",
       "id": "py-build",
       "inputsDigest": "sha256:4b9fbfa03a26def2530e6d6a3173117b4f7274cad714968d517c72f61e1d26ff",
       "logAuthority": "host-local",
-      "logDigest": "sha256:ac0762350049051d731194191a1094f270f9a7d0253e33cf8086fb77f734df8c",
-      "logRef": "gov-infra/evidence/proportionate/local/py-py-build-20261213T152535Z-41550.log",
+      "logDigest": "sha256:bcc1a713ec1fdc4efdfe05b88c0154dd025f84a135e504a4b26712a441470f8f",
+      "logRef": "gov-infra/evidence/proportionate/local/py-py-build-20261215T001810Z-29363.log",
       "reused": false,
-      "startedAt": "2026-12-13T15:25:35Z"
+      "startedAt": "2026-12-15T00:18:10Z"
     }
   ],
-  "consumed": [
-    {
-      "digest": "sha256:1e6b2734e69671fd4fa025d21d4683fa4c5c9b59457d59401bc55ec2f68de3ca",
-      "gate": "deterministic-builds",
-      "recordedAt": "2026-12-13T15:23:43Z"
-    }
-  ],
+  "consumed": [],
   "description": "Python wheel and sdist build",
   "environment": {
     "go": "go1.27.5",
@@ -43,12 +37,12 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-13T15:25:35Z",
+  "recordedAt": "2026-12-15T00:18:15Z",
   "releaseOnly": {
-    "digest": "sha256:a2c2a42084f1b19ee5ee88bfda46f5392036eb7a90aeeb8a75071bc4ac11b776",
+    "digest": "sha256:73b6f14f1d6d31778889ce0f5d4be138c8ae88284251438397bc7d30cdbe6bc8",
     "fileCount": 566,
     "normalizedDigest": "sha256:00f60ec093745fce6e91ffcbdcac3c8319678ce8f5492033bfbcaada8024fece",
-    "version": "7.8.0"
+    "version": "7.9.0"
   },
   "reviews": [],
   "schemaVersion": 1,
@@ -63,8 +57,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:57413ff80faa488884ab82de41071ef1efc92d34433f25c663f1917635eee094",
-    "fileCount": 2971
+    "digest": "sha256:6413e1bcde7a09bac94a565b830efe70302ad1f545d7920e0c076eeb929b9df6",
+    "fileCount": 2998
   },
   "verdict": "PASS"
 }

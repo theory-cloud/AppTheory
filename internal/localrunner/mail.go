@@ -82,7 +82,7 @@ func (r *Runner) mailHostName() (string, error) {
 	if host == "" {
 		host = mailDefaultHost
 	}
-	if err := validateTLSHost(host); err != nil {
+	if err := validateTLSHost(host, r.localHostScope()); err != nil {
 		return "", fmt.Errorf("--mail-host %q: %w", r.options.MailHost, err)
 	}
 	return host, nil
@@ -154,8 +154,8 @@ func (r *Runner) startMailSurface(ctx context.Context, spec *Spec) error {
 		Labels:       r.labels(),
 		Detach:       true,
 	}
-	if _, startErr := r.docker.StartContainer(ctx, options); startErr != nil {
-		return fmt.Errorf("start the local mail sink: %w", startErr)
+	if startErr := r.startMailContainer(ctx, options); startErr != nil {
+		return startErr
 	}
 	relayPort, err := r.docker.PublishedPort(ctx, name, r.profile.Mail.SMTPPort)
 	if err != nil {
@@ -196,6 +196,21 @@ func (r *Runner) startMailSurface(ctx context.Context, spec *Spec) error {
 
 // startMailListeners starts the SMTP ingress and the HTTPS read API on loopback
 // and, when the host owns the run network's gateway, that address too.
+// startMailContainer starts the local mail sink. The sink is one of the run's
+// containers, so its start joins the run's ledger: the teardown waits for it,
+// and a start that would begin after the teardown swept is refused.
+func (r *Runner) startMailContainer(ctx context.Context, options ContainerOptions) error {
+	finishStart, err := r.recordStart(options.Name)
+	if err != nil {
+		return fmt.Errorf("start the local mail sink: %w", err)
+	}
+	defer finishStart()
+	if _, startErr := r.docker.StartContainer(ctx, options); startErr != nil {
+		return fmt.Errorf("start the local mail sink: %w", startErr)
+	}
+	return nil
+}
+
 func (r *Runner) startMailListeners(ctx context.Context, surface *mailSurface, smtpPort, httpPort int) error {
 	smtpLoopback, smtpGateway, actualSMTP, err := r.listenHostPair(ctx, smtpPort)
 	if err != nil {
