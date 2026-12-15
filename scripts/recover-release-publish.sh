@@ -18,14 +18,21 @@
 #   elsewhere  refuse   the tag or the release belongs to another commit
 #
 # It never publishes from a commit that is not the recorded release merge: the
-# expected commit is the caller's GITHUB_SHA, which classify-release-phase.sh
-# already proved is the merge commit of the generated release PR, and this
-# script refuses a tag whose version is not the VERSION of the tree it runs on.
+# expected commit is the commit the run acts on - `RELEASE_COMMIT` when the
+# publisher resolved one from a dispatch input, otherwise GITHUB_SHA - which
+# classify-release-phase.sh already proved is the merge commit of the generated
+# release PR. It also refuses to act unless the checkout stands on exactly that
+# commit, so the tree that publishes is the tree being published, and it refuses
+# a tag whose version is not the VERSION of the tree it runs on.
 #
 # Usage:
 #   scripts/recover-release-publish.sh <prerelease|stable> [tag]
 #     [--expected-commit <sha>] [--dry-run]
 #   scripts/recover-release-publish.sh --self-test
+#
+# RELEASE_COMMIT: the commit this run acts on, set by the publisher from the
+# workflow's resolved release commit (the `release_commit` dispatch input, or
+# the run head). `--expected-commit` overrides it; GITHUB_SHA is the fallback.
 #
 # Diagnostics go to stderr. Exit 0 when the release reached (or already had) the
 # published state; 1 when the state is refused or a recovery step failed.
@@ -111,7 +118,28 @@ STUB
     cp "${repo_root}/scripts/classify-release-state.sh" "${fixture}/scripts/classify-release-state.sh"
     cp "${repo_root}/scripts/read-version.sh" "${fixture}/scripts/read-version.sh"
 
-    expected="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    # The recovery publishes the commit it stands on, so the fixture is a real
+    # checkout and the expected commit is the commit it is on. A second commit
+    # stands in for the later head a dispatch ref carries after a promotion.
+    (
+      cd "${fixture}"
+      git init -q
+      git add -A
+      git -c user.name="AppTheory Release Recovery Control" \
+        -c user.email="apptheory-release-recovery@example.invalid" \
+        commit -q -m "chore: fixture at ${version}"
+    )
+    expected="$(git -C "${fixture}" rev-parse HEAD)"
+    (
+      cd "${fixture}"
+      printf '%s\n' "later" >"${fixture}/LATER"
+      git add -A
+      git -c user.name="AppTheory Release Recovery Control" \
+        -c user.email="apptheory-release-recovery@example.invalid" \
+        commit -q -m "chore: the later dispatch ref head"
+    )
+    later="$(git -C "${fixture}" rev-parse HEAD)"
+    git -C "${fixture}" checkout -q "${expected}"
 
     run_dry() {
       local event="$1" release="$2" tag_state="$3"
@@ -122,6 +150,7 @@ STUB
           STUB_TAG="${tag_state}" \
           GITHUB_EVENT_NAME="${event}" \
           GITHUB_SHA="${expected}" \
+          RELEASE_COMMIT="${expected}" \
           GITHUB_REPOSITORY="theory-cloud/AppTheory" \
           bash scripts/recover-release-publish.sh "${channel}" "${expected_tag}" \
             --expected-commit "${expected}" --dry-run
@@ -169,6 +198,37 @@ STUB
       run_dry push absent "${other}"
     expect "tag-elsewhere-names-both-commits" 1 "${other}" \
       run_dry push absent "${other}"
+
+    # A dispatch at a later head, naming the recorded merge and standing on it:
+    # the state of the tag is the merge's state, and the run acts on the merge.
+    run_dry_named() {
+      local stand="$1" named="$2" event="$3" release="$4" tag_state="$5"
+      local status=0
+      (
+        cd "${fixture}"
+        git checkout -q "${stand}"
+        PATH="${tmp}/bin:${PATH}" \
+          STUB_RELEASE="${release}" \
+          STUB_TAG="${tag_state}" \
+          GITHUB_EVENT_NAME="${event}" \
+          GITHUB_SHA="${later}" \
+          RELEASE_COMMIT="${named}" \
+          GITHUB_REPOSITORY="theory-cloud/AppTheory" \
+          bash scripts/recover-release-publish.sh "${channel}" "${expected_tag}" --dry-run
+      ) || status=$?
+      git -C "${fixture}" checkout -q "${expected}" || true
+      return "${status}"
+    }
+
+    expect "dispatch-at-a-later-head-recovers-the-named-merge" 0 \
+      "would create the tag ${expected_tag} at ${expected}" \
+      run_dry_named "${expected}" "${expected}" workflow_dispatch absent absent
+
+    # Naming a commit is not a way around the checkout: a run standing on another
+    # commit publishes nothing, because the tree it would publish is not that merge.
+    expect "a-later-checkout-cannot-publish-the-named-merge" 1 \
+      "is not the recorded release merge" \
+      run_dry_named "${later}" "${expected}" workflow_dispatch absent absent
 
     # A tag that is not this tree's VERSION is never published, whatever the
     # state says: the publisher would otherwise tag a tree it did not build from.
@@ -231,7 +291,7 @@ case "${channel}" in
 esac
 
 tag=""
-expected_commit="${GITHUB_SHA:-}"
+expected_commit="${RELEASE_COMMIT:-${GITHUB_SHA:-}}"
 event_name="${GITHUB_EVENT_NAME:-push}"
 repo="${GITHUB_REPOSITORY:-}"
 dry_run=false
@@ -285,8 +345,18 @@ if [[ ! "${expected_commit}" =~ ^[0-9a-fA-F]{40}$ ]]; then
   fail "the recorded release merge commit is unknown (${expected_commit:-<empty>}); the recovery runs only at the merge commit of the generated release pull request"
 fi
 expected_commit="$(printf '%s' "${expected_commit}" | tr 'A-Z' 'a-z')"
-if [[ -n "${GITHUB_SHA:-}" ]] && [[ "${expected_commit}" != "$(printf '%s' "${GITHUB_SHA}" | tr 'A-Z' 'a-z')" ]]; then
-  fail "--expected-commit ${expected_commit} is not this run's recorded merge ${GITHUB_SHA}"
+
+# The publisher publishes the tree it stands on, so the checkout must be the
+# commit it acts on. On a push those are the same commit by construction; on a
+# recovery dispatch the commit is named by the input and checked out by the job,
+# and this is what keeps the named commit and the checked-out tree from
+# diverging.
+if ! head_commit="$(git rev-parse HEAD 2>/dev/null)"; then
+  fail "this is not a git checkout of ${expected_commit}; the recovery publishes the commit it stands on"
+fi
+head_commit="$(printf '%s' "${head_commit}" | tr 'A-Z' 'a-z')"
+if [[ "${head_commit}" != "${expected_commit}" ]]; then
+  fail "the checked-out commit ${head_commit} is not the recorded release merge ${expected_commit}: the run must check the named commit out (actions/checkout ref) before the recovery acts on it"
 fi
 
 state_line="$(classify_state)" || exit 1

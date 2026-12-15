@@ -33,6 +33,10 @@ required_files=(
   "scripts/classify-release-state.sh"
   "scripts/publish-release-tag.sh"
   "scripts/recover-release-publish.sh"
+  # Which commit a publisher run acts on: a push's own head, or the recorded
+  # release merge a recovery dispatch names. A dispatch cannot name a commit
+  # without it, so a recovery after the branch moved has no other route in.
+  "scripts/resolve-release-commit.sh"
   "scripts/go-module-release-contract.sh"
   "scripts/publish-go-module-tags.sh"
   "scripts/verify-go-module-tags.sh"

@@ -22,10 +22,13 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-# The recorded release merge for the state machine is this run's commit; a
-# workflow_dispatch runs at the same recorded merge, never at a branch tip.
+# The recorded release merge for the state machine is the commit this run acts
+# on: a push's own commit, or the commit a recovery dispatch names and the job
+# checks out (RELEASE_COMMIT). A dispatch at a later head must classify the
+# commit it names, not the head of the ref it runs at, or every tag at the named
+# merge would look like a tag "elsewhere".
 recovery_event_name="${GITHUB_EVENT_NAME:-push}"
-expected_commit="${GITHUB_SHA:-}"
+expected_commit="${RELEASE_COMMIT:-${GITHUB_SHA:-}}"
 
 classify_release_state() {
   local commit="${expected_commit}"

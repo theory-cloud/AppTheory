@@ -643,6 +643,200 @@ require_contains(
     "TAG_NAME: ${{ inputs.tag_name || steps.release.outputs.tag_name }}",
     "the prerelease recovery must act on the tag the dispatch names, defaulting to the tag release-please reported",
 )
+
+# --- the dispatch names the recorded release merge it recovers ------------
+#
+# A dispatch runs the workflow definition at a branch or tag ref, so the commit
+# it stands on is that ref's head - and the head moves. After a promotion it is
+# the promotion merge, which the phase classifier answers honestly as generation
+# phase, so the stranded release cannot be recovered at all; a re-run cannot
+# help because it reuses the workflow definition from the original run's commit.
+# Both lanes therefore accept the recorded release merge as `release_commit`,
+# resolve it before anything reads release state, check it out, and classify
+# *that* commit. The proof does not weaken: it is still GitHub's
+# commit-to-pull-request provenance, applied to the named commit.
+for workflow, channel, evidence_step, checkout_step in (
+    (
+        ".github/workflows/prerelease.yml",
+        "prerelease",
+        "Verify the release commit's recorded evidence (release preflight)",
+        "Verify the checkout is the release commit (release preflight)",
+    ),
+    (
+        ".github/workflows/release.yml",
+        "stable",
+        "Verify the release commit's recorded evidence (stable release preflight)",
+        "Verify the checkout is the release commit (stable release preflight)",
+    ),
+):
+    require_contains(
+        workflow,
+        "      release_commit:\n",
+        f"the {channel} dispatch must be able to name the recorded release merge it recovers; the ref's head "
+        "moves past that commit and a dispatch at a moved head publishes nothing",
+    )
+    require_job_contains(
+        workflow,
+        "release-phase",
+        "commit: ${{ steps.resolve.outputs.commit }}",
+        f"the {channel} phase job must hand the resolved release commit to the publisher",
+    )
+    require_step_contains(
+        workflow,
+        "Resolve the release commit (release phase)",
+        '--release-commit "${RELEASE_COMMIT_INPUT}"',
+        f"the {channel} dispatch input must reach the resolver",
+    )
+    require_step_contains(
+        workflow,
+        "Resolve the release commit (release phase)",
+        '--tag-name "${TAG_NAME_INPUT}"',
+        f"the {channel} resolver must reconcile the tag input with the named commit before anything is read",
+    )
+    require_step_contains(
+        workflow,
+        "Resolve the release commit (release phase)",
+        '--head "${GITHUB_SHA}"',
+        f"the {channel} resolver must fall back to the run head when the dispatch names no commit",
+    )
+    require_step_contains(
+        workflow,
+        "Resolve the release commit (release phase)",
+        "--event-name",
+        f"the {channel} resolver must know whether this run is a push or a recovery dispatch",
+    )
+    require_step_contains(
+        workflow,
+        "Resolve the release commit (release phase)",
+        f"--channel {channel}",
+        f"the {channel} resolver must resolve for its own lane",
+    )
+    resolve_block = step_block(Path(workflow).read_text(encoding="utf-8"), "Resolve the release commit (release phase)")
+    if "if:" in resolve_block:
+        raise SystemExit(
+            f"release-workflows: FAIL (the {channel} release commit must be resolved unconditionally; a "
+            "conditional resolution is an unclassified publication path)"
+        )
+    require_step_contains(
+        workflow,
+        "Classify release phase",
+        '--head "${RELEASE_COMMIT}"',
+        f"the {channel} phase decision must classify the commit the run acts on, not the dispatch ref's head",
+    )
+    classify_block = step_block(Path(workflow).read_text(encoding="utf-8"), "Classify release phase")
+    if "GITHUB_SHA" in classify_block:
+        raise SystemExit(
+            f"release-workflows: FAIL (the {channel} phase decision still classifies GITHUB_SHA; after a "
+            "promotion that is the promotion merge, so a recovery naming the recorded release merge would be "
+            "answered as generation phase and publish nothing)"
+        )
+    require_order(
+        workflow,
+        "Resolve the release commit (release phase)",
+        "Classify release phase",
+        f"the {channel} run must settle the commit it acts on before classifying it",
+    )
+    require_order(
+        workflow,
+        "Check out the release commit (release phase)",
+        "Classify release phase",
+        f"the {channel} run must stand on the commit it classifies",
+    )
+    require_contains(
+        workflow,
+        "ref: ${{ steps.resolve.outputs.commit }}",
+        f"the {channel} phase job must check the resolved commit out, not the dispatch ref's head",
+    )
+    require_contains(
+        workflow,
+        "ref: ${{ needs.release-phase.outputs.commit }}",
+        f"the {channel} publisher must publish the tree the phase job proved, so the checkout is that commit",
+    )
+    require_step_contains(
+        workflow,
+        checkout_step,
+        "git rev-parse HEAD",
+        f"the {channel} publisher must prove its checkout is the resolved release commit",
+    )
+    require_step_contains(
+        workflow,
+        checkout_step,
+        '"${RELEASE_COMMIT}"',
+        f"the {channel} checkout proof must name the resolved commit",
+    )
+    require_order(
+        workflow,
+        checkout_step,
+        evidence_step,
+        f"the {channel} evidence preflight must read the named commit's records, before any publish step",
+    )
+    require_step_contains(
+        workflow,
+        evidence_step,
+        "verify-gate.sh --gate rubric",
+        f"the {channel} named commit's records must be verified before it publishes, on every path",
+    )
+require_contains(
+    "scripts/resolve-release-commit.sh",
+    'commit="${release_commit:-${head}}"',
+    "a dispatch naming no commit must fall back to the run head, exactly as before the input existed",
+)
+require_contains(
+    "scripts/resolve-release-commit.sh",
+    "a push names no release commit",
+    "a push publishes the commit it pushes; it must never be told to act on another commit",
+)
+require_contains(
+    "scripts/resolve-release-commit.sh",
+    "is not a full 40-character commit SHA",
+    "an abbreviated or malformed release_commit must be refused by name, never expanded or guessed",
+)
+require_contains(
+    "scripts/resolve-release-commit.sh",
+    "is not a commit in this repository",
+    "a release_commit this repository does not have must be refused before any state is read",
+)
+require_contains(
+    "scripts/resolve-release-commit.sh",
+    "must agree",
+    "tag_name and release_commit must agree, or the publisher would publish a build the commit never produced",
+)
+require_contains(
+    "scripts/resolve-release-commit.sh",
+    'read-version.sh --at',
+    "the tag agreement must be read from the named commit's VERSION, before it is checked out",
+)
+require_not_contains(
+    "scripts/resolve-release-commit.sh",
+    "gh api",
+    "the resolver stays offline: trusting the commit is the phase classifier's proof, not the resolver's",
+)
+require_contains(
+    "scripts/recover-release-publish.sh",
+    'expected_commit="${RELEASE_COMMIT:-${GITHUB_SHA:-}}"',
+    "the recover step must act on the commit the run resolved, not on the dispatch ref's head",
+)
+require_contains(
+    "scripts/recover-release-publish.sh",
+    "git rev-parse HEAD",
+    "the recover step must refuse to publish from a checkout that is not the recorded release merge",
+)
+require_contains(
+    "scripts/recover-release-publish.sh",
+    "is not the recorded release merge",
+    "a checkout that is not the named merge must be refused by name",
+)
+require_contains(
+    "scripts/verify-release-publish-postcondition.sh",
+    'expected_commit="${RELEASE_COMMIT:-${GITHUB_SHA:-}}"',
+    "the publish postcondition must classify the same commit the recovery acts on, or a tag at the named "
+    "merge would look like a tag elsewhere",
+)
+require_contains(
+    "scripts/read-version.sh",
+    "--at",
+    "the version reader must be able to read the VERSION a named commit records, with the same parser",
+)
 for workflow, channel, closure_step in (
     (".github/workflows/prerelease.yml", "prerelease", "Verify prerelease publication closure"),
     (".github/workflows/release.yml", "stable", "Verify stable publication closure"),
@@ -1844,6 +2038,7 @@ subprocess.run(["bash", "scripts/classify-release-phase.sh", "--self-test"], che
 subprocess.run(["bash", "scripts/classify-release-state.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/publish-release-tag.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/recover-release-publish.sh", "--self-test"], check=True)
+subprocess.run(["bash", "scripts/resolve-release-commit.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/test-release-publish-assets-retry.sh"], check=True)
 subprocess.run(["bash", "scripts/test-release-recovery-reachability.sh"], check=True)
 subprocess.run(["bash", "scripts/verify-release-pr-postcondition.sh", "--self-test"], check=True)

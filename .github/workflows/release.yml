@@ -8,20 +8,40 @@ name: Release (main)
 #
 # `workflow_dispatch` is the publication/recovery action, and it is classified
 # exactly like a push: it runs only at that recorded release-PR merge and
-# otherwise fails closed with a recovery instruction. A dispatch may name the
-# expected release tag with `tag_name`; that input selects *which* tag the
-# recovery acts on, it never selects a commit. The recovery itself is the state
-# machine in scripts/classify-release-state.sh: a stranded draft is uploaded and
-# published, and a tag with no release at all is created create-only at this
-# recorded merge. A publish path never runs without this job's preflight.
+# otherwise fails closed with a recovery instruction. Two inputs shape it:
+#
+#   release_commit  the recorded release merge this recovery acts on, as a full
+#                   40-character SHA. A dispatch runs the workflow definition at
+#                   the ref it names, and that ref's head moves. `main` normally
+#                   stays at the stable release merge until the next release, so
+#                   a bare dispatch at `main` already names the right commit -
+#                   but that is a property of the branch's shape, not a
+#                   guaranteed one (a back-merge or a hotfix on `main` moves it,
+#                   and the workflow definition then runs from the moved head).
+#                   The input costs nothing and removes the asymmetry with the
+#                   prerelease lane, where it is the only way a recovery reaches
+#                   a release the branch has moved past. The job checks that
+#                   commit out and classifies it; a SHA that is not the recorded
+#                   merge of the generated release PR refuses before any release
+#                   state is touched.
+#   tag_name        which tag the recovery acts on. It never selects a commit,
+#                   and it must be the VERSION the named commit records.
+#
+# The recovery itself is the state machine in scripts/classify-release-state.sh:
+# a stranded draft is uploaded and published, and a tag with no release at all is
+# created create-only at the named recorded merge. A publish path never runs
+# without this job's preflight.
 
 on:
   push:
     branches: ["main"]
   workflow_dispatch:
     inputs:
+      release_commit:
+        description: "Optional: the recorded release merge this recovery acts on (full 40-character SHA of the merged release-please--branches--main PR). The run checks this commit out and classifies it; any other SHA refuses before any release state is touched."
+        required: false
       tag_name:
-        description: "Optional: the release tag this recovery acts on (must be this tree's VERSION, e.g. v7.10.0). The run must be at the recorded merge of the generated release PR."
+        description: "Optional: the release tag this recovery acts on (must be the VERSION the named release commit records, e.g. v7.10.0)."
         required: false
 
 concurrency:
@@ -34,33 +54,70 @@ permissions:
   pull-requests: write
 
 jobs:
-  # Single authority for the release phase. A main push - and a recovery
-  # dispatch - is publication-authoritative only when GitHub records it as the
-  # merge commit of the trusted generated release PR (base `main`, head
-  # `release-please--branches--main`, merge_commit_sha == this commit). Every
-  # other push is generation phase: release-pr.yml owns it and this publisher
-  # must neither publish nor report a failed publish. The dispatch is classified
-  # unconditionally: a tag_name input names the tag, never the commit, so there
-  # is no unclassified path into a publication. An unreadable or ambiguous
-  # provenance response fails closed before any release state is touched.
+  # Single authority for the release phase and for the commit this run acts on.
+  # A main push - and a recovery dispatch - is publication-authoritative only
+  # when GitHub records it as the merge commit of the trusted generated release
+  # PR (base `main`, head `release-please--branches--main`, merge_commit_sha ==
+  # that commit). Every other push is generation phase: release-pr.yml owns it
+  # and this publisher must neither publish nor report a failed publish. The
+  # dispatch is classified unconditionally: a tag_name input names the tag, never
+  # the commit, so there is no unclassified path into a publication, and a
+  # `release_commit` input is proved by the same provenance as a push head. An
+  # unreadable or ambiguous provenance response fails closed before any release
+  # state is touched.
   release-phase:
     runs-on: ubuntu-latest
     outputs:
       phase: ${{ steps.classify.outputs.phase }}
+      commit: ${{ steps.resolve.outputs.commit }}
     steps:
       - name: Checkout (release phase)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
+      # Which commit this run acts on, decided before any release state is read:
+      # the dispatch's `release_commit` when it names one, otherwise the run head.
+      # The input contract is enforced here, by name.
+      - name: Resolve the release commit (release phase)
+        id: resolve
+        env:
+          RELEASE_COMMIT_INPUT: ${{ inputs.release_commit }}
+          TAG_NAME_INPUT: ${{ inputs.tag_name }}
+        run: |
+          set -euo pipefail
+          commit="$(scripts/resolve-release-commit.sh \
+            --channel stable \
+            --release-commit "${RELEASE_COMMIT_INPUT}" \
+            --tag-name "${TAG_NAME_INPUT}" \
+            --head "${GITHUB_SHA}" \
+            --event-name "${GITHUB_EVENT_NAME}")"
+          echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "### Release commit"
+            echo ""
+            if [[ -n "${RELEASE_COMMIT_INPUT}" ]]; then
+              echo "The dispatch named \`${commit}\`; this run acts on that commit, not on \`${GITHUB_SHA}\` (the head of \`${GITHUB_REF}\`)."
+            else
+              echo "This run acts on \`${commit}\` (the head of \`${GITHUB_REF}\`)."
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Check out the release commit (release phase)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.resolve.outputs.commit }}
+          fetch-depth: 0
+
       - name: Classify release phase
         id: classify
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_COMMIT: ${{ steps.resolve.outputs.commit }}
         run: |
           phase="$(scripts/classify-release-phase.sh \
             --channel stable \
-            --head "${GITHUB_SHA}" \
+            --head "${RELEASE_COMMIT}" \
             --repo "${GITHUB_REPOSITORY}" \
             --event-name "${GITHUB_EVENT_NAME}")"
           echo "phase=${phase}" >> "${GITHUB_OUTPUT}"
@@ -68,9 +125,9 @@ jobs:
             echo "### Release phase: ${phase}"
             echo ""
             if [[ "${phase}" == "publish" ]]; then
-              echo "\`${GITHUB_SHA}\` is the recorded merge of \`release-please--branches--main\`; the publisher owns the stable release."
+              echo "\`${RELEASE_COMMIT}\` is the recorded merge of \`release-please--branches--main\`; the publisher owns the stable release."
             else
-              echo "\`${GITHUB_SHA}\` is not the recorded merge of \`release-please--branches--main\`."
+              echo "\`${RELEASE_COMMIT}\` is not the recorded merge of \`release-please--branches--main\`."
               echo "This push generated or updated the stable pull request; the generation lane owns it and nothing is published."
             fi
           } >> "${GITHUB_STEP_SUMMARY}"
@@ -83,11 +140,26 @@ jobs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
+      # The tree that publishes is the commit the phase job proved: a push's own
+      # commit, or the recorded release merge a recovery dispatch named.
       - name: Checkout (stable release preflight)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.release-phase.outputs.commit }}
           fetch-depth: 0
-          # The publish script resolves and checks out the immutable tag or draft-release target.
+          # The publish script resolves the immutable tag or draft-release target.
+
+      - name: Verify the checkout is the release commit (stable release preflight)
+        env:
+          RELEASE_COMMIT: ${{ needs.release-phase.outputs.commit }}
+        run: |
+          set -euo pipefail
+          head_commit="$(git rev-parse HEAD)"
+          if [[ "${head_commit}" != "${RELEASE_COMMIT}" ]]; then
+            echo "release-preflight: FAIL (this job checked out ${head_commit} but the run acts on ${RELEASE_COMMIT}: the tree that publishes must be the commit being published, including its recorded evidence)" >&2
+            exit 1
+          fi
+          echo "release-preflight: publishing ${RELEASE_COMMIT}"
 
       - name: Fetch main + premain (stable release preflight)
         run: git fetch origin main premain --force
@@ -149,6 +221,7 @@ jobs:
         env:
           RELEASE_CREATED: ${{ steps.release.outputs.release_created }}
           TAG_NAME: ${{ steps.release.outputs.tag_name }}
+          RELEASE_COMMIT: ${{ needs.release-phase.outputs.commit }}
         run: scripts/verify-release-publish-postcondition.sh stable "${RELEASE_CREATED}" "${TAG_NAME}" prepublish
 
       - name: Build, upload, and publish release assets
@@ -156,6 +229,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ steps.release.outputs.tag_name }}
+          RELEASE_COMMIT: ${{ needs.release-phase.outputs.commit }}
         run: scripts/publish-release-assets.sh "${TAG_NAME}"
 
       # Reachable in exactly the states a failed publication leaves: release
@@ -169,12 +243,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ inputs.tag_name || steps.release.outputs.tag_name }}
+          RELEASE_COMMIT: ${{ needs.release-phase.outputs.commit }}
         run: scripts/recover-release-publish.sh stable "${TAG_NAME}"
 
       - name: Verify stable publication closure
         env:
           RELEASE_CREATED: ${{ steps.release.outputs.release_created }}
           TAG_NAME: ${{ steps.release.outputs.tag_name }}
+          RELEASE_COMMIT: ${{ needs.release-phase.outputs.commit }}
         run: scripts/verify-release-publish-postcondition.sh stable "${RELEASE_CREATED}" "${TAG_NAME}" complete
 
       - name: Diagnose failed release state (read-only)
@@ -182,6 +258,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ inputs.tag_name || steps.release.outputs.tag_name }}
+          RELEASE_COMMIT: ${{ needs.release-phase.outputs.commit }}
         run: |
           if [[ -z "${TAG_NAME}" ]]; then
             TAG_NAME="v$(./scripts/read-version.sh)"

@@ -92,10 +92,10 @@ fail() {
   failures=$((failures + 1))
 }
 
-expected="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+expected=""
 other="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-draft_release='{"isDraft":true,"isPrerelease":false,"targetCommitish":"'${expected}'"}'
-published_release='{"isDraft":false,"isPrerelease":true,"targetCommitish":"'${expected}'"}'
+draft_release=""
+published_release=""
 
 # One fixture per lane: the publisher reads the expected tag from VERSION, so the
 # lane's own version shapes which tag the state belongs to.
@@ -129,6 +129,9 @@ DOUBLE
       commit -q -m "chore: fixture at ${version}"
     git update-ref "refs/tags/${tag}" HEAD
   )
+
+  # The publisher acts on the commit it stands on: the fixture's own commit.
+  expected="$(git -C "${dir}" rev-parse HEAD)"
 }
 
 run_postcondition() {
@@ -141,6 +144,7 @@ run_postcondition() {
       STUB_PUBLISHED="${published}" \
       GITHUB_EVENT_NAME="${event}" \
       GITHUB_SHA="${expected}" \
+      RELEASE_COMMIT="${expected}" \
       GITHUB_REPOSITORY="theory-cloud/AppTheory" \
       bash scripts/verify-release-publish-postcondition.sh "${channel}" "false" "" "${phase}"
   )
@@ -155,6 +159,7 @@ run_recover_dry() {
       STUB_TAG="${tag_state}" \
       GITHUB_EVENT_NAME="${event}" \
       GITHUB_SHA="${expected}" \
+      RELEASE_COMMIT="${expected}" \
       GITHUB_REPOSITORY="theory-cloud/AppTheory" \
       bash scripts/recover-release-publish.sh "${channel}" "${tag}" \
         --expected-commit "${expected}" --dry-run
@@ -187,6 +192,10 @@ run_lane() {
   local dir="${tmp}/${channel}" step_block=""
 
   build_fixture "${channel}" "${version}" "${tag}" "${base_branch}" "${dir}"
+
+  # The state the stub reports belongs to this lane's commit.
+  draft_release='{"isDraft":true,"isPrerelease":false,"targetCommitish":"'"${expected}"'"}'
+  published_release='{"isDraft":false,"isPrerelease":true,"targetCommitish":"'"${expected}"'"}'
 
   # 1. The draft state no longer fails before the recover step: the job reaches it.
   expect_exit "${channel} draft reaches the recover step" 0 "state=draft" \
