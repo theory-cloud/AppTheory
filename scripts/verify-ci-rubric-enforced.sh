@@ -333,10 +333,16 @@ require_line_order \
   "bash ./gov-infra/verifiers/gov-verify-rubric.sh" \
   "full rubric must fail stale generated bindings before the GovTheory verifier"
 
+# The negative follows the build path to its new file: the retired
+# scripts/publish-release-assets.sh produced bytes and published them, so this
+# list named one script. The build and the publish are now two scripts, and a
+# rubric or a deterministic rebuild on either of them puts a gate that costs
+# minutes in front of a release.
 for release_path in \
   ".github/workflows/prerelease.yml" \
   ".github/workflows/release.yml" \
-  "scripts/publish-release-assets.sh" \
+  "scripts/build-release-assets.sh" \
+  "scripts/publish-draft-release-assets.sh" \
   "scripts/render-release-notes.sh"; do
   require_not_contains "${release_path}" "make rubric" "full rubric must not run in release build/publish paths"
   require_not_contains "${release_path}" "Verify deterministic builds" \

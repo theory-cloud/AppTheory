@@ -100,7 +100,7 @@ jobs:
             exit 0
           fi
 
-          expected_title="chore(premain): release ${version}"
+          expected_title="fix(premain): release ${version}"
           pending_number="$(
             EXPECTED_TITLE="${expected_title}" gh pr list \
               --state merged \
@@ -299,15 +299,10 @@ jobs:
           TAG_NAME: ${{ needs.release-please.outputs.tag }}
         run: bash scripts/verify-release-draft-target.sh "${TAG_NAME}" "${GITHUB_SHA}"
 
-      # Fill the draft, prove its bytes while it is still a draft, then publish.
-      - name: Publish the draft's assets
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG_NAME: ${{ needs.release-please.outputs.tag }}
-          RELEASE_COMMIT: ${{ github.sha }}
-        run: bash scripts/publish-draft-release-assets.sh "${TAG_NAME}" dist
-
-      # Create-only, at this run's commit, and verified. Never moves a ref.
+      # Create-only, at this run's commit, and verified - BEFORE the release is
+      # public, so no consumer can see a published release whose Go modules do
+      # not resolve yet. This ordering is a property of the retired publisher and
+      # it moves here unchanged.
       - name: Create and verify the Go module tags
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -316,6 +311,14 @@ jobs:
           set -euo pipefail
           bash scripts/publish-go-module-tags.sh "${TAG_NAME}" "${GITHUB_SHA}"
           bash scripts/verify-go-module-tags.sh "${TAG_NAME}" "${GITHUB_SHA}"
+
+      # Fill the draft, prove its bytes while it is still a draft, then publish.
+      - name: Publish the draft's assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ needs.release-please.outputs.tag }}
+          RELEASE_COMMIT: ${{ github.sha }}
+        run: bash scripts/publish-draft-release-assets.sh "${TAG_NAME}" dist
 
       - name: Verify the published release tag
         env:
