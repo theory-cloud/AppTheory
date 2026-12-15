@@ -121,6 +121,7 @@ STUB
           STUB_RELEASE="${release}" \
           STUB_TAG="${tag_state}" \
           GITHUB_EVENT_NAME="${event}" \
+          GITHUB_SHA="${expected}" \
           GITHUB_REPOSITORY="theory-cloud/AppTheory" \
           bash scripts/recover-release-publish.sh "${channel}" "${expected_tag}" \
             --expected-commit "${expected}" --dry-run
@@ -174,7 +175,8 @@ STUB
     set +e
     out="$(
       cd "${fixture}" && PATH="${tmp}/bin:${PATH}" STUB_RELEASE="${draft_release}" \
-        STUB_TAG="${expected}" GITHUB_EVENT_NAME=push GITHUB_REPOSITORY="theory-cloud/AppTheory" \
+        STUB_TAG="${expected}" GITHUB_EVENT_NAME=push GITHUB_SHA="${expected}" \
+        GITHUB_REPOSITORY="theory-cloud/AppTheory" \
         bash scripts/recover-release-publish.sh "${channel}" "v9.9.9" \
           --expected-commit "${expected}" --dry-run 2>&1
     )"
@@ -192,7 +194,8 @@ STUB
     set +e
     out="$(
       cd "${fixture}" && PATH="${tmp}/bin:${PATH}" STUB_RELEASE="${draft_release}" \
-        STUB_TAG="${expected}" GITHUB_EVENT_NAME=push GITHUB_REPOSITORY="theory-cloud/AppTheory" \
+        STUB_TAG="${expected}" GITHUB_EVENT_NAME=push GITHUB_SHA="" \
+        GITHUB_REPOSITORY="theory-cloud/AppTheory" \
         bash scripts/recover-release-publish.sh "${channel}" "${expected_tag}" --dry-run 2>&1
     )"
     status=$?
