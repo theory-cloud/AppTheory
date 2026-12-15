@@ -13,14 +13,31 @@
 # rather than retried, and the recovery is a new version through the release
 # train.
 #
-# Usage: verify-published-release-tag.sh <tag> <commit> [dist-dir]
-# Env:   GH_TOKEN (or GITHUB_TOKEN); GITHUB_REPOSITORY optional.
+# The commit a published release is verified at is the release's own commit, not
+# the commit the run stands at: a recovery dispatch runs at a branch head that
+# has moved past the release merge, and a verifier that compared the two would
+# report a healthy release as `published-damaged`. Pass `-` as the commit and the
+# release's own `targetCommitish` is taken, then proven to be the recorded release
+# merge whose tree records the tag's version - the same three proofs the draft
+# path makes, so a published release and a draft are judged by one rule.
+#
+# Usage: verify-published-release-tag.sh <tag> <commit|-> [dist-dir]
+#        `<base-branch>` must be in RELEASE_BASE when the commit is `-`.
+# Env:   GH_TOKEN (or GITHUB_TOKEN); GITHUB_REPOSITORY optional;
+#        RELEASE_BASE (the release-please branch named by the bridge to the
+#        release pull request); GH_BIN override.
 set -euo pipefail
 
 tag="${1:-}"
 expected_commit="${2:-}"
 dist_dir="${3:-}"
 gh_bin="${GH_BIN:-gh}"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+
+# shellcheck source=scripts/lib/gh-retry.sh
+source "${script_dir}/lib/gh-retry.sh"
+# shellcheck source=scripts/lib/release-pull-request.sh
+source "${script_dir}/lib/release-pull-request.sh"
 
 fail() {
   echo "release-published-tag: FAIL ($*)" >&2
@@ -28,15 +45,27 @@ fail() {
 }
 
 [[ -n "${tag}" ]] || fail "missing tag name"
-[[ -n "${expected_commit}" ]] || fail "missing expected commit"
+[[ -n "${expected_commit}" ]] ||
+  fail "missing expected commit; pass the release commit, or '-' to take the release's own target and prove it is the recorded release merge"
 command -v "${gh_bin}" >/dev/null 2>&1 || fail "${gh_bin} not found"
 
 if [[ -z "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]]; then
   fail "no GH_TOKEN; a release fact is read through gh, and a verifier that cannot read release state must not report success"
 fi
 
-release_json="$("${gh_bin}" release view "${tag}" --json tagName,isDraft,targetCommitish,url 2>/dev/null)" ||
+# The first read of a release can be answered `release not found` once, seconds
+# after the release was created; that is the same transient answer the uploads
+# retry, and it is retried here for the same reason.
+release_json=""
+answer=""
+status=0
+gh_retry_run answer "the release for ${tag}" \
+  "${gh_bin}" release view "${tag}" --json tagName,isDraft,targetCommitish,url || status=$?
+if (( status != 0 )); then
+  printf '%s\n' "${answer}" >&2
   fail "no release for ${tag}"
+fi
+release_json="${answer}"
 
 mapfile -t fields < <(
   RELEASE_JSON="${release_json}" python3 - <<'PY'
@@ -60,16 +89,20 @@ release_url="${fields[3]:-}"
   fail "${tag} is still a draft; a draft is not a published release. Run the lane again - the publish path completes a draft - instead of treating it as published."
 [[ -n "${target_commitish}" ]] || fail "${tag} published release has no targetCommitish; refusing to trust immutable assets"
 
-resolved="$(git rev-parse --verify --quiet "${target_commitish}^{commit}" 2>/dev/null || true)"
-if [[ -z "${resolved}" ]]; then
-  resolved="$(git rev-parse --verify --quiet "${target_commitish}" 2>/dev/null || true)"
-fi
+resolved="$(release_target_commit "${target_commitish}")"
 [[ -n "${resolved}" ]] || fail "${tag} release target ${target_commitish} is not a commit this checkout has"
-resolved="$(printf '%s' "${resolved}" | tr 'A-Z' 'a-z')"
-expected="$(printf '%s' "${expected_commit}" | tr 'A-Z' 'a-z')"
 
-if [[ "${resolved}" != "${expected}" ]]; then
-  fail "state=published-damaged: ${tag} is published at ${resolved} but this run expects ${expected}; a published release is immutable, so recover forward by cutting a new version through the release train"
+if [[ "${expected_commit}" == "-" ]]; then
+  base="${RELEASE_BASE:-}"
+  [[ -n "${base}" ]] ||
+    fail "missing RELEASE_BASE; the release's own commit is proven against the merged release pull request on its release-please branch"
+  release_require_recorded_merge release-published-tag "${tag}" "${base}" "${resolved}" >/dev/null || exit 1
+  expected="${resolved}"
+else
+  expected="$(printf '%s' "${expected_commit}" | tr 'A-Z' 'a-z')"
+  if [[ "${resolved}" != "${expected}" ]]; then
+    fail "state=published-damaged: ${tag} is published at ${resolved} but this lane publishes ${expected}; a published release is immutable, so recover forward by cutting a new version through the release train"
+  fi
 fi
 
 if [[ -n "${dist_dir}" ]]; then

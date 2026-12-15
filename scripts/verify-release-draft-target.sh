@@ -1,60 +1,103 @@
 #!/usr/bin/env bash
-# Purpose: prove the draft release this lane is about to fill is a draft whose
-#          target is the commit this run publishes.
+# Purpose: prove a release's draft is the release's own - that its target is the
+#          recorded release merge, whose tree records the draft's version - and
+#          name the commit the lane must build and publish at.
 #
-# This is the one check that replaces the retired phase/state classifiers. A
-# publisher used to decide *which* commits were publication-worthy by asking
-# GitHub for commit-to-pull-request provenance (scripts/classify-release-phase.sh)
-# and then naming a state for the expected tag (scripts/classify-release-state.sh).
-# Both refused to classify anything they could not observe, and their observation
-# went through `gh` - which is why run 49552765086 published nothing: six steps
-# invoked definition scripts with no GH_TOKEN, `gh` refused, and a classifier that
-# cannot read state fails closed.
+# This is the one check that replaces the retired phase/state classifiers, and it
+# is the check a recovery dispatch depends on. It does **not** compare the
+# draft's target with this run's `GITHUB_SHA`, and that is the correction of the
+# defect that stranded `v7.10.0-rc`:
 #
-# The property those two scripts protected is narrower than their surface: "the
-# bytes this run publishes belong to the commit this run acts on, and nothing is
-# published from a commit that is not the release merge". Release Please already
-# decides the merge half - it creates a release only for a commit that changes
-# the manifest, and its `release_created` output gates the asset jobs. The other
-# half is a fact about the release itself: the draft's targetCommitish. That is
-# asserted here, before anything is built, by reading one release.
+#   Release Please's `buildRelease` sets the release's `sha` to the **merge
+#   commit of the merged release pull request**, and `createRelease` posts it as
+#   `target_commitish`. This repository's own tags prove it - `v7.9.0-rc` sits on
+#   the merge of #1415, `v7.9.0` on the merge of #1417. A `workflow_dispatch` run
+#   stands at the head of the branch it was dispatched at, and that head moves.
+#   So a draft re-created by a recovery targets a commit no future run can ever
+#   be at, and a lane that insisted `GITHUB_SHA` *was* the release's commit could
+#   never fill it: the recovery would fail closed forever, which is exactly the
+#   state `v7.10.0-rc` was left in.
 #
-# Usage: verify-release-draft-target.sh <tag> <commit>
-# Env:   GH_TOKEN (or GITHUB_TOKEN) for gh; GITHUB_REPOSITORY optional.
+# The property that actually matters is not "the release's commit is this run's
+# commit" - it is "the release's commit is the release merge, and it records the
+# version the release names". Those are facts about the release, so they are
+# read from the release and from git, and the commit they name is what the lane
+# checks out, builds at and publishes.
+#
+# The three proofs, in this order, before anything is built or uploaded:
+#
+#   (a) the draft's target is the `mergeCommit` of the merged release pull
+#       request on the release-please branch (found by the config's title
+#       pattern, by base branch and by release-please label);
+#   (b) that commit's tree records the draft's version in `VERSION`;
+#   (c) the tag the draft carries is `v<that version>`.
+#
+# On the push that merges a release pull request nothing changes: the draft's
+# target *is* the run's commit, and every proof still runs.
+#
+# Exit codes, so the caller can name the state instead of guessing:
+#   0   a draft, proven - the caller publishes at the commit printed below
+#   10  no release exists for the tag
+#   11  the release exists but is published (nothing here to fill)
+#   1   refused by name (a draft whose binding does not hold, an unreadable
+#       release, or a missing token), or usage error
+#
+# Usage: verify-release-draft-target.sh <tag> <base-branch>
+# Env:   GH_TOKEN (or GITHUB_TOKEN) for gh; GH_BIN to override gh;
+#        GITHUB_OUTPUT (set by a workflow step) receives release_commit=<sha>.
 set -euo pipefail
 
 tag="${1:-}"
-expected_commit="${2:-}"
+base="${2:-}"
 gh_bin="${GH_BIN:-gh}"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+
+# shellcheck source=scripts/lib/gh-retry.sh
+source "${script_dir}/lib/gh-retry.sh"
+# shellcheck source=scripts/lib/release-pull-request.sh
+source "${script_dir}/lib/release-pull-request.sh"
+
+fail() {
+  echo "release-draft-target: FAIL ($*)" >&2
+  exit 1
+}
 
 if [[ -z "${tag}" ]]; then
-  echo "release-draft-target: FAIL (missing tag name)" >&2
-  exit 1
+  fail "missing tag name"
 fi
-if [[ -z "${expected_commit}" ]]; then
-  echo "release-draft-target: FAIL (missing expected commit; the draft's target must be named, not assumed)" >&2
-  exit 1
+if [[ -z "${base}" ]]; then
+  fail "missing base branch; the release merge is a merge on a named release-please branch, and which branch is a fact the caller knows"
 fi
 if ! command -v "${gh_bin}" >/dev/null 2>&1; then
-  echo "release-draft-target: FAIL (${gh_bin} not found)" >&2
-  exit 1
+  fail "${gh_bin} not found"
 fi
 
 # Fail closed on a missing token before asking gh anything. gh would refuse on
 # its own, but naming it here is the difference between "nothing published and
 # the reason is in the log" and a gate that silently could not see a state.
 if [[ -z "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]]; then
-  echo "release-draft-target: FAIL (no GH_TOKEN; a release fact is read through gh, and a publisher that cannot read release state must not publish)" >&2
-  exit 1
+  fail "no GH_TOKEN; a release fact is read through gh, and a publisher that cannot read release state must not publish"
 fi
 
-release_fields="$(
-  "${gh_bin}" release view "${tag}" \
-    --json tagName,isDraft,targetCommitish,url 2>/dev/null
-)" || {
-  echo "release-draft-target: FAIL (no release for ${tag}; Release Please creates the release for the manifest's current version, so a missing release is recovered by running the lane again, never by creating one here)" >&2
-  exit 1
-}
+# --- read the release, retrying only a transient answer ----------------------
+# A draft created seconds ago can answer `release not found` once. That is a
+# race, not a state, so it is retried - bounded, and only for that answer and a
+# 5xx. Any other refusal is final and reported in GitHub's own words.
+release_fields=""
+answer=""
+status=0
+gh_retry_run answer "the release for ${tag}" \
+  "${gh_bin}" release view "${tag}" --json tagName,isDraft,targetCommitish,url || status=$?
+
+if (( status != 0 )); then
+  if grep -qi 'release not found\|not found' <<<"${answer}"; then
+    echo "release-draft-target: MISSING (no release for ${tag}; Release Please creates one for the manifest's current version, and a missing release is recovered by running the lane again - the recovery step resets the merged release pull request so Release Please creates it, and one is never created here)"
+    exit 10
+  fi
+  printf '%s\n' "${answer}" >&2
+  fail "${tag} release state could not be read; a publisher that cannot observe the release must not build or publish its bytes"
+fi
+release_fields="${answer}"
 
 mapfile -t fields < <(
   RELEASE_FIELDS="${release_fields}" python3 - <<'PY'
@@ -75,36 +118,28 @@ target_commitish="${fields[2]:-}"
 release_url="${fields[3]:-}"
 
 if [[ "${release_tag}" != "${tag}" ]]; then
-  echo "release-draft-target: FAIL (release reports tag ${release_tag:-<empty>} but this run acts on ${tag})" >&2
-  exit 1
+  fail "release reports tag ${release_tag:-<empty>} but this lane acts on ${tag}"
 fi
 if [[ "${is_draft}" != "true" ]]; then
-  echo "release-draft-target: FAIL (${tag} is already published; a published GitHub Release is immutable, so there is nothing here to fill. Verify it instead - the lane's published tag check - and if its assets are wrong, recover forward by cutting a new version through the release train)" >&2
-  exit 1
+  echo "release-draft-target: PUBLISHED (${tag} is already published; a published GitHub Release is immutable, so there is nothing here to fill - the lane verifies it instead)"
+  exit 11
 fi
 if [[ -z "${target_commitish}" ]]; then
-  echo "release-draft-target: FAIL (${tag} draft has no targetCommitish; refusing to fill a draft that does not name the commit it belongs to)" >&2
-  exit 1
+  fail "${tag} draft has no targetCommitish; refusing to fill a draft that does not name the commit it belongs to"
 fi
 
-# A target may be a branch or tag name. It is resolved, and the commit it
-# resolves to is what is judged - a branch that has moved since the draft was
-# created is exactly the drift this check exists to catch.
-resolved="$(git rev-parse --verify --quiet "${target_commitish}^{commit}" 2>/dev/null || true)"
-if [[ -z "${resolved}" ]]; then
-  # A target that is not a local ref may still be the commit itself.
-  resolved="$(git rev-parse --verify --quiet "${target_commitish}" 2>/dev/null || true)"
-fi
-if [[ -z "${resolved}" ]]; then
-  echo "release-draft-target: FAIL (${tag} draft target ${target_commitish} is not a commit this checkout has; fetch the branch and tags the target names)" >&2
-  exit 1
-fi
-resolved="$(printf '%s' "${resolved}" | tr 'A-Z' 'a-z')"
-expected="$(printf '%s' "${expected_commit}" | tr 'A-Z' 'a-z')"
-
-if [[ "${resolved}" != "${expected}" ]]; then
-  echo "release-draft-target: FAIL (${tag} draft targets ${resolved} but this run publishes ${expected}; refusing to build or publish another commit's bytes)" >&2
-  exit 1
+# --- the release commit is the draft's target, not this run's commit ---------
+release_commit="$(release_target_commit "${target_commitish}")"
+if [[ -z "${release_commit}" ]]; then
+  fail "${tag} draft target ${target_commitish} is not a commit this checkout has; fetch the branch and tags the target names (the lane's checkout is fetch-depth: 0 for exactly this reason)"
 fi
 
-echo "release-draft-target: PASS (${tag} is a draft targeting ${expected}${release_url:+ (${release_url})})"
+# --- the three proofs -------------------------------------------------------
+proof="$(release_require_recorded_merge release-draft-target "${tag}" "${base}" "${release_commit}")" || exit 1
+
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+  printf 'release_commit=%s\n' "${release_commit}" >>"${GITHUB_OUTPUT}"
+fi
+
+echo "release-draft-target: PASS (${tag} is a draft targeting ${release_commit}; ${proof}${release_url:+ (${release_url})})"
+echo "release-draft-target: RELEASE_COMMIT=${release_commit}"

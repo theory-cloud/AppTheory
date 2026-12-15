@@ -8,8 +8,13 @@
 #
 # The order is the contract:
 #
-#   1. the release exists and is still a draft, and its target is this run's
-#      commit - nothing is uploaded to a draft that belongs to another commit;
+#   1. the release exists and is still a draft, and its target is the release
+#      commit this lane proved and built - nothing is uploaded to a draft that
+#      belongs to another commit. `RELEASE_COMMIT` is that commit: the draft's own
+#      target, proven by scripts/verify-release-draft-target.sh to be the merge
+#      commit of the merged release pull request. On the push that merges a
+#      release pull request it is the run's commit; on a recovery dispatch it is
+#      the recorded release merge, which the run's commit is not;
 #   2. the built asset set is exactly the expected set - a missing asset refuses
 #      here, before anything is published;
 #   3. each asset is uploaded, replacing any bytes a previous attempt left, with a
@@ -21,7 +26,7 @@
 #   5. the draft's uploaded BYTES are downloaded and compared against the build,
 #      while the release is still a draft, so a mismatch is recoverable: nothing
 #      is public yet, and the next run re-uploads and re-verifies;
-#   6. only then is the draft published, with its target pinned to this run's
+#   6. only then is the draft published, with its target pinned to the release
 #      commit and its prerelease flag set from the tag shape;
 #   7. the published release is downloaded and compared once more.
 #
@@ -31,13 +36,18 @@
 #
 # Usage: publish-draft-release-assets.sh <tag> <dist-dir>
 # Env:   GH_TOKEN (or GITHUB_TOKEN); GITHUB_REPOSITORY optional; GH_BIN override
-#        for the CI rehearsal; RELEASE_COMMIT optional (defaults to HEAD).
+#        for the CI rehearsal; RELEASE_COMMIT optional (defaults to HEAD), and on
+#        a release lane it is the release commit the lane proved, not the head of
+#        the branch a recovery dispatch ran at.
 set -euo pipefail
 
 tag="${1:-}"
 dist_dir="${2:-dist}"
 gh_bin="${GH_BIN:-gh}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+
+# shellcheck source=scripts/lib/gh-retry.sh
+source "${script_dir}/lib/gh-retry.sh"
 repo="${GITHUB_REPOSITORY:-}"
 
 fail() {
@@ -139,7 +149,7 @@ fi
 [[ -n "${resolved_target}" ]] || fail "${tag} draft target ${target_commitish} is not a commit this checkout has"
 resolved_target="$(printf '%s' "${resolved_target}" | tr 'A-Z' 'a-z')"
 [[ "${resolved_target}" == "${source_commit}" ]] ||
-  fail "${tag} draft targets ${resolved_target} but this run publishes ${source_commit}; refusing to upload another commit's bytes"
+  fail "${tag} draft targets ${resolved_target} but this lane publishes ${source_commit}; refusing to upload another commit's bytes"
 
 # --- 2. the built set is exactly the expected set ---------------------------
 asset_paths=()
@@ -162,11 +172,11 @@ done
 echo "release-publish: uploading ${#expected_names[@]} assets to ${tag}"
 
 # --- 3. upload, replacing stale bytes, with a narrow transient retry --------
+# `gh_answer_is_transient` is the shared predicate: the same rule the lane's first
+# release read applies, so a read and a write cannot disagree about what is worth
+# retrying.
 upload_is_transient() { # <answer text>
-  local answer="$1"
-  grep -qi 'release not found' <<<"${answer}" && return 0
-  grep -qE '\b(500|502|503|504)\b' <<<"${answer}" && return 0
-  return 1
+  gh_answer_is_transient "$1"
 }
 
 upload_one() { # <path>
