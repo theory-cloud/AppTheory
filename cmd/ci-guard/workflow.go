@@ -1343,6 +1343,7 @@ func checkPushParity(jobs []classifiedJob, _ bool) []string {
 var stagingFastCheckJobs = []string{
 	"release-train-promotion",
 	"release-security-gates",
+	"release-publish-rehearsal",
 	"version-alignment",
 }
 
