@@ -112,7 +112,7 @@ if [[ -f ".github/workflows/prerelease.yml" ]]; then
     echo "branch-release: prerelease workflow must not run the full rubric"
     failures=$((failures + 1))
   fi
-  grep -Eq 'scripts/verify-release-publish-postcondition\.sh prerelease' ".github/workflows/prerelease.yml" || {
+  grep -Eq 'scripts/verify-release-publish-postcondition\.sh"? prerelease' ".github/workflows/prerelease.yml" || {
     echo "branch-release: prerelease workflow must verify release publish postconditions"
     failures=$((failures + 1))
   }
@@ -161,7 +161,7 @@ if [[ -f ".github/workflows/release.yml" ]]; then
     echo "branch-release: release workflow must not run the full rubric"
     failures=$((failures + 1))
   fi
-  grep -Eq 'scripts/verify-release-publish-postcondition\.sh stable' ".github/workflows/release.yml" || {
+  grep -Eq 'scripts/verify-release-publish-postcondition\.sh"? stable' ".github/workflows/release.yml" || {
     echo "branch-release: release workflow must verify release publish postconditions"
     failures=$((failures + 1))
   }

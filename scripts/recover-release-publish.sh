@@ -25,29 +25,44 @@
 # commit, so the tree that publishes is the tree being published, and it refuses
 # a tag whose version is not the VERSION of the tree it runs on.
 #
+# This script is materialized from the workflow definition's tree, because a
+# release it recovers may predate it. The tree it acts on is the release tree -
+# the workspace, the commit the run stands on - and is never derived from this
+# script's own path. Its siblings (the state machine, the tag creator, the
+# publisher) travel with it from the definition tree; the facts it reads
+# (`VERSION`, `HEAD`) come from the release tree.
+#
 # Usage:
 #   scripts/recover-release-publish.sh <prerelease|stable> [tag]
-#     [--expected-commit <sha>] [--dry-run]
+#     [--expected-commit <sha>] [--release-tree <dir>] [--dry-run]
 #   scripts/recover-release-publish.sh --self-test
 #
 # RELEASE_COMMIT: the commit this run acts on, set by the publisher from the
 # workflow's resolved release commit (the `release_commit` dispatch input, or
 # the run head). `--expected-commit` overrides it; GITHUB_SHA is the fallback.
 #
+# RELEASE_RECOVERY_ACTION (written to $GITHUB_ENV when the step runs hosted): the
+# action this run took, so the publication-closure postcondition knows whether
+# the release that exists is the one this run published.
+#
 # Diagnostics go to stderr. Exit 0 when the release reached (or already had) the
 # published state; 1 when the state is refused or a recovery step failed.
 set -euo pipefail
-
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
-repo_root="$(pwd -P)"
 
 fail() {
   echo "recover-release-publish: FAIL ($*)" >&2
   exit 1
 }
 
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+release_tree="${RELEASE_TREE:-${GITHUB_WORKSPACE:-$(pwd -P)}}"
+if [[ ! -d "${release_tree}" ]]; then
+  fail "the release tree ${release_tree} is not a directory; pass --release-tree or set GITHUB_WORKSPACE"
+fi
+release_tree="$(cd "${release_tree}" && pwd -P)"
+
 usage() {
-  fail "usage: $0 <prerelease|stable> [tag] [--expected-commit <sha>] [--dry-run]"
+  fail "usage: $0 <prerelease|stable> [tag] [--expected-commit <sha>] [--release-tree <dir>] [--dry-run]"
 }
 
 is_rc_tag() {
@@ -62,7 +77,7 @@ is_stable_tag() {
 # observation and the real decision for the state, and prints the actions the
 # published run would take, without mutating a ref or a release.
 classify_state() {
-  scripts/classify-release-state.sh \
+  "${script_dir}/classify-release-state.sh" \
     --tag "${tag}" \
     --expected-commit "${expected_commit}" \
     --event-name "${event_name}" \
@@ -83,10 +98,25 @@ self_test() {
 set -euo pipefail
 case "$*" in
   *"release view"*)
+    if [[ "$*" == *"--json assets"* ]]; then
+      printf '%s\n' "${STUB_ASSETS}"
+      exit 0
+    fi
     case "${STUB_RELEASE}" in
       absent) echo "release not found" >&2; exit 1 ;;
       *) printf '%s\n' "${STUB_RELEASE}" ;;
     esac
+    ;;
+  *"release download"*)
+    download_dir=""
+    while [[ $# -gt 0 ]]; do
+      if [[ "$1" == "--dir" ]]; then
+        download_dir="${2:-}"
+        shift
+      fi
+      shift
+    done
+    printf '%s\n' "${STUB_MANIFEST}" >"${download_dir}/SHA256SUMS.txt"
     ;;
   *"git/ref/tags/"*)
     case "${STUB_TAG}" in
@@ -114,9 +144,9 @@ STUB
     fixture="${tmp}/${channel}"
     mkdir -p "${fixture}/scripts"
     printf '%s\n' "${version}" >"${fixture}/VERSION"
-    cp "${repo_root}/scripts/recover-release-publish.sh" "${fixture}/scripts/recover-release-publish.sh"
-    cp "${repo_root}/scripts/classify-release-state.sh" "${fixture}/scripts/classify-release-state.sh"
-    cp "${repo_root}/scripts/read-version.sh" "${fixture}/scripts/read-version.sh"
+    cp "${script_dir}/recover-release-publish.sh" "${fixture}/scripts/recover-release-publish.sh"
+    cp "${script_dir}/classify-release-state.sh" "${fixture}/scripts/classify-release-state.sh"
+    cp "${script_dir}/read-version.sh" "${fixture}/scripts/read-version.sh"
 
     # The recovery publishes the commit it stands on, so the fixture is a real
     # checkout and the expected commit is the commit it is on. A second commit
@@ -141,19 +171,30 @@ STUB
     later="$(git -C "${fixture}" rev-parse HEAD)"
     git -C "${fixture}" checkout -q "${expected}"
 
+    # A published release is classified against the build its own checksum
+    # sidecar records, so the fixture carries both.
+    wheel="apptheory-${version}-py3-none-any.whl"
+    published_assets="${wheel}"$'\n'"SHA256SUMS.txt"
+    published_manifest="0000000000000000000000000000000000000000000000000000000000000000  ${wheel}"
+
     run_dry() {
       local event="$1" release="$2" tag_state="$3"
+      local assets="${4:-${published_assets}}" manifest="${5:-${published_manifest}}"
       (
         cd "${fixture}"
         PATH="${tmp}/bin:${PATH}" \
           STUB_RELEASE="${release}" \
           STUB_TAG="${tag_state}" \
+          STUB_ASSETS="${assets}" \
+          STUB_MANIFEST="${manifest}" \
           GITHUB_EVENT_NAME="${event}" \
           GITHUB_SHA="${expected}" \
           RELEASE_COMMIT="${expected}" \
           GITHUB_REPOSITORY="theory-cloud/AppTheory" \
+          env -u GITHUB_WORKSPACE -u RELEASE_TREE -u GITHUB_ENV \
+          RELEASE_TREE="${fixture}" \
           bash scripts/recover-release-publish.sh "${channel}" "${expected_tag}" \
-            --expected-commit "${expected}" --dry-run
+            --expected-commit "${expected}" --release-tree "${fixture}" --dry-run
       )
     }
 
@@ -190,6 +231,14 @@ STUB
       run_dry push "${draft_release}" "${expected}"
     expect "published-verifies" 0 "state=published action=verify" \
       run_dry push "${published_release}" "${expected}"
+    # A published release that is not the build it published with is a named dead
+    # end: nothing can complete or correct an immutable release, so the recovery
+    # refuses instead of attempting a repair it could never perform.
+    expect "published-damaged-refuses-by-name" 1 "state=published-damaged action=refuse" \
+      run_dry push "${published_release}" "${expected}" "SHA256SUMS.txt"
+    expect "published-damaged-names-the-forward-recovery" 1 \
+      "recover forward by cutting a new version through the release train" \
+      run_dry push "${published_release}" "${expected}" "SHA256SUMS.txt"
     expect "nothing-needs-a-dispatch" 1 "state=nothing action=refuse" \
       run_dry push absent absent
     expect "nothing-creates-only-on-a-dispatch" 0 "would create the tag" \
@@ -214,7 +263,10 @@ STUB
           GITHUB_SHA="${later}" \
           RELEASE_COMMIT="${named}" \
           GITHUB_REPOSITORY="theory-cloud/AppTheory" \
-          bash scripts/recover-release-publish.sh "${channel}" "${expected_tag}" --dry-run
+          env -u GITHUB_WORKSPACE -u RELEASE_TREE -u GITHUB_ENV \
+          RELEASE_TREE="${fixture}" \
+          bash scripts/recover-release-publish.sh "${channel}" "${expected_tag}" \
+            --release-tree "${fixture}" --dry-run
       ) || status=$?
       git -C "${fixture}" checkout -q "${expected}" || true
       return "${status}"
@@ -237,8 +289,10 @@ STUB
       cd "${fixture}" && PATH="${tmp}/bin:${PATH}" STUB_RELEASE="${draft_release}" \
         STUB_TAG="${expected}" GITHUB_EVENT_NAME=push GITHUB_SHA="${expected}" \
         GITHUB_REPOSITORY="theory-cloud/AppTheory" \
+        env -u GITHUB_WORKSPACE -u RELEASE_TREE -u GITHUB_ENV \
+        RELEASE_TREE="${fixture}" \
         bash scripts/recover-release-publish.sh "${channel}" "v9.9.9" \
-          --expected-commit "${expected}" --dry-run 2>&1
+          --expected-commit "${expected}" --release-tree "${fixture}" --dry-run 2>&1
     )"
     status=$?
     set -e
@@ -256,7 +310,10 @@ STUB
       cd "${fixture}" && PATH="${tmp}/bin:${PATH}" STUB_RELEASE="${draft_release}" \
         STUB_TAG="${expected}" GITHUB_EVENT_NAME=push GITHUB_SHA="" \
         GITHUB_REPOSITORY="theory-cloud/AppTheory" \
-        bash scripts/recover-release-publish.sh "${channel}" "${expected_tag}" --dry-run 2>&1
+        env -u GITHUB_WORKSPACE -u RELEASE_TREE -u GITHUB_ENV \
+        RELEASE_TREE="${fixture}" \
+        bash scripts/recover-release-publish.sh "${channel}" "${expected_tag}" \
+          --release-tree "${fixture}" --dry-run 2>&1
     )"
     status=$?
     set -e
@@ -302,6 +359,10 @@ while [[ $# -gt 0 ]]; do
       expected_commit="${2:-}"
       shift 2
       ;;
+    --release-tree)
+      release_tree="${2:-}"
+      shift 2
+      ;;
     --dry-run)
       dry_run=true
       shift
@@ -323,7 +384,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-expected_tag="v$(./scripts/read-version.sh)"
+expected_tag="v$(cd "${release_tree}" && ./scripts/read-version.sh)"
 if [[ -z "${tag}" ]]; then
   tag="${expected_tag}"
 fi
@@ -351,7 +412,7 @@ expected_commit="$(printf '%s' "${expected_commit}" | tr 'A-Z' 'a-z')"
 # recovery dispatch the commit is named by the input and checked out by the job,
 # and this is what keeps the named commit and the checked-out tree from
 # diverging.
-if ! head_commit="$(git rev-parse HEAD 2>/dev/null)"; then
+if ! head_commit="$(git -C "${release_tree}" rev-parse HEAD 2>/dev/null)"; then
   fail "this is not a git checkout of ${expected_commit}; the recovery publishes the commit it stands on"
 fi
 head_commit="$(printf '%s' "${head_commit}" | tr 'A-Z' 'a-z')"
@@ -365,28 +426,42 @@ read -r state action <<<"${state_line}"
 
 echo "recover-release-publish: state=${state} action=${action} tag=${tag} commit=${expected_commit} channel=${channel}"
 
+# The publication-closure postcondition pairs the release that exists with the
+# templates that shipped. It has to know whether this run is the one that
+# published that release: `create` and `recover` publish it, `verify` only looks
+# at a release an earlier run published.
+if [[ -n "${GITHUB_ENV:-}" ]]; then
+  printf 'RELEASE_RECOVERY_ACTION=%s\n' "${action}" >>"${GITHUB_ENV}"
+fi
+
 case "${state} ${action}" in
   "published verify")
     if [[ "${dry_run}" == "true" ]]; then
       echo "recover-release-publish: DRY-RUN (state=published; would verify ${tag} immutable assets and both Go module refs, and mutate nothing)"
       exit 0
     fi
-    scripts/publish-release-assets.sh "${tag}"
+    "${script_dir}/publish-release-assets.sh" "${tag}" --release-tree "${release_tree}"
     ;;
   "draft recover")
     if [[ "${dry_run}" == "true" ]]; then
       echo "recover-release-publish: DRY-RUN (state=draft; would upload every missing asset of ${tag} with --clobber, verify the exact uploaded set, publish, and verify the closure)"
       exit 0
     fi
-    scripts/publish-release-assets.sh "${tag}"
+    "${script_dir}/publish-release-assets.sh" "${tag}" --release-tree "${release_tree}"
     ;;
   "nothing create")
     if [[ "${dry_run}" == "true" ]]; then
       echo "recover-release-publish: DRY-RUN (state=nothing; would create the tag ${tag} at ${expected_commit} create-only, then the draft, then upload and publish)"
       exit 0
     fi
-    scripts/publish-release-tag.sh "${tag}" "${expected_commit}"
-    scripts/publish-release-assets.sh "${tag}"
+    "${script_dir}/publish-release-tag.sh" "${tag}" "${expected_commit}" --release-tree "${release_tree}"
+    "${script_dir}/publish-release-assets.sh" "${tag}" --release-tree "${release_tree}"
+    ;;
+  "published-damaged refuse")
+    # The state machine already refused with the action named; this is the belt
+    # to its braces. A published release is immutable, so there is nothing here
+    # to repair and nothing is touched.
+    fail "state=published-damaged: ${tag} is published and its asset set is not the build it published with. A published GitHub Release cannot be completed or corrected, so this run publishes nothing: recover forward by cutting a new version through the release train"
     ;;
   *)
     # classify-release-state.sh already refused with the commits named; this is

@@ -18,9 +18,36 @@
 #
 # No state weakens a gate: the complete leg requires the published state whether
 # release-please created the release or the recovery did.
+#
+# Two trees. This script is materialized from the workflow definition's tree,
+# because a release it verifies may predate it; every fact it judges is a fact
+# about the release tree - the commit the run acts on - so it works there. The
+# release tree is the workspace, never this script's own path; the state machine
+# it consults travels with it from the definition tree.
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+release_tree="${RELEASE_TREE:-${GITHUB_WORKSPACE:-$(pwd -P)}}"
+
+args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --release-tree)
+      release_tree="${2:-}"
+      shift 2
+      ;;
+    *)
+      args+=("$1")
+      shift
+      ;;
+  esac
+done
+if [[ ! -d "${release_tree}" ]]; then
+  echo "release-publish-postcondition: FAIL (the release tree ${release_tree} is not a directory; pass --release-tree or set GITHUB_WORKSPACE)" >&2
+  exit 1
+fi
+cd "$(cd "${release_tree}" && pwd -P)"
+set -- "${args[@]}"
 
 # The recorded release merge for the state machine is the commit this run acts
 # on: a push's own commit, or the commit a recovery dispatch names and the job
@@ -37,7 +64,7 @@ classify_release_state() {
     commit="$(git rev-parse HEAD)"
   fi
 
-  scripts/classify-release-state.sh \
+  "${script_dir}/classify-release-state.sh" \
     --tag "${expected_tag}" \
     --expected-commit "${commit}" \
     --event-name "${recovery_event_name}" \
@@ -401,13 +428,15 @@ verify_release_pairing_postcondition() {
     return 0
   fi
 
-  # Pair only the release this run published. The closure runs in the tagged tree, so
-  # the shipped templates and the shipped asset belong to the same release, and
-  # require_created_tag has already pinned tag_name to the VERSION tag. Re-verifying a
-  # previously published release against a newer branch would fail on the
-  # known-unfixable v4.2.4 asset while the next version is still being prepared; that
-  # window is covered by scripts/verify-release-branch.sh on the next publish.
-  if [[ "${release_created}" != "true" ]]; then
+  # Pair every release this run published - the one release-please created and
+  # the one the recovery published - because the release that exists is then the
+  # release this run published. Only an already-published release this run merely
+  # verified is skipped: re-pairing a release from an earlier cycle against the
+  # current tree would report skew in a release nobody changed (the
+  # known-unfixable v4.2.4 asset), and that window is covered by
+  # scripts/verify-release-branch.sh on the next publish.
+  if [[ "${release_created}" != "true" ]] && [[ "${recovery_action:-}" != "recover" ]] &&
+    [[ "${recovery_action:-}" != "create" ]]; then
     return 0
   fi
 
@@ -676,6 +705,11 @@ channel="${1:-}"
 release_created="${2:-}"
 tag_name="${3:-}"
 phase="${4:-prepublish}"
+# The action the recovery took in this job (`recover`, `create`, `verify`, or
+# empty when the recover step did not run because release-please created the
+# release). It is how the closure knows whether the release that exists is the
+# one this run published.
+recovery_action="${RELEASE_RECOVERY_ACTION:-}"
 
 case "${channel}" in
   prerelease)

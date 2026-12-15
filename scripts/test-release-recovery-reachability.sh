@@ -40,6 +40,12 @@ cat >"${tmp}/bin/gh" <<'STUB'
 set -euo pipefail
 case "$*" in
   *"release view"*)
+    if [[ "$*" == *"--json assets"* ]]; then
+      # The published state is classified against the release's own checksum
+      # sidecar, so the stub reports the build record too.
+      printf '%s\n' "${STUB_ASSETS}"
+      exit 0
+    fi
     if [[ "$*" == *"--jq"* ]]; then
       # A jq-filtered projection is only ever published-state detection.
       case "${STUB_RELEASE}" in
@@ -65,6 +71,16 @@ case "$*" in
         printf '%s\n' "${STUB_RELEASE}"
         ;;
     esac
+    ;;
+  *"release download"*)
+    download_dir=""
+    for ((i = 1; i <= $#; i++)); do
+      if [[ "${!i}" == "--dir" ]]; then
+        j=$((i + 1))
+        download_dir="${!j}"
+      fi
+    done
+    printf '%s\n' "${STUB_MANIFEST}" >"${download_dir}/SHA256SUMS.txt"
     ;;
   *"git/ref/tags/"*)
     case "${STUB_TAG}" in
@@ -110,6 +126,11 @@ build_fixture() {
   cp "${repo_root}/scripts/verify-release-publish-postcondition.sh" \
     "${dir}/scripts/verify-release-publish-postcondition.sh"
 
+  # The two trees, in the fixture: the scripts above stand in for the definition
+  # tree's copies and the fixture is the release tree, named explicitly, so no
+  # fixture inherits the runner's workspace.
+  fixture_release_tree="${dir}"
+
   # A double for the Go module resolver: this control is about whether the
   # publisher's recovery is reachable, not about VCS resolution, which has its
   # own verifier and self-test.
@@ -142,11 +163,16 @@ run_postcondition() {
       STUB_RELEASE="${release}" \
       STUB_TAG="${tag_state}" \
       STUB_PUBLISHED="${published}" \
+      STUB_ASSETS="${STUB_ASSETS_OVERRIDE:-${published_assets}}" \
+      STUB_MANIFEST="${published_manifest}" \
       GITHUB_EVENT_NAME="${event}" \
       GITHUB_SHA="${expected}" \
       RELEASE_COMMIT="${expected}" \
       GITHUB_REPOSITORY="theory-cloud/AppTheory" \
-      bash scripts/verify-release-publish-postcondition.sh "${channel}" "false" "" "${phase}"
+      env -u GITHUB_WORKSPACE -u RELEASE_TREE -u RELEASE_RECOVERY_ACTION \
+      RELEASE_TREE="${dir}" \
+      bash scripts/verify-release-publish-postcondition.sh "${channel}" "false" "" "${phase}" \
+        --release-tree "${dir}"
   )
 }
 
@@ -196,6 +222,9 @@ run_lane() {
   # The state the stub reports belongs to this lane's commit.
   draft_release='{"isDraft":true,"isPrerelease":false,"targetCommitish":"'"${expected}"'"}'
   published_release='{"isDraft":false,"isPrerelease":true,"targetCommitish":"'"${expected}"'"}'
+  # A published release is classified against the build its own sidecar records.
+  published_assets="apptheory-${version}-py3-none-any.whl"$'\n'"SHA256SUMS.txt"
+  published_manifest="0000000000000000000000000000000000000000000000000000000000000000  apptheory-${version}-py3-none-any.whl"
 
   # 1. The draft state no longer fails before the recover step: the job reaches it.
   expect_exit "${channel} draft reaches the recover step" 0 "state=draft" \
@@ -242,7 +271,7 @@ run_lane() {
     fail "${channel} recover step must be conditioned on release_created != 'true'"
   elif [[ "${step_block}" == *"release_created == 'true'"* ]]; then
     fail "${channel} recover step must not be conditioned on release_created == 'true'"
-  elif [[ "${step_block}" != *"recover-release-publish.sh ${channel}"* ]]; then
+  elif [[ "${step_block}" != *"recover-release-publish.sh\" ${channel}"* ]]; then
     fail "${channel} recover step must act on the shared state machine"
   else
     pass "${channel} recover step is reachable and acts on the state machine"

@@ -28,24 +28,34 @@
 #
 # Usage:
 #   scripts/resolve-release-commit.sh --channel prerelease|stable \
-#     [--release-commit <sha>] [--head <sha>] [--event-name push|workflow_dispatch]
+#     [--release-commit <sha>] [--head <sha>] [--event-name push|workflow_dispatch] \
+#     [--release-tree <dir>]
 #   scripts/resolve-release-commit.sh --self-test
 #
 # Prints the release commit on stdout (lowercase, 40 characters). Diagnostics go
 # to stderr. Exit 1 for a malformed or unknown commit, for a push that names a
 # commit, or for a run head that is not a full commit.
+#
+# This script is materialized from the workflow definition's tree, which is not
+# the tree being released. The repository it validates the commit against is the
+# release tree - the workspace, passed as --release-tree or GITHUB_WORKSPACE -
+# and is never derived from this script's own path.
 set -euo pipefail
-
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
-repo_root="$(pwd -P)"
 
 fail() {
   echo "resolve-release-commit: FAIL ($*)" >&2
   exit 1
 }
 
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+release_tree="${RELEASE_TREE:-${GITHUB_WORKSPACE:-$(pwd -P)}}"
+if [[ ! -d "${release_tree}" ]]; then
+  fail "the release tree ${release_tree} is not a directory; pass --release-tree or set GITHUB_WORKSPACE"
+fi
+release_tree="$(cd "${release_tree}" && pwd -P)"
+
 usage() {
-  fail "usage: $0 --channel <prerelease|stable> [--release-commit <sha>] [--head <sha>] [--event-name <push|workflow_dispatch>]"
+  fail "usage: $0 --channel <prerelease|stable> [--release-commit <sha>] [--head <sha>] [--event-name <push|workflow_dispatch>] [--release-tree <dir>]"
 }
 
 lower() {
@@ -60,7 +70,7 @@ self_test() {
 
   fixture="${tmp}/repo"
   mkdir -p "${fixture}/scripts"
-  cp "${repo_root}/scripts/resolve-release-commit.sh" "${fixture}/scripts/resolve-release-commit.sh"
+  cp "${script_dir}/resolve-release-commit.sh" "${fixture}/scripts/resolve-release-commit.sh"
   printf '7.10.0-rc\n' >"${fixture}/VERSION"
 
   (
@@ -93,7 +103,8 @@ self_test() {
   resolve() {
     (
       cd "${fixture}"
-      env -u GITHUB_SHA -u GITHUB_EVENT_NAME -u GITHUB_REPOSITORY \
+      env -u GITHUB_SHA -u GITHUB_EVENT_NAME -u GITHUB_REPOSITORY -u GITHUB_WORKSPACE \
+        RELEASE_TREE="${fixture}" \
         bash scripts/resolve-release-commit.sh "$@"
     )
   }
@@ -200,6 +211,10 @@ while [[ $# -gt 0 ]]; do
       head_given=true
       shift 2
       ;;
+    --release-tree)
+      release_tree="${2:-}"
+      shift 2
+      ;;
     --event-name)
       event_name="${2:-}"
       shift 2
@@ -218,6 +233,13 @@ case "${channel}" in
   prerelease | stable) ;;
   *) usage ;;
 esac
+
+# A --release-tree on the command line wins over the environment, and is proven
+# to be a directory like the default.
+if [[ ! -d "${release_tree}" ]]; then
+  fail "the release tree ${release_tree} is not a directory; pass --release-tree or set GITHUB_WORKSPACE"
+fi
+release_tree="$(cd "${release_tree}" && pwd -P)"
 
 case "${event_name}" in
   push | workflow_dispatch) ;;
@@ -258,7 +280,7 @@ commit="$(lower "${commit}")"
 
 # The commit has to exist here: a dispatch may name a merge from an earlier
 # fetch, and the publisher can only publish a tree it can check out.
-if ! resolved="$(git rev-parse --verify --quiet "${commit}^{commit}" 2>/dev/null)"; then
+if ! resolved="$(git -C "${release_tree}" rev-parse --verify --quiet "${commit}^{commit}" 2>/dev/null)"; then
   if [[ -n "${release_commit}" ]]; then
     fail "release_commit ${commit} is not a commit in this repository; the ${channel} publisher only acts on the recorded release merge it can check out"
   fi

@@ -14,16 +14,26 @@
 # the answer is a new version through the release train, never a retag.
 #
 # Usage:
-#   scripts/publish-release-tag.sh <vX.Y.Z[-rc[.N]]> <recorded-release-merge-sha>
+#   scripts/publish-release-tag.sh <vX.Y.Z[-rc[.N]]> <recorded-release-merge-sha> \
+#     [--release-tree <dir>]
 #   scripts/publish-release-tag.sh --self-test
 #
 # Exit status: 0 when the tag exists at the requested commit (created now, or
 # already there). 1 for a malformed tag, an unknown or partial commit, or an
 # existing ref at another commit. Nothing else is printed on stdout.
+# This script is materialized from the workflow definition's tree and creation is
+# a fact about the release tree - the commit the run acts on, which is the object
+# the tag is created at. The release tree is the workspace, never this script's
+# own path.
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
-repo_root="$(pwd -P)"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+release_tree="${RELEASE_TREE:-${GITHUB_WORKSPACE:-$(pwd -P)}}"
+if [[ ! -d "${release_tree}" ]]; then
+  echo "release-tag: FAIL (the release tree ${release_tree} is not a directory; pass --release-tree or set GITHUB_WORKSPACE)" >&2
+  exit 1
+fi
+release_tree="$(cd "${release_tree}" && pwd -P)"
 
 fail() {
   echo "release-tag: FAIL ($*)" >&2
@@ -39,7 +49,7 @@ remote_ref_target() {
   local sha=""
   local peeled=""
 
-  if ! output="$(git ls-remote --tags "${remote}" "refs/tags/${tag}" "refs/tags/${tag}^{}" 2>&1)"; then
+  if ! output="$(git -C "${release_tree}" ls-remote --tags "${remote}" "refs/tags/${tag}" "refs/tags/${tag}^{}" 2>&1)"; then
     fail "the remote tag ${tag} could not be read from ${remote}: $(printf '%s' "${output}" | head -n 1)"
   fi
 
@@ -73,10 +83,10 @@ self_test() {
   git init -q "${work}"
   mkdir -p "${work}/scripts"
 
-  # The script resolves its repository from its own location, so the self-test
-  # runs a copy of this exact file inside the fixture repository: the code under
-  # test is byte-identical to the code the publisher runs.
-  cp "${repo_root}/scripts/publish-release-tag.sh" "${work}/scripts/publish-release-tag.sh"
+  # The self-test runs a copy of this exact file inside the fixture repository -
+  # the code under test is byte-identical to the code the publisher runs - and
+  # names the fixture as its release tree, never the runner's workspace.
+  cp "${script_dir}/publish-release-tag.sh" "${work}/scripts/publish-release-tag.sh"
 
   (
     cd "${work}"
@@ -100,7 +110,10 @@ self_test() {
 
     # 1. An absent tag is created at exactly the requested commit, and the
     #    remote ends up with that one new tag and nothing else.
-    publish_tag() { bash scripts/publish-release-tag.sh "$@"; }
+    publish_tag() {
+      env -u GITHUB_WORKSPACE -u RELEASE_TREE \
+        bash scripts/publish-release-tag.sh "$@" --release-tree "${work}"
+    }
 
     output="$(GIT_REMOTE="${remote}" publish_tag "v7.10.0-rc" "${source_commit}")"
     grep -Fq "CREATE (v7.10.0-rc -> ${source_commit})" <<<"${output}" || {
@@ -209,10 +222,27 @@ fi
 
 tag="${1:-}"
 target="${2:-}"
+shift 2 2>/dev/null || true
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --release-tree)
+      release_tree="${2:-}"
+      shift 2
+      ;;
+    *)
+      fail "usage: $0 <vX.Y.Z[-rc[.N]]> <recorded-release-merge-sha> [--release-tree <dir>]"
+      ;;
+  esac
+done
 
-if [[ -z "${tag}" || -z "${target}" || $# -ne 2 ]]; then
-  fail "usage: $0 <vX.Y.Z[-rc[.N]]> <recorded-release-merge-sha>"
+if [[ -z "${tag}" || -z "${target}" ]]; then
+  fail "usage: $0 <vX.Y.Z[-rc[.N]]> <recorded-release-merge-sha> [--release-tree <dir>]"
 fi
+
+if [[ ! -d "${release_tree}" ]]; then
+  fail "the release tree ${release_tree} is not a directory; pass --release-tree or set GITHUB_WORKSPACE"
+fi
+release_tree="$(cd "${release_tree}" && pwd -P)"
 
 if [[ ! "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc(\.[0-9]+)?)?$ ]]; then
   fail "${tag} is not a release tag (vX.Y.Z or vX.Y.Z-rc[.N]); refusing to create a ref for it"
@@ -223,7 +253,7 @@ if [[ ! "${target}" =~ ^[0-9a-fA-F]{40}$ ]]; then
 fi
 target="$(printf '%s' "${target}" | tr 'A-Z' 'a-z')"
 
-if ! resolved="$(git rev-parse --verify --quiet "${target}^{commit}" 2>/dev/null)"; then
+if ! resolved="$(git -C "${release_tree}" rev-parse --verify --quiet "${target}^{commit}" 2>/dev/null)"; then
   fail "${target} is not a commit in this checkout; fetch it before creating ${tag} at it"
 fi
 if [[ "${resolved}" != "${target}" ]]; then
@@ -245,7 +275,7 @@ fi
 
 # No --force, ever: git refuses to update an existing tag ref, so a concurrent
 # publisher can only win by writing this exact commit.
-if git push "${remote}" "${target}:refs/tags/${tag}" >/dev/null 2>&1; then
+if git -C "${release_tree}" push "${remote}" "${target}:refs/tags/${tag}" >/dev/null 2>&1; then
   echo "release-tag: CREATE (${tag} -> ${target})"
 else
   existing="$(remote_ref_target)"

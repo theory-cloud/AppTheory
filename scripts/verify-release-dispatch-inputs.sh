@@ -7,17 +7,24 @@
 # was never built from it, whatever the dispatch says - and each lane publishes
 # only its own tag shape.
 #
-# This runs on the checked-out tree, before release-please runs and before the
-# publisher's postcondition reads any release state, so a dispatch whose two
-# inputs disagree refuses by name and creates nothing. The VERSION is read with
-# scripts/read-version.sh, the one version reader: that file is a declared input
-# of the build gates, whose records are produced per environment, so it is not
-# modified to serve this - the comparison is made here instead, at the tree
-# whose version is being claimed.
+# This runs against the release tree - the commit the run acts on - before
+# release-please runs and before the publisher's postcondition reads any release
+# state, so a dispatch whose two inputs disagree refuses by name and creates
+# nothing. The VERSION is read with the release tree's own scripts/
+# read-version.sh, the one version reader: that file is a declared input of the
+# build gates, whose records are produced per environment, so it is not modified
+# to serve this - the comparison is made here instead, at the tree whose version
+# is being claimed.
+#
+# The script itself is materialized from the workflow definition's tree, which is
+# a different tree: the definition carries this publisher, the release commit
+# carries the VERSION. The release tree is therefore never derived from this
+# script's own path - it is the workspace, passed as --release-tree or
+# GITHUB_WORKSPACE.
 #
 # Usage:
 #   scripts/verify-release-dispatch-inputs.sh --channel prerelease|stable \
-#     [--tag-name <tag>]
+#     [--tag-name <tag>] [--release-tree <dir>]
 #   scripts/verify-release-dispatch-inputs.sh --self-test
 #
 # Prints the tag this run acts on (the input, or the tree's own tag when the
@@ -25,16 +32,20 @@
 # of another lane's shape.
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
-repo_root="$(pwd -P)"
-
 fail() {
   echo "release-dispatch-inputs: FAIL ($*)" >&2
   exit 1
 }
 
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+release_tree="${RELEASE_TREE:-${GITHUB_WORKSPACE:-$(pwd -P)}}"
+release_tree="$(cd "${release_tree}" 2>/dev/null && pwd -P)" || release_tree=""
+if [[ -z "${release_tree}" ]]; then
+  fail "the release tree is unknown; pass --release-tree or set GITHUB_WORKSPACE"
+fi
+
 usage() {
-  fail "usage: $0 --channel <prerelease|stable> [--tag-name <tag>]"
+  fail "usage: $0 --channel <prerelease|stable> [--tag-name <tag>] [--release-tree <dir>]"
 }
 
 is_rc_tag() {
@@ -48,7 +59,7 @@ is_stable_tag() {
 agree() {
   local channel="$1" tag_name="$2" expected_tag
 
-  if ! expected_tag="v$(./scripts/read-version.sh)"; then
+  if ! expected_tag="v$(cd "${release_tree}" && ./scripts/read-version.sh)"; then
     fail "the tree records no readable VERSION, so no tag can be reconciled with it"
   fi
 
@@ -108,10 +119,14 @@ self_test() {
     echo "release-dispatch-inputs: self-test ${label} PASS"
   }
 
+  # Every fixture owns its release tree explicitly: a self-test that inherits the
+  # runner\'s GITHUB_WORKSPACE would read the workspace\'s VERSION instead of the
+  # fixture\'s and pass locally while failing in CI.
   run_in() {
     local dir="$1"
     shift
-    ( cd "${dir}" && bash scripts/verify-release-dispatch-inputs.sh "$@" )
+    ( cd "${dir}" && env -u GITHUB_WORKSPACE -u RELEASE_TREE \
+      bash scripts/verify-release-dispatch-inputs.sh --release-tree "${dir}" "$@" )
   }
 
   for channel in prerelease stable; do
@@ -126,9 +141,9 @@ self_test() {
     tree="${tmp}/${channel}"
     mkdir -p "${tree}/scripts"
     printf '%s\n' "${version}" >"${tree}/VERSION"
-    cp "${repo_root}/scripts/verify-release-dispatch-inputs.sh" \
+    cp "${script_dir}/verify-release-dispatch-inputs.sh" \
       "${tree}/scripts/verify-release-dispatch-inputs.sh"
-    cp "${repo_root}/scripts/read-version.sh" "${tree}/scripts/read-version.sh"
+    cp "${script_dir}/read-version.sh" "${tree}/scripts/read-version.sh"
 
     # The two inputs agree with the tree the run checked out.
     expect "${channel} matching-tag-agrees" 0 "${tag}" \
@@ -157,11 +172,40 @@ self_test() {
   # A tree with no VERSION cannot carry any tag, so nothing is reconciled.
   bare="${tmp}/noversion"
   mkdir -p "${bare}/scripts"
-  cp "${repo_root}/scripts/verify-release-dispatch-inputs.sh" \
+  cp "${script_dir}/verify-release-dispatch-inputs.sh" \
     "${bare}/scripts/verify-release-dispatch-inputs.sh"
-  cp "${repo_root}/scripts/read-version.sh" "${bare}/scripts/read-version.sh"
+  cp "${script_dir}/read-version.sh" "${bare}/scripts/read-version.sh"
   expect "missing-version-refused" 1 "no readable VERSION" \
     run_in "${bare}" --channel prerelease --tag-name v7.10.0-rc
+
+  # Two trees: this script is materialized from the definition tree (whose
+  # VERSION is the workspace's, here 7.9.0) and the release it judges is another
+  # commit (here 7.10.0-rc). The tag is judged against the RELEASE tree's VERSION,
+  # so the release tree's tag agrees even though the definition tree records a
+  # different version - and a tag that matches only the definition tree refuses.
+  definition="${tmp}/definition"
+  mkdir -p "${definition}/scripts"
+  printf '7.9.0\n' >"${definition}/VERSION"
+  cp "${script_dir}/verify-release-dispatch-inputs.sh" \
+    "${definition}/scripts/verify-release-dispatch-inputs.sh"
+  cp "${script_dir}/read-version.sh" "${definition}/scripts/read-version.sh"
+
+  run_from_definition() {
+    local release_dir="$1"
+    shift
+    (
+      cd "${definition}" &&
+        env -u GITHUB_WORKSPACE -u RELEASE_TREE \
+          bash scripts/verify-release-dispatch-inputs.sh --release-tree "${release_dir}" "$@"
+    )
+  }
+
+  expect "definition-tree-runs-against-the-release-tree" 0 "v7.10.0-rc" \
+    run_from_definition "${tmp}/prerelease" --channel prerelease --tag-name v7.10.0-rc
+  expect "a-tag-only-the-definition-records-refuses" 1 "must agree" \
+    run_from_definition "${tmp}/prerelease" --channel prerelease --tag-name v7.9.0
+  expect "the-refusal-names-the-release-trees-version" 1 "records VERSION 7.10.0-rc" \
+    run_from_definition "${tmp}/prerelease" --channel prerelease --tag-name v7.9.0
 
   if ((failures > 0)); then
     echo "release-dispatch-inputs: self-test FAIL (${failures} case(s))" >&2
@@ -189,6 +233,10 @@ while [[ $# -gt 0 ]]; do
       tag_name="${2:-}"
       shift 2
       ;;
+    --release-tree)
+      release_tree="${2:-}"
+      shift 2
+      ;;
     --help | -h)
       sed -n '3,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
       exit 0
@@ -203,5 +251,10 @@ case "${channel}" in
   prerelease | stable) ;;
   *) usage ;;
 esac
+
+if [[ ! -d "${release_tree}" ]]; then
+  fail "the release tree ${release_tree} is not a directory; pass --release-tree or set GITHUB_WORKSPACE"
+fi
+release_tree="$(cd "${release_tree}" && pwd -P)"
 
 agree "${channel}" "${tag_name}"

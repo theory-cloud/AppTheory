@@ -1,10 +1,33 @@
 #!/usr/bin/env bash
 # Purpose: diagnose release-please state for release-branch incidents without mutating git or GitHub.
+#
+# This script is materialized from the workflow definition's tree and reads the
+# release tree - the commit the run acts on - for every fact it reports: its
+# VERSION, its release-please configuration and manifests. The release tree is
+# the workspace, never this script's own path.
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+release_tree="${RELEASE_TREE:-${GITHUB_WORKSPACE:-$(pwd -P)}}"
+args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --release-tree)
+      release_tree="${2:-}"
+      shift 2
+      ;;
+    *)
+      args+=("$1")
+      shift
+      ;;
+  esac
+done
+if [[ ! -d "${release_tree}" ]]; then
+  echo "diagnose-release-state: FAIL (the release tree ${release_tree} is not a directory; pass --release-tree or set GITHUB_WORKSPACE)" >&2
+  exit 1
+fi
+cd "$(cd "${release_tree}" && pwd -P)"
 
-python3 - "$@" <<'PY'
+python3 - "${args[@]}" <<'PY'
 from __future__ import annotations
 
 import argparse

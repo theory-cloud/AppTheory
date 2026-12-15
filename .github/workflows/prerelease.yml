@@ -67,6 +67,13 @@ jobs:
   # at when it names none - which is only that recorded merge until the branch
   # moves. An unreadable or ambiguous provenance response fails closed before any
   # release state is touched.
+  #
+  # This job stands on the definition tree - the head of the ref the run is at,
+  # which is the tree every release script comes from - and does not check the
+  # release commit out: the resolver and the phase classifier read no checkout,
+  # the classifier's proof is GitHub's commit-to-pull-request provenance for the
+  # named commit, and the publisher job below is the one that checks that commit
+  # out and publishes its tree.
   release-phase:
     runs-on: ubuntu-latest
     outputs:
@@ -77,6 +84,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+
+      # The named commit is fetched, never checked out: this job keeps standing on
+      # the definition tree, and a commit named from another branch's history is
+      # still proven below. A `git fetch` that cannot find it is not fatal here -
+      # the resolver refuses a commit this repository does not have, by name.
+      - name: Fetch the named release commit (release phase)
+        if: inputs.release_commit != ''
+        env:
+          RELEASE_COMMIT_INPUT: ${{ inputs.release_commit }}
+        run: git fetch --no-tags origin "${RELEASE_COMMIT_INPUT}" || true
 
       # Which commit this run acts on, decided before any release state is read:
       # the dispatch's `release_commit` when it names one, otherwise the run head.
@@ -91,7 +108,8 @@ jobs:
             --channel prerelease \
             --release-commit "${RELEASE_COMMIT_INPUT}" \
             --head "${GITHUB_SHA}" \
-            --event-name "${GITHUB_EVENT_NAME}")"
+            --event-name "${GITHUB_EVENT_NAME}" \
+            --release-tree "${GITHUB_WORKSPACE}")"
           echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
           {
             echo "### Release commit"
@@ -103,12 +121,8 @@ jobs:
             fi
           } >> "${GITHUB_STEP_SUMMARY}"
 
-      - name: Check out the release commit (release phase)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ steps.resolve.outputs.commit }}
-          fetch-depth: 0
-
+      # The proof is unchanged - GitHub's commit-to-pull-request provenance, at
+      # the commit the run acts on - and it reads no checkout.
       - name: Classify release phase
         id: classify
         env:
@@ -157,18 +171,97 @@ jobs:
           fi
           echo "release-preflight: publishing ${RELEASE_COMMIT}"
 
-      # The two inputs must agree, and the agreement is read on the tree that
-      # will publish: `tag_name` has to be the VERSION this commit records (and
-      # this lane's tag shape), or the run refuses by name here, before
-      # release-please runs and before any release state is read.
+      # --- the two trees ------------------------------------------------------
+      # A publication runs on two trees when the dispatch names a commit the
+      # dispatch ref has moved past, and on one tree - the same commit - when it
+      # does not, with the same steps in both cases.
+      #
+      #   definition tree   the head of the ref this run is at (`github.sha`).
+      #                     It supplies every release *script*: the agreement
+      #                     check, the workflow invariants, the state machine, the
+      #                     recovery, the tag creator, the publisher, both
+      #                     publication postconditions and the diagnose step. A
+      #                     release a recovery acts on may predate all of them -
+      #                     the merged RC at f2bedd64 has none of the scripts this
+      #                     repair added - so the publisher may not take its own
+      #                     code from the tree it is recovering.
+      #   release tree      the commit this run acts on, checked out above as the
+      #                     workspace. It supplies every *fact* about the release:
+      #                     `VERSION`, the release-please configuration and
+      #                     manifest, the records the evidence preflight verifies,
+      #                     the version-sync and supply-chain pins, `SOURCE_DATE_EPOCH`,
+      #                     the source that is built, the git object that receives
+      #                     the tags, and the assets that are published.
+      #
+      # The scripts are read out of the object database into `$RUNNER_TEMP`, never
+      # into the workspace: a second `actions/checkout` places its `path` inside
+      # the workspace, and the publisher's "the immutable source and nothing else"
+      # guard refuses a workspace that carries a file it did not check out - which
+      # is exactly the guarantee that keeps the build honest.
+      - name: Materialize the definition tree's release scripts (release preflight)
+        env:
+          DEFINITION_SHA: ${{ github.sha }}
+          RELEASE_COMMIT: ${{ needs.release-phase.outputs.commit }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${RUNNER_TEMP:-}" || "${RUNNER_TEMP}" != /* ]]; then
+            echo "release-preflight: FAIL (RUNNER_TEMP is [${RUNNER_TEMP:-<empty>}]; the definition tree's scripts live outside the workspace, so that path must be absolute)" >&2
+            exit 1
+          fi
+          definition_dir="${RUNNER_TEMP}/release-definition-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          case "${definition_dir}" in
+            "${GITHUB_WORKSPACE}" | "${GITHUB_WORKSPACE}"/*)
+              echo "release-preflight: FAIL (${definition_dir} is inside the release workspace; the publisher builds the immutable source and nothing else, so nothing may be added to it)" >&2
+              exit 1
+              ;;
+          esac
+          if [[ -e "${definition_dir}" ]]; then
+            echo "release-preflight: FAIL (${definition_dir} already exists; refusing to reuse a directory this run did not create)" >&2
+            exit 1
+          fi
+          # `github.sha` is the commit this run stands at, so its object is
+          # normally here already. It is fetched by name when it is not; a commit
+          # that cannot be materialized refuses by name below.
+          if ! git cat-file -e "${DEFINITION_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "${DEFINITION_SHA}" || true
+          fi
+          if ! git cat-file -e "${DEFINITION_SHA}^{commit}" 2>/dev/null; then
+            echo "release-preflight: FAIL (github.sha ${DEFINITION_SHA} is not a commit in this repository, so the definition tree's release scripts cannot be materialized)" >&2
+            exit 1
+          fi
+          mkdir -p "${definition_dir}"
+          git archive "${DEFINITION_SHA}" scripts .github/workflows | tar -x -C "${definition_dir}"
+          for required in resolve-release-commit.sh classify-release-phase.sh \
+            verify-release-dispatch-inputs.sh verify-release-publish-postcondition.sh \
+            classify-release-state.sh recover-release-publish.sh publish-release-assets.sh \
+            publish-release-tag.sh diagnose-release-state.sh verify-release-workflows.sh; do
+            if [[ ! -f "${definition_dir}/scripts/${required}" ]]; then
+              echo "release-preflight: FAIL (the definition tree ${DEFINITION_SHA} does not carry scripts/${required}; the publisher runs its release scripts from the definition tree)" >&2
+              exit 1
+            fi
+          done
+          echo "RELEASE_DEFINITION_DIR=${definition_dir}" >> "${GITHUB_ENV}"
+          {
+            echo "### The two trees"
+            echo ""
+            echo "Scripts from \`${DEFINITION_SHA}\` (\`$(git rev-parse "${DEFINITION_SHA}^{tree}")\`) - the head of \`${GITHUB_REF}\`."
+            echo "Release from \`${RELEASE_COMMIT}\` (\`$(git rev-parse HEAD^{tree})\`) - the commit this run acts on."
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      # The two inputs must agree, and the agreement is read on the release tree:
+      # `tag_name` has to be the VERSION this commit records (and this lane's tag
+      # shape), or the run refuses by name here, before release-please runs and
+      # before any release state is read. The version reader is the release
+      # tree's own.
       - name: Verify the dispatch inputs agree (release preflight)
         env:
           TAG_NAME_INPUT: ${{ inputs.tag_name }}
         run: |
           set -euo pipefail
-          tag="$(scripts/verify-release-dispatch-inputs.sh \
+          tag="$("${RELEASE_DEFINITION_DIR}/scripts/verify-release-dispatch-inputs.sh" \
             --channel prerelease \
-            --tag-name "${TAG_NAME_INPUT}")"
+            --tag-name "${TAG_NAME_INPUT}" \
+            --release-tree "${GITHUB_WORKSPACE}")"
           echo "release-preflight: this run acts on tag ${tag}"
 
       - name: Fetch main + premain (release preflight)
@@ -184,8 +277,11 @@ jobs:
         with:
           go-version: "1.27.5"
 
+      # The invariants are asserted against the workflow that is running - the
+      # definition tree's - so this is the definition tree's copy, reading the
+      # definition tree's workflows.
       - name: Verify release workflow invariants (release preflight)
-        run: bash scripts/verify-release-workflows.sh
+        run: bash "${RELEASE_DEFINITION_DIR}/scripts/verify-release-workflows.sh"
 
       - name: Set SOURCE_DATE_EPOCH (release preflight)
         run: echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
@@ -203,7 +299,9 @@ jobs:
 
       # A prerelease tag is a published release too, so the released tree's
       # reviewed records must be present and the dependency scan fresh before the
-      # tag exists (THE-3780 rows 04 and 68).
+      # tag exists (THE-3780 rows 04 and 68). This is the release tree's own
+      # evidence, verified by the release tree's own verifier - the records are a
+      # fact about the commit being published.
       - name: Verify the release commit's recorded evidence (release preflight)
         run: |
           set -euo pipefail
@@ -228,7 +326,9 @@ jobs:
           RELEASE_CREATED: ${{ steps.release.outputs.release_created }}
           TAG_NAME: ${{ steps.release.outputs.tag_name }}
           RELEASE_COMMIT: ${{ needs.release-phase.outputs.commit }}
-        run: scripts/verify-release-publish-postcondition.sh prerelease "${RELEASE_CREATED}" "${TAG_NAME}" prepublish
+        run: |
+          set -euo pipefail
+          "${RELEASE_DEFINITION_DIR}/scripts/verify-release-publish-postcondition.sh" prerelease "${RELEASE_CREATED}" "${TAG_NAME}" prepublish --release-tree "${GITHUB_WORKSPACE}"
 
       - name: Build, upload, and publish prerelease assets
         if: steps.release.outputs.release_created == 'true'
@@ -236,7 +336,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ steps.release.outputs.tag_name }}
           RELEASE_COMMIT: ${{ needs.release-phase.outputs.commit }}
-        run: scripts/publish-release-assets.sh "${TAG_NAME}"
+        run: |
+          set -euo pipefail
+          "${RELEASE_DEFINITION_DIR}/scripts/publish-release-assets.sh" "${TAG_NAME}" --release-tree "${GITHUB_WORKSPACE}"
 
       # Reachable in exactly the states a failed publication leaves: release
       # please creates the release only on the push that merges the release PR,
@@ -250,14 +352,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ inputs.tag_name || steps.release.outputs.tag_name }}
           RELEASE_COMMIT: ${{ needs.release-phase.outputs.commit }}
-        run: scripts/recover-release-publish.sh prerelease "${TAG_NAME}"
+        run: |
+          set -euo pipefail
+          "${RELEASE_DEFINITION_DIR}/scripts/recover-release-publish.sh" prerelease "${TAG_NAME}" --release-tree "${GITHUB_WORKSPACE}"
 
       - name: Verify prerelease publication closure
         env:
           RELEASE_CREATED: ${{ steps.release.outputs.release_created }}
           TAG_NAME: ${{ steps.release.outputs.tag_name }}
           RELEASE_COMMIT: ${{ needs.release-phase.outputs.commit }}
-        run: scripts/verify-release-publish-postcondition.sh prerelease "${RELEASE_CREATED}" "${TAG_NAME}" complete
+        run: |
+          set -euo pipefail
+          "${RELEASE_DEFINITION_DIR}/scripts/verify-release-publish-postcondition.sh" prerelease "${RELEASE_CREATED}" "${TAG_NAME}" complete --release-tree "${GITHUB_WORKSPACE}"
 
       - name: Diagnose failed prerelease state (read-only)
         if: failure()
@@ -271,4 +377,4 @@ jobs:
           fi
 
           export TAG_NAME
-          scripts/diagnose-release-state.sh --tag "${TAG_NAME}"
+          "${RELEASE_DEFINITION_DIR}/scripts/diagnose-release-state.sh" --tag "${TAG_NAME}" --release-tree "${GITHUB_WORKSPACE}"
