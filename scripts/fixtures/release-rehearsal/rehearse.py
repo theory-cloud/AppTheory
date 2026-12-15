@@ -1,0 +1,887 @@
+#!/usr/bin/env python3
+"""Rehearse the release lane's own steps against a stubbed GitHub.
+
+Why this exists
+---------------
+Every release of this repository broke, and each repair was verified by reading
+the workflow. Reading is not running: the publisher's steps meet GitHub for the
+first time in production, on a merge nobody can re-run cheaply. Run 49552765086
+is the proof - six steps invoked definition scripts with no GH_TOKEN, `gh`
+refused, the publication failed closed, and every control was green because no
+control executed the step that failed.
+
+So this program does the only thing that could have caught it: it takes the
+lane's steps out of the workflow file **byte for byte**, gives each step exactly
+the environment the workflow declares for it, and runs them against a stubbed
+GitHub. A step that is missing GH_TOKEN in the file is missing it here too, and
+`gh` answers with the same message it answers in production.
+
+What the cases cover
+--------------------
+A lane has one publication path and two ways to reach it, and the second is the
+one that strands releases:
+
+  ``push-release-merge``
+        The push that merges a release pull request. The release's commit *is*
+        the run's commit. This is the ordinary path, and it must keep working.
+
+  ``live-recovery-moved-head``
+        The live state this lane exists to recover: a merged release pull request
+        labelled ``autorelease: tagged``, no release and no tag, and a run commit
+        that is **not** the release pull request's merge commit. The recovery step
+        resets the label, Release Please re-creates the release bound to that merge
+        commit, and the lane must fill it - which it can only do by taking the
+        release commit from the release instead of from ``github.sha``. The
+        negative twins pin each proof that makes that safe:
+
+  ``draft-not-the-recorded-merge``        a draft whose target is not the recorded
+                                         release merge is refused by name.
+  ``draft-target-records-another-version`` a draft whose target's tree records a
+                                         different VERSION is refused by name.
+  ``label-reset-candidate-records-another-version``
+                                         a merged release pull request whose merge
+                                         commit records another version is refused
+                                         *before* the label is touched.
+
+Release Please's re-creation is emulated rather than run (it is an action, not a
+``run:`` block): when the recovery has reset the label and no release exists, the
+draft is created at that pull request's ``mergeCommit`` - which is what
+release-please does (``buildRelease`` sets the release's ``sha`` to the merged
+pull request's merge commit, ``createRelease`` posts it as ``target_commitish``).
+
+What is "a publish step"
+------------------------
+Any step whose ``run:`` block talks to GitHub, drives the publication, or decides
+which scripts act on the release: it names ``gh``, one of the publish-path
+scripts, or the materialization of this run's lane tree. That is a property of the
+step, not a list of names, so this keeps working when a step is renamed - and it
+selects the old lane's steps too, which is what lets the same program fail on the
+commit that shipped the bug and pass on the commit that fixes it.
+
+Excluded by construction: the asset build. It is not a publish step, it needs the
+full toolchain, and it is covered by the deterministic-builds gate. Its *guard* -
+proof that the tree about to be published is the release tree standing on the
+release commit - is ``scripts/verify-release-tree.sh``, it runs in seconds, and it
+is rehearsed here; the lane puts the build in its own job so the publish job is
+exactly the publish path.
+
+Two trees
+----------
+The steps run the way the runner runs them: each job gets its own workspace and
+its own ``github.workspace``. ``release-please`` stands on this run's tree (scripts
+and the manifest); ``build-assets`` and ``publish`` stand on the release tree (the
+commit the release is bound to). ``RELEASE_DEFINITION_DIR`` is materialized by the
+lane's own step, exactly as in production, and read back from ``GITHUB_ENV``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+# A step is part of the publish path when its command reaches release state, or
+# decides which code does.
+PUBLISH_STEP_PATTERNS = (
+    r"\bgh\b",
+    r"publish-draft-release-assets\.sh",
+    r"publish-release-assets\.sh",
+    r"verify-release-draft-target\.sh",
+    r"verify-published-release-tag\.sh",
+    r"verify-release-publish-postcondition\.sh",
+    r"recover-release-publish\.sh",
+    r"publish-go-module-tags\.sh",
+    r"verify-go-module-tags\.sh",
+    r"verify-release-tree\.sh",
+    # The materialization step decides which scripts act on the release, so a
+    # rehearsal that skipped it would run whatever happened to be on the path.
+    r"release-lane-",
+)
+
+STUB_SUBSTITUTIONS = {
+    "secrets.GITHUB_TOKEN": "fixture-token",
+    "github.token": "fixture-token",
+}
+
+# The jobs whose workspace is the release tree rather than this run's tree.
+RELEASE_TREE_JOBS = ("build-assets", "publish", "pages-dispatch")
+
+# The cases, in the order they run. Each names the state a release is in, the
+# commit the release pull request records as its merge, and what the lane must do.
+CASES = (
+    {
+        "name": "push-release-merge",
+        "what": "the push that merges a release pull request: the release's commit is this run's commit",
+        "release_present": True,
+        "draft_target": "run",
+        "recorded_merge": "run",
+        "recorded_merge_version": "same",
+        "pr_label": "autorelease: tagged",
+        "expect": "pass",
+        "expect_label_reset": False,
+        "expect_release_commit_differs_from_run": False,
+    },
+    {
+        "name": "live-recovery-moved-head",
+        "what": "the live state: merged and tagged release PR, no release, no tag, run commit != the release PR's merge commit",
+        "release_present": False,
+        "draft_target": None,
+        "recorded_merge": "recorded",
+        "recorded_merge_version": "same",
+        "pr_label": "autorelease: tagged",
+        "expect": "pass",
+        "expect_label_reset": True,
+        "expect_release_commit_differs_from_run": True,
+    },
+    {
+        "name": "draft-not-the-recorded-merge",
+        "what": "a draft whose target is not the recorded release merge",
+        "release_present": True,
+        "draft_target": "foreign",
+        "recorded_merge": "recorded",
+        "recorded_merge_version": "same",
+        "pr_label": "autorelease: tagged",
+        "expect": "fail",
+        "needle": "refusing to act on a commit that is not the release merge",
+        "expect_label_reset": False,
+    },
+    {
+        "name": "draft-target-records-another-version",
+        "what": "a draft whose target's tree records a different VERSION",
+        "release_present": True,
+        "draft_target": "other-version",
+        "recorded_merge": "recorded",
+        "recorded_merge_version": "same",
+        "pr_label": "autorelease: tagged",
+        "expect": "fail",
+        "needle": "records VERSION",
+        "expect_label_reset": False,
+    },
+    {
+        "name": "label-reset-candidate-records-another-version",
+        "what": "a merged release PR whose merge commit records another version: refused before the label is touched",
+        "release_present": False,
+        "draft_target": None,
+        "recorded_merge": "other-version",
+        "recorded_merge_version": "other",
+        "pr_label": "autorelease: tagged",
+        "expect": "fail",
+        "needle": "refusing to reset the label of a PR whose merge commit would be tagged",
+        "expect_label_reset": False,
+    },
+)
+
+failures: list[str] = []
+
+
+def fail(message: str) -> None:
+    failures.append(message)
+    sys.stderr.write(f"release-rehearsal: FAIL ({message})\n")
+
+
+def note(message: str) -> None:
+    print(f"release-rehearsal: {message}")
+
+
+def git(repo: pathlib.Path, *args: str, stdin: str | None = None, env: dict | None = None) -> str:
+    completed = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+    return completed.stdout.strip()
+
+
+def parse_steps(workflow_path: pathlib.Path) -> list[dict]:
+    """Every step of the workflow, with its job, its env, its id and its run block.
+
+    Parsed by hand rather than with a YAML library because the run blocks are
+    what must be reproduced exactly, and a YAML round-trip would normalise them.
+    """
+    lines = workflow_path.read_text(encoding="utf-8").splitlines()
+    steps: list[dict] = []
+    current: dict | None = None
+    job = ""
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+
+        job_match = re.match(r"^  ([A-Za-z0-9_-]+):[ \t]*$", line)
+        if job_match and not line.startswith("      "):
+            job = job_match.group(1)
+            index += 1
+            continue
+
+        match = re.match(r"^      - name: (.+)$", line)
+        if match:
+            if current is not None:
+                steps.append(current)
+            current = {"job": job, "name": match.group(1).strip(), "env": {}, "run": "", "if": "", "id": ""}
+            index += 1
+            continue
+        if current is None:
+            index += 1
+            continue
+
+        if re.match(r"^        if: (.+)$", line):
+            current["if"] = line.split("if:", 1)[1].strip()
+            index += 1
+            continue
+
+        if re.match(r"^        id: (.+)$", line):
+            current["id"] = line.split("id:", 1)[1].strip()
+            index += 1
+            continue
+
+        if re.match(r"^        run:", line):
+            first = line.split("run:", 1)[1].strip()
+            if first and first != "|":
+                current["run"] = first + "\n"
+                index += 1
+                continue
+            body = []
+            index += 1
+            while index < len(lines):
+                body_line = lines[index]
+                if body_line.strip() and not body_line.startswith("          "):
+                    break
+                body.append(body_line[10:] if len(body_line) >= 10 else "")
+                index += 1
+            while body and not body[-1].strip():
+                body.pop()
+            current["run"] = "\n".join(body) + "\n"
+            continue
+
+        if re.match(r"^        env:$", line):
+            index += 1
+            while index < len(lines):
+                env_line = lines[index]
+                env_match = re.match(r"^          ([A-Za-z_][A-Za-z0-9_]*): (.*)$", env_line)
+                if not env_match:
+                    break
+                current["env"][env_match.group(1)] = env_match.group(2).strip()
+                index += 1
+            continue
+
+        if re.match(r"^      - ", line) and current is not None:
+            steps.append(current)
+            current = None
+            continue
+        if re.match(r"^  [A-Za-z0-9_-]+:", line) and current is not None:
+            steps.append(current)
+            current = None
+            continue
+        index += 1
+
+    if current is not None:
+        steps.append(current)
+    return steps
+
+
+def is_publish_step(step: dict) -> bool:
+    body = step.get("run", "")
+    if not body.strip():
+        return False
+    return any(re.search(pattern, body) for pattern in PUBLISH_STEP_PATTERNS)
+
+
+def substitute(text: str, context: dict) -> str:
+    """Resolve the expressions a runner resolves before the shell sees them."""
+
+    def replace(match: re.Match[str]) -> str:
+        expression = match.group(1).strip()
+        if expression in STUB_SUBSTITUTIONS:
+            return STUB_SUBSTITUTIONS[expression]
+        if expression in context:
+            return str(context[expression])
+        return f"__UNRESOLVED__{expression}"
+
+    return re.sub(r"\$\{\{\s*(.+?)\s*\}\}", replace, text)
+
+
+def evaluate_if(expression: str, context: dict) -> bool:
+    """Evaluate the `if:` forms the lanes use; refuse anything else."""
+    if not expression:
+        return True
+    resolved = substitute(expression, context).strip()
+    # A workflow `if:` may be bare (`steps.release.outputs.release_created ==
+    # 'true'`) or wrapped in `${{ }}`. Both name the same value, so resolve the
+    # bare form here; longest key first so one key cannot shadow another.
+    for key in sorted(context, key=len, reverse=True):
+        resolved = resolved.replace(key, str(context[key]))
+    clauses = [clause.strip() for clause in resolved.split("&&")]
+    result = True
+    for clause in clauses:
+        match = re.match(r"^(.*?)\s*==\s*'([^']*)'$", clause)
+        if match:
+            result = result and (match.group(1).strip() == match.group(2))
+            continue
+        match = re.match(r"^(.*?)\s*!=\s*'([^']*)'$", clause)
+        if match:
+            result = result and (match.group(1).strip() != match.group(2))
+            continue
+        raise SystemExit(
+            f"release-rehearsal: FAIL (cannot evaluate if: {expression!r}; a condition this program "
+            "cannot evaluate must fail rather than be assumed true)"
+        )
+    return result
+
+
+def sha256(path: pathlib.Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def build_fixture_dist(dist: pathlib.Path, python_version: str) -> list[str]:
+    """The seven-asset release set, at the names the build produces."""
+    dist.mkdir(parents=True, exist_ok=True)
+    names = [
+        f"theory-cloud-apptheory-{python_version}.tgz",
+        f"theory-cloud-apptheory-cdk-{python_version}.tgz",
+        f"apptheory-{python_version}.tar.gz",
+        f"apptheory-cdk-{python_version}.tar.gz",
+        f"apptheory-{python_version}-py3-none-any.whl",
+        f"apptheory_cdk-{python_version}-py3-none-any.whl",
+    ]
+    for name in names:
+        (dist / name).write_text(f"rehearsal fixture: {name}\n", encoding="utf-8")
+    (dist / "RELEASE_NOTES.md").write_text("rehearsal notes\n", encoding="utf-8")
+    # The checksum file is generated from the fixture assets, exactly as the
+    # build script generates it, so a byte comparison downstream is meaningful.
+    listing = sorted(path.name for path in dist.iterdir() if path.name not in {"SHA256SUMS.txt", "RELEASE_NOTES.md"})
+    lines = [f"{sha256(dist / name)}  {name}" for name in listing]
+    (dist / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return sorted(listing + ["SHA256SUMS.txt"])
+
+
+def make_commit(repo: pathlib.Path, tree_commit: str, role: str, version: str | None, holder: pathlib.Path) -> str:
+    """A commit with the release tree's content and its own identity.
+
+    A release pull request's merge commit carries the content Release Please
+    versioned, and its identity is not the head any later run stands at. This
+    builds exactly that: the same tree, a different commit - and, when asked, a
+    tree whose VERSION records something else, for the twin that proves the
+    version proof refuses it.
+    """
+    tree = git(repo, "rev-parse", f"{tree_commit}^{{tree}}")
+    parent = git(repo, "rev-parse", f"{tree_commit}^")
+    if version is not None:
+        blob = git(repo, "hash-object", "-w", "--stdin", stdin=f"{version}\n")
+        index_file = holder / f"index-{role}"
+        if index_file.exists():
+            index_file.unlink()
+        env = dict(os.environ)
+        env["GIT_INDEX_FILE"] = str(index_file)
+        git(repo, "read-tree", tree, env=env)
+        git(repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},VERSION", env=env)
+        tree = git(repo, "write-tree", env=env)
+        index_file.unlink()
+    commit = git(
+        repo,
+        "-c",
+        "user.name=Release Rehearsal",
+        "-c",
+        "user.email=release-rehearsal@example.invalid",
+        "commit-tree",
+        tree,
+        "-p",
+        parent,
+        "-m",
+        f"fix(rehearsal): the recorded release merge ({role})",
+    )
+    git(repo, "update-ref", f"refs/heads/rehearsal/{role}", commit)
+    return commit
+
+
+def read_env_file(path: pathlib.Path) -> dict:
+    values = {}
+    if not path.exists():
+        return values
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value
+    return values
+
+
+def apply_release_please(state: dict, tag: str, version: str) -> bool:
+    """Release Please's re-creation, as the stub applies it.
+
+    It acts only when the recovery has left a merged release pull request labelled
+    `autorelease: pending` and no release exists for the version - exactly the
+    condition release-please acts on - and it binds the release to that pull
+    request's merge commit, which is what `buildRelease` and `createRelease` do.
+    """
+    if tag in state.get("releases", {}):
+        return False
+    for pull in state.get("pull_requests", []):
+        if "autorelease: pending" not in pull.get("labels", []):
+            continue
+        merge = pull.get("mergeCommit") or {}
+        oid = merge.get("oid", "") if isinstance(merge, dict) else str(merge)
+        if not oid:
+            continue
+        state.setdefault("releases", {})[tag] = {
+            "tagName": tag,
+            "isDraft": True,
+            "isPrerelease": "-rc" in tag,
+            "targetCommitish": oid,
+            "url": f"https://example.invalid/{tag}",
+            "assets": {},
+        }
+        state.setdefault("history", []).append(
+            {"op": "release-please-create", "tag": tag, "target": oid, "version": version}
+        )
+        return True
+    return False
+
+
+def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_commit: str, version: str, tag: str) -> bool:
+    """Run one case end to end. Returns True when the case behaved as declared."""
+    holder = pathlib.Path(tempfile.mkdtemp(prefix=f"release-rehearsal-{case['name']}."))
+    try:
+        # A checkout of the tree under test: its workflow, its scripts, its
+        # version. Nothing is taken from the working tree, so rehearsing an old
+        # commit rehearses that commit's lane rather than today's.
+        definition_tree = holder / "tree"
+        subprocess.run(
+            ["git", "clone", "--quiet", "--no-hardlinks", "--shared", str(repo_root), str(definition_tree)],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(definition_tree), "checkout", "--quiet", "--detach", tree_commit], check=True
+        )
+
+        # The commits this case needs: the recorded release merge, a commit that is
+        # not it, and a commit whose tree records another version.
+        recorded_merge = make_commit(definition_tree, tree_commit, "recorded", None, holder)
+        foreign = make_commit(definition_tree, tree_commit, "foreign", None, holder)
+        other_version = make_commit(
+            definition_tree, tree_commit, "other-version", f"{version}-rehearsal-other", holder
+        )
+        commits = {
+            "run": tree_commit,
+            "recorded": recorded_merge,
+            "foreign": foreign,
+            "other-version": other_version,
+        }
+        release_commit = commits[case["recorded_merge"] if case["recorded_merge"] != "run" else "run"]
+
+        # The release tree: the commit the release is bound to, checked out for the
+        # jobs that stand on it. In production `actions/checkout` does this; here it
+        # is a clone of the same fixture at the same commit.
+        release_tree = holder / "release-tree"
+        subprocess.run(
+            [
+                "git",
+                "clone",
+                "--quiet",
+                "--no-hardlinks",
+                "--shared",
+                str(definition_tree),
+                str(release_tree),
+            ],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(release_tree), "checkout", "--quiet", "--detach", release_commit], check=True
+        )
+
+        workflow_path = definition_tree / workflow_rel
+        if not workflow_path.is_file():
+            fail(f"{workflow_rel} is not in {tree_commit}")
+            return False
+
+        state_path = holder / "gh-state.json"
+        pr_number = 1422
+        label = case["pr_label"]
+        state = {
+            "releases": {},
+            "pull_requests": [
+                {
+                    "number": pr_number,
+                    "title": f"fix({'premain' if args.channel == 'prerelease' else 'main'}): release {version}",
+                    "state": "MERGED",
+                    "baseRefName": "premain" if args.channel == "prerelease" else "main",
+                    "labels": [label],
+                    "mergeCommit": {"oid": release_commit},
+                }
+            ],
+            "history": [],
+        }
+        if case["release_present"]:
+            target = commits[case["draft_target"]]
+            state["releases"][tag] = {
+                "tagName": tag,
+                "isDraft": True,
+                "isPrerelease": "-rc" in tag,
+                "targetCommitish": target,
+                "url": f"https://example.invalid/{tag}",
+                "assets": {},
+            }
+        state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+        # A sandboxed origin. The lane's module-tag step PUSHES refs to `origin`,
+        # so an origin that pointed at the real repository would create real tags
+        # from a pull request. The fixture gets its own bare remote and nothing
+        # else: the rehearsal can then exercise tag creation honestly and cannot
+        # reach the host's repository.
+        origin = holder / "origin.git"
+        subprocess.run(["git", "init", "--quiet", "--bare", str(origin)], check=True)
+        for tree in (definition_tree, release_tree):
+            subprocess.run(["git", "-C", str(tree), "remote", "set-url", "origin", str(origin)], check=True)
+            for ref in ("refs/heads/main", "refs/heads/premain"):
+                subprocess.run(
+                    ["git", "-C", str(tree), "push", "--quiet", "--force", "origin", f"{tree_commit}:{ref}"],
+                    check=False,
+                )
+            subprocess.run(["git", "-C", str(tree), "fetch", "--quiet", "--tags", "origin"], check=False)
+            # The clone carries the repository's real tags, including the tag this
+            # rehearsal is about to create. A tag the lane creates must be fresh
+            # here, or the create-only check correctly refuses it as a moved ref.
+            existing_tags = subprocess.run(
+                ["git", "-C", str(tree), "tag", "-l"], capture_output=True, text=True
+            ).stdout.split()
+            if existing_tags:
+                subprocess.run(["git", "-C", str(tree), "tag", "-d", *existing_tags], capture_output=True, check=False)
+
+        stub_dir = holder / "bin"
+        stub_dir.mkdir()
+        stub = stub_dir / "gh"
+        shutil.copy2(repo_root / "scripts/fixtures/release-rehearsal/stub-gh", stub)
+        stub.chmod(0o755)
+        stub_go = stub_dir / "go"
+        shutil.copy2(repo_root / "scripts/fixtures/release-rehearsal/stub-go", stub_go)
+        stub_go.chmod(0o755)
+
+        context = {
+            "steps.release.outputs.tag_name": tag,
+            "steps.release.outputs.release_created": "false",
+            "steps.release.outputs.version": version,
+            "needs.release-please.outputs.tag_name": tag,
+            "needs.release-please.outputs.tag": tag,
+            "needs.release-please.outputs.release_created": "false",
+            "needs.release-please.outputs.version": version,
+            "github.repository": "theory-cloud/AppTheory",
+            "github.sha": tree_commit,
+            "github.ref": f"refs/heads/{'premain' if args.channel == 'prerelease' else 'main'}",
+            "github.event_name": "push",
+        }
+
+        steps = [step for step in parse_steps(workflow_path) if is_publish_step(step)]
+        if not steps:
+            fail(f"no publish step found in {workflow_rel} at {tree_commit}; the rehearsal would prove nothing")
+            return False
+
+        # The lane must actually publish through the small script: a rehearsal
+        # that ran only postconditions would pass while nothing filled the draft.
+        publishes = [
+            step
+            for step in steps
+            if re.search(r"publish-draft-release-assets\.sh|publish-release-assets\.sh|publish-go-module-tags\.sh", step.get("run", ""))
+        ]
+        if not publishes:
+            fail(f"{workflow_rel} at {tree_commit} has no step that publishes; nothing would be filled")
+
+        note(f"[{case['name']}] {len(steps)} publish step(s) from {workflow_rel} at {tree_commit}")
+        note(f"[{case['name']}] {case['what']}")
+
+        python_version = re.sub(r"-rc$", "-rc.0", version).replace("-rc.", "rc").replace("-", "")
+        dist = release_tree / "dist"
+        dist_names: list[str] = []
+        dist_ready = False
+
+        runner_env = {
+            "PATH": f"{stub_dir}:{os.environ.get('PATH', '')}",
+            "HOME": str(holder / "home"),
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_REPOSITORY": "theory-cloud/AppTheory",
+            "GITHUB_SHA": tree_commit,
+            "GITHUB_REF": context["github.ref"],
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_RUN_ID": "1000",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "RUNNER_TEMP": str(holder / "runner-temp"),
+            "STUB_GH_STATE": str(state_path),
+            "GH_BIN": str(stub),
+            # The module-tag step proves resolution through the Go proxy, which a
+            # pull request cannot reach. The stub answers the one command that step
+            # issues, with the commit this run pushed into the sandboxed origin.
+            "STUB_GO_COMMIT": release_commit,
+            "GO_MODULE_PROBE_ATTEMPTS": "1",
+            "GO_MODULE_PROBE_DELAY_SECONDS": "0",
+            # The transient retry is a production behaviour, not a wait to sit
+            # through: the delay is zero here and the retries still happen.
+            "GH_RETRY_DELAY_SECONDS": "0",
+            "TZ": "UTC",
+        }
+        (holder / "home").mkdir()
+        (holder / "runner-temp").mkdir()
+        context["github.workspace"] = str(release_tree)
+
+        failed_step = ""
+        failure_text = ""
+        ran = 0
+        for step in steps:
+            job = step.get("job", "")
+            workspace = release_tree if job in RELEASE_TREE_JOBS else definition_tree
+            # The asset artifact: the build job uploads it and the publish job
+            # downloads it, which the runner moves between jobs. Here it is built
+            # once, when the first step of a release-tree job that consumes it runs.
+            if job == "publish" and not dist_ready:
+                dist_names = build_fixture_dist(dist, python_version)
+                dist_ready = True
+
+            if not evaluate_if(step.get("if", ""), context):
+                note(f"[{case['name']}] skip {step['name']!r} (its if: is false)")
+                continue
+
+            step_env = dict(runner_env)
+            step_env["GITHUB_WORKSPACE"] = str(workspace)
+            step_env["GITHUB_JOB"] = job
+            summary = holder / f"summary-{ran}"
+            env_file = holder / f"env-{ran}"
+            output_file = holder / f"output-{ran}"
+            for path in (summary, env_file, output_file):
+                path.write_text("", encoding="utf-8")
+            step_env["GITHUB_STEP_SUMMARY"] = str(summary)
+            step_env["GITHUB_ENV"] = str(env_file)
+            step_env["GITHUB_OUTPUT"] = str(output_file)
+            for key, value in step.get("env", {}).items():
+                step_env[key] = substitute(value, context)
+
+            script = substitute(step["run"], context)
+            if "__UNRESOLVED__" in script:
+                fail(f"step {step['name']!r} uses an expression the rehearsal cannot resolve: {script}")
+                continue
+
+            note(f"[{case['name']}] run  {step['name']!r}")
+            completed = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+                cwd=str(workspace),
+                env=step_env,
+                capture_output=True,
+                text=True,
+            )
+            ran += 1
+
+            # The runner applies what a step wrote to GITHUB_ENV and GITHUB_OUTPUT
+            # before the next step starts. So does this.
+            runner_env.update(read_env_file(env_file))
+            for key, value in read_env_file(output_file).items():
+                context[f"steps.{step.get('id')}.outputs.{key}"] = value
+                if step.get("id") in {"release", "name_release"}:
+                    context[f"needs.release-please.outputs.{key}"] = value
+
+            # Release Please is an action, not a `run:` block, so its effect is
+            # applied where the runner would apply it: after the steps that precede
+            # it, on the state they leave.
+            current_state = json.loads(state_path.read_text(encoding="utf-8"))
+            if apply_release_please(current_state, tag, version):
+                state_path.write_text(json.dumps(current_state, indent=2), encoding="utf-8")
+                context["steps.release.outputs.release_created"] = "true"
+                context["needs.release-please.outputs.release_created"] = "true"
+                note(f"[{case['name']}] release-please re-created {tag} at the recorded merge commit")
+
+            if completed.returncode != 0:
+                failed_step = step["name"]
+                combined = "\n".join(part for part in (completed.stdout, completed.stderr) if part).strip()
+                failure_text = combined
+                tail = "\n".join(combined.splitlines()[-12:]) if combined else "<no output>"
+                # Name the cause when it is the one that broke every release: a
+                # step that runs a script reading GitHub state without a token.
+                if "set the GH_TOKEN environment variable" in combined:
+                    fail(
+                        f"[{case['name']}] step {step['name']!r} failed (exit {completed.returncode}) because it runs a "
+                        "script that reads release state with no GH_TOKEN; the workflow must declare "
+                        f"GH_TOKEN for this step.\n{tail}"
+                    )
+                else:
+                    note(f"[{case['name']}] step {step['name']!r} exited {completed.returncode}")
+                break
+
+        final_state = json.loads(state_path.read_text(encoding="utf-8"))
+        final = final_state.get("releases", {}).get(tag)
+        label_edits = [entry for entry in final_state.get("history", []) if entry.get("op") == "pr-edit"]
+
+        if case["expect"] == "fail":
+            if not failed_step:
+                fail(
+                    f"[{case['name']}] the lane published this case, and it must have refused it; "
+                    f"{case['what']}"
+                )
+                return False
+            if case["needle"] not in failure_text:
+                fail(
+                    f"[{case['name']}] step {failed_step!r} failed without the refusal that names the fault "
+                    f"({case['needle']!r}):\n{failure_text[-800:]}"
+                )
+                return False
+            if bool(label_edits) != case["expect_label_reset"]:
+                fail(
+                    f"[{case['name']}] the label was "
+                    f"{'reset' if label_edits else 'left alone'} and this case requires it to be "
+                    f"{'reset' if case['expect_label_reset'] else 'left alone'}"
+                )
+                return False
+            if case["expect_label_reset"] is False and final is not None and final.get("isDraft") is False:
+                fail(f"[{case['name']}] a refused case published {tag}")
+                return False
+            note(f"[{case['name']}] PASS (refused by name at {failed_step!r}, which is what this case exists to prove)")
+            return True
+
+        if failed_step:
+            fail(f"[{case['name']}] step {failed_step!r} failed:\n{failure_text[-1500:]}")
+            return False
+
+        # The end state, read from the stub's own records rather than assumed.
+        if final is None:
+            fail(f"[{case['name']}] the rehearsal ran {ran} step(s) but no release {tag} exists")
+            return False
+        if final.get("isDraft") is not False:
+            fail(f"[{case['name']}] the rehearsal ran {ran} step(s) but {tag} is still a draft; the lane did not publish")
+            return False
+        resolved_target = final.get("targetCommitish")
+        if resolved_target != release_commit:
+            fail(
+                f"[{case['name']}] {tag} is published at {resolved_target}, not at the release's commit {release_commit}"
+            )
+            return False
+        if case["expect_label_reset"] and not label_edits:
+            fail(
+                f"[{case['name']}] the recovery step never reset the merged release pull request's label, so Release "
+                "Please would not create the release this case models"
+            )
+            return False
+        if not case["expect_label_reset"] and label_edits:
+            fail(f"[{case['name']}] the recovery step edited a label although the release already existed")
+            return False
+        if case["expect_release_commit_differs_from_run"] and release_commit == tree_commit:
+            fail(f"[{case['name']}] the release's commit is this run's commit; this case proves nothing about a moved head")
+            return False
+        carried = sorted(final.get("assets", {}).keys())
+        if carried != dist_names:
+            fail(f"[{case['name']}] the published release carries {carried}, not the rehearsed build {dist_names}")
+            return False
+
+        note(
+            f"[{case['name']}] PASS ({tag} published at {release_commit} from {ran} of {len(steps)} publish step(s), "
+            f"{len(carried)} assets byte for byte"
+            + (", label reset before Release Please re-created it" if label_edits else "")
+            + ")"
+        )
+        return True
+    finally:
+        if args.keep:
+            print(f"release-rehearsal: fixture kept at {holder}")
+        else:
+            shutil.rmtree(holder, ignore_errors=True)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--tree", default="HEAD", help="the commit whose lane to rehearse (default HEAD)")
+    parser.add_argument("--channel", default="prerelease", choices=["prerelease", "stable"])
+    parser.add_argument("--workflow", default="", help="workflow path inside the tree (default per channel)")
+    parser.add_argument(
+        "--case",
+        default="all",
+        help="the case to run (default all): " + ", ".join(case["name"] for case in CASES),
+    )
+    parser.add_argument("--list", action="store_true", help="list the cases and exit")
+    parser.add_argument("--keep", action="store_true", help="keep the fixture directories")
+    args = parser.parse_args()
+
+    if args.list:
+        for case in CASES:
+            print(f"{case['name']}: {case['what']}")
+        return 0
+
+    selected = [case for case in CASES if args.case in ("all", case["name"])]
+    if not selected:
+        fail(f"{args.case} is not a case; run --list")
+        return 1
+
+    # .../scripts/fixtures/release-rehearsal/rehearse.py -> the repository root
+    repo_root = pathlib.Path(__file__).resolve().parents[3]
+    workflow_rel = args.workflow or (
+        ".github/workflows/prerelease.yml" if args.channel == "prerelease" else ".github/workflows/release.yml"
+    )
+
+    resolved = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", f"{args.tree}^{{commit}}"],
+        capture_output=True,
+        text=True,
+    )
+    if resolved.returncode != 0:
+        fail(f"{args.tree} is not a commit in this repository")
+        return 1
+    tree_commit = resolved.stdout.strip()
+
+    # The release's version is the one the CHANNEL's release-please manifest
+    # records - not VERSION, and not a tag literal. That is the fact the lane
+    # itself acts on (the recovery step and the postcondition both read it), so a
+    # rehearsal that used anything else would not be rehearsing this lane.
+    manifest_name = (
+        ".release-please-manifest.premain.json" if args.channel == "prerelease" else ".release-please-manifest.json"
+    )
+    manifest = subprocess.run(
+        ["git", "-C", str(repo_root), "show", f"{tree_commit}:{manifest_name}"],
+        capture_output=True,
+        text=True,
+    )
+    if manifest.returncode != 0:
+        fail(f"{manifest_name} is not in {tree_commit}")
+        return 1
+    version = str(json.loads(manifest.stdout).get(".", "")).strip()
+    if not version:
+        fail(f"{manifest_name} records no version at {tree_commit}")
+        return 1
+    tag = f"v{version}"
+
+    # A lane can only run where its own release point is: the Go-module tag step
+    # reads VERSION from the commit, so on a tree carrying an in-flight RC the
+    # stable lane would be asked to tag a version the tree does not claim - which
+    # the lane correctly refuses, in production as here. That is a property of
+    # which point of the train this tree sits at, not a defect in the lane, so it
+    # is reported as a skip and never as a pass.
+    tree_version = subprocess.run(
+        ["git", "-C", str(repo_root), "show", f"{tree_commit}:VERSION"], capture_output=True, text=True
+    ).stdout.splitlines()
+    recorded = (tree_version[0].split("#")[0].strip() if tree_version else "")
+    if recorded != version:
+        print(
+            f"release-rehearsal: SKIP ({args.channel} lane not rehearsed: {manifest_name} records "
+            f"{version} but this tree records VERSION {recorded}; the lane runs only at its own "
+            "release point, and CI rehearses the channel this tree is currently in)"
+        )
+        return 0
+
+    for case in selected:
+        if not run_case(case, args, repo_root, workflow_rel, tree_commit, version, tag):
+            failures.append(case["name"])
+
+    if failures:
+        return 1
+
+    print(
+        f"release-rehearsal: PASS ({len(selected)} case(s) at {tree_commit} for the {args.channel} lane: "
+        + ", ".join(case["name"] for case in selected)
+        + ")"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

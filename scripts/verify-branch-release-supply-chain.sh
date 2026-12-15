@@ -26,17 +26,30 @@ required_files=(
   "scripts/verify-release-pr-postcondition.sh"
   "scripts/verify-release-publish-postcondition.sh"
   "scripts/verify-release-branch-signatures.sh"
-  "scripts/publish-release-assets.sh"
-  # The publisher's recovery: the state machine that names the state of the
-  # expected tag, the create-only tag transaction the "nothing" state needs, and
-  # the recover entry point both lanes call.
-  "scripts/classify-release-state.sh"
-  "scripts/publish-release-tag.sh"
-  "scripts/recover-release-publish.sh"
-  # Which commit a publisher run acts on: a push's own head, or the recorded
-  # release merge a recovery dispatch names. A dispatch cannot name a commit
-  # without it, so a recovery after the branch moved has no other route in.
-  "scripts/resolve-release-commit.sh"
+  # The release lane's four steps, each a fact about one release and nothing
+  # else: build the assets from the commit being released, prove the draft is that
+  # release (its target is the merged release pull request's merge commit, whose
+  # tree records its version), fill the draft and prove its bytes while it is
+  # still a draft, then verify the published tag. There is no phase classifier, no
+  # state machine and no recovery entry point naming a commit, because a control
+  # that classifies release state meets GitHub for the first time at a release.
+  "scripts/build-release-assets.sh"
+  "scripts/publish-draft-release-assets.sh"
+  "scripts/verify-release-draft-target.sh"
+  "scripts/verify-published-release-tag.sh"
+  # The release tree's guard, and the one reader of the release pull request and
+  # the version its merge commit records. The guard is its own step because the
+  # build needs a toolchain the rehearsal does not have, and a guard the rehearsal
+  # cannot run meets a moved branch head for the first time at a release.
+  "scripts/verify-release-tree.sh"
+  "scripts/release/release-tree.sh"
+  "scripts/release/release-pull-request.sh"
+  "scripts/release/gh-retry.sh"
+  # The publish path is small enough to test and is rehearsed on every pull
+  # request, so a defect in it meets the lane on a PR instead of at a release.
+  "scripts/test-publish-draft-release-assets.sh"
+  "scripts/test-verify-release-draft-target.sh"
+  "scripts/rehearse-release-publish.sh"
   "scripts/go-module-release-contract.sh"
   "scripts/publish-go-module-tags.sh"
   "scripts/verify-go-module-tags.sh"
@@ -112,20 +125,26 @@ if [[ -f ".github/workflows/prerelease.yml" ]]; then
     echo "branch-release: prerelease workflow must not run the full rubric"
     failures=$((failures + 1))
   fi
+  # The postcondition is asked of this lane's own channel and manifest: a lane
+  # that asked the other one would pass on a version it does not release.
   grep -Eq 'scripts/verify-release-publish-postcondition\.sh"? prerelease' ".github/workflows/prerelease.yml" || {
-    echo "branch-release: prerelease workflow must verify release publish postconditions"
+    echo "branch-release: prerelease workflow must verify the release postcondition for its own channel"
     failures=$((failures + 1))
   }
-  grep -Eq 'scripts/publish-release-assets\.sh' ".github/workflows/prerelease.yml" || {
-    echo "branch-release: prerelease workflow must use the shared release asset publisher"
+  grep -Eq 'scripts/publish-draft-release-assets\.sh' ".github/workflows/prerelease.yml" || {
+    echo "branch-release: prerelease workflow must fill the draft release it was handed"
     failures=$((failures + 1))
   }
-  grep -Eq 'scripts/generate-checksums\.sh' "scripts/publish-release-assets.sh" || {
-    echo "branch-release: release asset publisher must generate checksums (scripts/generate-checksums.sh)"
+  grep -Eq 'scripts/generate-checksums\.sh' "scripts/build-release-assets.sh" || {
+    echo "branch-release: the release asset build must generate checksums (scripts/generate-checksums.sh)"
     failures=$((failures + 1))
   }
-  grep -Eq 'gh release upload' "scripts/publish-release-assets.sh" || {
-    echo "branch-release: release asset publisher must upload release assets to GitHub release"
+  grep -Eq 'release upload' "scripts/publish-draft-release-assets.sh" || {
+    echo "branch-release: the draft release publisher must upload release assets to the draft release"
+    failures=$((failures + 1))
+  }
+  grep -Fq 'does not match the build' "scripts/publish-draft-release-assets.sh" || {
+    echo "branch-release: the draft release publisher must verify the uploaded bytes against the build before the release becomes public"
     failures=$((failures + 1))
   }
 fi
@@ -161,20 +180,26 @@ if [[ -f ".github/workflows/release.yml" ]]; then
     echo "branch-release: release workflow must not run the full rubric"
     failures=$((failures + 1))
   fi
+  # The postcondition is asked of this lane's own channel and manifest: a lane
+  # that asked the other one would pass on a version it does not release.
   grep -Eq 'scripts/verify-release-publish-postcondition\.sh"? stable' ".github/workflows/release.yml" || {
-    echo "branch-release: release workflow must verify release publish postconditions"
+    echo "branch-release: release workflow must verify the release postcondition for its own channel"
     failures=$((failures + 1))
   }
-  grep -Eq 'scripts/publish-release-assets\.sh' ".github/workflows/release.yml" || {
-    echo "branch-release: release workflow must use the shared release asset publisher"
+  grep -Eq 'scripts/publish-draft-release-assets\.sh' ".github/workflows/release.yml" || {
+    echo "branch-release: release workflow must fill the draft release it was handed"
     failures=$((failures + 1))
   }
-  grep -Eq 'scripts/generate-checksums\.sh' "scripts/publish-release-assets.sh" || {
-    echo "branch-release: release asset publisher must generate checksums (scripts/generate-checksums.sh)"
+  grep -Eq 'scripts/generate-checksums\.sh' "scripts/build-release-assets.sh" || {
+    echo "branch-release: the release asset build must generate checksums (scripts/generate-checksums.sh)"
     failures=$((failures + 1))
   }
-  grep -Eq 'gh release upload' "scripts/publish-release-assets.sh" || {
-    echo "branch-release: release asset publisher must upload release assets to GitHub release"
+  grep -Eq 'release upload' "scripts/publish-draft-release-assets.sh" || {
+    echo "branch-release: the draft release publisher must upload release assets to the draft release"
+    failures=$((failures + 1))
+  }
+  grep -Fq 'does not match the build' "scripts/publish-draft-release-assets.sh" || {
+    echo "branch-release: the draft release publisher must verify the uploaded bytes against the build before the release becomes public"
     failures=$((failures + 1))
   }
 fi
@@ -333,10 +358,12 @@ for module_script in \
   "scripts/publish-go-module-tags.sh" \
   "scripts/verify-go-module-tags.sh"
 do
-  grep -Fq "${module_script}" "scripts/publish-release-assets.sh" || {
-    echo "branch-release: release asset publisher must invoke ${module_script}"
-    failures=$((failures + 1))
-  }
+  for workflow in ".github/workflows/prerelease.yml" ".github/workflows/release.yml"; do
+    grep -Fq "${module_script}" "${workflow}" || {
+      echo "branch-release: release lane must invoke ${module_script}"
+      failures=$((failures + 1))
+    }
+  done
 done
 
 grep -Fq "cdk-go/apptheorycdk/" "scripts/go-module-release-contract.sh" || {
@@ -351,13 +378,19 @@ if grep -Eq 'git (push --force|push -f|tag -f|push --delete)' "scripts/publish-g
   echo "branch-release: Go module tag publisher must never move or delete refs"
   failures=$((failures + 1))
 fi
+# Both lanes prove the release end to end, and each leg is a script the lane
+# names: the draft's target before anything is uploaded, and the published
+# release at this run's commit after. The retired postcondition script carried
+# `prepublish` and `complete` legs with a classifier in front of them; the two
+# checks that actually made a publication safe are these two, and neither of
+# them decides which release to act on.
 for workflow in ".github/workflows/prerelease.yml" ".github/workflows/release.yml"; do
-  grep -Fq "prepublish" "${workflow}" || {
-    echo "branch-release: ${workflow} must run the prepublish release postcondition"
+  grep -Fq "scripts/verify-release-draft-target.sh" "${workflow}" || {
+    echo "branch-release: ${workflow} must prove the draft release targets this run's commit before publishing"
     failures=$((failures + 1))
   }
-  grep -Fq "complete" "${workflow}" || {
-    echo "branch-release: ${workflow} must run the complete Go module postcondition"
+  grep -Fq "scripts/verify-published-release-tag.sh" "${workflow}" || {
+    echo "branch-release: ${workflow} must verify the published release at this run's commit"
     failures=$((failures + 1))
   }
 done

@@ -2,10 +2,21 @@
 # Purpose: prove AppTheory root and CDK Go modules resolve at exact immutable release tags.
 set -euo pipefail
 
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The lane's code and the release's git state are two trees: this script runs from
+# the run's own tree (so a release merge that predates it is still tagged by the
+# code this pull request proved), and it creates and reads the refs in the release
+# tree, whose `origin` is this repository. `RELEASE_TREE` names that tree; it
+# defaults to this checkout, which is the same commit on the ordinary push that
+# merges a release pull request.
+script_tree="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=go-module-release-contract.sh
-source "${repo_root}/scripts/go-module-release-contract.sh"
-cd "${repo_root}"
+source "${script_tree}/scripts/go-module-release-contract.sh"
+release_tree="${RELEASE_TREE:-${script_tree}}"
+if [[ ! -d "${release_tree}/.git" && ! -f "${release_tree}/.git" ]]; then
+  echo "go-module-probe: FAIL (RELEASE_TREE ${release_tree} is not a git checkout, so the release's refs cannot be created there)" >&2
+  exit 1
+fi
+cd "${release_tree}"
 
 verify_remote_tag_target() {
   local remote="$1"

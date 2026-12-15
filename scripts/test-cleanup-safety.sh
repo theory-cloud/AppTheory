@@ -553,109 +553,114 @@ expect_refusal "the Python scaffold bundler refuses \$HOME as its output" "refus
 expect_refusal "the TypeScript scaffold bundler refuses the filesystem root" "refusing to clear" \
   node templates/apptheory-init/ts/cdk/bundle.cjs . /
 
-# 6. The release asset publisher destroys the checkout it builds in.
-printf 'cleanup-safety: release publisher workspace\n'
-publisher_repo="${case_root}/publisher/repo"
-mkdir -p "${publisher_repo}/scripts/lib" "${publisher_repo}/bin"
-cp scripts/publish-release-assets.sh "${publisher_repo}/scripts/publish-release-assets.sh"
+# 6. The release asset build destroys the checkout it builds in.
+#
+# The property moved rather than changed. The build used to be one leg of
+# scripts/publish-release-assets.sh, which built and published from the same
+# file; it is now scripts/build-release-assets.sh alone, the only release script
+# that clears dist/, and the publish half (scripts/publish-draft-release-assets.sh)
+# fills a draft that is already built. So the guard is asserted where the clear
+# is: a checkout that may persist, and a workspace carrying work the build would
+# delete, are both refused.
+printf 'cleanup-safety: release build workspace\n'
+build_repo="${case_root}/release-build/repo"
+mkdir -p "${build_repo}/scripts/lib" "${build_repo}/scripts/release" "${build_repo}/bin"
+cp scripts/build-release-assets.sh "${build_repo}/scripts/build-release-assets.sh"
+cp scripts/read-version.sh "${build_repo}/scripts/read-version.sh"
 if [[ -f scripts/lib/cleanup-safety.sh ]]; then
-  cp scripts/lib/cleanup-safety.sh "${publisher_repo}/scripts/lib/cleanup-safety.sh"
+  cp scripts/lib/cleanup-safety.sh "${build_repo}/scripts/lib/cleanup-safety.sh"
 fi
-cat >"${publisher_repo}/scripts/verify-release-branch.sh" <<'SH'
+# The release tree's guard: the build sources it, so the fixture carries it whole -
+# the same rule, run against the fixture's workspace.
+for release_lib in scripts/release/*.sh; do
+  cp "${release_lib}" "${build_repo}/scripts/release/"
+done
+# The version-alignment check before the build is stubbed and the build itself is
+# a stub, so this case reaches the dist/ clear without building anything: what it
+# judges is the workspace that clear leaves behind. The make stub names itself,
+# which is how the case observes that the run got past the guard.
+cat >"${build_repo}/scripts/verify-version-alignment.sh" <<'SH'
 #!/usr/bin/env bash
-echo "fixture reached verify-release-branch" >&2
-exit 3
+exit 0
 SH
-chmod +x "${publisher_repo}/scripts/verify-release-branch.sh"
-cat >"${publisher_repo}/bin/gh" <<'SH'
+chmod +x "${build_repo}/scripts/verify-version-alignment.sh"
+cat >"${build_repo}/bin/make" <<'SH'
 #!/usr/bin/env bash
-case "${1:-} ${2:-}" in
-  "release view")
-    case "$*" in
-      *isDraft*) printf 'true\n' ;;
-      *targetCommitish*) printf '%s\n' "${FIXTURE_TARGET}" ;;
-      *assets*) printf '' ;;
-      *) printf 'true\n' ;;
-    esac
-    exit 0
-    ;;
-  *) exit 0 ;;
-esac
+echo "fixture reached make build"
+exit 0
 SH
-chmod +x "${publisher_repo}/bin/gh"
-printf '/dist/\n' >"${publisher_repo}/.gitignore"
-printf '0.0.0\n' >"${publisher_repo}/VERSION"
-printf 'survives\n' >"${publisher_repo}/tracked.txt"
-mkdir -p "${publisher_repo}/dist"
-printf 'stale\n' >"${publisher_repo}/dist/stale-artifact.txt"
+chmod +x "${build_repo}/bin/make"
+printf '/dist/\n' >"${build_repo}/.gitignore"
+printf '0.0.0\n' >"${build_repo}/VERSION"
+printf 'survives\n' >"${build_repo}/tracked.txt"
+mkdir -p "${build_repo}/dist"
+printf 'stale\n' >"${build_repo}/dist/stale-artifact.txt"
 # The fixture keeps its git directory outside the worktree, so the disposable
 # case tree carries no checkout and stays removable through the guard: an owned
 # root that carries a checkout is refused (AT1384-CLN-ROOT-CLAIM).
-publisher_gitdir="${case_root}/publisher/gitdir"
+build_gitdir="${case_root}/release-build/gitdir"
 (
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
   export GIT_AUTHOR_NAME=cleanup-safety GIT_AUTHOR_EMAIL=cleanup-safety@example.invalid
   export GIT_COMMITTER_NAME=cleanup-safety GIT_COMMITTER_EMAIL=cleanup-safety@example.invalid
-  export GIT_DIR="${publisher_gitdir}" GIT_WORK_TREE="${publisher_repo}"
+  export GIT_DIR="${build_gitdir}" GIT_WORK_TREE="${build_repo}"
   git init -q -b main
   git add -A
   git commit -q -m "fixture"
-  git branch premain
-  git tag v9.9.9
 )
-publisher_real="$(cd "${publisher_repo}" && pwd -P)"
-publisher_target="$(GIT_DIR="${publisher_gitdir}" GIT_WORK_TREE="${publisher_repo}" git rev-parse HEAD)"
-printf 'modified by the operator\n' >"${publisher_repo}/tracked.txt"
-printf 'untracked operator work\n' >"${publisher_repo}/untracked.txt"
+build_real="$(cd "${build_repo}" && pwd -P)"
+build_commit="$(GIT_DIR="${build_gitdir}" GIT_WORK_TREE="${build_repo}" git rev-parse HEAD)"
+printf 'modified by the operator\n' >"${build_repo}/tracked.txt"
+printf 'untracked operator work\n' >"${build_repo}/untracked.txt"
 
-expect_refusal "the publisher refuses a checkout that is not a hosted workspace" "not a hosted runner workspace" \
-  env -u GITHUB_ACTIONS GIT_REMOTE="${publisher_gitdir}" GIT_DIR="${publisher_gitdir}" GIT_WORK_TREE="${publisher_repo}" \
-  PATH="${publisher_repo}/bin:${PATH}" FIXTURE_TARGET="${publisher_target}" \
-  RELEASE_COMMIT="${publisher_target}" \
-  bash "${publisher_repo}/scripts/publish-release-assets.sh" v9.9.9
-expect_refusal "the publisher refuses a workspace carrying surviving work" "carries modified or untracked files" \
-  env GITHUB_ACTIONS=true GITHUB_WORKSPACE="${publisher_real}" GIT_REMOTE="${publisher_gitdir}" \
-  GIT_DIR="${publisher_gitdir}" GIT_WORK_TREE="${publisher_repo}" \
-  PATH="${publisher_repo}/bin:${PATH}" FIXTURE_TARGET="${publisher_target}" \
-  RELEASE_COMMIT="${publisher_target}" \
-  bash "${publisher_repo}/scripts/publish-release-assets.sh" v9.9.9
+expect_refusal "the release build refuses a checkout that is not a hosted workspace" "not a hosted runner workspace" \
+  env -u GITHUB_ACTIONS GIT_DIR="${build_gitdir}" GIT_WORK_TREE="${build_repo}" \
+  PATH="${build_repo}/bin:${PATH}" \
+  RELEASE_COMMIT="${build_commit}" \
+  bash "${build_repo}/scripts/build-release-assets.sh" 0.0.0
+expect_refusal "the release build refuses a workspace carrying surviving work" "carries modified or untracked files" \
+  env GITHUB_ACTIONS=true GITHUB_WORKSPACE="${build_real}" \
+  GIT_DIR="${build_gitdir}" GIT_WORK_TREE="${build_repo}" \
+  PATH="${build_repo}/bin:${PATH}" \
+  RELEASE_COMMIT="${build_commit}" \
+  bash "${build_repo}/scripts/build-release-assets.sh" 0.0.0
 
-if [[ -f "${publisher_repo}/untracked.txt" ]] &&
-  grep -Fq 'modified by the operator' "${publisher_repo}/tracked.txt" &&
-  [[ -f "${publisher_repo}/dist/stale-artifact.txt" ]]; then
-  report_pass "the publisher's refusals left the surviving work and the stale artifact untouched"
+if [[ -f "${build_repo}/untracked.txt" ]] &&
+  grep -Fq 'modified by the operator' "${build_repo}/tracked.txt" &&
+  [[ -f "${build_repo}/dist/stale-artifact.txt" ]]; then
+  report_pass "the release build's refusals left the surviving work and the stale artifact untouched"
 else
-  report_fail "the publisher destroyed checkout state it was supposed to refuse"
+  report_fail "the release build destroyed checkout state it was supposed to refuse"
 fi
 
-# A clean, disposable workspace must still reach the build: the fixture's
-# verify-release-branch exits 3, so success means the guard let the run through
-# after clearing only the owned build output.
-rm -f "${publisher_repo}/untracked.txt"
+# A clean, disposable workspace must still reach the build: the guard lets the
+# run through, clears only the owned build output, and the build stub runs. The
+# run is expected to stop at the first real step after the stub (this fixture
+# stubs nothing further), so the exit status is not the assertion - the marker
+# the make stub prints is, because reaching it means the dist/ clear already
+# happened.
+rm -f "${build_repo}/untracked.txt"
 (
-  cd "${publisher_repo}"
+  cd "${build_repo}"
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-  export GIT_DIR="${publisher_gitdir}" GIT_WORK_TREE="${publisher_repo}"
+  export GIT_DIR="${build_gitdir}" GIT_WORK_TREE="${build_repo}"
   git checkout -q -- tracked.txt
 )
-publisher_status=0
-publisher_output="$(env GITHUB_ACTIONS=true GITHUB_WORKSPACE="${publisher_real}" GIT_REMOTE="${publisher_gitdir}" \
-  GIT_DIR="${publisher_gitdir}" GIT_WORK_TREE="${publisher_repo}" \
-  PATH="${publisher_repo}/bin:${PATH}" FIXTURE_TARGET="${publisher_target}" \
-  RELEASE_COMMIT="${publisher_target}" \
-  bash "${publisher_repo}/scripts/publish-release-assets.sh" v9.9.9 2>&1)" || publisher_status=$?
-if [[ "${publisher_status}" -eq 3 && "${publisher_output}" == *"fixture reached verify-release-branch"* ]]; then
-  # dist/ is the publisher's owned root, so the stale artifact is gone and the
-  # directory itself may remain: nothing outside dist/ may be touched.
-  if [[ -e "${publisher_repo}/dist/stale-artifact.txt" ]]; then
-    report_fail "a clean disposable workspace reached the build, but the stale artifact inside the owned root survived"
-  elif [[ ! -f "${publisher_repo}/tracked.txt" || ! -f "${publisher_repo}/VERSION" ]]; then
-    report_fail "a clean disposable workspace reached the build, but tracked workspace files did not survive"
-  else
-    report_pass "a clean disposable workspace reaches the build after clearing only the owned dist/ contents"
-  fi
+build_output="$(env GITHUB_ACTIONS=true GITHUB_WORKSPACE="${build_real}" \
+  GIT_DIR="${build_gitdir}" GIT_WORK_TREE="${build_repo}" \
+  PATH="${build_repo}/bin:${PATH}" \
+  RELEASE_COMMIT="${build_commit}" \
+  bash "${build_repo}/scripts/build-release-assets.sh" 0.0.0 2>&1)" || true
+if [[ "${build_output}" != *"fixture reached make build"* ]]; then
+  report_fail "a clean disposable workspace did not reach the build: ${build_output}"
+# dist/ is the build's owned root, so the stale artifact is gone and the
+# directory itself may remain: nothing outside dist/ may be touched.
+elif [[ -e "${build_repo}/dist/stale-artifact.txt" ]]; then
+  report_fail "a clean disposable workspace reached the build, but the stale artifact inside the owned root survived"
+elif [[ ! -f "${build_repo}/tracked.txt" || ! -f "${build_repo}/VERSION" ]]; then
+  report_fail "a clean disposable workspace reached the build, but tracked workspace files did not survive"
 else
-  report_fail "a clean disposable workspace did not reach the build: ${publisher_output}"
+  report_pass "a clean disposable workspace reaches the build after clearing only the owned dist/ contents"
 fi
 
 # 7. The Go local runner proves ownership before removing run scratch state.
