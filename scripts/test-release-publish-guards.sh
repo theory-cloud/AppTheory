@@ -27,6 +27,12 @@
 # release-tree helpers this control does not exercise are doubles.
 set -euo pipefail
 
+# The fixture is the only release tree this control ever means: see the note in
+# scripts/test-release-recovery-reachability.sh - a release script defaults
+# `--release-tree` to `$GITHUB_WORKSPACE`, which a runner sets and a developer's
+# machine does not, so the control pins the environment it runs in.
+unset GITHUB_WORKSPACE RELEASE_TREE RELEASE_RECOVERY_ACTION
+
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 repo_root="$(pwd -P)"
 

@@ -28,6 +28,14 @@
 # assertion 1 fails before anything else can.
 set -euo pipefail
 
+# The fixture is the only release tree this control ever means. A release script
+# defaults `--release-tree` to `$GITHUB_WORKSPACE` when it is set — which it is on
+# a runner, and is not on a developer's machine — so a control that left that
+# variable in place would silently read this checkout's VERSION on CI and the
+# fixture's locally. Invocation helpers below pin the tree per call as well;
+# this line makes the fixture's environment the same everywhere.
+unset GITHUB_WORKSPACE RELEASE_TREE RELEASE_RECOVERY_ACTION
+
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 repo_root="$(pwd -P)"
 

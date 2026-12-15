@@ -2233,6 +2233,22 @@ subprocess.run(["bash", "scripts/recover-release-publish.sh", "--self-test"], ch
 subprocess.run(["bash", "scripts/resolve-release-commit.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/verify-release-dispatch-inputs.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/test-release-publish-assets-retry.sh"], check=True)
+# A control invokes release scripts directly, and those scripts default
+# `--release-tree` to `$GITHUB_WORKSPACE` - which the runner sets and a
+# developer's machine does not. A control that left it in place read this
+# checkout's VERSION on CI and its fixture's locally: the reachability control
+# passed here and failed in the Release/security gates at 3d104463e. Each control
+# must pin the environment it runs in, and this asserts it rather than trusting it.
+for control in (
+    "scripts/test-release-recovery-reachability.sh",
+    "scripts/test-release-dispatch-names-the-merge.sh",
+    "scripts/test-release-publish-guards.sh",
+):
+    require_contains(
+        control,
+        "unset GITHUB_WORKSPACE RELEASE_TREE RELEASE_RECOVERY_ACTION",
+        f"{control} must not inherit the runner's release tree: a control reads its own fixture",
+    )
 subprocess.run(["bash", "scripts/test-release-recovery-reachability.sh"], check=True)
 # The recovery a dispatch can only reach by naming the recorded release merge:
 # the state after a promotion, where the dispatch ref's head is a later commit.
