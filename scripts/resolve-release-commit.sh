@@ -87,8 +87,15 @@ self_test() {
   later="$(git -C "${fixture}" rev-parse HEAD)"
   other="cccccccccccccccccccccccccccccccccccccccc"
 
+  # Every fixture owns its environment: a self-test that inherits the runner's
+  # GITHUB_SHA passes locally and fails in CI, which is exactly how the first
+  # version of this file shipped a passing local run and a red lane.
   resolve() {
-    ( cd "${fixture}" && bash scripts/resolve-release-commit.sh "$@" )
+    (
+      cd "${fixture}"
+      env -u GITHUB_SHA -u GITHUB_EVENT_NAME -u GITHUB_REPOSITORY \
+        bash scripts/resolve-release-commit.sh "$@"
+    )
   }
 
   expect() {
@@ -175,6 +182,7 @@ fi
 channel=""
 release_commit=""
 head=""
+head_given=false
 event_name="${GITHUB_EVENT_NAME:-push}"
 
 while [[ $# -gt 0 ]]; do
@@ -189,6 +197,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --head)
       head="${2:-}"
+      head_given=true
       shift 2
       ;;
     --event-name)
@@ -215,7 +224,9 @@ case "${event_name}" in
   *) fail "unsupported event ${event_name}; the publisher acts on a push and on a workflow_dispatch recovery" ;;
 esac
 
-if [[ -z "${head}" ]]; then
+# An explicitly empty --head stays empty: a caller that says "there is no run
+# head" must not silently inherit the runner's commit.
+if [[ "${head_given}" != "true" ]]; then
   head="${GITHUB_SHA:-}"
 fi
 
