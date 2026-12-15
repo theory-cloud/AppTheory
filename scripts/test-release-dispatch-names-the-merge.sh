@@ -1,74 +1,64 @@
 #!/usr/bin/env bash
-# Purpose: prove the publisher's recovery can name the recorded release merge,
-# and that it is the *only* thing that makes a named commit publishable.
+# Purpose: prove that a recovery dispatch reaches a release the dispatch ref has
+# moved past, by running the definition tree's scripts over the release tree's
+# facts - on two REAL trees.
 #
-# The recovery the publisher already carries is reachable only while the
-# dispatch ref's head is still the release merge. `workflow_dispatch` runs the
-# workflow definition at a branch or tag ref, so the run's commit is that ref's
-# head: after a promotion, `premain`'s head is the promotion merge, which the
-# phase classifier answers honestly as generation phase, and the stranded RC
-# release cannot be recovered at all. A re-run does not help either - it reuses
-# the workflow definition from the original run's commit.
+# The block this control was rebuilt for: a publisher run acts on one commit when
+# the dispatch names nothing (a push, or a dispatch at the ref's head), but a
+# dispatch that names a commit the ref has moved past is two trees. The workflow
+# *definition* (and therefore every release script) comes from the ref the run is
+# at, `github.sha`; the *release* - VERSION, the records, the source, the assets -
+# is the named commit. An earlier revision of this control built its named-merge
+# fixture out of the head's own scripts, so the fixture carried the publisher's
+# code inside the release tree and the control could not see that the real
+# stranded release, the merged RC at f2bedd64040b39c39047290be5e98e9d052f8b64,
+# contains none of those scripts. Running the publisher there died at
+# `scripts/verify-release-dispatch-inputs.sh: No such file or directory`
+# (exit 127) - the recovery could not recover the release it was built for.
 #
-# This control drives the real chain, offline, against a stub `gh`, at the point
-# the workflow orders it:
+# This control therefore builds its two trees from real git objects:
 #
-#   1. resolve-release-commit.sh turns the dispatch inputs plus the run head into
-#      the commit the run acts on (and refuses a malformed, unknown, or
-#      disagreeing input before any release state is read);
-#   2. classify-release-phase.sh proves that commit from GitHub's
-#      commit-to-pull-request provenance - the same proof a push head gets, at
-#      the named commit instead of the ref's head;
-#   3. recover-release-publish.sh acts on that state, standing on that commit.
+#   release tree    `git archive` of f2bedd64040b39c39047290be5e98e9d052f8b64,
+#                   byte for byte: the merged RC that recorded 7.10.0-rc, with
+#                   the pre-fix scripts and without any of the publisher's new
+#                   ones. One file is added - a provenance marker - so that what
+#                   gets built and published can be traced to this tree and to no
+#                   other.
+#   definition tree this checkout's `scripts/` and `.github/workflows/` - the
+#                   head of the branch, standing for premain's head after
+#                   promotion. Its own marker is different, so a build or a
+#                   verification that ran here instead would be visible.
 #
-# The fixture is a release merge with a later commit on top (the promotion
-# merge) and the worktree checked out at the release merge, exactly the shape a
-# recovery run has after promotion: GITHUB_SHA is the later head, the checkout
-# is the named merge.
+# It then checks, offline, with stubbed `gh`/`make`/`go` and real git:
 #
-# Fails first at b3e8e043: there is no release_commit input and no resolver, so
-# the later-head recovery cannot be expressed at all - the first case fails
-# because nothing can name the merge the run acts on.
+#   A. the two trees' provenance (the release tree lacks every new script);
+#   B. the block, reproduced: the pre-fix wiring dies with exit 127;
+#   C. the two-tree agreement: `tag_name` is judged against the RELEASE tree's
+#      VERSION, so v7.10.0-rc agrees although the definition tree records 7.9.0,
+#      and a tag only the definition tree carries refuses by name;
+#   D. the recovery itself: it creates the tag at the recorded merge, builds the
+#      release tree, publishes, and the published bytes carry the release tree's
+#      marker;
+#   E. which scripts actually ran, by path: the release scripts under the
+#      definition location, the release-tree helpers under the release tree.
+#
+# Fails first at fed2c6992 (the round-0 head): there is no materialization step in
+# either lane and no script accepts `--release-tree`, so assertion A fails with
+# "no definition-tree materialization" before anything else can run.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 repo_root="$(pwd -P)"
 
-tmp="$(mktemp -d)"
+# The real stranded release. The control is worthless without it: it is the tree
+# that predates the fix.
+release_commit="f2bedd64040b39c39047290be5e98e9d052f8b64"
+release_tag="v7.10.0-rc"
+release_version="7.10.0-rc"
+definition_version="$(./scripts/read-version.sh)"
+
+tmp="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "${tmp}"' EXIT
-
-mkdir -p "${tmp}/bin"
-
-# The stub answers provenance per commit - that is the whole point: the recorded
-# merge has a generated release PR, the later head has none - and reports a tag
-# and a release that never existed. Every call is logged so a refusal can be
-# shown to have touched nothing.
-cat >"${tmp}/bin/gh" <<'STUB'
-#!/usr/bin/env bash
-set -euo pipefail
-printf '%s\n' "$*" >>"${GH_CALL_LOG}"
-case "$*" in
-  *"commits/${STUB_MERGE_COMMIT}/pulls"*)
-    cat "${STUB_MERGE_PULLS}"
-    ;;
-  *"/pulls"*)
-    printf '[]\n'
-    ;;
-  *"release view"*)
-    echo "release not found" >&2
-    exit 1
-    ;;
-  *"git/ref/tags/"*)
-    echo "gh: Not Found (HTTP 404)" >&2
-    exit 1
-    ;;
-  *)
-    echo "stub gh: unexpected call: $*" >&2
-    exit 1
-    ;;
-esac
-STUB
-chmod +x "${tmp}/bin/gh"
 
 failures=0
 pass() { echo "release-dispatch: PASS ($*)"; }
@@ -98,280 +88,451 @@ expect_exit() {
   pass "${label}"
 }
 
-# Signed by the recorded merge's own recorded state: nothing is published, no tag
-# exists. The recovery's job is to create both, at that commit.
-build_fixture() {
-  local dir="$1" version="$2"
-  local i
+# --- E (first): the wiring the rest of this control depends on ---------------
+#
+# At fed2c699 there is no definition-tree materialization and no release-script
+# invocation from one, so this is what fails first on the head this control was
+# written to replace.
+for pair in ".github/workflows/prerelease.yml:prerelease" ".github/workflows/release.yml:stable"; do
+  file="${pair%%:*}"
+  lane="${pair##*:}"
+  text="$(cat "${file}")"
+  missing=""
+  reason=""
 
-  mkdir -p "${dir}/scripts"
-  printf '%s\n' "${version}" >"${dir}/VERSION"
-  for i in resolve-release-commit.sh verify-release-dispatch-inputs.sh classify-release-phase.sh \
-    classify-release-state.sh recover-release-publish.sh read-version.sh; do
-    cp "${repo_root}/scripts/${i}" "${dir}/scripts/${i}"
-  done
+  if [[ "${text}" != *"Materialize the definition tree's release scripts"* ]]; then
+    missing="no definition-tree materialization"
+    reason="the publisher can only run the scripts that already exist in the tree it recovers"
+  elif [[ "${text}" != *'DEFINITION_SHA: ${{ github.sha }}'* ]]; then
+    missing="no definition tree taken from github.sha"
+    reason="a publication runs the release scripts of the ref it is at, never of the tree it recovers"
+  elif [[ "${text}" != *'git archive "${DEFINITION_SHA}" scripts .github/workflows'* ]]; then
+    missing="no archive of the definition tree"
+    reason="the definition tree's scripts are read out of the object database into a directory outside the workspace"
+  elif [[ "${text}" != *'RELEASE_DEFINITION_DIR}/scripts/recover-release-publish.sh'* ]]; then
+    missing="no recovery invoked from the definition location"
+    reason="the recovery must be the definition tree's copy"
+  elif [[ "${text}" != *'RELEASE_DEFINITION_DIR}/scripts/verify-release-dispatch-inputs.sh'* ]]; then
+    missing="no agreement check invoked from the definition location"
+    reason="the agreement must be the definition tree's copy"
+  elif [[ "${text}" != *'RELEASE_DEFINITION_DIR}/scripts/publish-release-assets.sh'* ]]; then
+    missing="no publisher invoked from the definition location"
+    reason="the publisher must be the definition tree's copy"
+  elif [[ "${text}" != *"Scripts from"* ]] || [[ "${text}" != *"Release from"* ]]; then
+    missing="no step summary naming both trees"
+    reason="the run has to say which commit its scripts came from and which commit it released"
+  else
+    for needle in "bash scripts/evidence/verify-gate.sh --gate rubric" \
+      "run: scripts/verify-branch-version-sync.sh" \
+      "run: bash scripts/verify-branch-release-supply-chain.sh"; do
+      if [[ "${text}" != *"${needle}"* ]]; then
+        missing="a release fact not read in the workspace (${needle})"
+        reason="the evidence preflight, the version sync and the supply-chain check read the tree being released"
+        break
+      fi
+    done
+  fi
 
-  (
-    cd "${dir}"
-    git init -q
-    git checkout -q -b recovery
-    git add -A
-    git -c user.name="AppTheory Release Dispatch Control" \
-      -c user.email="apptheory-release-dispatch@example.invalid" \
-      commit -q -m "chore: the recorded release merge"
-  )
-  MERGE="$(git -C "${dir}" rev-parse HEAD)"
-
-  (
-    cd "${dir}"
-    printf '%s\n' "promoted" >"${dir}/PROMOTION"
-    git add -A
-    git -c user.name="AppTheory Release Dispatch Control" \
-      -c user.email="apptheory-release-dispatch@example.invalid" \
-      commit -q -m "chore: the promotion merge"
-  )
-  LATER="$(git -C "${dir}" rev-parse HEAD)"
-
-  # The recovery run stands on the merge it names, while the dispatch ref's head
-  # is the later commit.
-  git -C "${dir}" checkout -q "${MERGE}"
-
-  cat >"${tmp}/pulls-${version}.json" <<JSON
-[
-  {
-    "number": 1424,
-    "state": "closed",
-    "merged_at": "2026-12-13T23:59:44Z",
-    "merge_commit_sha": "${MERGE}",
-    "base": {"ref": "${3}", "repo": {"full_name": "theory-cloud/AppTheory"}},
-    "head": {"ref": "release-please--branches--${3}", "repo": {"full_name": "theory-cloud/AppTheory"}}
-  }
-]
-JSON
-}
-
-# Runs one step of the chain inside a fixture, with the environment the workflow
-# gives it: GITHUB_SHA is the dispatch ref's head, RELEASE_COMMIT the resolved
-# commit, and the stub can only answer provenance for the recorded merge.
-run_step() {
-  local dir="$1" pulls="$2"
-  shift 2
-  (
-    cd "${dir}"
-    PATH="${tmp}/bin:${PATH}" \
-      GH_CALL_LOG="${CALL_LOG}" \
-      STUB_MERGE_COMMIT="${MERGE}" \
-      STUB_MERGE_PULLS="${pulls}" \
-      GITHUB_EVENT_NAME="workflow_dispatch" \
-      GITHUB_SHA="${LATER}" \
-      RELEASE_COMMIT="${MERGE}" \
-      GITHUB_REPOSITORY="theory-cloud/AppTheory" \
-      bash "$@"
-  )
-}
-
-# Case 1 is the state premain is in after promotion: the seed of this whole
-# assignment. Nothing is published, the ref's head is a later commit, and the
-# dispatch names the recorded merge.
-run_lane() {
-  local channel="$1" version="$2" tag="$3" base_branch="$4" dir="${tmp}/$1"
-  local missing="" required
-
-  # The gap this control exists for: without a resolver and a `release_commit`
-  # input, the only commit a dispatch can be classified at is the ref's head, so
-  # the recovery cannot reach a release that head has moved past. This is the
-  # first case, and at a tree without them it is what fails.
-  for required in resolve-release-commit.sh verify-release-dispatch-inputs.sh \
-    classify-release-phase.sh classify-release-state.sh recover-release-publish.sh read-version.sh; do
-    [[ -f "${repo_root}/scripts/${required}" ]] || missing="${missing} scripts/${required}"
-  done
   if [[ -n "${missing}" ]]; then
-    fail "${channel} a dispatch naming the recorded release merge recovers from nothing while the dispatch ref's head is a later commit (missing:${missing}); a dispatch can only be classified at the ref's head, so the later-head recovery cannot be expressed"
-    return
+    fail "${lane}: ${missing} - ${reason}"
+    continue
   fi
 
-  build_fixture "${dir}" "${version}" "${base_branch}"
-  local pulls="${tmp}/pulls-${version}.json"
-  local merge="${MERGE}" later="${LATER}"
-
-  CALL_LOG="${tmp}/calls-${channel}.log"
-  : >"${CALL_LOG}"
-  export CALL_LOG
-
-  # A. A dispatch at a later head that names the recorded merge resolves to the
-  #    merge, proves it from provenance, and would create the tag there.
-  local resolved=""
-  set +e
-  resolved="$(
-    cd "${dir}"
-    PATH="${tmp}/bin:${PATH}" \
-      GITHUB_EVENT_NAME="workflow_dispatch" \
-      GITHUB_SHA="${later}" \
-      GITHUB_REPOSITORY="theory-cloud/AppTheory" \
-      bash scripts/resolve-release-commit.sh \
-        --channel "${channel}" \
-        --release-commit "${merge}" \
-        --head "${later}" \
-        --event-name workflow_dispatch 2>&1
-  )"
-  local status=$?
-  set -e
-  if [[ "${status}" != "0" ]]; then
-    fail "${channel} later-head dispatch naming the recorded merge resolves: ${resolved}"
-  elif [[ "${resolved}" != "${merge}" ]]; then
-    fail "${channel} later-head dispatch resolves to [${resolved}], not the recorded merge [${merge}]"
-  else
-    pass "${channel} later-head dispatch naming the recorded merge resolves to the merge"
+  # The materialization has to precede the first release script, or that script
+  # would run from the release tree again.
+  materialize_at="$(grep -b -o "Materialize the definition tree's release scripts" "${file}" | head -n 1 | cut -d: -f1)"
+  first_script_at="$(grep -b -o 'RELEASE_DEFINITION_DIR}/scripts/' "${file}" | head -n 1 | cut -d: -f1)"
+  if [[ -z "${materialize_at}" || -z "${first_script_at}" ]] ||
+    (( materialize_at >= first_script_at )); then
+    fail "${lane} materializes the definition tree after a release script already ran"
+    continue
   fi
+  pass "${lane} materializes the definition tree before the first release script and reads the release facts in the workspace"
+done
 
-  # The proof is provenance at the named commit, not at the ref's head.
-  expect_exit "${channel} the named merge is proved publishable" 0 "publish" \
-    run_step "${dir}" "${pulls}" scripts/classify-release-phase.sh \
-      --channel "${channel}" --head "${merge}" \
-      --repo theory-cloud/AppTheory --event-name workflow_dispatch
+# --- build the two real trees ------------------------------------------------
+if ! git cat-file -e "${release_commit}^{commit}" 2>/dev/null; then
+  git fetch --no-tags origin "${release_commit}" >/dev/null 2>&1 || true
+fi
+if ! git cat-file -e "${release_commit}^{commit}" 2>/dev/null; then
+  fail "the stranded release merge ${release_commit} is not available in this checkout; this control proves the two-tree recovery against that exact tree and cannot substitute another"
+  echo "release-dispatch: FAIL (${failures} case(s))" >&2
+  exit 1
+fi
 
-  expect_exit "${channel} the later head is honestly generation phase" 1 "is not the recorded merge" \
-    run_step "${dir}" "${pulls}" scripts/classify-release-phase.sh \
-      --channel "${channel}" --head "${later}" \
-      --repo theory-cloud/AppTheory --event-name workflow_dispatch
+release_tree="${tmp}/release"
+definition_tree="${tmp}/definition"
+mkdir -p "${release_tree}" "${definition_tree}"
 
-  # The recovery acts on the merge's state: nothing published, nothing tagged,
-  # so it creates the tag at the named merge - not at the head it was dispatched
-  # from.
-  expect_exit "${channel} the recovery creates the tag at the named merge" 0 \
-    "would create the tag ${tag} at ${merge}" \
-    run_step "${dir}" "${pulls}" scripts/recover-release-publish.sh "${channel}" "${tag}" --dry-run
+git -C "${repo_root}" archive "${release_commit}" | tar -x -C "${release_tree}"
+printf 'release-tree\n' >"${release_tree}/APPTHEORY_TREE_MARKER"
 
-  # B. Without the input, the dispatch can only act on the ref's head, and the
-  #    phase decision refuses it by name: the recovery is unreachable. This is
-  #    the behaviour the input exists to replace, kept as a guard.
-  local head_resolved=""
-  head_resolved="$(
-    cd "${dir}"
-    PATH="${tmp}/bin:${PATH}" \
-      GITHUB_SHA="${later}" \
-      GITHUB_REPOSITORY="theory-cloud/AppTheory" \
-      bash scripts/resolve-release-commit.sh \
-        --channel "${channel}" --head "${later}" --event-name workflow_dispatch
-  )"
-  if [[ "${head_resolved}" != "${later}" ]]; then
-    fail "${channel} a dispatch naming no commit must resolve to the ref head"
-  else
-    pass "${channel} a dispatch naming no commit resolves to the ref head"
+# The definition tree is this checkout's scripts and workflows, exactly what the
+# workflow materializes with `git archive scripts .github/workflows`.
+cp -R "${repo_root}/scripts" "${definition_tree}/scripts"
+mkdir -p "${definition_tree}/.github"
+cp -R "${repo_root}/.github/workflows" "${definition_tree}/.github/workflows"
+printf 'definition-tree\n' >"${definition_tree}/APPTHEORY_TREE_MARKER"
+
+# The release tree is a git checkout the publisher can build and tag in, with a
+# remote carrying the release branch, and the marker committed so the workspace
+# stays clean for the publisher's own guard.
+(
+  cd "${release_tree}"
+  git init -q
+  git checkout -q -b premain
+  git add -A
+  git -c user.name="AppTheory Release Dispatch Control" \
+    -c user.email="apptheory-release-dispatch@example.invalid" \
+    commit -q -m "chore: the recorded release merge"
+)
+release_merge="$(git -C "${release_tree}" rev-parse HEAD)"
+git init -q --bare "${tmp}/origin.git"
+git -C "${release_tree}" remote add origin "${tmp}/origin.git"
+git -C "${release_tree}" push -q origin premain:refs/heads/premain premain:refs/heads/main
+
+# --- A: provenance of the two trees -----------------------------------------
+for absent in resolve-release-commit.sh verify-release-dispatch-inputs.sh \
+  classify-release-state.sh recover-release-publish.sh publish-release-tag.sh; do
+  if git -C "${repo_root}" cat-file -e "${release_commit}:scripts/${absent}" 2>/dev/null; then
+    fail "the fixture is not the real release tree: ${release_commit} carries scripts/${absent}"
+    continue
   fi
-  expect_exit "${channel} a bare dispatch at the later head is refused by name" 1 \
-    "is not the recorded merge" \
-    run_step "${dir}" "${pulls}" scripts/classify-release-phase.sh \
-      --channel "${channel}" --head "${later}" \
-      --repo theory-cloud/AppTheory --event-name workflow_dispatch
-
-  # C. Naming a commit that is not the recorded merge refuses, and touches no
-  #    release state: only the provenance query runs.
-  : >"${CALL_LOG}"
-  expect_exit "${channel} a named non-recorded commit is refused before any state" 1 \
-    "is not the recorded merge" \
-    run_step "${dir}" "${pulls}" scripts/classify-release-phase.sh \
-      --channel "${channel}" --head "${later}" \
-      --repo theory-cloud/AppTheory --event-name workflow_dispatch
-  if grep -qE 'release view|git/ref/tags' "${CALL_LOG}"; then
-    fail "${channel} a refused commit read release state: $(tr '\n' '|' <"${CALL_LOG}")"
-  else
-    pass "${channel} a refused commit read no release state"
+  if [[ ! -f "${definition_tree}/scripts/${absent}" ]]; then
+    fail "the definition tree does not carry scripts/${absent}"
+    continue
   fi
+done
+if [[ ! -f "${release_tree}/APPTHEORY_TREE_MARKER" ]] ||
+  [[ "$(cat "${release_tree}/APPTHEORY_TREE_MARKER")" != "release-tree" ]]; then
+  fail "the release tree lost its provenance marker"
+else
+  pass "A: the real release tree (${release_commit}) carries none of the publisher's scripts; the definition tree carries all of them"
+fi
 
-  # D. A malformed or abbreviated SHA refuses in the resolver, before the
-  #    classifier ever runs - and therefore before any state is read.
-  local case_name input
-  for case_name in short malformed; do
-    if [[ "${case_name}" == "short" ]]; then
-      input="${merge:0:7}"
-    else
-      input="zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+# --- stubs: GitHub, the build, and the module proxy -------------------------
+mkdir -p "${tmp}/bin" "${tmp}/state/store"
+state="${tmp}/state"
+
+cat >"${tmp}/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+state="${STUB_STATE}"
+exists() { [[ -f "${state}/exists" ]]; }
+is_draft() { [[ "$(cat "${state}/isDraft" 2>/dev/null || true)" == "true" ]]; }
+printf '%s\n' "$*" >>"${state}/calls.log"
+case "${1:-} ${2:-}" in
+  "release view")
+    if [[ "$*" == *"--json isDraft,isPrerelease,targetCommitish"* ]]; then
+      if ! exists; then echo "release not found" >&2; exit 1; fi
+      printf '{"isDraft":%s,"isPrerelease":true,"targetCommitish":"%s"}\n' \
+        "$(is_draft && echo true || echo false)" "$(cat "${state}/target")"
+      exit 0
     fi
-    : >"${CALL_LOG}"
-    expect_exit "${channel} a ${case_name} release_commit is refused by name" 1 \
-      "40-character commit SHA" \
-      run_step "${dir}" "${pulls}" scripts/resolve-release-commit.sh \
-        --channel "${channel}" --release-commit "${input}" \
-        --head "${later}" --event-name workflow_dispatch
-    if [[ -s "${CALL_LOG}" ]]; then
-      fail "${channel} a ${case_name} release_commit reached the GitHub API: $(tr '\n' '|' <"${CALL_LOG}")"
+    if [[ "$*" == *"--json isDraft,isPrerelease --jq"* ]]; then
+      if ! exists; then echo "release not found" >&2; exit 1; fi
+      if is_draft; then
+        printf '\n'
+      elif [[ "$*" == *"isPrerelease == true"* ]]; then
+        printf 'published-prerelease\n'
+      else
+        printf 'published-stable\n'
+      fi
+      exit 0
+    fi
+    if [[ "$*" == *"--json isDraft --jq"* ]]; then
+      if ! exists; then echo "release not found" >&2; exit 1; fi
+      is_draft && echo true || echo false
+      exit 0
+    fi
+    if [[ "$*" == *"--json targetCommitish --jq"* ]]; then
+      if ! exists; then echo "release not found" >&2; exit 1; fi
+      cat "${state}/target"
+      exit 0
+    fi
+    if [[ "$*" == *"--json assets"* ]]; then
+      if ! exists; then echo "release not found" >&2; exit 1; fi
+      cat "${state}/assets" 2>/dev/null || true
+      exit 0
+    fi
+    if exists; then exit 0; fi
+    echo "release not found" >&2
+    exit 1
+    ;;
+  "release create")
+    touch "${state}/exists"
+    printf 'true' >"${state}/isDraft"
+    printf '%s' "${STUB_MERGE}" >"${state}/target"
+    : >"${state}/assets"
+    ;;
+  "release upload")
+    cp "${4:?}" "${state}/store/$(basename "${4}")"
+    printf '%s\n' "$(basename "${4}")" >>"${state}/assets"
+    ;;
+  "release download")
+    dir=""
+    pattern=""
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --dir)
+          dir="${2:-}"
+          shift
+          ;;
+        --pattern)
+          pattern="${2:-}"
+          shift
+          ;;
+      esac
+      shift
+    done
+    if [[ -f "${state}/store/${pattern}" ]]; then
+      cp "${state}/store/${pattern}" "${dir}/${pattern}"
     else
-      pass "${channel} a ${case_name} release_commit touched nothing"
+      echo "release not found" >&2
+      exit 1
+    fi
+    ;;
+  "release edit")
+    touch "${state}/published"
+    printf 'false' >"${state}/isDraft"
+    ;;
+  api\ repos/*)
+    case "$*" in
+      *"git/ref/tags/"*)
+        echo "gh: Not Found (HTTP 404)" >&2
+        exit 1
+        ;;
+      *"commits/"*)
+        printf '%s\n' "${STUB_BRANCH_TIP}"
+        ;;
+      *)
+        echo "stub gh: unexpected api: $*" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  *)
+    echo "stub gh: unexpected call: $*" >&2
+    exit 1
+    ;;
+esac
+STUB
+chmod +x "${tmp}/bin/gh"
+
+# The build is the one step this control does not exercise: it would compile Go,
+# Node and Python. Its double writes artifacts that record WHICH tree it built in,
+# which is the provenance this control is about.
+cat >"${tmp}/bin/make" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" != "build" ]]; then
+  exec "${APPTHEORY_REAL_MAKE}" "$@"
+fi
+version="$(./scripts/read-version.sh)"
+marker="$(cat APPTHEORY_TREE_MARKER)"
+mkdir -p dist
+for name in "apptheory-${version}-py3-none-any.whl" \
+  "apptheory-${version}.tar.gz" \
+  "apptheory_cdk-${version}-py3-none-any.whl" \
+  "apptheory_cdk-${version}.tar.gz" \
+  "theory-cloud-apptheory-${version}.tgz" \
+  "theory-cloud-apptheory-cdk-${version}.tgz"; do
+  printf 'built in the %s for %s\n' "${marker}" "${name}" >"dist/${name}"
+done
+STUB
+chmod +x "${tmp}/bin/make"
+
+# The released tree's own module verifier asks the Go module proxy whether the
+# tags resolve. That is a network round trip to the real repository, not a fact
+# about these trees, so the proxy answer is doubled - while the verifier itself
+# is the release tree's own script.
+cat >"${tmp}/bin/go" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-} ${2:-}" == "mod download" && "$*" == *"-json"* ]]; then
+  target="${!#}"
+  module="${target%%@*}"
+  version="${target#*@}"
+  # A nested module is tagged by its path below the repository, and every
+  # module path ends in its major suffix (/vN); the root module is the bare tag.
+  suffix="${module#github.com/theory-cloud/apptheory}"
+  suffix="${suffix#/}"
+  if [[ "${suffix}" =~ ^v[0-9]+$ ]]; then
+    suffix=""
+  elif [[ "${suffix}" =~ ^(.+)/v[0-9]+$ ]]; then
+    suffix="${BASH_REMATCH[1]}"
+  fi
+  ref="refs/tags/${version}"
+  if [[ -n "${suffix}" ]]; then
+    ref="refs/tags/${suffix}/${version}"
+  fi
+  work="$(mktemp -d)"
+  printf 'module %s\n' "${module}" >"${work}/go.mod"
+  printf '{"Path":"%s","Version":"%s","GoMod":"%s/go.mod","Origin":{"VCS":"git","Hash":"%s","Ref":"%s"}}\n' \
+    "${module}" "${version}" "${work}" "${STUB_SOURCE_COMMIT}" "${ref}"
+  exit 0
+fi
+if [[ -n "${APPTHEORY_REAL_GO:-}" ]]; then
+  exec "${APPTHEORY_REAL_GO}" "$@"
+fi
+echo "stub go: unexpected call: $*" >&2
+exit 1
+STUB
+chmod +x "${tmp}/bin/go"
+
+real_make="$(command -v make || true)"
+real_go="$(command -v go || true)"
+
+# Every bash script executed logs its own path, which is how the control proves
+# WHICH tree's copy of each script ran.
+cat >"${tmp}/probe.sh" <<'PROBE'
+target="${BASH_SOURCE[1]:-$0}"
+case "${target}" in
+  /*) printf '%s\n' "${target}" >>"${PROBE_LOG:-/dev/null}" ;;
+  *) printf '%s/%s\n' "$(cd "$(dirname "${target}")" 2>/dev/null && pwd -P)" "$(basename "${target}")" \
+    >>"${PROBE_LOG:-/dev/null}" ;;
+esac
+PROBE
+
+# Runs one step with the environment the workflow gives it: the release tree is
+# the workspace, `github.sha` is another commit (the definition tree), and the
+# release commit is the one the run acts on.
+run_step() {
+  local workdir="$1"
+  shift
+  (
+    cd "${workdir}"
+    PATH="${tmp}/bin:${PATH}" \
+      STUB_STATE="${state}" \
+      STUB_MERGE="${release_merge}" \
+      STUB_BRANCH_TIP="${release_merge}" \
+      STUB_SOURCE_COMMIT="${release_merge}" \
+      APPTHEORY_REAL_MAKE="${real_make}" \
+      APPTHEORY_REAL_GO="${real_go}" \
+      BASH_ENV="${tmp}/probe.sh" \
+      PROBE_LOG="${tmp}/executed.log" \
+      GITHUB_ACTIONS="true" \
+      GITHUB_WORKSPACE="${release_tree}" \
+      GITHUB_ENV="/dev/null" \
+      GITHUB_STEP_SUMMARY="/dev/null" \
+      GITHUB_EVENT_NAME="workflow_dispatch" \
+      GITHUB_SHA="${definition_sha}" \
+      RELEASE_COMMIT="${release_merge}" \
+      GITHUB_REPOSITORY="theory-cloud/AppTheory" \
+      "$@"
+  )
+}
+definition_sha="$(git -C "${repo_root}" rev-parse HEAD)"
+
+# --- B: the block, reproduced ------------------------------------------------
+# The pre-fix wiring ran every step's scripts from the release tree. On the real
+# stranded release there is no such script, and the run dies exactly there.
+: >"${tmp}/executed.log"
+expect_exit "B: the release tree has no agreement script (exit 127)" 127 \
+  "scripts/verify-release-dispatch-inputs.sh: No such file or directory" \
+  run_step "${release_tree}" bash scripts/verify-release-dispatch-inputs.sh \
+  --channel prerelease --tag-name "${release_tag}"
+
+expect_exit "B: the release tree has no recovery script (exit 127)" 127 \
+  "scripts/recover-release-publish.sh: No such file or directory" \
+  run_step "${release_tree}" bash scripts/recover-release-publish.sh \
+  prerelease "${release_tag}"
+
+# --- C: the two-tree agreement ----------------------------------------------
+definition_scripts="${definition_tree}/scripts"
+expect_exit "C: the definition tree's agreement runs against the release tree" 0 "${release_tag}" \
+  run_step "${release_tree}" bash "${definition_scripts}/verify-release-dispatch-inputs.sh" \
+  --channel prerelease --tag-name "${release_tag}" --release-tree "${release_tree}"
+
+if [[ "${definition_version}" == "${release_version}" ]]; then
+  fail "C: the fixture has no version divergence, so it cannot prove which tree VERSION was read from"
+else
+  pass "C: the release tree records ${release_version} while the definition tree records ${definition_version}"
+fi
+
+expect_exit "C: a tag only the definition tree carries is refused" 1 "must agree" \
+  run_step "${release_tree}" bash "${definition_scripts}/verify-release-dispatch-inputs.sh" \
+  --channel prerelease --tag-name "v${definition_version}" --release-tree "${release_tree}"
+
+expect_exit "C: the refusal names the release tree's version" 1 "records VERSION ${release_version}" \
+  run_step "${release_tree}" bash "${definition_scripts}/verify-release-dispatch-inputs.sh" \
+  --channel prerelease --tag-name "v${definition_version}" --release-tree "${release_tree}"
+
+# --- D: the recovery recovers the release the head moved past ---------------
+expect_exit "D: the recovery publishes the named release merge" 0 "recover-release-publish: PASS" \
+  run_step "${release_tree}" bash "${definition_scripts}/recover-release-publish.sh" \
+  prerelease "${release_tag}" --release-tree "${release_tree}"
+
+if [[ "$(git -C "${tmp}/origin.git" rev-parse "refs/tags/${release_tag}" 2>/dev/null || true)" == "${release_merge}" ]]; then
+  pass "D: the tag was created at the recorded release merge, create-only"
+else
+  fail "D: the tag is not at the recorded release merge"
+fi
+
+if [[ "$(git -C "${tmp}/origin.git" rev-parse "refs/tags/cdk-go/apptheorycdk/${release_tag}" 2>/dev/null || true)" == "${release_merge}" ]]; then
+  pass "D: the release tree's own Go module tag transaction created the nested tag at the recorded merge"
+else
+  fail "D: the nested Go module tag is not at the recorded release merge"
+fi
+
+# What was built and published came from the release tree: the marker is in the
+# published bytes, and the definition tree's marker is nowhere near them.
+published_dir="${tmp}/published"
+mkdir -p "${published_dir}"
+if [[ ! -f "${state}/store/theory-cloud-apptheory-${release_version}.tgz" ]]; then
+  fail "D: nothing was published for ${release_tag}"
+else
+  if grep -q "release-tree" "${state}/store/theory-cloud-apptheory-${release_version}.tgz"; then
+    pass "D: the published artifact carries the release tree's marker"
+  else
+    fail "D: the published artifact does not carry the release tree's marker"
+  fi
+  if grep -q "definition-tree" "${state}"/store/*; then
+    fail "D: something was built in the definition tree: $(grep -l 'definition-tree' "${state}"/store/* | tr '\n' ' ')"
+  else
+    pass "D: nothing was built in the definition tree"
+  fi
+fi
+
+if [[ -f "${state}/published" ]]; then
+  pass "D: the release was published"
+else
+  fail "D: the release was left a draft"
+fi
+
+# --- E: which scripts actually ran ------------------------------------------
+if [[ ! -s "${tmp}/executed.log" ]]; then
+  fail "E: no executed script was recorded"
+else
+  for want in \
+    "${definition_scripts}/verify-release-dispatch-inputs.sh" \
+    "${definition_scripts}/recover-release-publish.sh" \
+    "${definition_scripts}/publish-release-assets.sh" \
+    "${definition_scripts}/classify-release-state.sh" \
+    "${definition_scripts}/publish-release-tag.sh"; do
+    if grep -Fxq "${want}" <(sort -u "${tmp}/executed.log"); then
+      pass "E: ran from the definition tree: $(basename "${want}")"
+    else
+      fail "E: $(basename "${want}") did not run from the definition tree"
     fi
   done
-
-  # E. The two inputs must agree, and the agreement is read on the tree the run
-  #    checked out: a tag that tree does not record refuses by name before
-  #    release-please runs and before any release state is read.
-  expect_exit "${channel} the named tag agrees with the checked-out tree" 0 "${tag}" \
-    run_step "${dir}" "${pulls}" scripts/verify-release-dispatch-inputs.sh \
-      --channel "${channel}" --tag-name "${tag}"
-
-  : >"${CALL_LOG}"
-  expect_exit "${channel} a tag that disagrees with the named commit is refused" 1 \
-    "must agree" \
-    run_step "${dir}" "${pulls}" scripts/verify-release-dispatch-inputs.sh \
-      --channel "${channel}" --tag-name "v0.0.1-not-this-tree"
-  if [[ -s "${CALL_LOG}" ]]; then
-    fail "${channel} a disagreeing tag reached the GitHub API: $(tr '\n' '|' <"${CALL_LOG}")"
+  for want in \
+    "${release_tree}/scripts/read-version.sh" \
+    "${release_tree}/scripts/verify-release-branch.sh" \
+    "${release_tree}/scripts/generate-checksums.sh" \
+    "${release_tree}/scripts/verify-version-alignment.sh"; do
+    if grep -Fxq "${want}" <(sort -u "${tmp}/executed.log"); then
+      pass "E: ran in the release tree: $(basename "${want}")"
+    else
+      fail "E: $(basename "${want}") did not run in the release tree"
+    fi
+  done
+  if grep -Fxq "${definition_scripts}/read-version.sh" <(sort -u "${tmp}/executed.log"); then
+    fail "E: the definition tree's version reader ran; the release's VERSION must come from the release tree"
   else
-    pass "${channel} a disagreeing tag touched nothing"
+    pass "E: the release's VERSION was read only by the release tree's own reader"
   fi
-
-  # Nothing was created anywhere on the way through: no ref, no release.
-  if [[ -n "$(git -C "${dir}" tag -l)" ]]; then
-    fail "${channel} the control created a tag: $(git -C "${dir}" tag -l | tr '\n' ' ')"
-  else
-    pass "${channel} no tag was created"
-  fi
-  if grep -qE 'release (create|edit|upload|delete)|api -X (POST|PATCH|DELETE)' "${tmp}"/calls-"${channel}".log; then
-    fail "${channel} a mutating GitHub call was made: $(grep -E 'release (create|edit|upload|delete)|api -X' "${tmp}/calls-${channel}.log" | tr '\n' '|')"
-  else
-    pass "${channel} no release was created or mutated"
-  fi
-}
-
-run_lane prerelease 7.10.0-rc v7.10.0-rc premain
-run_lane stable 7.10.0 v7.10.0 main
-
-# F. The wiring the cases above assume: both lanes declare the input, classify
-#    the resolved commit rather than the run head, check that commit out, and
-#    hand it to the recovery.
-for workflow in .github/workflows/prerelease.yml .github/workflows/release.yml; do
-  if ! grep -q '^      release_commit:$' "${workflow}"; then
-    fail "${workflow} declares no release_commit dispatch input"
-    continue
-  fi
-  classify_block="$(
-    awk '
-      $0 == "      - name: Classify release phase" {printing = 1}
-      printing && $0 != "      - name: Classify release phase" && /^      - name: / {exit}
-      printing {print}
-    ' "${workflow}"
-  )"
-  if [[ -z "${classify_block}" ]]; then
-    fail "${workflow} has no phase classification step"
-    continue
-  fi
-  if [[ "${classify_block}" == *'GITHUB_SHA'* ]]; then
-    fail "${workflow} classifies the run head instead of the commit the run acts on"
-    continue
-  fi
-  if [[ "${classify_block}" != *'--head "${RELEASE_COMMIT}"'* ]]; then
-    fail "${workflow} does not classify the resolved release commit"
-    continue
-  fi
-  if ! grep -q 'ref: ${{ needs.release-phase.outputs.commit }}' "${workflow}"; then
-    fail "${workflow} does not check the resolved release commit out"
-    continue
-  fi
-  if ! grep -q 'verify-release-dispatch-inputs.sh' "${workflow}"; then
-    fail "${workflow} never reconciles tag_name with the checked-out tree's VERSION"
-    continue
-  fi
-  pass "${workflow} names, proves, checks out and publishes the resolved commit"
-done
+fi
 
 if ((failures > 0)); then
   echo "release-dispatch: FAIL (${failures} case(s))" >&2
