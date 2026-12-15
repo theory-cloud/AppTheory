@@ -5,26 +5,20 @@
         "make",
         "rubric"
       ],
-      "durationSeconds": 296.001,
+      "durationSeconds": 888.512,
       "executed": true,
-      "exitCode": 2,
-      "finishedAt": "2026-12-15T04:47:20Z",
+      "exitCode": 0,
+      "finishedAt": "2026-12-15T05:05:54Z",
       "id": "rubric",
       "inputsDigest": "sha256:5bab8b026035c5ac55850d969464672a537951575c8568e30e31edeee78416ce",
       "logAuthority": "host-local",
-      "logDigest": "sha256:c483785c8c151fa52691a0735de3fb1f9eedff1118277f308b2faf5cf347b592",
-      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261215T044224Z-24890.log",
+      "logDigest": "sha256:fb0bb3c31085b68698e6518e3ad7dcd9f8f82445de2e99cdc62b61b2a036a989",
+      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261215T045106Z-46976.log",
       "reused": false,
-      "startedAt": "2026-12-15T04:42:24Z"
+      "startedAt": "2026-12-15T04:51:06Z"
     }
   ],
-  "consumed": [
-    {
-      "digest": "sha256:4628f366629a03fa05a1b5423687f28f1f86e23e3a92ee7d56ce046ee46507d8",
-      "gate": "cdk-go-drift",
-      "recordedAt": "2026-12-15T00:18:38Z"
-    }
-  ],
+  "consumed": [],
   "description": "Full local rubric gate used by the staging required context; composes independently produced product records and executes only rubric-unique checks",
   "environment": {
     "go": "go1.27.5",
@@ -42,8 +36,8 @@
     "tool": "scripts/evidence/validation_evidence.py"
   },
   "profile": "default",
-  "reason": "command blocked: rubric exit=2",
-  "recordedAt": "2026-12-15T04:47:20Z",
+  "reason": "",
+  "recordedAt": "2026-12-15T05:05:54Z",
   "releaseOnly": {
     "digest": "sha256:73b6f14f1d6d31778889ce0f5d4be138c8ae88284251438397bc7d30cdbe6bc8",
     "fileCount": 566,
@@ -64,5 +58,5 @@
     "digest": "sha256:cc5c1a1e74422f49e71643540066ca10c348c1cdf4e0bc856db99b9ef1cf17e0",
     "fileCount": 3005
   },
-  "verdict": "BLOCKED"
+  "verdict": "PASS"
 }
