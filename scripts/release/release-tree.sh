@@ -26,6 +26,11 @@
 #
 # Sourced, not executed: `source scripts/lib/release-tree.sh`.
 #
+# It lives in `scripts/release/` rather than `scripts/lib/` on purpose: the gates that
+# own the build, unit, contract-test, consumer-install and examples inputs declare
+# `scripts/lib/` as theirs, and a library only the release lane reads must not
+# re-scope five unrelated records every time the lane changes.
+#
 # shellcheck shell=bash
 
 release_tree_require() { # <prefix> <tree> <release-commit> <version>

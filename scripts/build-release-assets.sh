@@ -67,7 +67,7 @@ dist_dir="${2:-dist}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
 # shellcheck source=scripts/lib/release-tree.sh
-source "${script_dir}/lib/release-tree.sh"
+source "${script_dir}/release/release-tree.sh"
 # shellcheck source=scripts/lib/cleanup-safety.sh
 source "${script_dir}/lib/cleanup-safety.sh"
 

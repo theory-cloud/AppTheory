@@ -22,7 +22,7 @@ release_commit="${2:-}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
 # shellcheck source=scripts/lib/release-tree.sh
-source "${script_dir}/lib/release-tree.sh"
+source "${script_dir}/release/release-tree.sh"
 
 fail() {
   echo "release-tree: FAIL ($*)" >&2

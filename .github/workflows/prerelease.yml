@@ -110,8 +110,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          # shellcheck source=scripts/lib/release-pull-request.sh
-          source scripts/lib/release-pull-request.sh
+          # shellcheck source=scripts/release/release-pull-request.sh
+          source scripts/release/release-pull-request.sh
 
           version="$(
             python3 -I - <<'PY'

@@ -53,9 +53,9 @@ gh_bin="${GH_BIN:-gh}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
 # shellcheck source=scripts/lib/gh-retry.sh
-source "${script_dir}/lib/gh-retry.sh"
+source "${script_dir}/release/gh-retry.sh"
 # shellcheck source=scripts/lib/release-pull-request.sh
-source "${script_dir}/lib/release-pull-request.sh"
+source "${script_dir}/release/release-pull-request.sh"
 
 fail() {
   echo "release-draft-target: FAIL ($*)" >&2

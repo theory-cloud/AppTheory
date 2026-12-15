@@ -47,7 +47,7 @@ gh_bin="${GH_BIN:-gh}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
 # shellcheck source=scripts/lib/gh-retry.sh
-source "${script_dir}/lib/gh-retry.sh"
+source "${script_dir}/release/gh-retry.sh"
 repo="${GITHUB_REPOSITORY:-}"
 
 fail() {

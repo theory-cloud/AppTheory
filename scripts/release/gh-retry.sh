@@ -22,6 +22,11 @@
 # exponential delay starting at `GH_RETRY_DELAY_SECONDS` (default 2). The final
 # answer is written to `<result-var>` and its exit status returned.
 #
+# It lives in `scripts/release/` rather than `scripts/lib/` on purpose: the gates that
+# own the build, unit, contract-test, consumer-install and examples inputs declare
+# `scripts/lib/` as theirs, and a library only the release lane reads must not
+# re-scope five unrelated records every time the lane changes.
+#
 # shellcheck shell=bash
 
 gh_answer_is_transient() { # <answer text>

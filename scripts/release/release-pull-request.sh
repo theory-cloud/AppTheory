@@ -24,6 +24,11 @@
 # Env: GH_TOKEN (or GITHUB_TOKEN) for every function that reaches GitHub;
 #      GH_BIN to override the gh binary (the rehearsal's stub).
 #
+# It lives in `scripts/release/` rather than `scripts/lib/` on purpose: the gates that
+# own the build, unit, contract-test, consumer-install and examples inputs declare
+# `scripts/lib/` as theirs, and a library only the release lane reads must not
+# re-scope five unrelated records every time the lane changes.
+#
 # shellcheck shell=bash
 
 _release_pull_request_gh_bin() {

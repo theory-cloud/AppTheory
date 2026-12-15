@@ -42,9 +42,9 @@ required_files=(
   # build needs a toolchain the rehearsal does not have, and a guard the rehearsal
   # cannot run meets a moved branch head for the first time at a release.
   "scripts/verify-release-tree.sh"
-  "scripts/lib/release-tree.sh"
-  "scripts/lib/release-pull-request.sh"
-  "scripts/lib/gh-retry.sh"
+  "scripts/release/release-tree.sh"
+  "scripts/release/release-pull-request.sh"
+  "scripts/release/gh-retry.sh"
   # The publish path is small enough to test and is rehearsed on every pull
   # request, so a defect in it meets the lane on a PR instead of at a release.
   "scripts/test-publish-draft-release-assets.sh"
