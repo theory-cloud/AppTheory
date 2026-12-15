@@ -25,7 +25,10 @@ name: Prerelease (premain)
 #                   substitute: it reuses the workflow definition from the
 #                   original run's commit.
 #   tag_name        which tag the recovery acts on. It never selects a commit,
-#                   and it must be the VERSION the named commit records.
+#                   and it must be the VERSION the commit it names records -
+#                   reconciled on the checked-out tree, before release-please
+#                   runs and before any release state is read, by
+#                   scripts/verify-release-dispatch-inputs.sh.
 #
 # The recovery itself is the state machine in scripts/classify-release-state.sh:
 # a stranded draft is uploaded and published, and a tag with no release at all is
@@ -82,13 +85,11 @@ jobs:
         id: resolve
         env:
           RELEASE_COMMIT_INPUT: ${{ inputs.release_commit }}
-          TAG_NAME_INPUT: ${{ inputs.tag_name }}
         run: |
           set -euo pipefail
           commit="$(scripts/resolve-release-commit.sh \
             --channel prerelease \
             --release-commit "${RELEASE_COMMIT_INPUT}" \
-            --tag-name "${TAG_NAME_INPUT}" \
             --head "${GITHUB_SHA}" \
             --event-name "${GITHUB_EVENT_NAME}")"
           echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
@@ -155,6 +156,20 @@ jobs:
             exit 1
           fi
           echo "release-preflight: publishing ${RELEASE_COMMIT}"
+
+      # The two inputs must agree, and the agreement is read on the tree that
+      # will publish: `tag_name` has to be the VERSION this commit records (and
+      # this lane's tag shape), or the run refuses by name here, before
+      # release-please runs and before any release state is read.
+      - name: Verify the dispatch inputs agree (release preflight)
+        env:
+          TAG_NAME_INPUT: ${{ inputs.tag_name }}
+        run: |
+          set -euo pipefail
+          tag="$(scripts/verify-release-dispatch-inputs.sh \
+            --channel prerelease \
+            --tag-name "${TAG_NAME_INPUT}")"
+          echo "release-preflight: this run acts on tag ${tag}"
 
       - name: Fetch main + premain (release preflight)
         run: git fetch origin main premain --force

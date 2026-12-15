@@ -106,8 +106,8 @@ build_fixture() {
 
   mkdir -p "${dir}/scripts"
   printf '%s\n' "${version}" >"${dir}/VERSION"
-  for i in resolve-release-commit.sh classify-release-phase.sh classify-release-state.sh \
-    recover-release-publish.sh read-version.sh; do
+  for i in resolve-release-commit.sh verify-release-dispatch-inputs.sh classify-release-phase.sh \
+    classify-release-state.sh recover-release-publish.sh read-version.sh; do
     cp "${repo_root}/scripts/${i}" "${dir}/scripts/${i}"
   done
 
@@ -181,8 +181,8 @@ run_lane() {
   # input, the only commit a dispatch can be classified at is the ref's head, so
   # the recovery cannot reach a release that head has moved past. This is the
   # first case, and at a tree without them it is what fails.
-  for required in resolve-release-commit.sh classify-release-phase.sh classify-release-state.sh \
-    recover-release-publish.sh read-version.sh; do
+  for required in resolve-release-commit.sh verify-release-dispatch-inputs.sh \
+    classify-release-phase.sh classify-release-state.sh recover-release-publish.sh read-version.sh; do
     [[ -f "${repo_root}/scripts/${required}" ]] || missing="${missing} scripts/${required}"
   done
   if [[ -n "${missing}" ]]; then
@@ -211,7 +211,6 @@ run_lane() {
       bash scripts/resolve-release-commit.sh \
         --channel "${channel}" \
         --release-commit "${merge}" \
-        --tag-name "${tag}" \
         --head "${later}" \
         --event-name workflow_dispatch 2>&1
   )"
@@ -294,7 +293,7 @@ run_lane() {
       "40-character commit SHA" \
       run_step "${dir}" "${pulls}" scripts/resolve-release-commit.sh \
         --channel "${channel}" --release-commit "${input}" \
-        --tag-name "${tag}" --head "${later}" --event-name workflow_dispatch
+        --head "${later}" --event-name workflow_dispatch
     if [[ -s "${CALL_LOG}" ]]; then
       fail "${channel} a ${case_name} release_commit reached the GitHub API: $(tr '\n' '|' <"${CALL_LOG}")"
     else
@@ -302,14 +301,18 @@ run_lane() {
     fi
   done
 
-  # E. The two inputs must agree: a tag the named commit does not record refuses
-  #    by name, before anything is read.
+  # E. The two inputs must agree, and the agreement is read on the tree the run
+  #    checked out: a tag that tree does not record refuses by name before
+  #    release-please runs and before any release state is read.
+  expect_exit "${channel} the named tag agrees with the checked-out tree" 0 "${tag}" \
+    run_step "${dir}" "${pulls}" scripts/verify-release-dispatch-inputs.sh \
+      --channel "${channel}" --tag-name "${tag}"
+
   : >"${CALL_LOG}"
   expect_exit "${channel} a tag that disagrees with the named commit is refused" 1 \
     "must agree" \
-    run_step "${dir}" "${pulls}" scripts/resolve-release-commit.sh \
-      --channel "${channel}" --release-commit "${merge}" \
-      --tag-name "v0.0.1-not-this-tree" --head "${later}" --event-name workflow_dispatch
+    run_step "${dir}" "${pulls}" scripts/verify-release-dispatch-inputs.sh \
+      --channel "${channel}" --tag-name "v0.0.1-not-this-tree"
   if [[ -s "${CALL_LOG}" ]]; then
     fail "${channel} a disagreeing tag reached the GitHub API: $(tr '\n' '|' <"${CALL_LOG}")"
   else
@@ -361,6 +364,10 @@ for workflow in .github/workflows/prerelease.yml .github/workflows/release.yml; 
   fi
   if ! grep -q 'ref: ${{ needs.release-phase.outputs.commit }}' "${workflow}"; then
     fail "${workflow} does not check the resolved release commit out"
+    continue
+  fi
+  if ! grep -q 'verify-release-dispatch-inputs.sh' "${workflow}"; then
+    fail "${workflow} never reconciles tag_name with the checked-out tree's VERSION"
     continue
   fi
   pass "${workflow} names, proves, checks out and publishes the resolved commit"

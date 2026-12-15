@@ -655,18 +655,20 @@ require_contains(
 # resolve it before anything reads release state, check it out, and classify
 # *that* commit. The proof does not weaken: it is still GitHub's
 # commit-to-pull-request provenance, applied to the named commit.
-for workflow, channel, evidence_step, checkout_step in (
+for workflow, channel, evidence_step, checkout_step, agree_step in (
     (
         ".github/workflows/prerelease.yml",
         "prerelease",
         "Verify the release commit's recorded evidence (release preflight)",
         "Verify the checkout is the release commit (release preflight)",
+        "Verify the dispatch inputs agree (release preflight)",
     ),
     (
         ".github/workflows/release.yml",
         "stable",
         "Verify the release commit's recorded evidence (stable release preflight)",
         "Verify the checkout is the release commit (stable release preflight)",
+        "Verify the dispatch inputs agree (stable release preflight)",
     ),
 ):
     require_contains(
@@ -686,12 +688,6 @@ for workflow, channel, evidence_step, checkout_step in (
         "Resolve the release commit (release phase)",
         '--release-commit "${RELEASE_COMMIT_INPUT}"',
         f"the {channel} dispatch input must reach the resolver",
-    )
-    require_step_contains(
-        workflow,
-        "Resolve the release commit (release phase)",
-        '--tag-name "${TAG_NAME_INPUT}"',
-        f"the {channel} resolver must reconcile the tag input with the named commit before anything is read",
     )
     require_step_contains(
         workflow,
@@ -772,6 +768,30 @@ for workflow, channel, evidence_step, checkout_step in (
     )
     require_step_contains(
         workflow,
+        agree_step,
+        f"scripts/verify-release-dispatch-inputs.sh",
+        f"the {channel} publisher must reconcile tag_name with the checked-out tree's VERSION",
+    )
+    require_step_contains(
+        workflow,
+        agree_step,
+        f"--channel {channel}",
+        f"the {channel} agreement must be read for its own lane",
+    )
+    require_order(
+        workflow,
+        agree_step,
+        evidence_step,
+        f"the {channel} inputs must agree before the evidence preflight and before release-please runs",
+    )
+    require_order(
+        workflow,
+        agree_step,
+        "Release Please (",
+        f"the {channel} inputs must agree before release-please can create anything",
+    )
+    require_step_contains(
+        workflow,
         evidence_step,
         "verify-gate.sh --gate rubric",
         f"the {channel} named commit's records must be verified before it publishes, on every path",
@@ -798,13 +818,8 @@ require_contains(
 )
 require_contains(
     "scripts/resolve-release-commit.sh",
-    "must agree",
-    "tag_name and release_commit must agree, or the publisher would publish a build the commit never produced",
-)
-require_contains(
-    "scripts/resolve-release-commit.sh",
-    'read-version.sh --at',
-    "the tag agreement must be read from the named commit's VERSION, before it is checked out",
+    "unsupported event",
+    "the resolver must only act on a push and on a versioned pull request event",
 )
 require_not_contains(
     "scripts/resolve-release-commit.sh",
@@ -832,10 +847,24 @@ require_contains(
     "the publish postcondition must classify the same commit the recovery acts on, or a tag at the named "
     "merge would look like a tag elsewhere",
 )
-require_contains(
+# The two inputs must agree, and the agreement is read on the tree that will
+# publish: tag_name has to be the VERSION the named commit records. That check
+# lives in its own script because it has to run after the checkout and before
+# release-please, and because the version reader is a declared input of the
+# build gates whose records are produced per environment - the reader is not
+# modified to serve it.
+for needle, description in (
+    ("must agree", "tag_name and release_commit must agree, or the publisher would publish a build that commit never produced"),
+    ("read-version.sh", "the agreement must be read with the one version reader, at the tree that will publish"),
+    ("prerelease lane publishes RC tags", "the prerelease lane must only act on its own tag shape"),
+    ("stable lane publishes stable tags", "the stable lane must only act on its own tag shape"),
+):
+    require_contains("scripts/verify-release-dispatch-inputs.sh", needle, description)
+require_not_contains(
     "scripts/read-version.sh",
     "--at",
-    "the version reader must be able to read the VERSION a named commit records, with the same parser",
+    "the version reader stays a plain tree reader: it is a declared input of the build gates, whose records "
+    "are produced per environment, so it is not grown to read another commit",
 )
 for workflow, channel, closure_step in (
     (".github/workflows/prerelease.yml", "prerelease", "Verify prerelease publication closure"),
@@ -2039,6 +2068,7 @@ subprocess.run(["bash", "scripts/classify-release-state.sh", "--self-test"], che
 subprocess.run(["bash", "scripts/publish-release-tag.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/recover-release-publish.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/resolve-release-commit.sh", "--self-test"], check=True)
+subprocess.run(["bash", "scripts/verify-release-dispatch-inputs.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/test-release-publish-assets-retry.sh"], check=True)
 subprocess.run(["bash", "scripts/test-release-recovery-reachability.sh"], check=True)
 # The recovery a dispatch can only reach by naming the recorded release merge:

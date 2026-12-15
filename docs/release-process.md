@@ -208,20 +208,27 @@ The lane resolves the commit before it reads any release state, in `scripts/reso
 | `workflow_dispatch`, no `release_commit` | the ref head | the ref head, exactly as before the input existed |
 | `workflow_dispatch`, `release_commit` named | usually a later commit | the named commit |
 
-That resolver only reconciles: the commit must be a full SHA, it must be in this repository, and `tag_name` must be
-the `VERSION` that commit records (`scripts/read-version.sh --at`, the same parser as the tree). Trusting it is
-still `scripts/classify-release-phase.sh`'s job, and the proof does not weaken: GitHub's
-commit-to-pull-request provenance must record that SHA as the `merge_commit_sha` of the trusted generated
+That resolver only decides which commit the run acts on, and refuses a commit input it cannot honour: the value
+must be a full 40-character SHA, and it must be a commit in this repository. Trusting it is still
+`scripts/classify-release-phase.sh`'s job, and the proof does not weaken: GitHub's commit-to-pull-request
+provenance must record that SHA as the `merge_commit_sha` of the trusted generated
 `release-please--branches--<channel>` pull request. A commit that proof does not cover fails closed before any
-state is touched - an abbreviated or malformed SHA, a SHA this repository does not have, a commit that is not the
-recorded merge, or a tag that disagrees with the named commit's `VERSION` refuses by name and creates nothing.
+state is touched, and an abbreviated SHA, a malformed SHA, or a SHA this repository does not have refuses by name
+before the provenance is even read.
 
-The publisher then checks that commit out (`actions/checkout` `ref:`) and runs its whole preflight - branch version
-sync, the release supply chain, the release workflow invariants, and the released commit's recorded evidence - on
-*that* tree. `scripts/recover-release-publish.sh` refuses to act unless its checkout is exactly the commit it was
-given, so the tree that publishes is the tree being published. The phase job hands the resolved commit to the
-publisher, and the prepublish postcondition and the recover step classify the same commit; a dispatch at a later
-head therefore never mistakes a tag at the named merge for a tag "elsewhere".
+The publisher then checks that commit out (`actions/checkout` `ref:`), proves its checkout is exactly that commit,
+and reconciles the two inputs on that tree: `scripts/verify-release-dispatch-inputs.sh` requires `tag_name` to be
+the `VERSION` that commit records - read with the one version reader, `scripts/read-version.sh`, whose plain
+tree read is deliberately not extended, because it is a declared input of the build gates and their records are
+produced per environment - and to be that lane's tag shape. A dispatch whose inputs disagree refuses by name
+there, before Release Please runs and before any release state is read.
+
+The rest of the preflight then runs on *that* tree - branch version sync, the release supply chain, the release
+workflow invariants, and the released commit's recorded evidence. `scripts/recover-release-publish.sh` refuses to
+act unless its checkout is exactly the commit it was given, so the tree that publishes is the tree being
+published. The phase job hands the resolved commit to the publisher, and the prepublish postcondition and the
+recover step classify the same commit; a dispatch at a later head therefore never mistakes a tag at the named
+merge for a tag "elsewhere".
 
 ### Publication state machine
 
