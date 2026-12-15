@@ -24,10 +24,21 @@ What it reproduces, and why each part matters:
   --draft=false [--prerelease] [--target ...] [--notes-file ...]`, and
   `api user --jq .login`.
 
+* **Just enough of the pull request API** for the recovery: `pr list --state
+  merged --base <branch> --label <label> --json number,title --jq ...`,
+  `pr view <n> --json mergeCommit --jq .mergeCommit.oid`,
+  `pr edit <n> --remove-label ... --add-label ...`. The recovery and the draft
+  proof both find the merged release pull request by its title, base branch and
+  release-please label, so a rehearsal without these cannot exercise the one
+  state the lane must recover: a merged, tagged release pull request whose
+  release is missing. A `pr edit` is recorded in the state's `history`, so a
+  control can prove a label was reset - or was not touched.
+
 State lives in a JSON file named by STUB_GH_STATE, with asset bytes under
 <state>.d/assets/<tag>/<name>. Asset bytes are content-addressed by name, so a
 download that disagrees with what was uploaded is a tampering the caller can
-detect by checksum.
+detect by checksum. `pull_requests` holds the merged release pull requests and
+`history` the writes the lane made.
 
 Fault injection, for the controls that need a failure the real service produces:
 
@@ -292,6 +303,141 @@ def cmd_release_edit(args):
     print(f"stub-gh: release {tag} edited")
 
 
+def load_pull_requests(state):
+    return state.get("pull_requests", [])
+
+
+def cmd_pr_list(args):
+    require_token()
+    wanted_state = "OPEN"
+    base = None
+    labels = []
+    jq_expr = None
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--state":
+            wanted_state = args[index + 1].upper()
+            index += 2
+        elif arg == "--base":
+            base = args[index + 1]
+            index += 2
+        elif arg == "--label":
+            labels.append(args[index + 1])
+            index += 2
+        elif arg == "--limit" or arg == "--json":
+            index += 2
+        elif arg == "--jq":
+            jq_expr = args[index + 1]
+            index += 2
+        else:
+            index += 1
+
+    state = load()
+    selected = []
+    for pull in load_pull_requests(state):
+        if wanted_state and str(pull.get("state", "")).upper() != wanted_state:
+            continue
+        if base is not None and pull.get("baseRefName") != base:
+            continue
+        if labels and not all(label in pull.get("labels", []) for label in labels):
+            continue
+        selected.append(pull)
+
+    # The one query shape the lane uses: the first pull request whose title is the
+    # expected title. A shape this stub cannot evaluate fails rather than guessing.
+    expected_shape = "map(select(.title == env.EXPECTED_TITLE)) | .[0].number // \"\""
+    if jq_expr is None or jq_expr.strip() != expected_shape:
+        sys.stderr.write(f"stub-gh: unsupported pr list --jq expression {jq_expr!r}\n")
+        raise SystemExit(2)
+
+    wanted_title = os.environ.get("EXPECTED_TITLE", "")
+    for pull in selected:
+        if pull.get("title") == wanted_title:
+            print(pull.get("number", ""))
+            return
+    print("")
+
+
+def cmd_pr_view(args):
+    require_token()
+    if not args:
+        sys.stderr.write("stub-gh: pr view needs a number\n")
+        raise SystemExit(2)
+    number = args[0]
+    jq_expr = None
+    index = 1
+    while index < len(args):
+        if args[index] == "--json":
+            index += 2
+        elif args[index] == "--jq":
+            jq_expr = args[index + 1]
+            index += 2
+        else:
+            index += 1
+
+    state = load()
+    for pull in load_pull_requests(state):
+        if str(pull.get("number")) != str(number):
+            continue
+        merge = pull.get("mergeCommit") or {}
+        oid = merge.get("oid", "") if isinstance(merge, dict) else str(merge)
+        if jq_expr is None or jq_expr.strip() == ".mergeCommit.oid // empty":
+            print(oid)
+            return
+        sys.stderr.write(f"stub-gh: unsupported pr view --jq expression {jq_expr!r}\n")
+        raise SystemExit(2)
+    sys.stderr.write(f"stub-gh: pull request #{number} not found\n")
+    raise SystemExit(1)
+
+
+def cmd_pr_edit(args):
+    require_token()
+    if not args:
+        sys.stderr.write("stub-gh: pr edit needs a number\n")
+        raise SystemExit(2)
+    number = args[0]
+    removed = []
+    added = []
+    index = 1
+    while index < len(args):
+        arg = args[index]
+        if arg == "--remove-label":
+            removed.append(args[index + 1])
+            index += 2
+        elif arg == "--add-label":
+            added.append(args[index + 1])
+            index += 2
+        else:
+            index += 1
+
+    state = load()
+    for pull in load_pull_requests(state):
+        if str(pull.get("number")) != str(number):
+            continue
+        labels = [label for label in pull.get("labels", []) if label not in removed]
+        for label in added:
+            if label not in labels:
+                labels.append(label)
+        before = list(pull.get("labels", []))
+        pull["labels"] = labels
+        state.setdefault("history", []).append(
+            {
+                "op": "pr-edit",
+                "number": pull.get("number"),
+                "removed": removed,
+                "added": added,
+                "labels_before": before,
+                "labels_after": labels,
+            }
+        )
+        save(state)
+        print(f"stub-gh: pull request #{number} edited")
+        return
+    sys.stderr.write(f"stub-gh: pull request #{number} not found\n")
+    raise SystemExit(1)
+
+
 def cmd_api(args):
     require_token()
     if args and args[0] == "user":
@@ -321,6 +467,22 @@ def main(argv):
             cmd_release_edit(rest)
         else:
             sys.stderr.write(f"stub-gh: unsupported release subcommand {sub}\n")
+            return 2
+        return 0
+    if argv[0] == "pr":
+        if len(argv) < 3:
+            sys.stderr.write("stub-gh: incomplete pr command\n")
+            return 2
+        sub = argv[1]
+        rest = argv[2:]
+        if sub == "list":
+            cmd_pr_list(rest)
+        elif sub == "view":
+            cmd_pr_view(rest)
+        elif sub == "edit":
+            cmd_pr_edit(rest)
+        else:
+            sys.stderr.write(f"stub-gh: unsupported pr subcommand {sub}\n")
             return 2
         return 0
     if argv[0] == "api":
