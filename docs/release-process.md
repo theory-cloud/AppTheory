@@ -118,8 +118,9 @@ created nothing. A push that did not change the manifest releases nothing and pa
 already published; that is a generation push, not a failed publication. The script deliberately does not
 distinguish a draft from a published release.
 
-If a release that must exist does not, run the workflow again. The `Recover missing current <channel> Release
-Please state` step at the top of the job is what makes that work: when no release and no tag exist for the
+If a release that must exist does not, the recovery runs. It is not a special mode: the `Recover missing current
+<channel> Release Please state` step is at the top of every run, push or dispatch, and it is what makes that
+work: when no release and no tag exist for the
 manifest's version, it finds the merged release pull request for exactly that version and moves it from
 `autorelease: tagged` back to `autorelease: pending`, which is the state Release Please creates a release from.
 If that pull request already carries `autorelease: pending`, there is nothing to do. If the release or the tag
@@ -221,6 +222,12 @@ That is why "run it again" works now and did not before: the release a recovery 
 of the branch dispatched at, so a lane that compared the two could not fill it on any run, ever. A published
 release is likewise verified at its own commit (`scripts/verify-published-release-tag.sh <tag> -`), so a second
 dispatch after publication reports what is true instead of damage.
+
+The recovery is not a mode a run has to be put into. Because the recovery step runs on every push as well, the
+first run of a lane that carries this binding - the promotion merge that lands it - recovers the stranded
+candidate itself: it resets the label, Release Please re-creates the release at the recorded merge, and the same
+run publishes it there. A dispatch is the fallback for when that run failed for an unrelated reason before
+Release Please, and it follows exactly the same path.
 
 Do not create a manual tag, do not publish a different head, and do not retag a tag that points elsewhere.
 
