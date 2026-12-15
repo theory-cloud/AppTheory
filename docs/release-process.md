@@ -187,10 +187,41 @@ the publisher. A publication-phase push, and a publication-phase dispatch, must 
 release.
 
 `workflow_dispatch` is a publication/recovery action. It runs only at a recorded release-PR merge; at any other
-head it fails closed with the recovery action. It may name the expected tag with `tag_name`, which selects *which*
-tag the recovery acts on and never *which* commit publishes: the recorded release merge is the run's own commit,
-and a dispatch naming any other commit, a fork, or a malformed tag fails closed in `scripts/classify-release-phase.sh`
-exactly as a push does. Both lanes carry that input.
+commit it fails closed with the recovery action. It carries two inputs, on both lanes:
+
+- `release_commit` - the recorded release merge the recovery acts on, as a full 40-character SHA.
+- `tag_name` - which tag the recovery acts on. It never selects a commit, and it must be the `VERSION` the named
+  commit records.
+
+`release_commit` exists because `workflow_dispatch` runs the workflow definition *at a branch or tag ref*, so the
+run's commit is that ref's head, and the head moves. A recovery immediately after a failed publication could
+dispatch at the release merge while it was still the branch head; every later recovery cannot. After a promotion,
+`premain`'s head is the promotion merge, which the phase classifier answers honestly as generation phase, so the
+publisher skips and the stranded RC release stays unpublished. A re-run does not substitute either: it reuses the
+workflow definition from the original run's commit, so it cannot carry a fix.
+
+The lane resolves the commit before it reads any release state, in `scripts/resolve-release-commit.sh`:
+
+| Input | Run head | Commit the run acts on |
+| --- | --- | --- |
+| a push | - | the pushed commit; a push that names `release_commit` refuses by name |
+| `workflow_dispatch`, no `release_commit` | the ref head | the ref head, exactly as before the input existed |
+| `workflow_dispatch`, `release_commit` named | usually a later commit | the named commit |
+
+That resolver only reconciles: the commit must be a full SHA, it must be in this repository, and `tag_name` must be
+the `VERSION` that commit records (`scripts/read-version.sh --at`, the same parser as the tree). Trusting it is
+still `scripts/classify-release-phase.sh`'s job, and the proof does not weaken: GitHub's
+commit-to-pull-request provenance must record that SHA as the `merge_commit_sha` of the trusted generated
+`release-please--branches--<channel>` pull request. A commit that proof does not cover fails closed before any
+state is touched - an abbreviated or malformed SHA, a SHA this repository does not have, a commit that is not the
+recorded merge, or a tag that disagrees with the named commit's `VERSION` refuses by name and creates nothing.
+
+The publisher then checks that commit out (`actions/checkout` `ref:`) and runs its whole preflight - branch version
+sync, the release supply chain, the release workflow invariants, and the released commit's recorded evidence - on
+*that* tree. `scripts/recover-release-publish.sh` refuses to act unless its checkout is exactly the commit it was
+given, so the tree that publishes is the tree being published. The phase job hands the resolved commit to the
+publisher, and the prepublish postcondition and the recover step classify the same commit; a dispatch at a later
+head therefore never mistakes a tag at the named merge for a tag "elsewhere".
 
 ### Publication state machine
 
@@ -225,8 +256,24 @@ when the bound is exhausted. A 4xx is an answer GitHub gave on purpose and is ne
 uploaded names are compared against this run's built set before the release becomes public, and because the public
 release is downloaded and checksum-verified after, a retried upload cannot publish a partial set.
 
-To recover a failed publisher, rerun that publisher run, or dispatch it at its release-PR merge commit naming the
-tag. Do not create a manual tag, do not republish a different head, and do not retag a tag that points elsewhere.
+To recover a failed publisher, rerun that publisher run, or dispatch the lane naming its release-PR merge commit and
+the tag. The invocation Factory uses for the stranded `v7.10.0-rc`, once the recovery is on `premain`:
+
+```bash
+gh workflow run prerelease.yml --ref premain \
+  -f release_commit=f2bedd64... \
+  -f tag_name=v7.10.0-rc
+```
+
+The stable lane takes the same two inputs (`gh workflow run release.yml --ref main -f release_commit=... -f
+tag_name=v7.10.0`). `main` normally stays at the stable release merge until the next release, so a bare dispatch at
+`main` already names the right commit - but that is a property of the branch's shape, not a guarantee: a
+back-merge or a hotfix on `main` moves it, and the run would then execute the workflow definition from the moved
+head. The input costs nothing and removes the asymmetry.
+
+The run must be able to execute *this* recovery: a dispatch runs the workflow definition at the ref it names, so
+the fix has to be on that ref before the recovery is dispatched. Do not create a manual tag, do not republish a
+different head, and do not retag a tag that points elsewhere.
 
 ### Release credential boundary
 
@@ -493,7 +540,7 @@ Do not use any of these actions to recover a release lane:
 - Merging a stale Release Please PR after `main` has advanced.
 - Manually marking protected checks successful or weakening workflow permissions so a release PR can self-attest.
 - Running a stable release from `staging` or a prerelease from `main`.
-- Creating manual tags or GitHub Releases instead of letting the generated Release Please PR merge publish the expected tag. The one exception is not manual: a `workflow_dispatch` at the recorded release merge naming the tag lets `scripts/publish-release-tag.sh` create that single tag at that exact commit, create-only, when no release and no tag exist. Do not run `git tag`, `git push --tags`, or `gh release create` against a release tag by hand.
+- Creating manual tags or GitHub Releases instead of letting the generated Release Please PR merge publish the expected tag. The one exception is not manual: a `workflow_dispatch` naming the recorded release merge in `release_commit` and that commit's `VERSION` in `tag_name` lets `scripts/publish-release-tag.sh` create that single tag at that exact commit, create-only, when no release and no tag exist. Do not run `git tag`, `git push --tags`, or `gh release create` against a release tag by hand.
 - Moving, deleting, force-updating, or manually repairing either the root release tag or the nested
   `cdk-go/apptheorycdk/vX.Y.Z[-rc[.N]]` Go module tag.
 - Adding CI-held private signing material so workflow runners can manufacture generated release-artifact sync commits.
@@ -526,9 +573,12 @@ When the release lane is blocked, recover by preserving evidence and re-entering
    - Published GitHub Release already exists: rerun the publisher only to verify immutable assets and both Go module
      refs match the source build; do not upload or edit assets.
    - No release and no tag at all (a failed publication whose draft and tag were removed): dispatch the publisher
-     with `tag_name` at the recorded release-PR merge. It creates the tag at that merge create-only, then the draft,
-     the upload and the publication, and it refuses any other commit, any fork, and any tag that already points
-     elsewhere. A tag at another commit is never moved; cut a new version through the train instead.
+     with `release_commit` = the recorded release-PR merge and `tag_name` = the tag that commit records. It checks
+     that commit out, proves it from provenance, creates the tag there create-only, then the draft, the upload and
+     the publication, and it refuses any other commit, any fork, and any tag that already points elsewhere. Name
+     the merge even when the branch head is still that merge: the head moves, and a dispatch at a moved head is
+     generation phase and publishes nothing. A tag at another commit is never moved; cut a new version through the
+     train instead.
    - Stale Release Please PR: regenerate or sync Release Please state from the current branch baseline; do not merge the stale PR.
    - Publisher reported a failed publish on an ordinary promotion or back-merge push: classify the head with
      `bash scripts/classify-release-phase.sh --channel prerelease|stable --head <sha>`. A generation-phase head is
