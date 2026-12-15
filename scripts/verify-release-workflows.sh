@@ -487,6 +487,162 @@ require_contains(
     "stable reruns must recover drafts and verify already-published immutable releases",
 )
 
+# --- the publisher's recovery state machine ------------------------------
+#
+# A failed publication leaves the expected tag in one of four states, and both
+# lanes must act on the same one. scripts/classify-release-state.sh is the only
+# authority; the publish postcondition consults it to decide whether the job
+# continues, and the recover step consults it to decide what to do. Neither a
+# workflow nor a second classifier may restate the decision.
+for needle, description in (
+    ("published verify", "the state machine must admit a published release as a legitimate no-op"),
+    ("draft recover", "the state machine must admit a stranded draft release for recovery"),
+    ("nothing create", "the state machine must admit creation, and only through a dispatch naming the tag"),
+    ("nothing refuse", "a push that finds no release and no tag must still fail closed"),
+    ("elsewhere refuse", "a tag or a release at another commit must be refused by name"),
+):
+    require_contains("scripts/classify-release-state.sh", needle, description)
+require_contains(
+    "scripts/classify-release-state.sh",
+    "--expected-commit",
+    "every classification must be bound to the recorded release merge commit, never a branch tip",
+)
+require_not_contains(
+    "scripts/classify-release-state.sh",
+    "git push",
+    "the state machine observes and decides; it never writes a ref",
+)
+require_contains(
+    "scripts/verify-release-publish-postcondition.sh",
+    "scripts/classify-release-state.sh",
+    "the publish postcondition must act on the named state instead of failing every release-please no-op",
+)
+require_contains(
+    "scripts/verify-release-publish-postcondition.sh",
+    "the recovery did not publish",
+    "the complete leg must require the published state, so a recovery that does nothing cannot pass the closure gate",
+)
+require_contains(
+    "scripts/recover-release-publish.sh",
+    "scripts/classify-release-state.sh",
+    "the recover step must act on the same state authority as the postcondition",
+)
+require_contains(
+    "scripts/recover-release-publish.sh",
+    "scripts/publish-release-tag.sh",
+    "the nothing state must create the tag through the create-only tag transaction",
+)
+require_contains(
+    "scripts/publish-release-tag.sh",
+    '"${target}:refs/tags/${tag}"',
+    "the tag creator must push the exact recorded commit onto the tag ref",
+)
+for forbidden in ("push --force", "push -f", "update-ref -d", "tag -d", "release delete"):
+    require_not_contains(
+        "scripts/publish-release-tag.sh",
+        forbidden,
+        "the tag creator must never move, force or delete a ref",
+    )
+# The upload retry: bounded, decided by a narrow transient predicate, and unable
+# to publish a partial set afterwards.
+require_contains(
+    "scripts/publish-release-assets.sh",
+    "upload_max_attempts=3",
+    "the upload retry must stay bounded so a publisher job never approaches the job timeout",
+)
+require_contains(
+    "scripts/publish-release-assets.sh",
+    "release not found|HTTP 5[0-9][0-9]",
+    "the upload retry must repeat only a transient answer: release-not-found and 5xx, never a 4xx",
+)
+require_contains(
+    "scripts/publish-release-assets.sh",
+    DRAFT_UPLOAD_CALL_SITE,
+    "the only draft upload path must be the bounded-retry helper",
+)
+require_contains(
+    "scripts/publish-release-assets.sh",
+    "assert_draft_uploaded_asset_set",
+    "a retried upload must verify the exact uploaded set before the release becomes public",
+)
+# Both lanes: the same dispatch recovery, the same recover condition, the same
+# preflight before anything publishes.
+for workflow, channel, recover_step in (
+    (
+        ".github/workflows/prerelease.yml",
+        "prerelease",
+        "Recover or verify existing prerelease",
+    ),
+    (
+        ".github/workflows/release.yml",
+        "stable",
+        "Recover or verify existing stable release",
+    ),
+):
+    require_contains(
+        workflow,
+        "workflow_dispatch:\n    inputs:",
+        f"the {channel} publisher must carry the dispatch recovery, not only the stable lane",
+    )
+    require_contains(
+        workflow,
+        "tag_name:",
+        f"the {channel} dispatch must let the recovery name the expected release tag",
+    )
+    require_step_contains(
+        workflow,
+        "Classify release phase",
+        "--event-name",
+        f"the {channel} dispatch must be classified by commit provenance exactly like a push",
+    )
+    classify_block = step_block(Path(workflow).read_text(encoding="utf-8"), "Classify release phase")
+    if "if:" in classify_block:
+        raise SystemExit(
+            f"release-workflows: FAIL (the {channel} phase decision must not be conditional; a dispatch that "
+            "skips classification is an unclassified publication path)"
+        )
+    require_step_contains(
+        workflow,
+        recover_step,
+        f"scripts/recover-release-publish.sh {channel}",
+        f"the {channel} recover step must act on the shared state machine",
+    )
+    require_step_contains(
+        workflow,
+        recover_step,
+        "release_created != 'true'",
+        f"the {channel} recover step must run whenever release-please did not create the release, which is exactly "
+        "the state a failed publication leaves",
+    )
+    recover_block = step_block(Path(workflow).read_text(encoding="utf-8"), recover_step)
+    if "github.ref ==" in recover_block:
+        raise SystemExit(
+            f"release-workflows: FAIL (the {channel} recover step must not be conditioned on a branch ref; a "
+            "recovery dispatch is admitted by the phase decision at the recorded release merge)"
+        )
+    require_order(
+        workflow,
+        "Verify the release commit's recorded evidence",
+        f"scripts/recover-release-publish.sh {channel}",
+        f"the {channel} recovery must run after the same evidence preflight the push path runs, so no path "
+        "publishes a tree whose records are stale",
+    )
+    require_order(
+        workflow,
+        "Verify the release commit's recorded evidence",
+        'scripts/publish-release-assets.sh "${TAG_NAME}"',
+        f"no {channel} publishing path may run before the evidence preflight",
+    )
+require_contains(
+    ".github/workflows/release.yml",
+    "TAG_NAME: ${{ inputs.tag_name || steps.release.outputs.tag_name }}",
+    "the stable recovery must act on the tag the dispatch names, defaulting to the tag release-please reported",
+)
+require_contains(
+    ".github/workflows/prerelease.yml",
+    "TAG_NAME: ${{ inputs.tag_name || steps.release.outputs.tag_name }}",
+    "the prerelease recovery must act on the tag the dispatch names, defaulting to the tag release-please reported",
+)
 for workflow, channel, closure_step in (
     (".github/workflows/prerelease.yml", "prerelease", "Verify prerelease publication closure"),
     (".github/workflows/release.yml", "stable", "Verify stable publication closure"),
@@ -1682,6 +1838,14 @@ require_not_contains(
 
 subprocess.run(["bash", "scripts/verify-branch-version-sync.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/classify-release-phase.sh", "--self-test"], check=True)
+# The publication state machine, the create-only tag transaction and the recover
+# path each prove themselves offline, and the two controls below prove the retry
+# and the reachability against the real scripts with a stub gh.
+subprocess.run(["bash", "scripts/classify-release-state.sh", "--self-test"], check=True)
+subprocess.run(["bash", "scripts/publish-release-tag.sh", "--self-test"], check=True)
+subprocess.run(["bash", "scripts/recover-release-publish.sh", "--self-test"], check=True)
+subprocess.run(["bash", "scripts/test-release-publish-assets-retry.sh"], check=True)
+subprocess.run(["bash", "scripts/test-release-recovery-reachability.sh"], check=True)
 subprocess.run(["bash", "scripts/verify-release-pr-postcondition.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/verify-release-publish-postcondition.sh", "--self-test"], check=True)
 subprocess.run(["bash", "scripts/publish-go-module-tags.sh", "--self-test"], check=True)
