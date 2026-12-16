@@ -128,6 +128,11 @@ func (r *Runner) prepareInvoke(ctx context.Context, spec *Spec, functionID strin
 	if err = r.prepareScratch(spec); err != nil {
 		return err
 	}
+	// The same recovery the session path performs: a lane's dead owner's leftovers
+	// hold the network this invocation is about to create.
+	if err = r.recoverLaneLeftovers(ctx); err != nil {
+		return err
+	}
 	if err = r.ensureNetwork(ctx); err != nil {
 		return err
 	}

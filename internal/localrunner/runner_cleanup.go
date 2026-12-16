@@ -10,6 +10,7 @@ package localrunner
 import (
 	"context"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -120,11 +121,31 @@ func (r *Runner) removeRunContainers() {
 	r.backends = map[string]backendProcess{}
 }
 
-// listRunContainers names the containers carrying this run's label.
+// listRunContainers names the containers carrying this run's label, and in a lane
+// the containers carrying the lane's marker as well.
+//
+// The two selectors are both required, so the sweep enumerates exactly this run's
+// objects in this lane: a container of another run that carries the lane's marker
+// is that run's, and is left for its own teardown or for the next start's recovery
+// (lane_recovery.go). The lane label is in the selector because the run label alone
+// was not the whole of "what this run created in this lane": a container whose
+// creation completed after the sweep's last listing carried both labels and was
+// enumerated by neither pass (THE-3888), and a listing by both is what makes the
+// object visible in every state - running, exited, restarting.
 func (r *Runner) listRunContainers(deadline time.Time) ([]string, error) {
 	listCtx, cancel := cleanupOperationContext(deadline)
 	defer cancel()
-	return r.docker.ListContainers(listCtx, labelRun+"="+r.runID)
+	return r.docker.ListContainersByLabels(listCtx, r.teardownLabels())
+}
+
+// teardownLabels are the labels that identify one run's own objects: the run label
+// every object the run created carries, and - in a lane - the lane's marker.
+func (r *Runner) teardownLabels() []string {
+	labels := []string{labelRun + "=" + r.runID}
+	if marker := strings.TrimSpace(r.options.LaneMarker); marker != "" {
+		labels = append(labels, labelLane+"="+marker)
+	}
+	return labels
 }
 
 // trackedContainerNames names the containers the run's own maps remember.
@@ -207,33 +228,38 @@ func (r *Runner) removeContainersNamed(names []string, attempted map[string]stru
 	return removed, failure
 }
 
-// removeRunNetwork removes the run's own network, once every container of the
-// run is gone. Docker refuses to remove a network that still has an endpoint,
-// and that refusal is reported with the containers still attached, because it is
-// the evidence that a container of the run survived the sweep.
+// removeRunNetwork removes the run's own network, once nothing is attached to it.
+//
+// The gate is a listing of the network's own endpoints, not an assumption and not a
+// label: the removal is attempted only when no container holds the bridge, so a
+// survivor is reported by identifier instead of being mistaken for one the sweep
+// removed. Docker refuses to remove a network that still has an endpoint, and that
+// refusal is the evidence that a container of the run survived; asking first is what
+// turns "the bridge would not come off" into "the bridge was not attempted, and this
+// is what held it".
+//
+// The holders are the network's containers and nothing else. A listing by the lane's
+// marker would be the wrong question for a co-resident lane: two runs of one lane can
+// hold two bridges, and a container of the sibling run attached to the other one says
+// nothing about this one.
 func (r *Runner) removeRunNetwork() {
+	gateCtx, cancelGate := context.WithTimeout(context.Background(), cleanupStepTimeout)
+	holders, listErr := r.docker.ContainersOnNetwork(gateCtx, r.network)
+	cancelGate()
+	if listErr != nil {
+		r.logf("cleanup: network %s was not removed: its containers could not be listed: %v", r.network, listErr)
+		return
+	}
+	if len(holders) > 0 {
+		r.logf("cleanup: network %s was not removed: %d container(s) still attached: %s",
+			r.network, len(holders), joinNames(holders))
+		return
+	}
 	networkCtx, cancel := context.WithTimeout(context.Background(), cleanupStepTimeout)
 	defer cancel()
 	if err := r.docker.RemoveNetwork(networkCtx, r.network); err != nil {
-		attached, listErr := r.attachedRunContainers()
-		if listErr != nil {
-			r.logf("cleanup: network %s was not removed: %v; the containers still attached could not be listed: %v", r.network, err, listErr)
-			return
-		}
-		if len(attached) > 0 {
-			r.logf("cleanup: network %s was not removed: container(s) of the run are still attached: %s (%v)",
-				r.network, joinNames(attached), err)
-			return
-		}
 		r.logf("cleanup: network %s was not removed: %v", r.network, err)
 	}
-}
-
-// attachedRunContainers names the containers carrying this run's label.
-func (r *Runner) attachedRunContainers() ([]string, error) {
-	listCtx, cancel := context.WithTimeout(context.Background(), cleanupStepTimeout)
-	defer cancel()
-	return r.docker.ListContainers(listCtx, labelRun+"="+r.runID)
 }
 
 // removeRunImages removes every image the run built for a container-image
