@@ -231,6 +231,13 @@ jobs:
       # first-read retry, in both directions.
       - name: Control the release's own commit binding
         run: bash scripts/test-verify-release-draft-target.sh
+      # The naming invariant: the release a push acts on is Release Please's own,
+      # or the version the channel manifest records - never `VERSION`, which on a
+      # promotion push carries the candidate the other lane publishes. The control
+      # runs the same verifier against the base and against mutants that
+      # reintroduce the fallback, and requires each to be refused by name.
+      - name: Control the release lane's naming
+        run: bash scripts/test-verify-release-workflows.sh
       - name: Rehearse the release publish steps
         run: bash scripts/rehearse-release-publish.sh --channel prerelease
       - name: Rehearse the stable publish steps
