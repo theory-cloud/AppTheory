@@ -428,30 +428,19 @@ if ! version="$(parse_version_value "${version_raw}")"; then
   exit 1
 fi
 
-rc_re='(^|[^0-9A-Za-z.])v?[0-9]+\.[0-9]+\.[0-9]+-rc(\.[0-9]+)?([^0-9A-Za-z.]|$)'
-
+# The version is a fact about the tree Release Please versioned, and the only
+# thing this lane refuses about it is a value that cannot be released at all: on
+# `main`, the channel that ships stable releases, the recorded version must be
+# stable semver - which already refuses a candidate, because a candidate is not
+# stable semver. Its *shape* is not a rule of its own, and neither is a title's: a
+# release pull request is released because a code owner approved it (operator
+# ruling, 2026-12-16), not because its words match a pattern.
 case "${channel}" in
   prerelease)
-    if ! is_rc_version "${version}"; then
-      echo "release-pr-postcondition: FAIL (generated premain release PR #${pr_number} VERSION ${version} is not RC-shaped)" >&2
-      exit 1
-    fi
-    if ! [[ "${title}" =~ ${rc_re} ]]; then
-      echo "release-pr-postcondition: FAIL (generated premain release PR #${pr_number} title does not advertise an RC version: ${title})" >&2
-      exit 1
-    fi
     ;;
   stable)
-    if [[ "${version}" =~ -rc(\.|$) ]]; then
-      echo "release-pr-postcondition: FAIL (generated main release PR #${pr_number} VERSION ${version} is RC-shaped; main owns stable releases only)" >&2
-      exit 1
-    fi
     if ! is_stable_version "${version}"; then
       echo "release-pr-postcondition: FAIL (generated main release PR #${pr_number} VERSION ${version} is not stable semver)" >&2
-      exit 1
-    fi
-    if [[ "${title}" =~ ${rc_re} ]]; then
-      echo "release-pr-postcondition: FAIL (generated main release PR #${pr_number} title is RC-shaped; main owns stable releases only: ${title})" >&2
       exit 1
     fi
     ;;
