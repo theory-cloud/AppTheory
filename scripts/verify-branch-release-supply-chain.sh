@@ -49,6 +49,11 @@ required_files=(
   # request, so a defect in it meets the lane on a PR instead of at a release.
   "scripts/test-publish-draft-release-assets.sh"
   "scripts/test-verify-release-draft-target.sh"
+  # The naming invariant's control: the release a push acts on is Release
+  # Please's own or the channel manifest's, never `VERSION`. It is a required
+  # file because a lane that lost it would meet a promotion push with the
+  # fallback again, on the merge nobody can re-run cheaply.
+  "scripts/test-verify-release-workflows.sh"
   "scripts/rehearse-release-publish.sh"
   "scripts/go-module-release-contract.sh"
   "scripts/publish-go-module-tags.sh"

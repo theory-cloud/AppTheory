@@ -521,6 +521,21 @@ func parseRunObjects(stdout string) []RunObject {
 	return objects
 }
 
+// ContainersOnNetwork returns the ids of the containers attached to a network, in
+// every state.
+//
+// It is the one question a network's removal can be gated on. A stopped container
+// holds its endpoint exactly as a running one does, so the listing asks for all of
+// them; `docker network inspect` reports the endpoints by name only, which is not an
+// identity this runner removes by.
+func (d *Docker) ContainersOnNetwork(ctx context.Context, network string) ([]string, error) {
+	stdout, stderr, err := d.exec(ctx, []string{"docker", "ps", "-aq", "--filter", "network=" + network})
+	if err != nil {
+		return nil, fmt.Errorf("list the containers on network %s: %s", network, firstNonEmpty(stderr, err.Error()))
+	}
+	return splitLines(stdout), nil
+}
+
 // ListContainersByLabels returns the container ids carrying every one of the labels.
 func (d *Docker) ListContainersByLabels(ctx context.Context, labels []string) ([]string, error) {
 	argv := make([]string, 0, 3+2*len(labels))

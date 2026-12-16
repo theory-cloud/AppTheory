@@ -5,50 +5,50 @@
         "make",
         "rubric"
       ],
-      "durationSeconds": 590.92,
+      "durationSeconds": 606.804,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-15T17:56:53Z",
+      "finishedAt": "2026-12-16T12:24:19Z",
       "id": "rubric",
-      "inputsDigest": "sha256:597785c5f720bc063bf2023e4c7d52c8dd72391cf845d1cc7112a6f237c11c37",
+      "inputsDigest": "sha256:461a5d99983434e08e2241c834912fcf9c48b451ec6294e3f703625b4f110d5f",
       "logAuthority": "host-local",
-      "logDigest": "sha256:efd7e56e3d1bcc5acadb302528908d4a178842e39f195c6ab4a8c26d7e19685a",
-      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261215T174702Z-72261.log",
+      "logDigest": "sha256:f93ae47ced994368f865d30ac56ad655ffd9deb4d992cedfee27fc28d6df6607",
+      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261216T121412Z-80734.log",
       "reused": false,
-      "startedAt": "2026-12-15T17:47:02Z"
+      "startedAt": "2026-12-16T12:14:12Z"
     }
   ],
   "consumed": [
     {
-      "digest": "sha256:4628f366629a03fa05a1b5423687f28f1f86e23e3a92ee7d56ce046ee46507d8",
+      "digest": "sha256:ce57dc5d44780cf0a3996aeb1b39c98543b23c259c3a9760081cec7a62cdc376",
       "gate": "cdk-go-drift",
-      "recordedAt": "2026-12-15T00:18:38Z"
+      "recordedAt": "2026-12-16T01:37:53Z"
     },
     {
       "digest": "sha256:7e3837c5d3b9c652fe4c9b0de584cce25a085416392af8a3d99e300875aeb501",
       "gate": "contract-tests",
-      "recordedAt": "2026-12-15T00:15:31Z"
+      "recordedAt": "2026-12-16T02:01:14Z"
     },
     {
-      "digest": "sha256:885cce21a40f28b9b48900d8fb07e6f57d470d49c165c78b16fd65c9c9cbf21c",
+      "digest": "sha256:708d57a832c0d380d039e8bee1446bae6ec12d40057d6e8bc5c41eddac8f365a",
       "gate": "deterministic-builds",
-      "recordedAt": "2026-12-15T00:17:58Z"
+      "recordedAt": "2026-12-16T03:35:33Z"
     },
     {
-      "digest": "sha256:0069b562458c3733a4e15864006d8cff39b8564e55ebdf76717dd7e02b18ae80",
+      "digest": "sha256:90008a6bd27feb0ee124dc405da02a4a7570f78628730cc27c6a5ab0fa9ee85f",
       "gate": "go",
-      "recordedAt": "2026-12-15T14:22:19Z"
+      "recordedAt": "2026-12-16T02:26:14Z"
     },
     {
-      "digest": "sha256:f9ec0a93763abb43cae88028811aa71356de5a25c07b66e2069389f83512078f",
+      "digest": "sha256:c5d832fa15f74726a2177a3a62e5aeec518f14870bd263a7687e8addbd64f8f3",
       "gate": "unit",
-      "recordedAt": "2026-12-15T14:23:17Z"
+      "recordedAt": "2026-12-16T03:36:36Z"
     }
   ],
   "description": "Full local rubric gate used by the staging required context; composes independently produced product records and executes only rubric-unique checks",
   "environment": {
     "go": "go1.27.5",
-    "node": "v24.13.1",
+    "node": "v24.21.0",
     "platform": {
       "arch": "arm64",
       "os": "darwin"
@@ -63,26 +63,26 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-15T17:56:53Z",
+  "recordedAt": "2026-12-16T12:24:19Z",
   "releaseOnly": {
-    "digest": "sha256:4824fc760f9c1521b1ead3d358295b4c35405f89f0888f2da93bd7186320da44",
+    "digest": "sha256:10c58c10fdb08205823039ee78cf39f14da6a95d25b1283eb5256a9ee5d3ca1e",
     "fileCount": 566,
-    "normalizedDigest": "sha256:00f60ec093745fce6e91ffcbdcac3c8319678ce8f5492033bfbcaada8024fece",
-    "version": "7.10.0-rc"
+    "normalizedDigest": "sha256:306c9d8d7f07a072caa4ef4652d57712df79c0e1e6a1cfd7ddc5cfae09fb1d2d",
+    "version": "7.10.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:a0f369a0687bc82f97e8cf4ba04039073a2f06c6873cf5f2026a8b4629253342",
-    "fileCount": 3575,
+    "digest": "sha256:17887e7ee848bb5b22bda6056e84cb414c65f4f84337794c01e499adc3161970",
+    "fileCount": 3579,
     "paths": [
       "**"
     ],
     "version": 1
   },
   "source": {
-    "digest": "sha256:dc272d2f3072c7b102ca9df2953bfdc2735bc57afaef30b591b96e81b51c6b1d",
-    "fileCount": 3009
+    "digest": "sha256:b7722de5be748f8e5bbaac7bf83d476e10a7dcbd5a5997125b4bf73cd05a9746",
+    "fileCount": 3013
   },
   "verdict": "PASS"
 }

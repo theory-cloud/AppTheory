@@ -435,6 +435,30 @@ const expectation = {
   // version it ships. The reviewed shape is unchanged: `11.0.10` still sits
   // above that new floor, import-x still declares no nested minimatch, and the
   // flat override still dedupes all four consumers onto one hoisted node.
+  //
+  // The 2026-12-15 consolidation of the December Dependabot round moved eslint
+  // 10.16.0 -> 10.17.0 and eslint-plugin-import-x 4.19.0 -> 4.20.1, and 4.20.1
+  // widened its own range again to `^9.0.9 || ^10.2.6 || ^11.0.12`. Both
+  // recorded versions and that recorded range move with them. The reviewed shape
+  // is still unchanged: exactly one hoisted dev `11.0.10` at
+  // node_modules/minimatch, the same single flat override, no nested import-x
+  // copy, and no new, widened or renewed exception. Note what keeps it there:
+  // `11.0.10` no longer sits above import-x's own `^11.0.12` floor, so the flat
+  // override - not the consumer ranges - is what forces the reviewed patched
+  // node, which is why the override map below is asserted exactly.
+  //
+  // The 2026-12-16 take of Dependabot #1437 moved eslint-plugin-unicorn
+  // 80.0.0 -> 81.0.1. 81.x declares `minimatch ^11.0.8` (80.x declared `^10.0.0`),
+  // so unicorn becomes a FIFTH consumer of the reviewed node and its recorded
+  // range moves with the version it ships. The reviewed shape is still exactly
+  // unchanged: one hoisted dev `11.0.10` at node_modules/minimatch, the same
+  // single flat override, no nested copy under any consumer, and no new, widened
+  // or renewed exception. Unicorn's own `^11.0.8` floor sits BELOW `11.0.10`, so
+  // its range is satisfied by the reviewed pin directly rather than by the
+  // override (unlike import-x's `^11.0.12`). Retargeting the set is maintenance
+  // of a REVIEWED graph; it is not an exception, and the "unreviewed parent"
+  // negative control below was repointed off unicorn so it still proves what it
+  // means to prove.
   minimatchParents: [
     {
       dependencyRange: "^11.0.5",
@@ -449,12 +473,17 @@ const expectation = {
     {
       dependencyRange: "^11.0.5",
       path: "node_modules/eslint",
-      version: "10.16.0",
+      version: "10.17.0",
     },
     {
-      dependencyRange: "^9.0.3 || ^10.1.2 || ^11.0.8",
+      dependencyRange: "^9.0.9 || ^10.2.6 || ^11.0.12",
       path: "node_modules/eslint-plugin-import-x",
-      version: "4.19.0",
+      version: "4.20.1",
+    },
+    {
+      dependencyRange: "^11.0.8",
+      path: "node_modules/eslint-plugin-unicorn",
+      version: "81.0.1",
     },
   ],
   // The npm override that produces the reviewed graph. The lockfile does not
@@ -692,10 +721,14 @@ function runSelfTest() {
       version: "8.75.0",
       dependencies: { minimatch: "^11.0.1" },
     },
-    "node_modules/eslint": { version: "10.16.0", dependencies: { minimatch: "^11.0.5" } },
+    "node_modules/eslint": { version: "10.17.0", dependencies: { minimatch: "^11.0.5" } },
     "node_modules/eslint-plugin-import-x": {
-      version: "4.19.0",
-      dependencies: { minimatch: "^9.0.3 || ^10.1.2 || ^11.0.8" },
+      version: "4.20.1",
+      dependencies: { minimatch: "^9.0.9 || ^10.2.6 || ^11.0.12" },
+    },
+    "node_modules/eslint-plugin-unicorn": {
+      version: "81.0.1",
+      dependencies: { minimatch: "^11.0.8" },
     },
   });
 
@@ -763,9 +796,13 @@ function runSelfTest() {
   };
   expect("the retired import-x version fails the graph", lockfileGraphProblems(retiredImportX).length, 1);
 
-  const fifthParent = validPackages();
-  fifthParent["node_modules/eslint-plugin-unicorn"] = { version: "80.0.0", dependencies: { minimatch: "^10.0.0" } };
-  expect("a fifth minimatch parent fails the graph", lockfileGraphProblems(fifthParent).length, 1);
+  // An unreviewed consumer outside the set must still fail. Since eslint-plugin-
+  // unicorn 81.0.1 IS in the set now, this control uses a different package: the
+  // control has to prove that any parent the reviewed set does not name is
+  // refused, so it cannot use a package the set names.
+  const sixthParent = validPackages();
+  sixthParent["node_modules/eslint-plugin-n"] = { version: "18.0.0", dependencies: { minimatch: "^10.0.0" } };
+  expect("a sixth minimatch parent fails the graph", lockfileGraphProblems(sixthParent).length, 1);
 
   const productionMinimatch = validPackages();
   productionMinimatch["node_modules/minimatch"].dev = false;

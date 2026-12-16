@@ -187,6 +187,11 @@ type Options struct {
 
 	// Lane is the lane this run belongs to; empty means it is a lane of its own.
 	Lane string
+	// LaneRoot is the directory lanes live under, empty for the runner's own. It is
+	// where a lane's record is read from when a start recovers what its lane's dead
+	// owner left behind (lane_recovery.go), so a caller that keeps its lanes
+	// somewhere else recovers from the same book it allocated them in.
+	LaneRoot string
 	// LaneMarker is the marker the lane's containers and networks carry.
 	LaneMarker string
 	// LaneHosts are the host names the joined lane's record declares. They are
@@ -986,6 +991,13 @@ func (r *Runner) prepareRun(ctx context.Context) (*Spec, error) {
 		return nil, err
 	}
 	if err = r.prepareScratch(spec); err != nil {
+		return nil, err
+	}
+	// A lane's leftovers are recovered before this run creates anything of its own:
+	// the network a dead owner's containers still hold is the object this run needs
+	// next, and a start that reached `ensureNetwork` first would refuse on a name it
+	// never chose (THE-3888).
+	if err = r.recoverLaneLeftovers(ctx); err != nil {
 		return nil, err
 	}
 

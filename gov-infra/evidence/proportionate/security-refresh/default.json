@@ -5,24 +5,24 @@
         "bash",
         "scripts/verify-security-refresh.sh"
       ],
-      "durationSeconds": 35.767,
+      "durationSeconds": 34.001,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-14T23:51:59Z",
+      "finishedAt": "2026-12-16T03:34:55Z",
       "id": "security-refresh",
-      "inputsDigest": "sha256:4fd6bcf51a6d3a4508b5147b21073ed47aac9fe141dca622d6f62e7ea678be39",
+      "inputsDigest": "sha256:e0f3486f09fa4c2525f0a25aaa957e80b32311aecba5b338a276f6948becab00",
       "logAuthority": "host-local",
-      "logDigest": "sha256:7dec8d9ee982a24257755c2194cfb8d3802b96efa75dd86236ce7ff20b647616",
-      "logRef": "gov-infra/evidence/proportionate/local/security-refresh-security-refresh-20261214T235123Z-89067.log",
+      "logDigest": "sha256:5aacafbfcea3395f966aa6b56569e6a269f1b23ee6848011c477b4d95c9bb632",
+      "logRef": "gov-infra/evidence/proportionate/local/security-refresh-security-refresh-20261216T033421Z-29848.log",
       "reused": false,
-      "startedAt": "2026-12-14T23:51:23Z"
+      "startedAt": "2026-12-16T03:34:21Z"
     }
   ],
   "consumed": [],
   "dependency": {
-    "digest": "sha256:2a96858b41af8a6716584ca906db68843e7434203b6b49322ceae51bcefbb5d4",
+    "digest": "sha256:70e97a7c642d0ace0e8dfa3f2b2c04691d140913faac4b6fe09e51cc9b974729",
     "fileCount": 37,
-    "normalizedDigest": "sha256:efbe99c4696bdd89539be0402c5783054cf3cf5f730997bff1fc36573aebe313"
+    "normalizedDigest": "sha256:a01f9ba64c6a0640b8c296074a6fa13ed292859264308f3326108f8be8bc08be"
   },
   "description": "Dependency vulnerability refresh bounded by the tracked max age, verified on the promotion pull request so a stale scan record fails there; a pure release-version transformation of release-only dependency inputs is verified from the record's structural dependency projection, where only AppTheory's own version fields may move and a record without that projection additionally proves no release version survives anywhere else in those inputs, instead of requiring a re-scan, and every other dependency delta still fails closed",
   "environment": {
@@ -42,21 +42,21 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-14T23:51:59Z",
+  "recordedAt": "2026-12-16T03:34:55Z",
   "releaseOnly": {
-    "digest": "sha256:73b6f14f1d6d31778889ce0f5d4be138c8ae88284251438397bc7d30cdbe6bc8",
+    "digest": "sha256:10c58c10fdb08205823039ee78cf39f14da6a95d25b1283eb5256a9ee5d3ca1e",
     "fileCount": 566,
-    "normalizedDigest": "sha256:00f60ec093745fce6e91ffcbdcac3c8319678ce8f5492033bfbcaada8024fece",
-    "version": "7.9.0"
+    "normalizedDigest": "sha256:306c9d8d7f07a072caa4ef4652d57712df79c0e1e6a1cfd7ddc5cfae09fb1d2d",
+    "version": "7.10.0"
   },
   "reviews": [],
   "scan": {
     "maxAgeSeconds": 86400,
-    "scannedAt": "2026-12-14T23:51:59Z"
+    "scannedAt": "2026-12-16T03:34:55Z"
   },
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:b54ef41d689ff03dd11bb25948e395e713d2971001831b6c903635e6ed6d2f41",
+    "digest": "sha256:d7e7f66a8f4a350c35f314d00553edd9f565a89fdc661c93b2a23f0dd5b0e30e",
     "fileCount": 39,
     "paths": [
       "go.mod",
@@ -79,8 +79,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:6413e1bcde7a09bac94a565b830efe70302ad1f545d7920e0c076eeb929b9df6",
-    "fileCount": 2998
+    "digest": "sha256:99f4c2bce16cf0339e0153616f3d9e28d50f27ef1f3caf3df88d4788dad0cb8a",
+    "fileCount": 3012
   },
   "verdict": "PASS"
 }

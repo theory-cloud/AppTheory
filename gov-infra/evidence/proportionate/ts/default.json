@@ -5,37 +5,48 @@
         "bash",
         "scripts/verify-ts-dist-drift.sh"
       ],
-      "durationSeconds": 1.795,
+      "durationSeconds": 0.863,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-15T00:18:01Z",
+      "finishedAt": "2026-12-16T03:35:34Z",
       "id": "ts-dist-drift",
-      "inputsDigest": "sha256:71cfff7bac1586a230b86e94fabf64ced3cdca1a34bd271730752e7b82e97b1b",
+      "inputsDigest": "sha256:fa9c15bd1f3b13471a04454d4173135e52fb99e78dabba2b5acc947ee7ae9ac3",
       "logAuthority": "host-local",
-      "logDigest": "sha256:2e0a1789fde10e13869a04fe75323d1a96521184eea3b14c1f634e726c70c5b7",
-      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-dist-drift-20261215T001759Z-29185.log",
+      "logDigest": "sha256:8e476c9cbfa5a39dcaa8fd1e37380786f3c059a86717423ec71a583dd771f319",
+      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-dist-drift-20261216T033533Z-29848.log",
       "reused": false,
-      "startedAt": "2026-12-15T00:17:59Z"
+      "startedAt": "2026-12-16T03:35:33Z"
     },
     {
       "argv": [
         "bash",
         "scripts/verify-ts-pack.sh"
       ],
-      "durationSeconds": 7.183,
+      "durationSeconds": 0.524,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-15T00:18:08Z",
+      "finishedAt": "2026-12-16T03:35:35Z",
       "id": "ts-pack",
-      "inputsDigest": "sha256:b029bcd2faae9546e5e7b617057d5857426e6fa4a8bd7209c10d48f77ccd4e8d",
+      "inputsDigest": "sha256:d886d7fb5ab94b963bb80727ec8262bee9706be0daa0c9b5af4069319cd60186",
       "logAuthority": "host-local",
-      "logDigest": "sha256:ed60ccd31e4022bcbc1635aebc5709b32392deea5bda4f1bf1c5db4f7ab17c4a",
-      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-pack-20261215T001801Z-29185.log",
+      "logDigest": "sha256:8e476c9cbfa5a39dcaa8fd1e37380786f3c059a86717423ec71a583dd771f319",
+      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-pack-20261216T033534Z-29848.log",
       "reused": false,
-      "startedAt": "2026-12-15T00:18:01Z"
+      "startedAt": "2026-12-16T03:35:34Z"
     }
   ],
-  "consumed": [],
+  "consumed": [
+    {
+      "digest": "sha256:708d57a832c0d380d039e8bee1446bae6ec12d40057d6e8bc5c41eddac8f365a",
+      "gate": "deterministic-builds",
+      "recordedAt": "2026-12-16T03:35:33Z"
+    },
+    {
+      "digest": "sha256:708d57a832c0d380d039e8bee1446bae6ec12d40057d6e8bc5c41eddac8f365a",
+      "gate": "deterministic-builds",
+      "recordedAt": "2026-12-16T03:35:33Z"
+    }
+  ],
   "description": "TypeScript checked-in dist drift and npm pack",
   "environment": {
     "go": "go1.27.5",
@@ -54,17 +65,17 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-15T00:18:08Z",
+  "recordedAt": "2026-12-16T03:35:35Z",
   "releaseOnly": {
-    "digest": "sha256:73b6f14f1d6d31778889ce0f5d4be138c8ae88284251438397bc7d30cdbe6bc8",
+    "digest": "sha256:10c58c10fdb08205823039ee78cf39f14da6a95d25b1283eb5256a9ee5d3ca1e",
     "fileCount": 566,
-    "normalizedDigest": "sha256:00f60ec093745fce6e91ffcbdcac3c8319678ce8f5492033bfbcaada8024fece",
-    "version": "7.9.0"
+    "normalizedDigest": "sha256:306c9d8d7f07a072caa4ef4652d57712df79c0e1e6a1cfd7ddc5cfae09fb1d2d",
+    "version": "7.10.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:8b143d4b37ecbe50a0938bc571cea747956aff76848652d34880f4f8b01f9dd9",
+    "digest": "sha256:d2a55ff8254124ca3a19fdd57aebd1cc3c7cf2a5d8beb10c88ee75450ebd00f0",
     "fileCount": 473,
     "paths": [
       "ts/",
@@ -79,8 +90,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:6413e1bcde7a09bac94a565b830efe70302ad1f545d7920e0c076eeb929b9df6",
-    "fileCount": 2998
+    "digest": "sha256:99f4c2bce16cf0339e0153616f3d9e28d50f27ef1f3caf3df88d4788dad0cb8a",
+    "fileCount": 3012
   },
   "verdict": "PASS"
 }

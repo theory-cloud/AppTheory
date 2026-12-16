@@ -1,6 +1,6 @@
 {
   "name": "@theory-cloud/apptheory",
-  "version": "7.10.0-rc.1",
+  "version": "7.10.0",
   "description": "AppTheory — multi-language serverless application framework (TypeScript package)",
   "type": "module",
   "license": "Apache-2.0",
@@ -21,14 +21,14 @@
     }
   },
   "dependencies": {
-    "@aws-sdk/client-apigatewaymanagementapi": "^3.1186.0",
-    "@aws-sdk/client-bedrock-runtime": "^3.1186.0",
-    "@aws-sdk/client-lambda-microvms": "^3.1186.0",
-    "@aws-sdk/client-s3": "^3.1186.0",
-    "@aws-sdk/client-s3vectors": "^3.1186.0",
-    "@aws-sdk/client-ssm": "^3.1186.0",
-    "@aws-sdk/s3-request-presigner": "^3.1186.0",
-    "@theory-cloud/tabletheory-ts": "https://github.com/theory-cloud/TableTheory/releases/download/v7.2.0/theory-cloud-tabletheory-ts-7.2.0.tgz#sha512-im1Xa9UisJevpX+SLgIQWOyKLWeH6qiFgK8xveFeTz6PbxpWM8unmWmDh8Or9sBzmwLe6JgtbxzWXy7XOxx+Xw=="
+    "@aws-sdk/client-apigatewaymanagementapi": "^3.1189.0",
+    "@aws-sdk/client-bedrock-runtime": "^3.1189.0",
+    "@aws-sdk/client-lambda-microvms": "^3.1189.0",
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/client-s3vectors": "^3.1189.0",
+    "@aws-sdk/client-ssm": "^3.1189.0",
+    "@aws-sdk/s3-request-presigner": "^3.1189.0",
+    "@theory-cloud/tabletheory-ts": "https://github.com/theory-cloud/TableTheory/releases/download/v7.2.2/theory-cloud-tabletheory-ts-7.2.2.tgz#sha512-e/l0ITBq+CjzkaVozP0M2LZet8wXhrkZQzBcDKtZXUC+FTKVnFyORABe7XRfYe0tCIvna/LZVey/vBumkt4/2Q=="
   },
   "files": [
     "dist",
@@ -38,14 +38,14 @@
   ],
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@typescript-eslint/eslint-plugin": "^8.75.0",
     "@typescript-eslint/parser": "^8.75.0",
-    "eslint": "10.16.0",
-    "eslint-config-prettier": "10.1.9",
-    "eslint-plugin-import-x": "4.19.0",
+    "eslint": "10.17.0",
+    "eslint-config-prettier": "10.2.0",
+    "eslint-plugin-import-x": "4.20.1",
     "eslint-plugin-promise": "7.3.0",
-    "eslint-plugin-unicorn": "^80.0.0",
+    "eslint-plugin-unicorn": "^81.0.1",
     "globals": "^17.15.0",
     "prettier": "3.10.2",
     "typescript": "5.9.3"
