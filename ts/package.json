@@ -28,7 +28,7 @@
     "@aws-sdk/client-s3vectors": "^3.1189.0",
     "@aws-sdk/client-ssm": "^3.1189.0",
     "@aws-sdk/s3-request-presigner": "^3.1189.0",
-    "@theory-cloud/tabletheory-ts": "https://github.com/theory-cloud/TableTheory/releases/download/v7.2.0/theory-cloud-tabletheory-ts-7.2.0.tgz#sha512-im1Xa9UisJevpX+SLgIQWOyKLWeH6qiFgK8xveFeTz6PbxpWM8unmWmDh8Or9sBzmwLe6JgtbxzWXy7XOxx+Xw=="
+    "@theory-cloud/tabletheory-ts": "https://github.com/theory-cloud/TableTheory/releases/download/v7.2.2/theory-cloud-tabletheory-ts-7.2.2.tgz#sha512-e/l0ITBq+CjzkaVozP0M2LZet8wXhrkZQzBcDKtZXUC+FTKVnFyORABe7XRfYe0tCIvna/LZVey/vBumkt4/2Q=="
   },
   "files": [
     "dist",
