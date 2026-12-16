@@ -30,10 +30,14 @@ name: Prerelease (premain)
 # own tags prove it (`v7.9.0-rc` on the merge of #1415, `v7.9.0` on the merge of
 # #1417), and a `workflow_dispatch` run stands at the head of a branch that has
 # moved past it. So the lane takes the release commit *from the release*: it
-# proves the draft's target is the recorded release merge whose tree records the
-# release's version, checks that commit out, builds there and publishes there.
+# proves the draft's target is a commit this branch produced whose tree records
+# the release's version, checks that commit out, builds there and publishes there.
 # On the push that merges a release pull request the two commits are the same one
-# and every proof still runs.
+# - the draft Release Please created on that push targets that push's own commit,
+# which is the fact the lane holds instead of going looking for the pull request -
+# and every proof still runs. Nothing in this lane reads a pull request's title:
+# the code owner's approval of the release pull request is the release intent
+# (operator ruling, 2026-12-16).
 #
 # A publication therefore runs on two trees when the release commit is not the
 # run's commit, and on one tree - the same commit twice - when it is:
@@ -102,9 +106,9 @@ jobs:
       #
       # The candidate is proven before the label is touched: its merge commit must
       # record this version, because Release Please will bind the release it
-      # creates to that commit and the tag will land there. A same-titled merged
-      # pull request from another round would otherwise be relabelled, and its
-      # merge commit tagged with this version.
+      # creates to that commit and the tag will land there. A merged pull request
+      # from another round would otherwise be relabelled, and its merge commit
+      # tagged with this version.
       - name: Recover missing current prerelease Release Please state
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -137,19 +141,75 @@ jobs:
             exit 0
           fi
 
-          pending_number="$(release_pull_request_number_with_label premain "${version}" "autorelease: pending")"
-          if [[ -n "${pending_number}" ]]; then
-            echo "release-recovery: ${tag} already pending on PR #${pending_number}"
+          # A recovery acts on facts, never on a title. The merged release pull
+          # request is found through GitHub's REST pulls list, by the
+          # release-please label it carries and the VERSION its merge commit
+          # records - never by its title, and never through
+          # `gh pr list --label`/`--search`: that path answers from the search
+          # index, which is eventually consistent, and attempt 1 of run
+          # 49819372796 was refused by a lookup that answered nothing under either
+          # label 1m56s after the merge while the REST pulls list already showed
+          # the pull request merged.
+          # Every page of the list. A read that stopped at the first page missed a
+          # matching pull request and refused by name naming an unrelated one, which
+          # reads as "there is no release to recover" when the truth was "not on the
+          # page I read".
+          pending_listing="$(release_merged_pull_requests_with_label premain "autorelease: pending")"
+          pending_pages="${RELEASE_PULLS_PAGES}"
+          while IFS=$'\t' read -r number merge recorded; do
+            [[ -n "${number}" ]] || continue
+            [[ "${recorded}" == "${version}" ]] || continue
+            echo "release-recovery: ${tag} already pending on PR #${number}"
             exit 0
-          fi
+          done <<<"${pending_listing}"
 
-          tagged_number="$(release_pull_request_number_with_label premain "${version}" "autorelease: tagged")"
-          if [[ -z "${tagged_number}" ]]; then
-            echo "release-recovery: FAIL (${tag} is missing and no merged '$(release_expected_pull_request_title premain "${version}")' PR is pending or tagged; there is no release to recover - promotion from staging has not merged a release pull request for this version)" >&2
+          tagged_listing="$(release_merged_pull_requests_with_label premain "autorelease: tagged")"
+          tagged_pages="${RELEASE_PULLS_PAGES}"
+          tagged_number=""
+          tagged_merge=""
+          tagged_other=""
+          tagged_other_version=""
+          tagged_matches=""
+          tagged_named=""
+          tagged_count=0
+          while IFS=$'\t' read -r number merge recorded; do
+            [[ -n "${number}" ]] || continue
+            if [[ "${recorded}" == "${version}" ]]; then
+              tagged_matches+="${number}"$'\t'"${merge}"$'\n'
+              tagged_named="${tagged_named:+${tagged_named} and }PR #${number} at ${merge}"
+              tagged_count=$(( tagged_count + 1 ))
+              continue
+            fi
+            if [[ -z "${tagged_other}" ]]; then
+              tagged_other="${number}"
+              tagged_other_version="${recorded:-<not a commit this checkout has>}"
+            fi
+          done <<<"${tagged_listing}"
+
+          # A release belongs to exactly one merge. Two merged release pull requests
+          # recording this version are not a fact to choose between, so the label is
+          # not touched: whichever one won by list order would tag its merge commit.
+          if (( tagged_count > 1 )); then
+            echo "release-recovery: FAIL (${tagged_count} merged release pull requests on premain carry autorelease: tagged and record VERSION ${version} - ${tagged_named} - across ${tagged_pages} page(s) of closed pull requests read; a release belongs to exactly one merge, so the lane will not reset a label where more than one claims one version)" >&2
             exit 1
           fi
 
-          merge_commit="$(release_pull_request_merge_commit "${tagged_number}")"
+          if (( tagged_count == 1 )); then
+            tagged_line="${tagged_matches%%$'\n'*}"
+            tagged_number="${tagged_line%%$'\t'*}"
+            tagged_merge="${tagged_line#*$'\t'}"
+          fi
+
+          if [[ -z "${tagged_number}" ]]; then
+            if [[ -n "${tagged_other}" ]]; then
+              echo "release-recovery: FAIL (PR #${tagged_other} merge commit records VERSION ${tagged_other_version}, not ${version}; refusing to reset the label of a PR whose merge commit would be tagged ${tag} - across ${tagged_pages} page(s) of closed pull requests read against premain)" >&2
+              exit 1
+            fi
+            echo "release-recovery: FAIL (${tag} is missing and no merged release pull request on premain carries autorelease: tagged or autorelease: pending while its merge commit records VERSION ${version}, across ${pending_pages} page(s) read for autorelease: pending and ${tagged_pages} for autorelease: tagged; there is no release to recover - promotion from staging has not merged a release pull request for this version)" >&2
+            exit 1
+          fi
+
+          merge_commit="${tagged_merge}"
           if [[ -z "${merge_commit}" ]]; then
             echo "release-recovery: FAIL (PR #${tagged_number} records no merge commit, so the release Release Please would create has no commit to bind to)" >&2
             exit 1
@@ -540,14 +600,17 @@ jobs:
 
       # Before anything is uploaded, and before the Go module tags exist: the
       # release is bound to the commit this job stands on, and it is still a
-      # draft. The three proofs - the release merge, the version that merge's tree
-      # records, and the tag that names it - are the same three the release
-      # decision made, re-made here against the tree about to be published.
+      # draft. The proofs - the draft's target, the version that target's tree
+      # records, and the tag that names it - are the same proofs the release
+      # decision made, re-made here against the tree about to be published, and
+      # they read the same facts: `RELEASE_CREATED` says whether this run created
+      # the release, and so which binding is the one this run holds.
       - name: Verify the draft targets the recorded release merge
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ needs.release-please.outputs.tag }}
           RELEASE_BASE: premain
+          RELEASE_CREATED: ${{ needs.release-please.outputs.release_created }}
           RELEASE_COMMIT: ${{ needs.release-please.outputs.release_commit }}
         run: |
           set -euo pipefail

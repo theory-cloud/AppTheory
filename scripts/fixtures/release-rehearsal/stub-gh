@@ -24,15 +24,31 @@ What it reproduces, and why each part matters:
   --draft=false [--prerelease] [--target ...] [--notes-file ...]`, and
   `api user --jq .login`.
 
-* **Just enough of the pull request API** for the recovery: `pr list --state
-  merged --base <branch> --label <label> --json number,title --jq ...`,
-  `pr view <n> --json mergeCommit --jq .mergeCommit.oid`,
-  `pr edit <n> --remove-label ... --add-label ...`. The recovery and the draft
-  proof both find the merged release pull request by its title, base branch and
-  release-please label, so a rehearsal without these cannot exercise the one
-  state the lane must recover: a merged, tagged release pull request whose
-  release is missing. A `pr edit` is recorded in the state's `history`, so a
-  control can prove a label was reset - or was not touched.
+* **Just enough of the pull request API** for the recovery: the REST pulls list
+  (`api repos/<owner>/<repo>/pulls?state=closed&base=<branch>...`) and
+  `pr edit <n> --remove-label ... --add-label ...`. The recovery finds the merged
+  release pull request through the REST list, by the release-please label it
+  carries and the `VERSION` its merge commit records, so a rehearsal without it
+  cannot exercise the one state the lane must recover: a merged, tagged release
+  pull request whose release is missing. A `pr edit` is recorded in the state's
+  `history`, so a control can prove a label was reset - or was not touched.
+
+  The list is **paginated**, and it answers the page the caller asks for under the
+  page size it asks for (`per_page`, capped at 100 as GitHub caps it; an empty page
+  past the end), so the two lanes are distinguishable here: one that reads page 1
+  and calls it the list, and one that follows the list. Each read is recorded under
+  `lookups` with its `page`, `per_page` and how many pull requests it returned, so
+  a case can prove every page was walked rather than assume it.
+
+* **A cold search index, deliberately.** `pr list --label <label>` answers
+  *nothing* here, whatever state holds, and the call is recorded under `lookups`.
+  That is the live condition that refused attempt 1 of run 49819372796: the lane
+  looked the merged release pull request up by title through
+  `gh pr list --label`, which goes through GitHub's search API, and the index had
+  not caught up 1m56s after the merge while the REST pulls list already showed the
+  pull request merged. A stub that answered the search would have hidden the
+  defect the lane is supposed to fix - and a case asserts `lookups` is empty, so a
+  lane that goes back to searching fails here instead of at a release.
 
 * **Just enough of `workflow run`** for the stable lane's last step, which hands
   the published tag to the pages deploy: `gh workflow run <file> --repo <slug>
@@ -316,87 +332,118 @@ def load_pull_requests(state):
 
 
 def cmd_pr_list(args):
+    """`gh pr list --label ...`: the search index, modelled as cold.
+
+    `gh pr list --search/--label` is served by GitHub's search API, which is
+    eventually consistent - the incident this fixture is built on. This stub
+    answers it the way that index answered at 14:27:28Z on 2026-12-16: nothing.
+    The call is recorded under `lookups` so a case can assert a lane made none,
+    and the REST pulls list (`gh api repos/.../pulls`) is answered in full.
+    """
     require_token()
-    wanted_state = "OPEN"
-    base = None
+    base = ""
     labels = []
-    jq_expr = None
     index = 0
     while index < len(args):
         arg = args[index]
-        if arg == "--state":
-            wanted_state = args[index + 1].upper()
-            index += 2
-        elif arg == "--base":
+        if arg == "--base":
             base = args[index + 1]
             index += 2
         elif arg == "--label":
             labels.append(args[index + 1])
             index += 2
-        elif arg == "--limit" or arg == "--json":
-            index += 2
-        elif arg == "--jq":
-            jq_expr = args[index + 1]
+        elif arg in ("--state", "--limit", "--json", "--jq", "--search"):
             index += 2
         else:
             index += 1
+
+    state = load()
+    state.setdefault("lookups", []).append({"op": "pr-list", "base": base, "labels": labels})
+    save(state)
+    print("")
+
+
+def pull_request_rest(pull):
+    """One pull request as the REST pulls list answers it."""
+    merged = str(pull.get("state", "")).upper() == "MERGED"
+    merge = pull.get("mergeCommit") or {}
+    oid = merge.get("oid", "") if isinstance(merge, dict) else str(merge)
+    return {
+        "number": pull.get("number"),
+        "title": pull.get("title"),
+        "state": "closed" if merged else "open",
+        "merged_at": "2026-12-16T14:25:32Z" if merged else None,
+        "base": {"ref": pull.get("baseRefName")},
+        "labels": [{"name": label} for label in pull.get("labels", [])],
+        "merge_commit_sha": oid or None,
+    }
+
+
+def cmd_api_pulls(args):
+    """`gh api repos/<owner>/<repo>/pulls?state=closed&base=<branch>...`.
+
+    The REST pulls list, which is not search-backed: it answers the merged pull
+    requests it holds, filtered the way the query asks (state, base), newest
+    update first. This is the read the recovery is allowed to make.
+    """
+    require_token()
+    path = args[0] if args else ""
+    query = ""
+    if "?" in path:
+        path, query = path.split("?", 1)
+    if not path.startswith("repos/") or not path.endswith("/pulls"):
+        sys.stderr.write(f"stub-gh: unsupported api call {path}\n")
+        raise SystemExit(2)
+    params = {}
+    for part in query.split("&"):
+        if not part:
+            continue
+        key, _, value = part.partition("=")
+        params[key] = value
 
     state = load()
     selected = []
     for pull in load_pull_requests(state):
-        if wanted_state and str(pull.get("state", "")).upper() != wanted_state:
+        rest = pull_request_rest(pull)
+        wanted = params.get("state", "open")
+        if wanted != "all" and rest["state"] != wanted:
             continue
-        if base is not None and pull.get("baseRefName") != base:
+        if params.get("base") and rest["base"]["ref"] != params["base"]:
             continue
-        if labels and not all(label in pull.get("labels", []) for label in labels):
-            continue
-        selected.append(pull)
+        selected.append(rest)
 
-    # The one query shape the lane uses: the first pull request whose title is the
-    # expected title. A shape this stub cannot evaluate fails rather than guessing.
-    expected_shape = "map(select(.title == env.EXPECTED_TITLE)) | .[0].number // \"\""
-    if jq_expr is None or jq_expr.strip() != expected_shape:
-        sys.stderr.write(f"stub-gh: unsupported pr list --jq expression {jq_expr!r}\n")
-        raise SystemExit(2)
+    # The list is paginated, and the page size is the caller's: `per_page=100` is
+    # 100 pull requests on page 1 and nothing on page 2 unless there are more than
+    # 100. Modelling it is the whole point - a lane that read one page and one that
+    # follows the list are different lanes, and only a stub that answers pages can
+    # tell them apart. GitHub caps the page size at 100 and answers an empty page
+    # past the end; both are reproduced here.
+    per_page = 30
+    if params.get("per_page"):
+        try:
+            per_page = int(params["per_page"])
+        except ValueError:
+            sys.stderr.write(f"stub-gh: per_page must be an integer, got {params['per_page']}\n")
+            raise SystemExit(2)
+    per_page = max(1, min(per_page, 100))
+    page = 1
+    if params.get("page"):
+        try:
+            page = int(params["page"])
+        except ValueError:
+            sys.stderr.write(f"stub-gh: page must be an integer, got {params['page']}\n")
+            raise SystemExit(2)
+        if page < 1:
+            sys.stderr.write(f"stub-gh: page {page} is not a page of the list\n")
+            raise SystemExit(2)
 
-    wanted_title = os.environ.get("EXPECTED_TITLE", "")
-    for pull in selected:
-        if pull.get("title") == wanted_title:
-            print(pull.get("number", ""))
-            return
-    print("")
-
-
-def cmd_pr_view(args):
-    require_token()
-    if not args:
-        sys.stderr.write("stub-gh: pr view needs a number\n")
-        raise SystemExit(2)
-    number = args[0]
-    jq_expr = None
-    index = 1
-    while index < len(args):
-        if args[index] == "--json":
-            index += 2
-        elif args[index] == "--jq":
-            jq_expr = args[index + 1]
-            index += 2
-        else:
-            index += 1
-
-    state = load()
-    for pull in load_pull_requests(state):
-        if str(pull.get("number")) != str(number):
-            continue
-        merge = pull.get("mergeCommit") or {}
-        oid = merge.get("oid", "") if isinstance(merge, dict) else str(merge)
-        if jq_expr is None or jq_expr.strip() == ".mergeCommit.oid // empty":
-            print(oid)
-            return
-        sys.stderr.write(f"stub-gh: unsupported pr view --jq expression {jq_expr!r}\n")
-        raise SystemExit(2)
-    sys.stderr.write(f"stub-gh: pull request #{number} not found\n")
-    raise SystemExit(1)
+    start = (page - 1) * per_page
+    window = selected[start : start + per_page]
+    state.setdefault("lookups", []).append(
+        {"op": "api-pulls", "query": query, "page": page, "per_page": per_page, "returned": len(window)}
+    )
+    save(state)
+    print(json.dumps(window))
 
 
 def cmd_pr_edit(args):
@@ -450,6 +497,9 @@ def cmd_api(args):
     require_token()
     if args and args[0] == "user":
         print("stub-user")
+        return
+    if args and args[0].startswith("repos/") and "/pulls" in args[0]:
+        cmd_api_pulls(args)
         return
     sys.stderr.write(f"stub-gh: unsupported api call {args}\n")
     raise SystemExit(2)
@@ -555,8 +605,6 @@ def main(argv):
         rest = argv[2:]
         if sub == "list":
             cmd_pr_list(rest)
-        elif sub == "view":
-            cmd_pr_view(rest)
         elif sub == "edit":
             cmd_pr_edit(rest)
         else:

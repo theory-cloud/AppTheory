@@ -26,7 +26,6 @@ RELEASE_BRANCHES = {"staging", "premain", "main"}
 PREMAIN_RELEASE_PLEASE_BRANCH = "release-please--branches--premain"
 MAIN_RELEASE_PLEASE_BRANCH = "release-please--branches--main"
 RELEASE_PLEASE_BRANCHES = {PREMAIN_RELEASE_PLEASE_BRANCH, MAIN_RELEASE_PLEASE_BRANCH}
-RC_VERSION_RE = re.compile(r"\bv?[0-9]+\.[0-9]+\.[0-9]+-rc(?:\.[0-9]+)?\b", re.IGNORECASE)
 VALID_PROMOTIONS = {
     ("staging", "premain"): "staging → premain prerelease promotion",
     ("premain", "main"): "premain → main stable promotion",
@@ -286,10 +285,6 @@ def expected_base_for_release_head(head: str) -> str:
     raise ValueError(f"{head!r} is not a release branch")
 
 
-def has_rc_version(value: str | None) -> bool:
-    return bool(value and RC_VERSION_RE.search(value))
-
-
 def classify(base: str, head: str) -> PromotionPlan:
     if base == "premain":
         if head == PREMAIN_RELEASE_PLEASE_BRANCH:
@@ -358,20 +353,10 @@ def validate(
     head_sha: str | None,
     github_repository: str | None,
     github_head_repository: str | None,
-    pr_title: str | None,
 ) -> None:
     plan = classify(base, head)
     if not plan.valid:
         fail(plan.message)
-
-    if base == "main" and has_rc_version(pr_title):
-        fail("main release gate rejects RC-shaped PR titles/versions")
-
-    if head == PREMAIN_RELEASE_PLEASE_BRANCH and pr_title and not has_rc_version(pr_title):
-        fail("generated premain release-please PR must advertise an RC-shaped version")
-
-    if head == MAIN_RELEASE_PLEASE_BRANCH and has_rc_version(pr_title):
-        fail("generated main release-please PR must be stable-shaped, not RC-shaped")
 
     expected_head_sha = normalize_sha(head_sha, "head SHA") if head_sha else None
     trusted_release_please_ref = None
@@ -590,7 +575,6 @@ def validate_exit(
     head_sha: str | None = None,
     github_repository: str | None = None,
     github_head_repository: str | None = None,
-    pr_title: str | None = None,
 ) -> tuple[int, str]:
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
@@ -604,7 +588,6 @@ def validate_exit(
                 head_sha,
                 github_repository,
                 github_head_repository,
-                pr_title,
             )
         except SystemExit as exc:
             code = exc.code if isinstance(exc.code, int) else 1
@@ -622,7 +605,6 @@ def assert_validation(
     head_sha: str | None = None,
     github_repository: str | None = None,
     github_head_repository: str | None = None,
-    pr_title: str | None = None,
     contains: str | None = None,
 ) -> None:
     code, output = validate_exit(
@@ -633,7 +615,6 @@ def assert_validation(
         head_sha=head_sha,
         github_repository=github_repository,
         github_head_repository=github_head_repository,
-        pr_title=pr_title,
     )
     if code != expected_exit:
         raise AssertionError(
@@ -774,7 +755,6 @@ def self_test_git_topology() -> None:
                 head_sha=commit_sha(PREMAIN_RELEASE_PLEASE_BRANCH),
                 github_repository="theory-cloud/AppTheory",
                 github_head_repository="theory-cloud/AppTheory",
-                pr_title="chore: release 1.0.1-rc.1",
                 contains="generated premain RC release-please PR",
             )
             assert_validation(
@@ -785,7 +765,6 @@ def self_test_git_topology() -> None:
                 head_sha=commit_sha(PREMAIN_RELEASE_PLEASE_BRANCH),
                 github_repository="theory-cloud/AppTheory",
                 github_head_repository="fork-owner/AppTheory",
-                pr_title="chore: release 1.0.1-rc.1",
                 contains="must originate from trusted repository",
             )
             assert_validation(
@@ -796,7 +775,6 @@ def self_test_git_topology() -> None:
                 head_sha=commit_sha("refs/remotes/origin/pr/1/head"),
                 github_repository="theory-cloud/AppTheory",
                 github_head_repository="theory-cloud/AppTheory",
-                pr_title="chore: release 1.0.1-rc.1",
                 contains="does not match trusted origin/release-please--branches--premain",
             )
             assert_validation(
@@ -808,7 +786,6 @@ def self_test_git_topology() -> None:
                 head_sha=commit_sha(PREMAIN_RELEASE_PLEASE_BRANCH),
                 github_repository="theory-cloud/AppTheory",
                 github_head_repository="theory-cloud/AppTheory",
-                pr_title="chore: release 1.0.1-rc.1",
                 contains="explicit ref 'refs/remotes/origin/pr/1/head' for generated release-please branch",
             )
             assert_validation(
@@ -820,20 +797,7 @@ def self_test_git_topology() -> None:
                 head_sha=commit_sha(MAIN_RELEASE_PLEASE_BRANCH),
                 github_repository="theory-cloud/AppTheory",
                 github_head_repository="theory-cloud/AppTheory",
-                pr_title="chore: release 1.0.1",
                 contains="generated main stable release-please PR",
-            )
-            assert_validation(
-                "main",
-                MAIN_RELEASE_PLEASE_BRANCH,
-                1,
-                base_ref="main",
-                head_ref=MAIN_RELEASE_PLEASE_BRANCH,
-                head_sha=commit_sha(MAIN_RELEASE_PLEASE_BRANCH),
-                github_repository="theory-cloud/AppTheory",
-                github_head_repository="theory-cloud/AppTheory",
-                pr_title="chore: release 1.0.1-rc.1",
-                contains="rejects RC-shaped",
             )
             assert_validation(
                 "staging",
@@ -971,7 +935,6 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--head-sha", default=None)
     parser.add_argument("--github-repository", default=os.environ.get("GITHUB_REPOSITORY"))
     parser.add_argument("--github-head-repository", default=None)
-    parser.add_argument("--pr-title", default=None)
     args = parser.parse_args(argv)
 
     if args.self_test:
@@ -990,7 +953,6 @@ def main(argv: list[str]) -> int:
         args.head_sha,
         args.github_repository,
         args.github_head_repository,
-        args.pr_title,
     )
     return 0
 
