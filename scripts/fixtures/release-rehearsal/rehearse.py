@@ -43,6 +43,45 @@ one that strands releases:
                                          commit records another version is refused
                                          *before* the label is touched.
 
+And the push that creates no release, which is the state before any of the three
+above: Release Please created nothing, so the lane is handed no ``tag_name`` and
+must account for the version its own manifest records. It publishes nothing.
+
+  ``stable-promotion-push-before-release-pr``
+        Run 49639519102. The push that merges `premain` into `main` before the
+        release pull request merges: ``VERSION`` carries the candidate `premain`
+        published (``7.10.0-rc.1``), whose release pull request is on `premain`,
+        while the stable manifest records the released ``7.9.0``. The lane must
+        verify ``v7.9.0`` at its own recorded merge and publish nothing -
+        naming the candidate from ``VERSION`` is the failure this case records.
+
+  ``promotion-push-missing-manifest-release-recovers``
+        The same push with the manifest's release genuinely missing: the recovery
+        resets the label, Release Please re-creates it at that merge commit, and
+        the lane fills and publishes it.
+
+  ``promotion-push-draft-still-publishes``
+        The same push with the manifest's release left as a draft: it is filled,
+        proved and published at its own commit.
+
+  ``stable-manifest-records-a-candidate``
+        A stable manifest that records a candidate is refused by name: the
+        manifest names the release, and this lane does not release candidates.
+
+  ``prerelease-promotion-push-candidate-open``
+        The prerelease lane on the promotion push that follows a stable release:
+        its manifest records the version `main` just released, Release Please
+        creates no candidate, and the push has opened the candidate's release
+        pull request - the lane names that state (``action=none``) and passes
+        over.
+
+A case names the lane it models (``channel``), and the stable-lane cases rewrite
+the run tree - ``VERSION`` and the stable manifest - because a promotion push
+carries the other branch's tree. ``expect_no_publish`` asserts what such a push
+did *not* do: nothing created, uploaded, published or dispatched, the named
+release unchanged at its own recorded merge, and the other lane's version never
+named for an action.
+
 Release Please's re-creation is emulated rather than run (it is an action, not a
 ``run:`` block): when the recovery has reset the label and no release exists, the
 draft is created at that pull request's ``mergeCommit`` - which is what
