@@ -43,8 +43,9 @@ No branch may skip a leg of that cycle. `premain` only receives `staging`, `main
    lane's own publish steps against a stubbed GitHub and a stubbed `go`, in the states a release strands in as well
    as the ordinary push: a merged, tagged release pull request with no release and a run commit that is not its
    merge commit; a draft at that commit with both module tags already there and no assets, which is the state run
-   49601923592 left; a publish job whose `go` never saw the pinned toolchain; and the three twins that prove the
-   binding refuses everything else.
+   49601923592 left; a publish job whose `go` never saw the pinned toolchain; the promotion push that creates no
+   release and carries the other lane's `VERSION`, which is the state run 49639519102 failed in; and the twins
+   that prove the binding refuses everything else.
 5. **The stable lane hands docs to `pages.yml`.** `pages-dispatch` dispatches the deploy at the published
    stable tag, because a release published with the default `GITHUB_TOKEN` cannot trigger another workflow by
    event.
@@ -197,6 +198,57 @@ because the run is standing at a later head; any other refusal fails the run by 
 to the published check. There is no classifier script and no state vocabulary - only those two verifiers and
 their answers.
 
+#### The push that creates no release
+
+The three states are about the version the channel's manifest records. A push can also *create* nothing, and that
+is not a fourth state of that version - it is the state before any of them, and it has one action too: publish
+nothing. Release Please creates a release only from a push that changes the channel's manifest, which is the merge
+of the release pull request; every other push to `premain` or `main` - a feature merge, the `staging` -> `premain`
+promotion, the `premain` -> `main` promotion that opens the stable release pull request - reports
+`release_created=false` and hands the lane no `tag_name`.
+
+Such a push is judged at the version its *own manifest* records, and it verifies or passes over:
+
+| What GitHub holds for `v<manifest version>` | What the lane does |
+| --- | --- |
+| a draft | fills it, proves the uploaded bytes while it is still a draft, publishes, verifies - a run that created a draft and failed before publishing is completed by the next run |
+| a published release bound to this lane's base | verifies it at its own recorded merge: `action=verify`, nothing built, nothing published |
+| a version the other lane released - a stable version in the prerelease manifest - | names it and passes over: `action=none`. That is the promotion push that opens the next candidate |
+
+Nothing at all cannot reach here: `scripts/verify-release-publish-postcondition.sh` has already failed the run by
+name when the manifest's version has no release, which is a broken publication rather than a push with nothing to
+do. And a created release with no `tag_name`, or a stable manifest that records a candidate, is refused by name
+instead of being guessed at.
+
+**The tag is never taken from `VERSION`.** On the push that merges `premain` into `main` the tree is premain's:
+`VERSION` records the candidate `premain` published (`7.10.0-rc.1`) while the stable manifest still records the
+last stable release (`7.9.0`). A lane that named the tag from `VERSION` therefore asked
+`scripts/verify-published-release-tag.sh` to bind a `premain` release to a `main` release merge that does not
+exist, and run 49639519102 failed exactly there, on the push that only opened the release pull request:
+
+```
+release-draft-target: PUBLISHED (v7.10.0-rc.1 is already published; a published GitHub Release is immutable, so
+there is nothing here to fill - the lane verifies it instead)
+release-published-tag: FAIL (no merged 'fix(main): release 7.10.0-rc.1' pull request on main; a release is the
+merge of its release pull request, and without that merge there is no release commit to bind)
+release-publish: FAIL (v7.10.0-rc.1 is neither a draft to fill nor a published release bound to the recorded
+release merge for main; if no release exists, run this workflow again so Release Please creates it)
+```
+
+The same shape was waiting on the next `staging` -> `premain` promotion, whose prerelease manifest records the
+version `main` had just released: that lane named `v7.10.0` from `VERSION` and asked `premain` to bind a `main`
+release (`no merged 'fix(premain): release 7.10.0' pull request on premain`).
+
+So the tag is Release Please's own `tag_name` when it created a release, and the channel's release-please manifest
+version otherwise - the version `scripts/verify-release-publish-postcondition.sh` has just proved has a release.
+`scripts/verify-release-workflows.sh` refuses a lane step that reads `VERSION` outside the publish gate: inside a
+job gated on `action=publish` (which is where the build reads the release tree's own `VERSION`, the tree the
+release names), or a step gated on `release_created == 'true'`.
+`scripts/test-verify-release-workflows.sh` proves that refusal against the base and against mutants on every pull
+request, and the rehearsal runs the states themselves: `stable-promotion-push-before-release-pr` with its twins
+`promotion-push-missing-manifest-release-recovers` and `promotion-push-draft-still-publishes`,
+`stable-manifest-records-a-candidate`, and `prerelease-promotion-push-candidate-open`.
+
 ### Recovering a missing release
 
 The invocation for the stranded `v7.10.0-rc`:
@@ -317,10 +369,16 @@ The asset build is excluded by construction. It is not a publish step, it needs 
 covered by the `deterministic-builds` gate; keeping it in its own job is what makes the publish job exactly the
 publish path.
 
-`ci.yml`'s `Release publish rehearsal` job runs `scripts/test-publish-draft-release-assets.sh` and then the
-rehearsal for both channels on every pull request. On a tree whose `VERSION` is not the channel's manifest
-version the program reports `SKIP` and never `PASS`: the lane runs only at its own release point, so a channel
-not currently being released is not rehearsed rather than falsely passing.
+`ci.yml`'s `Release publish rehearsal` job runs `scripts/test-publish-draft-release-assets.sh`,
+`scripts/test-verify-release-draft-target.sh`, `scripts/test-verify-release-workflows.sh` and then the
+rehearsal for both channels on every pull request. `scripts/test-verify-release-workflows.sh` is the naming
+invariant's control: it runs `scripts/verify-release-workflows.sh` against the lanes as committed (which must
+pass), against the lanes at `0eeaf51bbdeb156e5401977f5cef12f3be7e11c8` (which must be refused, because the
+naming step there takes its tag from `VERSION`), and against mutants that reintroduce the fallback into today's
+lanes - one per lane, plus the same read in a second step of the `release-please` job, so the refusal is proven
+to be about the gate and not about one step's name. On a tree whose `VERSION` is not the channel's manifest
+version the rehearsal program reports `SKIP` and never `PASS`: the lane runs only at its own release point, so a
+channel not currently being released is not rehearsed rather than falsely passing.
 
 ## Branch responsibilities
 

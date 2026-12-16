@@ -217,21 +217,102 @@ jobs:
           TAG_NAME: ${{ steps.release.outputs.tag_name }}
         run: bash scripts/verify-release-publish-postcondition.sh prerelease "${RELEASE_CREATED}" "${TAG_NAME}"
 
-      # The three states, named once, so the jobs below need no classifier: this
-      # step reports what the release already is, and names the commit it is bound
-      # to. `publish` means "a draft, proven to be this release's, at a commit this
-      # lane has checked out and will build"; `verify` means "already published".
+      # The states a push can be in, named once, so the jobs below need no
+      # classifier: this step reports what the release already is, and names the
+      # commit it is bound to. `publish` means "a draft, proven to be this
+      # release's, at a commit this lane has checked out and will build"; `verify`
+      # means "already published"; `none` means "Release Please created nothing on
+      # this push and the release the manifest records is not this lane's to fill
+      # or verify" - a push that opens or awaits a release pull request, which
+      # publishes nothing and must not fail.
+      #
+      # The tag this step acts on is Release Please's own `tag_name` when Release
+      # Please created a release, and this channel's manifest version otherwise -
+      # never `VERSION`. On the push that merges `premain` into `main`, `VERSION`
+      # carries the candidate `premain` published (`7.10.0-rc.1`) and the stable
+      # manifest still records the previous release (`7.9.0`); naming the tag from
+      # `VERSION` asked this lane to bind a `premain` release to a `main` release
+      # merge that does not exist, which is how run 49639519102 failed on the push
+      # that only opened the release pull request. The manifest's version is the
+      # fact `scripts/verify-release-publish-postcondition.sh` has just proved has
+      # a release, so it is the only version this step may act on when Release
+      # Please named none.
+      #
+      # `release_created` is therefore the gate on publication, and it is the only
+      # one: whichever source named the tag, `action=none` unless a release exists
+      # to fill or verify at it. `scripts/verify-release-workflows.sh` refuses a
+      # lane that names a release from `VERSION` outside the publish gate.
       - name: Name the release and the action
         id: name_release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ steps.release.outputs.tag_name }}
+          RELEASE_CREATED: ${{ steps.release.outputs.release_created }}
           RELEASE_BASE: premain
+          RELEASE_CHANNEL: prerelease
+          RELEASE_MANIFEST: .release-please-manifest.premain.json
         run: |
           set -euo pipefail
+
+          manifest_version="$(
+            MANIFEST="${RELEASE_MANIFEST}" python3 -I - <<'PY'
+          import json
+          import os
+
+          data = json.loads(open(os.environ["MANIFEST"], encoding="utf-8").read())
+          version = str(data.get(".", "")).strip()
+          if not version:
+              raise SystemExit(
+                  f"release-publish: FAIL ({os.environ['MANIFEST']} records no version, so no release can be named)"
+              )
+          print(version)
+          PY
+          )"
+
           tag="${TAG_NAME}"
+          named_by="release-please"
           if [[ -z "${tag}" ]]; then
-            tag="v$(./scripts/read-version.sh)"
+            if [[ "${RELEASE_CREATED:-false}" == "true" ]]; then
+              echo "release-publish: FAIL (Release Please reported a created release and named no tag; this lane publishes nothing it was not told)" >&2
+              exit 1
+            fi
+            tag="v${manifest_version}"
+            named_by="manifest"
+            echo "release-publish: Release Please created no release on this push; the release this push accounts for is ${tag}, the version ${RELEASE_MANIFEST} records. VERSION is not consulted here: on a promotion push it carries the candidate the other lane publishes."
+          fi
+
+          # A candidate (`vX.Y.Z-rc.N`) belongs to `premain` and a version
+          # (`vX.Y.Z`) to `main`: that is the release contract, and it is a fact
+          # about the version rather than about GitHub, so it is decided here
+          # instead of by a classifier. A release Release Please created is this
+          # lane's by construction - Release Please compares this channel's own
+          # manifest - so only a manifest-named release is judged by its shape.
+          candidate=false
+          case "${tag}" in
+            *-*) candidate=true ;;
+          esac
+
+          if [[ "${named_by}" == "manifest" ]]; then
+            case "${RELEASE_CHANNEL}:${candidate}" in
+              # The stable manifest records released versions; a candidate in it
+              # is broken alignment, not a release to publish, and this lane will
+              # not name what it cannot release.
+              stable:true)
+                echo "release-publish: FAIL (${RELEASE_MANIFEST} records ${manifest_version}, a candidate; the stable manifest records a released version, so version alignment is broken and this push publishes nothing)" >&2
+                exit 1
+                ;;
+              # The prerelease manifest records the candidate this lane last
+              # released - and, on the promotion push that follows a stable
+              # release, the stable version `main` just released. Nothing is
+              # created by that push: it opens the release pull request that
+              # declares the next candidate, and Release Please names that one
+              # when its merge runs this lane.
+              prerelease:false)
+                echo "release-publish: ${tag} -> none (${RELEASE_MANIFEST} records ${manifest_version}, which is not a candidate; this lane publishes candidates, so ${tag} is the stable lane's release and there is nothing here to fill or verify. Release Please created nothing on this push, and a push that creates nothing publishes nothing.)"
+                echo "action=none" >> "${GITHUB_OUTPUT}"
+                exit 0
+                ;;
+            esac
           fi
 
           set +e
@@ -271,7 +352,7 @@ jobs:
           if [[ -n "${release_commit}" ]]; then
             echo "release_commit=${release_commit}" >> "${GITHUB_OUTPUT}"
           fi
-          echo "release-publish: ${tag} -> ${action}${release_commit:+ at ${release_commit}}"
+          echo "release-publish: ${tag} -> ${action}${release_commit:+ at ${release_commit}} (named by ${named_by})"
 
   build-assets:
     needs: release-please

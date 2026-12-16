@@ -1,11 +1,37 @@
 #!/usr/bin/env bash
 # Purpose: verify GitHub release workflows preserve the immutable release contract.
+#
+# Env:
+#   RELEASE_WORKFLOWS_ROOT     Verify this absolute path instead of this
+#                              checkout. It is the seam the control
+#                              `scripts/test-verify-release-workflows.sh` uses, so
+#                              the assertion below is proven to refuse a lane that
+#                              reintroduces the defect - by running this same
+#                              program against a tree whose lane carries it.
+#   RELEASE_WORKFLOWS_SKIP_SUBTESTS=1
+#                              Skip the delegated self-tests. They are the same in
+#                              every tree and much slower than the assertions, and
+#                              the control asserts the assertions.
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+script_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+root="${RELEASE_WORKFLOWS_ROOT:-${script_root}}"
+case "${root}" in
+  /*) ;;
+  *)
+    echo "release-workflows: FAIL (RELEASE_WORKFLOWS_ROOT must be an absolute path, got [${root}])" >&2
+    exit 2
+    ;;
+esac
+if [[ ! -d "${root}" ]]; then
+  echo "release-workflows: FAIL (RELEASE_WORKFLOWS_ROOT is not a directory: ${root})" >&2
+  exit 2
+fi
+cd "${root}"
 
 python3 - <<'PY'
 import json
+import os
 import subprocess
 import re
 from pathlib import Path
@@ -166,6 +192,18 @@ LANE_SCRIPTS = (
     "scripts/verify-release-tree.sh",
     "scripts/verify-release-workflows.sh",
 )
+
+# The delegated controls: this verifier runs other controls' self-tests. They are
+# the same in every tree, so a run that asserts *these* assertions - the mutant
+# control - can skip them and still be a run of this program.
+SKIP_SUBTESTS = os.environ.get("RELEASE_WORKFLOWS_SKIP_SUBTESTS") == "1"
+
+
+def delegate(argv) -> None:
+    if SKIP_SUBTESTS:
+        return
+    subprocess.run(argv, check=True)
+
 
 # What reaching GitHub looks like inside a script, whatever the script is named.
 # `gh ` is the CLI as a command; `gh_bin` is how the lane's scripts carry it (so
@@ -618,6 +656,119 @@ for workflow, channel in RELEASE_LANES:
         'scripts/verify-release-draft-target.sh "${tag}" "${GITHUB_SHA}"',
         f"the {channel} lane must not compare the draft's target with the run's commit",
     )
+
+# --- no step names a release from `VERSION` outside the publish gate --------
+#
+# The push that merges `premain` into `main` is premain's tree: its `VERSION`
+# records the candidate premain published (`7.10.0-rc.1`) while the stable
+# manifest still records the release `main` last published (`7.9.0`). A step that
+# names a release from `VERSION` therefore names a release this lane cannot
+# publish - it asks `scripts/verify-published-release-tag.sh` to bind a premain
+# release to a `main` release merge that does not exist - and run 49639519102
+# failed exactly there:
+#
+#   release-published-tag: FAIL (no merged 'fix(main): release 7.10.0-rc.1'
+#   pull request on main; a release is the merge of its release pull request,
+#   and without that merge there is no release commit to bind)
+#
+# So the tag a lane acts on is Release Please's own `tag_name`, or the version the
+# channel's release-please manifest records - and `VERSION` may only be read where
+# the publish gate already holds: inside a job gated on the release decision
+# (`needs.release-please.outputs.action == 'publish'`), or inside a step gated on
+# `release_created == 'true'`. The build reads the release tree's `VERSION` to
+# build it, which is the tree the release names; a step that decides *which*
+# release to act on may not.
+#
+# The assertion is a property of what a step runs and of the gate above it, not a
+# list of step names - `scripts/test-verify-release-workflows.sh` proves it by
+# reintroducing the fallback three ways and requiring each to be refused by name.
+VERSION_READING_PATTERNS = (
+    ("scripts/read-version.sh", re.compile(r"read-version\.sh")),
+    ("cat VERSION", re.compile(r"cat[ \t]+\"?\$?\{?VERSION\}?\"")),
+    ("a VERSION redirect", re.compile(r"<[ \t]*VERSION\b")),
+)
+PUBLISH_ACTION_GATE = "needs.release-please.outputs.action == 'publish'"
+RELEASE_CREATED_GATE = "release_created == 'true'"
+
+
+def job_if_blocks(text: str) -> dict:
+    """Each job's own `if:`, keyed by job name."""
+    gates = {}
+    for name, block in job_blocks(text).items():
+        match = re.search(r"(?m)^    if: (.+?)[ \t]*$", block)
+        if match:
+            gates[name] = match.group(1)
+    return gates
+
+
+def steps_by_job(text: str) -> list:
+    """Every step as (job, name, block), in declaration order."""
+    job_starts = [
+        (match.start(), match.group(1))
+        for match in re.finditer(r"(?m)^  ([A-Za-z0-9_-]+):[ \t]*$", text)
+    ]
+    ordered = []
+    for name, block in workflow_steps(text):
+        start = text.find(block)
+        owner = ""
+        for job_start, job_name in job_starts:
+            if job_start < start:
+                owner = job_name
+        ordered.append((owner, name, block))
+    return ordered
+
+
+for workflow, channel in RELEASE_LANES:
+    lane_text = read_text(workflow)
+    lane_gates = job_if_blocks(lane_text)
+    naming_step = step_block(lane_text, "Name the release and the action")
+    # The step that decides which release to act on reads this channel's manifest
+    # and Release Please's own outputs, and never the tree's `VERSION`.
+    for needle in (
+        "TAG_NAME: ${{ steps.release.outputs.tag_name }}",
+        "RELEASE_CREATED: ${{ steps.release.outputs.release_created }}",
+        "RELEASE_MANIFEST: ",
+        'MANIFEST="${RELEASE_MANIFEST}" python3 -I -',
+        'tag="${TAG_NAME}"',
+    ):
+        if needle not in naming_step:
+            raise SystemExit(
+                f"release-workflows: FAIL (the {channel} lane's release-naming step must take the tag from "
+                f"Release Please's `tag_name` and, when it created nothing, from the channel manifest; missing "
+                f"{needle!r} in {workflow}. Naming the tag from `VERSION` is how run 49639519102 failed)"
+            )
+    for description, pattern in VERSION_READING_PATTERNS:
+        if pattern.search(step_run_body(naming_step)):
+            raise SystemExit(
+                f"release-workflows: FAIL (the {channel} lane's step 'Name the release and the action' in "
+                f"{workflow} reads VERSION through {description}). On a promotion push VERSION records the "
+                "candidate the other lane publishes, so a tag named from it cannot be published here; the tag "
+                "must be Release Please's `tag_name` or the channel manifest's version)"
+            )
+    for job, step_name, block in steps_by_job(lane_text):
+        body = step_run_body(block)
+        if not body:
+            continue
+        matched = next(
+            (description for description, pattern in VERSION_READING_PATTERNS if pattern.search(body)), ""
+        )
+        if not matched:
+            continue
+        job_gate = lane_gates.get(job, "")
+        step_gate = ""
+        step_if = re.search(r"(?m)^[ \t]+if: (.+?)[ \t]*$", block)
+        if step_if:
+            step_gate = step_if.group(1)
+        gated = PUBLISH_ACTION_GATE in job_gate or RELEASE_CREATED_GATE in step_gate
+        if not gated:
+            raise SystemExit(
+                f"release-workflows: FAIL (the {channel} lane's step {step_name!r} in job {job!r} in {workflow} "
+                f"names a release from VERSION through {matched} outside the publish gate: neither the job's if: "
+                f"({job_gate or 'none'}) nor the step's if: ({step_gate or 'none'}) is the release decision. A "
+                "step that names a release from VERSION acts on a version the push does not release, which is "
+                "how run 49639519102 failed; name it from Release Please's tag_name or the channel manifest, "
+                "inside the release_created gate)"
+            )
 
 # --- the retired controls are gone, not dormant ------------------------------
 #
@@ -1860,13 +2011,13 @@ require_not_contains(
     "generated release PR recovery must not depend on a human-triggered finalize dispatch",
 )
 
-subprocess.run(["bash", "scripts/verify-branch-version-sync.sh", "--self-test"], check=True)
-subprocess.run(["bash", "scripts/verify-release-pr-postcondition.sh", "--self-test"], check=True)
-subprocess.run(["bash", "scripts/publish-go-module-tags.sh", "--self-test"], check=True)
-subprocess.run(["bash", "scripts/verify-go-module-tags.sh", "--self-test"], check=True)
-subprocess.run(["bash", "scripts/render-release-notes.sh", "--self-test"], check=True)
-subprocess.run(["bash", "scripts/sync-release-pr-generated.sh", "--self-test"], check=True)
-subprocess.run(["bash", "scripts/verify-release-please-token-safety.sh"], check=True)
+delegate(["bash", "scripts/verify-branch-version-sync.sh", "--self-test"])
+delegate(["bash", "scripts/verify-release-pr-postcondition.sh", "--self-test"])
+delegate(["bash", "scripts/publish-go-module-tags.sh", "--self-test"])
+delegate(["bash", "scripts/verify-go-module-tags.sh", "--self-test"])
+delegate(["bash", "scripts/render-release-notes.sh", "--self-test"])
+delegate(["bash", "scripts/sync-release-pr-generated.sh", "--self-test"])
+delegate(["bash", "scripts/verify-release-please-token-safety.sh"])
 # Release PR generation walks the target branch ten commits per GraphQL page, so
 # a 300-commit promotion needs ~33 pages. Pinned release-please retries only a
 # 502, so one 503/504 page used to fail the whole lane and no release PR was ever
@@ -1875,14 +2026,14 @@ subprocess.run(["bash", "scripts/verify-release-please-token-safety.sh"], check=
 # proves a retried page, one shared per-page budget for both retry loops, no retry
 # of a 4xx, no retry of a write, and that the retry is installed before
 # @octokit/graphql captures the transport it walks history with.
-subprocess.run(["node", "scripts/test-release-please-transient-retry.mjs"], check=True)
+delegate(["node", "scripts/test-release-please-transient-retry.mjs"])
 # A failed release-please run must not borrow an older open release PR: the
 # inherited fallback exited 0 whenever any draft release PR was open, so a
 # terminal failure (persistent 5xx, 404/422 config error) went green without
 # refreshing it. The lane test runs the real wrapper against a stub launcher and
 # a fake gh and proves the failed-run rule, the unreadable pre-run listing and
 # every ordinary success path (created, refreshed, already up to date, none).
-subprocess.run(["bash", "scripts/test-release-please-pr-lane.sh"], check=True)
+delegate(["bash", "scripts/test-release-please-pr-lane.sh"])
 require_contains(
     "scripts/run-release-please-pr.sh",
     'release_pr_list_state="" # found | none | error',
@@ -1997,7 +2148,7 @@ require_order(
 # back-merge exemption; its self-test proves the exemption stays narrow (a
 # chore-only feature PR, a lookalike or forked head ref, and a non-main push
 # merge all still fail).
-subprocess.run(["bash", "scripts/verify-release-eligibility.sh", "--self-test"], check=True)
+delegate(["bash", "scripts/verify-release-eligibility.sh", "--self-test"])
 
 # Release-driven generated messages: both lanes must render a fix-type release PR
 # title (which pinned release-please also uses as the release-branch commit
@@ -2155,8 +2306,8 @@ require_not_contains(
 # released `!` markers computes 7.x, keeps the patch line for fixes, advances
 # only the RC counter mid-cycle, and can only leave the line through a declared
 # maxBump change.
-subprocess.run(["bash", "scripts/test-release-line-version.sh"], check=True)
-subprocess.run(["bash", "scripts/verify-release-generated-messages.sh"], check=True)
+delegate(["bash", "scripts/test-release-line-version.sh"])
+delegate(["bash", "scripts/verify-release-generated-messages.sh"])
 # The counts are printed because they are the claim: a step that reads release
 # state without a token is the incident this verifier exists to catch, and "how
 # many steps carry one, asserted over how many scripts" is the evidence that the
