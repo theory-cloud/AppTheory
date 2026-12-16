@@ -81,19 +81,90 @@ release_target_commit() { # <target-commitish>
   printf '%s' "$(printf '%s' "${resolved}" | tr 'A-Z' 'a-z')"
 }
 
+# The most pages of closed pull requests a lane will read before it refuses. A
+# release pull request is always among the most recently updated closed pull
+# requests on its base, so this bound is far above anything real: it exists so a
+# list that never ends fails by name instead of looping.
+RELEASE_PULLS_MAX_PAGES="${RELEASE_PULLS_MAX_PAGES:-50}"
+
+# How many pages the last read of the closed pull requests walked. A caller states
+# it in a refusal, because "no merged release pull request records this version"
+# and "the one that does is past the page I read" are different facts, and a
+# refusal that cannot tell them apart is the misleading kind: it names an unrelated
+# pull request as the reason a release cannot be recovered.
+RELEASE_PULLS_PAGES=0
+
 # The merged pull requests on a release-please branch, exactly as GitHub's REST
 # pulls list answers them: closed pull requests against that base, newest update
-# first. One read, no search index, no title.
+# first, **every page**. One page is not the list: a matching pull request past the
+# first page was missed, and the recovery then refused by name naming an unrelated
+# pull request - a misleading refusal of exactly the class this lane must not
+# produce. The pagination follows the list rather than trusting `per_page` to be
+# answered in full, and a page shorter than the page size is the last page.
 release_merged_pull_requests() { # <base-branch>
   local base="${1:?missing base branch}"
   local repository="${GITHUB_REPOSITORY:-}"
+  local per_page=100 page=1 count=0 work
 
   if [[ -z "${repository}" ]]; then
     echo "release-pull-request: FAIL (GITHUB_REPOSITORY is not set; a merged release pull request is a fact about one repository)" >&2
     return 1
   fi
-  "$(_release_pull_request_gh_bin)" api \
-    "repos/${repository}/pulls?state=closed&base=${base}&sort=updated&direction=desc&per_page=100" 2>/dev/null
+
+  RELEASE_PULLS_PAGES=0
+  work="$(mktemp -d)"
+  while (( page <= RELEASE_PULLS_MAX_PAGES )); do
+    if ! "$(_release_pull_request_gh_bin)" api \
+      "repos/${repository}/pulls?state=closed&base=${base}&sort=updated&direction=desc&per_page=${per_page}&page=${page}" \
+      >"${work}/page-${page}.json" 2>/dev/null; then
+      rm -rf "${work}"
+      echo "release-pull-request: FAIL (the closed pull requests against ${base} could not be read at page ${page}; a fact this lane cannot read is never read as absence)" >&2
+      return 1
+    fi
+    count="$(python3 -I -c 'import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+print(len(data) if isinstance(data, list) else 0)' "${work}/page-${page}.json" 2>/dev/null || echo 0)"
+    RELEASE_PULLS_PAGES="${page}"
+    if (( count < per_page )); then
+      break
+    fi
+    page=$(( page + 1 ))
+  done
+  if (( page > RELEASE_PULLS_MAX_PAGES )); then
+    rm -rf "${work}"
+    echo "release-pull-request: FAIL (the closed pull requests against ${base} are longer than ${RELEASE_PULLS_MAX_PAGES} page(s) of ${per_page}; refusing to walk a list with no end)" >&2
+    return 1
+  fi
+
+  PULLS_DIR="${work}" python3 -I - <<'PY'
+import glob
+import json
+import os
+
+paths = glob.glob(os.path.join(os.environ["PULLS_DIR"], "page-*.json"))
+pulls = []
+seen = set()
+for path in sorted(paths, key=lambda p: int(p.rsplit("-", 1)[1].split(".")[0])):
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read().strip()
+    if not text:
+        continue
+    data = json.loads(text)
+    if not isinstance(data, list):
+        continue
+    for pull in data:
+        # One list, read page by page: a pull request updated between two reads
+        # answers twice, and it is still one pull request - a caller counting
+        # matches must not read it as two.
+        number = pull.get("number") if isinstance(pull, dict) else None
+        if number is not None:
+            if number in seen:
+                continue
+            seen.add(number)
+        pulls.append(pull)
+print(json.dumps(pulls))
+PY
+  rm -rf "${work}"
 }
 
 # The merged pull requests on this branch that carry one release-please label,
@@ -154,10 +225,11 @@ release_recorded_merge_for_version() { # <prefix> <base-branch> <version>
   local prefix="${1:?missing prefix}"
   local base="${2:?missing base branch}"
   local version="${3:?missing version}"
-  local label listing number merge recorded matches="" named="" count=0
+  local label listing number merge recorded matches="" named="" count=0 pages=0
 
   for label in "autorelease: tagged" "autorelease: pending"; do
     listing="$(release_merged_pull_requests_with_label "${base}" "${label}")" || return 1
+    pages=$(( pages + RELEASE_PULLS_PAGES ))
     while IFS=$'\t' read -r number merge recorded; do
       [[ -n "${number}" ]] || continue
       [[ "${recorded}" == "${version}" ]] || continue
@@ -170,6 +242,7 @@ release_recorded_merge_for_version() { # <prefix> <base-branch> <version>
       matches+="${number}"$'\t'"${merge}"$'\n'
     done <<<"${listing}"
   done
+  RELEASE_PULLS_PAGES="${pages}"
 
   while IFS=$'\t' read -r number merge; do
     [[ -n "${number}" ]] || continue
@@ -178,11 +251,11 @@ release_recorded_merge_for_version() { # <prefix> <base-branch> <version>
   done <<<"${matches}"
 
   if (( count == 0 )); then
-    echo "${prefix}: FAIL (no merged release pull request on ${base} carries release-please's label while its merge commit records VERSION ${version}; a release is the merge of its release pull request, so there is no merge this version belongs to)" >&2
+    echo "${prefix}: FAIL (no merged release pull request on ${base} carries release-please's label while its merge commit records VERSION ${version}, across ${pages} page(s) of closed pull requests against ${base} read - so this version is left by a pull request the read did not reach only if the list is longer than that; a release is the merge of its release pull request, and no page held one)" >&2
     return 1
   fi
   if (( count > 1 )); then
-    echo "${prefix}: FAIL (${count} merged release pull requests record VERSION ${version} on ${base} - ${named}; a release belongs to exactly one merge, so the lane will not pick one)" >&2
+    echo "${prefix}: FAIL (${count} merged release pull requests record VERSION ${version} on ${base} - ${named} - across ${pages} page(s) of closed pull requests read; a release belongs to exactly one merge, so the lane will not pick one)" >&2
     return 1
   fi
   printf '%s\n' "${matches%%$'\n'*}"
@@ -205,10 +278,11 @@ release_require_recorded_merge() { # <prefix> <tag> <base-branch> <commit>
   number="${match%%$'\t'*}"
   merge="${match#*$'\t'}"
   if [[ "${merge}" != "${commit}" ]]; then
-    echo "${prefix}: FAIL (${tag} targets ${commit}, which is not the merge commit of a merged release pull request that records VERSION ${version} (that merge is PR #${number} at ${merge}); a tag on any other commit would land on a tree this release never versioned)" >&2
+    echo "${prefix}: FAIL (${tag} targets ${commit}, which is not the merge commit of a merged release pull request that records VERSION ${version} (that merge is PR #${number} at ${merge}, across ${RELEASE_PULLS_PAGES} page(s) of closed pull requests against ${base} read); a tag on any other commit would land on a tree this release never versioned)" >&2
     return 1
   fi
-  printf '%s is the merge commit of merged release pull request #%s' "${commit}" "${number}"
+  printf '%s is the merge commit of merged release pull request #%s, across %s page(s) of closed pull requests against %s read' \
+    "${commit}" "${number}" "${RELEASE_PULLS_PAGES}" "${base}"
 }
 
 # The facts a release's commit must satisfy once the release exists: the tree at

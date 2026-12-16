@@ -33,6 +33,13 @@ What it reproduces, and why each part matters:
   pull request whose release is missing. A `pr edit` is recorded in the state's
   `history`, so a control can prove a label was reset - or was not touched.
 
+  The list is **paginated**, and it answers the page the caller asks for under the
+  page size it asks for (`per_page`, capped at 100 as GitHub caps it; an empty page
+  past the end), so the two lanes are distinguishable here: one that reads page 1
+  and calls it the list, and one that follows the list. Each read is recorded under
+  `lookups` with its `page`, `per_page` and how many pull requests it returned, so
+  a case can prove every page was walked rather than assume it.
+
 * **A cold search index, deliberately.** `pr list --label <label>` answers
   *nothing* here, whatever state holds, and the call is recorded under `lookups`.
   That is the live condition that refused attempt 1 of run 49819372796: the lane
@@ -404,9 +411,39 @@ def cmd_api_pulls(args):
         if params.get("base") and rest["base"]["ref"] != params["base"]:
             continue
         selected.append(rest)
-    state.setdefault("lookups", []).append({"op": "api-pulls", "query": query})
+
+    # The list is paginated, and the page size is the caller's: `per_page=100` is
+    # 100 pull requests on page 1 and nothing on page 2 unless there are more than
+    # 100. Modelling it is the whole point - a lane that read one page and one that
+    # follows the list are different lanes, and only a stub that answers pages can
+    # tell them apart. GitHub caps the page size at 100 and answers an empty page
+    # past the end; both are reproduced here.
+    per_page = 30
+    if params.get("per_page"):
+        try:
+            per_page = int(params["per_page"])
+        except ValueError:
+            sys.stderr.write(f"stub-gh: per_page must be an integer, got {params['per_page']}\n")
+            raise SystemExit(2)
+    per_page = max(1, min(per_page, 100))
+    page = 1
+    if params.get("page"):
+        try:
+            page = int(params["page"])
+        except ValueError:
+            sys.stderr.write(f"stub-gh: page must be an integer, got {params['page']}\n")
+            raise SystemExit(2)
+        if page < 1:
+            sys.stderr.write(f"stub-gh: page {page} is not a page of the list\n")
+            raise SystemExit(2)
+
+    start = (page - 1) * per_page
+    window = selected[start : start + per_page]
+    state.setdefault("lookups", []).append(
+        {"op": "api-pulls", "query": query, "page": page, "per_page": per_page, "returned": len(window)}
+    )
     save(state)
-    print(json.dumps(selected))
+    print(json.dumps(window))
 
 
 def cmd_pr_edit(args):

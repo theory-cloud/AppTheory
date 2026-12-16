@@ -150,7 +150,12 @@ jobs:
           # 49819372796 was refused by a lookup that answered nothing under either
           # label 1m56s after the merge while the REST pulls list already showed
           # the pull request merged.
+          # Every page of the list. A read that stopped at the first page missed a
+          # matching pull request and refused by name naming an unrelated one, which
+          # reads as "there is no release to recover" when the truth was "not on the
+          # page I read".
           pending_listing="$(release_merged_pull_requests_with_label main "autorelease: pending")"
+          pending_pages="${RELEASE_PULLS_PAGES}"
           while IFS=$'\t' read -r number merge recorded; do
             [[ -n "${number}" ]] || continue
             [[ "${recorded}" == "${version}" ]] || continue
@@ -159,16 +164,21 @@ jobs:
           done <<<"${pending_listing}"
 
           tagged_listing="$(release_merged_pull_requests_with_label main "autorelease: tagged")"
+          tagged_pages="${RELEASE_PULLS_PAGES}"
           tagged_number=""
           tagged_merge=""
           tagged_other=""
           tagged_other_version=""
+          tagged_matches=""
+          tagged_named=""
+          tagged_count=0
           while IFS=$'\t' read -r number merge recorded; do
             [[ -n "${number}" ]] || continue
             if [[ "${recorded}" == "${version}" ]]; then
-              tagged_number="${number}"
-              tagged_merge="${merge}"
-              break
+              tagged_matches+="${number}"$'\t'"${merge}"$'\n'
+              tagged_named="${tagged_named:+${tagged_named} and }PR #${number} at ${merge}"
+              tagged_count=$(( tagged_count + 1 ))
+              continue
             fi
             if [[ -z "${tagged_other}" ]]; then
               tagged_other="${number}"
@@ -176,12 +186,26 @@ jobs:
             fi
           done <<<"${tagged_listing}"
 
+          # A release belongs to exactly one merge. Two merged release pull requests
+          # recording this version are not a fact to choose between, so the label is
+          # not touched: whichever one won by list order would tag its merge commit.
+          if (( tagged_count > 1 )); then
+            echo "release-recovery: FAIL (${tagged_count} merged release pull requests on main carry autorelease: tagged and record VERSION ${version} - ${tagged_named} - across ${tagged_pages} page(s) of closed pull requests read; a release belongs to exactly one merge, so the lane will not reset a label where more than one claims one version)" >&2
+            exit 1
+          fi
+
+          if (( tagged_count == 1 )); then
+            tagged_line="${tagged_matches%%$'\n'*}"
+            tagged_number="${tagged_line%%$'\t'*}"
+            tagged_merge="${tagged_line#*$'\t'}"
+          fi
+
           if [[ -z "${tagged_number}" ]]; then
             if [[ -n "${tagged_other}" ]]; then
-              echo "release-recovery: FAIL (PR #${tagged_other} merge commit records VERSION ${tagged_other_version}, not ${version}; refusing to reset the label of a PR whose merge commit would be tagged ${tag})" >&2
+              echo "release-recovery: FAIL (PR #${tagged_other} merge commit records VERSION ${tagged_other_version}, not ${version}; refusing to reset the label of a PR whose merge commit would be tagged ${tag} - across ${tagged_pages} page(s) of closed pull requests read against main)" >&2
               exit 1
             fi
-            echo "release-recovery: FAIL (${tag} is missing and no merged release pull request on main carries autorelease: tagged or autorelease: pending while its merge commit records VERSION ${version}; there is no release to recover - promotion from staging has not merged a release pull request for this version)" >&2
+            echo "release-recovery: FAIL (${tag} is missing and no merged release pull request on main carries autorelease: tagged or autorelease: pending while its merge commit records VERSION ${version}, across ${pending_pages} page(s) read for autorelease: pending and ${tagged_pages} for autorelease: tagged; there is no release to recover - promotion from staging has not merged a release pull request for this version)" >&2
             exit 1
           fi
 

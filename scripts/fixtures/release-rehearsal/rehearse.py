@@ -41,6 +41,21 @@ one that strands releases:
         that merge commit, and the lane must fill it - which it can only do by
         taking the release commit from the release instead of from ``github.sha``.
 
+  ``recovery-reads-every-page-of-the-merged-list``
+        The same state with the only matching pull request past page 1 of the closed
+        list. The REST list is paginated and the stub answers the page the lane asks
+        for under the page size it asks for, so a lane that read one page and called
+        it the list is distinguishable here: it misses the pull request and refuses
+        by name naming an unrelated one - "no release to recover" when the release
+        was on page 2.
+
+  ``two-merged-release-pull-requests-claim-one-version``
+        Two merged release pull requests, both labelled ``autorelease: tagged``,
+        both recording the version the manifest names. Which one this release
+        belongs to is not a fact, and the label reset is what decides which merge
+        commit gets tagged, so the recovery refuses by name naming both instead of
+        resetting whichever the list answered first.
+
 The negative twins pin each fact that makes those two safe - each refused by name:
 
   ``draft-push-target-is-not-this-runs-commit``
@@ -244,6 +259,79 @@ CASES = (
         "expect": "pass",
         "expect_label_reset": True,
         "expect_release_commit_differs_from_run": True,
+    },
+    {
+        "name": "recovery-reads-every-page-of-the-merged-list",
+        "channel": "stable",
+        # The same recovery, with the pull request past the first page of the closed
+        # list: `pad_pull_requests` is the 99 unlabelled merges the REST list answered
+        # before it (newest update first), and the tagged pull request on page 1 is a
+        # previous release's, which is the unrelated one a one-page read names.
+        "what": "the live recovery state with the only matching merged release pull request past the first page of "
+        "closed pull requests against main - 99 unlabelled merges and one earlier release's tagged pull request were "
+        "updated after it - so the recovery walks every page, finds it, resets the label, and the release is "
+        "re-created and published at its merge commit",
+        "event": "workflow_dispatch",
+        "pad_pull_requests": 99,
+        "recorded_merge": "recorded",
+        "state": {
+            "releases": [],
+            "pull_requests": [
+                {
+                    "number": 1400,
+                    "title": "fix(main): release an earlier version",
+                    "state": "MERGED",
+                    "base": "main",
+                    "labels": ["autorelease: tagged"],
+                    "mergeCommit": "other-version",
+                },
+                {
+                    "number": 1417,
+                    "title": "fix(main): release this version",
+                    "state": "MERGED",
+                    "base": "main",
+                    "labels": ["autorelease: tagged"],
+                    "mergeCommit": "recorded",
+                },
+            ],
+        },
+        "expect": "pass",
+        "expect_label_reset": True,
+        "expect_release_commit_differs_from_run": True,
+    },
+    {
+        "name": "two-merged-release-pull-requests-claim-one-version",
+        "channel": "stable",
+        "what": "two merged release pull requests both carry autorelease: tagged and both record the version the "
+        "manifest names: the recovery refuses by name, naming both, instead of resetting whichever the list answered "
+        "first - a release belongs to exactly one merge, and a label reset is what decides which merge is tagged",
+        "event": "workflow_dispatch",
+        "commits": {"previous-release": {}},
+        "recorded_merge": "recorded",
+        "state": {
+            "releases": [],
+            "pull_requests": [
+                {
+                    "number": 1416,
+                    "title": "fix(main): release this version, from a second pull request",
+                    "state": "MERGED",
+                    "base": "main",
+                    "labels": ["autorelease: tagged"],
+                    "mergeCommit": "previous-release",
+                },
+                {
+                    "number": 1417,
+                    "title": "fix(main): release this version",
+                    "state": "MERGED",
+                    "base": "main",
+                    "labels": ["autorelease: tagged"],
+                    "mergeCommit": "recorded",
+                },
+            ],
+        },
+        "expect": "fail",
+        "needle": "a release belongs to exactly one merge, so the lane will not reset a label",
+        "expect_label_reset": False,
     },
     {
         "name": "publish-without-setup-go",
@@ -1145,6 +1233,25 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
                         "mergeCommit": {"oid": commits[merge]} if merge else None,
                     }
                 )
+            # The closed list is sorted by update time, newest first, so a pull
+            # request that lands past the first page is one that `pad_pull_requests`
+            # others were updated after. These are those others - merged pull
+            # requests on the lane's base carrying no release-please label, which is
+            # what a closed list is mostly made of - and they come first for the same
+            # reason. A case that names none is a single-page list.
+            padding = int(case.get("pad_pull_requests") or 0)
+            lane_base = "premain" if args.channel == "prerelease" else "main"
+            state["pull_requests"][:0] = [
+                {
+                    "number": 9000 + index,
+                    "title": f"fix(runtime): a change merged after the release ({index})",
+                    "state": "MERGED",
+                    "baseRefName": lane_base,
+                    "labels": [],
+                    "mergeCommit": None,
+                }
+                for index in range(padding)
+            ]
         else:
             pr_number = 1422
             label = case["pr_label"]
