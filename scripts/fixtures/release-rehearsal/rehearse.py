@@ -54,6 +54,16 @@ The negative twins pin each fact that makes those two safe - each refused by nam
                                          release-please branch never produced.
   ``draft-dispatch-target-off-the-branch``
                                          the same, on a recovery dispatch.
+  ``draft-dispatch-target-is-a-post-release-commit``
+                                         a recovery dispatch whose draft is bound
+                                         to a commit on the branch that records the
+                                         same version but that no merged release
+                                         pull request produced: reachability alone
+                                         passes it, so the recorded merge is the
+                                         fact that refuses it. A tag there would
+                                         land on a tree carrying changes merged
+                                         after the release, never approved for this
+                                         version.
   ``draft-target-records-another-version`` a draft whose target is on the branch
                                          but whose tree records a different
                                          VERSION.
@@ -319,6 +329,26 @@ CASES = (
         "event": "workflow_dispatch",
         "expect": "fail",
         "needle": "refusing to act on a commit the release-please branch never produced",
+        "expect_label_reset": False,
+    },
+    {
+        "name": "draft-dispatch-target-is-a-post-release-commit",
+        # A commit on the branch, after the release merge, whose tree records the
+        # same version. Reachability and the version both hold, so only the
+        # recorded merge can refuse it - and it must, because the tag would land on
+        # a tree carrying changes merged after the release, never approved for this
+        # version.
+        "what": "a recovery dispatch whose draft is bound to a post-release commit on the branch that records this "
+        "version but that no merged release pull request produced: the recorded merge is the fact, so it is refused",
+        "release_present": True,
+        "draft_target": "post-release",
+        "recorded_merge": "recorded",
+        "recorded_merge_version": "same",
+        "pr_label": "autorelease: tagged",
+        "event": "workflow_dispatch",
+        "commits": {"post-release": {}},
+        "expect": "fail",
+        "needle": "is not the merge commit of a merged release pull request",
         "expect_label_reset": False,
     },
     {
@@ -1020,6 +1050,12 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
             # (role, its default tree, whether every case needs it)
             ("previous-release", None, False),
             ("recorded", None, True),
+            # A commit after the release merge that carries the release tree's own
+            # content, so its `VERSION` is this release's while no merged pull
+            # request was merged there. It exists only for a case that declares it,
+            # and it is what makes "on the branch, records the version, and is not
+            # the recorded merge" expressible.
+            ("post-release", None, False),
             ("other-version", {"VERSION": f"{version}-rehearsal-other\n"}, True),
         ]
         commits = {"foreign": make_commit(definition_tree, tree_commit, "foreign", None, holder)}

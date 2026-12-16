@@ -13,12 +13,19 @@
 #     version - so it is the case that proves the push binding is equality and not
 #     ancestry;
 #   * every other state (a recovery dispatch, a leftover draft, a published
-#     release): the draft's target must be a commit on the release-please branch's
-#     history. Cases 4 and 5 pin both directions;
+#     release): the draft's target must be **the merge commit of the merged
+#     release pull request** - a commit on the release-please branch's history
+#     that a merged pull request carrying release-please's label records, whose
+#     tree records the tag's version. Cases 4, 5, 4b and 4c pin all four
+#     directions, and 4b is the one a reachability-only proof would pass: a
+#     post-release commit that records the same version but that no merged release
+#     pull request produced, so a tag there would land on a tree the release never
+#     versioned;
 #   * the version the target's tree records must be the version the tag names, on
 #     both paths (cases 6 and 7);
-#   * and nothing here looks a pull request up: case 1 asserts, from the stub's own
-#     records, that the search index was never read.
+#   * and nothing here looks a pull request up by its title: case 1 asserts, from
+#     the stub's own records, that the search index was never read, and every
+#     merged pull request the fixture holds is found through the REST pulls list.
 #
 # The cases:
 #
@@ -28,7 +35,12 @@
 #      same version -> refused by name (the push binding is equality)
 #   3. the same push with no GITHUB_SHA -> refused by name (a run that does not
 #      know its commit cannot prove the draft is its own)
-#   4. a recovery dispatch, a draft at a commit on the branch -> PASS
+#   4. a recovery dispatch, a draft at the recorded release merge -> PASS
+#   4b. a recovery dispatch, a draft at a post-release commit on the branch that
+#      records the same version but that no merged release pull request produced
+#      -> refused by name (the recorded merge is the fact, not reachability)
+#   4c. a recovery dispatch with two merged release pull requests recording one
+#      version -> refused by name, naming both (a release belongs to one merge)
 #   5. a recovery dispatch, a draft at a commit the branch never produced ->
 #      refused by name
 #   6. a recovery dispatch, a draft on the branch recording another VERSION ->
@@ -154,14 +166,35 @@ export GITHUB_REPOSITORY="theory-cloud/AppTheory"
 export GITHUB_OUTPUT="${work}/output"
 export GH_TOKEN="fixture-token"
 
-# The stub's state, per case: one release, targeted at the commit the case names.
+# The stub's state, per case: one release, targeted at the commit the case names,
+# and the merged release pull request this release belongs to - a pull request
+# carrying release-please's label whose merge commit is the recorded release merge.
+# A draft is this release's only when it is bound to that merge, so every not-push
+# case is proved against the pull request the REST pulls list answers. `MERGE`
+# moves that merge; `EXTRA_MERGE` adds a second merged release pull request
+# recording the same version, which is the ambiguity the proofs must refuse rather
+# than resolve.
 state_for() { # <file> <release-json-or-empty> <target>
-  STATE_FILE="$1" RELEASE="$2" TARGET="$3" TAG="${tag}" python3 - <<'PY'
+  STATE_FILE="$1" RELEASE="$2" TARGET="$3" TAG="${tag}" MERGE="${release_merge}" \
+    EXTRA_MERGE="${EXTRA_MERGE:-}" python3 - <<'PY'
 import json
 import os
 
-state = {"releases": {}, "pull_requests": [], "history": [], "lookups": []}
 tag = os.environ["TAG"]
+
+
+def merged_pull(number, oid):
+    return {
+        "number": number,
+        "title": f"fix(premain): release {tag[1:]}",
+        "state": "MERGED",
+        "baseRefName": "premain",
+        "labels": ["autorelease: tagged"],
+        "mergeCommit": {"oid": oid} if oid else None,
+    }
+
+
+state = {"releases": {}, "pull_requests": [], "history": [], "lookups": []}
 release = os.environ.get("RELEASE", "")
 if release in {"draft", "published"}:
     state["releases"][tag] = {
@@ -172,6 +205,10 @@ if release in {"draft", "published"}:
         "url": f"https://example.invalid/{tag}",
         "assets": {},
     }
+extra = os.environ.get("EXTRA_MERGE", "")
+if extra:
+    state["pull_requests"].append(merged_pull(1415, extra))
+state["pull_requests"].append(merged_pull(1422, os.environ["MERGE"]))
 with open(os.environ["STATE_FILE"], "w", encoding="utf-8") as handle:
     json.dump(state, handle)
 PY
@@ -247,16 +284,36 @@ run_case "a draft at an earlier commit on the branch is refused on the push that
 run_case "a release-creating push with no GITHUB_SHA is refused by name" \
   "${work}/state-push.json" 1 "GITHUB_SHA is not set" push "" true
 
-# --- 4. a recovery dispatch, a commit on the branch -------------------------
+# --- 4. a recovery dispatch, the recorded release merge ---------------------
 state_for "${work}/state-dispatch.json" draft "${release_merge}"
 rm -f "${GITHUB_OUTPUT}"
-run_case "a recovery dispatch proves a draft at a commit on the branch" \
+run_case "a recovery dispatch proves a draft at the recorded release merge" \
   "${work}/state-dispatch.json" 0 "is on ${base}" workflow_dispatch "${moved_head}" false
 if [[ "$(sed -n 's/^release_commit=//p' "${GITHUB_OUTPUT}" | tail -n 1)" != "${release_merge}" ]]; then
   fail "the recovery did not name the release merge as the release commit"
 else
   pass "the recovery names the release merge (release_commit=${release_merge})"
 fi
+assert_no_search_lookup "the recovery dispatch" "${work}/state-dispatch.json"
+
+# --- 4b. a dispatch, a post-release commit that is not a release merge ------
+# The commit is on the branch and its tree records the same version - reachability
+# alone passes it - but no merged release pull request was merged there, so a tag
+# on it would land on a tree carrying changes merged after the release, never
+# approved for this version.
+state_for "${work}/state-post-release.json" draft "${moved_head}"
+run_case "a recovery dispatch whose draft targets a commit on the branch that is not the recorded release merge is refused" \
+  "${work}/state-post-release.json" 1 "is not the merge commit of a merged release pull request" \
+  workflow_dispatch "${moved_head}" false
+
+# --- 4c. two merged release pull requests recording one version -------------
+# Both are merged, both carry the label, both record this version: which of them is
+# this release is not a fact, so the lane refuses by name instead of binding the tag
+# to whichever GitHub listed last.
+EXTRA_MERGE="${moved_head}" state_for "${work}/state-ambiguous.json" draft "${release_merge}"
+run_case "two merged release pull requests recording one version are refused by name, naming both" \
+  "${work}/state-ambiguous.json" 1 "merged release pull requests record VERSION" \
+  workflow_dispatch "${moved_head}" false
 
 # --- 5. a dispatch, a commit the branch never produced ----------------------
 state_for "${work}/state-foreign.json" draft "${foreign}"

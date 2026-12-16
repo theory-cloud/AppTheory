@@ -19,9 +19,17 @@
 #
 #         every other state                    a draft the lane did not create on
 #         (a recovery dispatch, a leftover     this run: the pushed state's own
-#         draft on a push, a published         release merge is an ancestor of the
-#         release)                             branch head, so the target must be a
-#                                              commit on `origin/<base>`'s history.
+#         draft on a push, a published         release merge is a commit on the
+#         release)                             branch head's history, so the target
+#                                              must BE that merge commit - the merge
+#                                              of the merged release pull request
+#                                              whose tree records the draft's
+#                                              version, found through the REST pulls
+#                                              list by label and `VERSION`. A commit
+#                                              merged after the release also sits on
+#                                              the branch and also records the
+#                                              version, and a tag there would land on
+#                                              a tree this release never versioned.
 #
 #   (b) the target's tree records the draft's version in `VERSION`;
 #   (c) the tag the draft carries is `v<version>`.
@@ -161,6 +169,8 @@ if [[ "${event}" == "push" && "${release_created}" == "true" ]]; then
   proof="${release_commit} is this push's commit and its tree records ${recorded}"
 else
   proof="$(release_require_version_on_branch release-draft-target "${tag}" "${base}" "${release_commit}")" || exit 1
+  merge_proof="$(release_require_recorded_merge release-draft-target "${tag}" "${base}" "${release_commit}")" || exit 1
+  proof="${proof}; ${merge_proof}"
 fi
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then

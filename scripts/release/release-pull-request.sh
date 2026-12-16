@@ -137,6 +137,80 @@ PY
   done <<<"${numbers}"
 }
 
+# The merged release pull request that produced a release: the one merged pull
+# request on the release-please branch that carries one of release-please's own
+# labels and whose merge commit's tree records the release's version. Prints one
+# `number<TAB>merge_commit` line.
+#
+# Both labels are read, because a recovery moves a merged release pull request from
+# `tagged` back to `pending` and Release Please then re-creates the release at that
+# merge - so a release a recovery produced is bound to a merge whose label is
+# `pending` now.
+#
+# A release belongs to exactly one merge. Two merged release pull requests that
+# record one version are not a fact to choose between, so they are refused by name
+# rather than resolved by list order.
+release_recorded_merge_for_version() { # <prefix> <base-branch> <version>
+  local prefix="${1:?missing prefix}"
+  local base="${2:?missing base branch}"
+  local version="${3:?missing version}"
+  local label listing number merge recorded matches="" named="" count=0
+
+  for label in "autorelease: tagged" "autorelease: pending"; do
+    listing="$(release_merged_pull_requests_with_label "${base}" "${label}")" || return 1
+    while IFS=$'\t' read -r number merge recorded; do
+      [[ -n "${number}" ]] || continue
+      [[ "${recorded}" == "${version}" ]] || continue
+      # A pull request carries one label, but the two reads are two reads: a
+      # relabelled pull request would otherwise be counted twice and read as
+      # ambiguity.
+      if [[ "${matches}" == *"${number}"$'\t'"${merge}"$'\n'* ]]; then
+        continue
+      fi
+      matches+="${number}"$'\t'"${merge}"$'\n'
+    done <<<"${listing}"
+  done
+
+  while IFS=$'\t' read -r number merge; do
+    [[ -n "${number}" ]] || continue
+    count=$(( count + 1 ))
+    named="${named:+${named} and }PR #${number} at ${merge}"
+  done <<<"${matches}"
+
+  if (( count == 0 )); then
+    echo "${prefix}: FAIL (no merged release pull request on ${base} carries release-please's label while its merge commit records VERSION ${version}; a release is the merge of its release pull request, so there is no merge this version belongs to)" >&2
+    return 1
+  fi
+  if (( count > 1 )); then
+    echo "${prefix}: FAIL (${count} merged release pull requests record VERSION ${version} on ${base} - ${named}; a release belongs to exactly one merge, so the lane will not pick one)" >&2
+    return 1
+  fi
+  printf '%s\n' "${matches%%$'\n'*}"
+}
+
+# The recorded release merge, required to BE the commit a release names. This is
+# the proof for a release the lane did not create on this run (a leftover draft, a
+# recovery dispatch, a published release), where reachability alone is too wide: a
+# commit merged after the release also sits on the branch and also records the
+# version, and a tag there would land on a tree this release never versioned.
+release_require_recorded_merge() { # <prefix> <tag> <base-branch> <commit>
+  local prefix="${1:?missing prefix}"
+  local tag="${2:?missing tag}"
+  local base="${3:?missing base branch}"
+  local commit="${4:?missing commit}"
+  local version match number merge
+
+  version="${tag#v}"
+  match="$(release_recorded_merge_for_version "${prefix}" "${base}" "${version}")" || return 1
+  number="${match%%$'\t'*}"
+  merge="${match#*$'\t'}"
+  if [[ "${merge}" != "${commit}" ]]; then
+    echo "${prefix}: FAIL (${tag} targets ${commit}, which is not the merge commit of a merged release pull request that records VERSION ${version} (that merge is PR #${number} at ${merge}); a tag on any other commit would land on a tree this release never versioned)" >&2
+    return 1
+  fi
+  printf '%s is the merge commit of merged release pull request #%s' "${commit}" "${number}"
+}
+
 # The facts a release's commit must satisfy once the release exists: the tree at
 # that commit records the version the release names, and the commit is a commit on
 # the release-please branch's history - a commit this branch produced, not one
