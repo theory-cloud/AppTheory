@@ -10,7 +10,7 @@
     "test:handler": "go test ./handler"
   },
   "devDependencies": {
-    "@aws-cdk/cloud-assembly-schema": "54.8.0",
+    "@aws-cdk/cloud-assembly-schema": "55.7.0",
     "@theory-cloud/apptheory-cdk": "file:../../../cdk",
     "@types/node": "25.5.0",
     "aws-cdk": "2.1147.0",

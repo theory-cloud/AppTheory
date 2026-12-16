@@ -43,6 +43,45 @@ one that strands releases:
                                          commit records another version is refused
                                          *before* the label is touched.
 
+And the push that creates no release, which is the state before any of the three
+above: Release Please created nothing, so the lane is handed no ``tag_name`` and
+must account for the version its own manifest records. It publishes nothing.
+
+  ``stable-promotion-push-before-release-pr``
+        Run 49639519102. The push that merges `premain` into `main` before the
+        release pull request merges: ``VERSION`` carries the candidate `premain`
+        published (``7.10.0-rc.1``), whose release pull request is on `premain`,
+        while the stable manifest records the released ``7.9.0``. The lane must
+        verify ``v7.9.0`` at its own recorded merge and publish nothing -
+        naming the candidate from ``VERSION`` is the failure this case records.
+
+  ``promotion-push-missing-manifest-release-recovers``
+        The same push with the manifest's release genuinely missing: the recovery
+        resets the label, Release Please re-creates it at that merge commit, and
+        the lane fills and publishes it.
+
+  ``promotion-push-draft-still-publishes``
+        The same push with the manifest's release left as a draft: it is filled,
+        proved and published at its own commit.
+
+  ``stable-manifest-records-a-candidate``
+        A stable manifest that records a candidate is refused by name: the
+        manifest names the release, and this lane does not release candidates.
+
+  ``prerelease-promotion-push-candidate-open``
+        The prerelease lane on the promotion push that follows a stable release:
+        its manifest records the version `main` just released, Release Please
+        creates no candidate, and the push has opened the candidate's release
+        pull request - the lane names that state (``action=none``) and passes
+        over.
+
+A case names the lane it models (``channel``), and the stable-lane cases rewrite
+the run tree - ``VERSION`` and the stable manifest - because a promotion push
+carries the other branch's tree. ``expect_no_publish`` asserts what such a push
+did *not* do: nothing created, uploaded, published or dispatched, the named
+release unchanged at its own recorded merge, and the other lane's version never
+named for an action.
+
 Release Please's re-creation is emulated rather than run (it is an action, not a
 ``run:`` block): when the recovery has reset the label and no release exists, the
 draft is created at that pull request's ``mergeCommit`` - which is what
@@ -212,6 +251,207 @@ CASES = (
         "expect_label_reset": False,
     },
     {
+        "name": "stable-promotion-push-before-release-pr",
+        "channel": "stable",
+        "what": "the push that merges premain into main before the release pull request merges - run 49639519102. "
+        "Release Please creates nothing, VERSION carries the candidate premain published (7.10.0-rc.1) whose "
+        "release pull request is on premain, and the stable manifest records the released 7.9.0: the lane must "
+        "verify the manifest's release at its own recorded merge and publish nothing",
+        "commits": {
+            "previous-release": {"VERSION": "7.9.0\n"},
+            "candidate": {"VERSION": "7.10.0-rc.1\n"},
+        },
+        "run_tree": {
+            "VERSION": "7.10.0-rc.1\n",
+            ".release-please-manifest.json": '{\n  ".": "7.9.0"\n}\n',
+        },
+        "manifest_version": "7.9.0",
+        "tag_name": "",
+        "recorded_merge": "run",
+        "state": {
+            "releases": [
+                {"tag": "v7.9.0", "draft": False, "at": "previous-release"},
+                {"tag": "v7.10.0-rc.1", "draft": False, "at": "candidate"},
+            ],
+            "pull_requests": [
+                {
+                    "number": 1417,
+                    "title": "fix(main): release 7.9.0",
+                    "state": "MERGED",
+                    "base": "main",
+                    "labels": ["autorelease: tagged"],
+                    "mergeCommit": "previous-release",
+                },
+                {
+                    "number": 1426,
+                    "title": "fix(premain): release 7.10.0-rc.1",
+                    "state": "MERGED",
+                    "base": "premain",
+                    "labels": ["autorelease: tagged"],
+                    "mergeCommit": "candidate",
+                },
+                {
+                    "number": 1439,
+                    "title": "fix(main): release 7.10.0",
+                    "state": "OPEN",
+                    "base": "main",
+                    "labels": ["autorelease: pending"],
+                    "mergeCommit": None,
+                },
+            ],
+        },
+        "expect": "pass",
+        "expect_action": "verify",
+        "expect_no_publish": True,
+        "expect_published_at": "previous-release",
+        "forbidden_tag": "v7.10.0-rc.1",
+    },
+    {
+        "name": "promotion-push-missing-manifest-release-recovers",
+        "channel": "stable",
+        "what": "the same promotion push with the manifest's release genuinely missing and its merged release "
+        "pull request tagged: the recovery resets the label, Release Please re-creates it at that merge commit, and "
+        "the lane fills and publishes it - while VERSION still records the candidate",
+        "commits": {"previous-release": {"VERSION": "7.9.0\n"}},
+        "run_tree": {
+            "VERSION": "7.10.0-rc.1\n",
+            ".release-please-manifest.json": '{\n  ".": "7.9.0"\n}\n',
+        },
+        "manifest_version": "7.9.0",
+        "tag_name": "",
+        "recorded_merge": "previous-release",
+        "state": {
+            "releases": [],
+            "pull_requests": [
+                {
+                    "number": 1417,
+                    "title": "fix(main): release 7.9.0",
+                    "state": "MERGED",
+                    "base": "main",
+                    "labels": ["autorelease: tagged"],
+                    "mergeCommit": "previous-release",
+                },
+                {
+                    "number": 1439,
+                    "title": "fix(main): release 7.10.0",
+                    "state": "OPEN",
+                    "base": "main",
+                    "labels": ["autorelease: pending"],
+                    "mergeCommit": None,
+                },
+            ],
+        },
+        "expect": "pass",
+        "expect_label_reset": True,
+        "expect_release_commit_differs_from_run": True,
+        "forbidden_tag": "v7.10.0-rc.1",
+    },
+    {
+        "name": "promotion-push-draft-still-publishes",
+        "channel": "stable",
+        "what": "the same promotion push with the manifest's release left as an unpublished draft: the lane fills "
+        "it at its own commit, proves the bytes and publishes - the manifest names the release, so a draft is never "
+        "mistaken for a push with nothing to do",
+        "commits": {"previous-release": {"VERSION": "7.9.0\n"}},
+        "run_tree": {
+            "VERSION": "7.10.0-rc.1\n",
+            ".release-please-manifest.json": '{\n  ".": "7.9.0"\n}\n',
+        },
+        "manifest_version": "7.9.0",
+        "tag_name": "",
+        "recorded_merge": "previous-release",
+        "state": {
+            "releases": [{"tag": "v7.9.0", "draft": True, "at": "previous-release"}],
+            "pull_requests": [
+                {
+                    "number": 1417,
+                    "title": "fix(main): release 7.9.0",
+                    "state": "MERGED",
+                    "base": "main",
+                    "labels": ["autorelease: tagged"],
+                    "mergeCommit": "previous-release",
+                },
+                {
+                    "number": 1439,
+                    "title": "fix(main): release 7.10.0",
+                    "state": "OPEN",
+                    "base": "main",
+                    "labels": ["autorelease: pending"],
+                    "mergeCommit": None,
+                },
+            ],
+        },
+        "expect": "pass",
+        "expect_release_commit_differs_from_run": True,
+        "forbidden_tag": "v7.10.0-rc.1",
+    },
+    {
+        "name": "stable-manifest-records-a-candidate",
+        "channel": "stable",
+        "what": "a stable manifest that records a candidate premain published: the stable lane refuses by name "
+        "rather than naming a release it cannot publish, because the manifest names the release and the alignment "
+        "it records is broken",
+        "commits": {"candidate": {"VERSION": "7.10.0-rc.1\n"}},
+        "run_tree": {
+            "VERSION": "7.10.0-rc.1\n",
+            ".release-please-manifest.json": '{\n  ".": "7.10.0-rc.1"\n}\n',
+        },
+        "manifest_version": "7.10.0-rc.1",
+        "tag_name": "",
+        "recorded_merge": "run",
+        "state": {
+            "releases": [{"tag": "v7.10.0-rc.1", "draft": False, "at": "candidate"}],
+            "pull_requests": [
+                {
+                    "number": 1426,
+                    "title": "fix(premain): release 7.10.0-rc.1",
+                    "state": "MERGED",
+                    "base": "premain",
+                    "labels": ["autorelease: tagged"],
+                    "mergeCommit": "candidate",
+                }
+            ],
+        },
+        "expect": "fail",
+        "needle": "version alignment is broken and this push publishes nothing",
+    },
+    {
+        "name": "prerelease-promotion-push-candidate-open",
+        "channel": "prerelease",
+        "what": "the prerelease lane on the promotion push that follows a stable release: the prerelease manifest "
+        "records the version main just released, Release Please creates no candidate, and the push has opened the "
+        "candidate's release pull request - the lane names that state and passes over, publishing nothing",
+        "commits": {"previous-release": {"VERSION": "{manifest_version}\n"}},
+        "manifest_version": "",
+        "tag_name": "",
+        "recorded_merge": "run",
+        "state": {
+            "releases": [{"tag": "v{manifest_version}", "draft": False, "at": "previous-release"}],
+            "pull_requests": [
+                {
+                    "number": 1417,
+                    "title": "fix(main): release {manifest_version}",
+                    "state": "MERGED",
+                    "base": "main",
+                    "labels": ["autorelease: tagged"],
+                    "mergeCommit": "previous-release",
+                },
+                {
+                    "number": 1440,
+                    "title": "fix(premain): release the next candidate",
+                    "state": "OPEN",
+                    "base": "premain",
+                    "labels": ["autorelease: pending"],
+                    "mergeCommit": None,
+                },
+            ],
+        },
+        "expect": "pass",
+        "expect_action": "none",
+        "expect_no_publish": True,
+        "expect_published_at": "previous-release",
+    },
+    {
         "name": "label-reset-candidate-records-another-version",
         "what": "a merged release PR whose merge commit records another version: refused before the label is touched",
         "release_present": False,
@@ -379,6 +619,29 @@ def parse_steps(workflow_path: pathlib.Path) -> list[dict]:
     return steps
 
 
+def job_gates(workflow_path: pathlib.Path) -> dict:
+    """Each job's own `if:`, which the runner evaluates before any step of it.
+
+    A step's `if:` is not the whole gate: `build-assets` and `publish` are gated
+    on the release decision as *jobs*, and a rehearsal that ran their steps
+    anyway would build and publish on every push that merely verified a release -
+    proving a lane nobody has. The gate is read here so the rehearsal applies it
+    the way the runner does.
+    """
+    lines = workflow_path.read_text(encoding="utf-8").splitlines()
+    gates: dict = {}
+    job = ""
+    for line in lines:
+        match = re.match(r"^  ([A-Za-z0-9_-]+):[ \t]*$", line)
+        if match:
+            job = match.group(1)
+            continue
+        gate = re.match(r"^    if: (.+)$", line)
+        if gate and job:
+            gates.setdefault(job, gate.group(1).strip())
+    return gates
+
+
 def is_publish_step(step: dict) -> bool:
     body = step.get("run", "")
     if not body.strip():
@@ -428,6 +691,26 @@ def evaluate_if(expression: str, context: dict) -> bool:
     return result
 
 
+def render(value, context: dict):
+    """The case data with the version facts this run knows substituted in.
+
+    A case that models a push *after* a stable release cannot carry the version
+    as a literal without going stale the next time the release line moves, so it
+    says `{manifest_version}` and the run fills it in - from the case's own
+    declaration when it rewrites the manifest itself, and from the channel's
+    manifest otherwise.
+    """
+    if isinstance(value, str):
+        for key, replacement in context.items():
+            value = value.replace("{" + key + "}", replacement)
+        return value
+    if isinstance(value, list):
+        return [render(item, context) for item in value]
+    if isinstance(value, dict):
+        return {key: render(item, context) for key, item in value.items()}
+    return value
+
+
 def sha256(path: pathlib.Path) -> str:
     import hashlib
 
@@ -456,26 +739,35 @@ def build_fixture_dist(dist: pathlib.Path, python_version: str) -> list[str]:
     return sorted(listing + ["SHA256SUMS.txt"])
 
 
-def make_commit(repo: pathlib.Path, tree_commit: str, role: str, version: str | None, holder: pathlib.Path) -> str:
+def make_commit(
+    repo: pathlib.Path, tree_commit: str, role: str, rewrites: dict[str, str] | None, holder: pathlib.Path
+) -> str:
     """A commit with the release tree's content and its own identity.
 
     A release pull request's merge commit carries the content Release Please
     versioned, and its identity is not the head any later run stands at. This
     builds exactly that: the same tree, a different commit - and, when asked, a
-    tree whose VERSION records something else, for the twin that proves the
-    version proof refuses it.
+    tree whose `VERSION` (or any other file named in ``rewrites``) records
+    something else.
+
+    ``rewrites`` is what makes a *promotion push* expressible: the push that
+    merges `premain` into `main` carries premain's tree, so its `VERSION` records
+    the candidate and the stable manifest still records the last released
+    version, while its workflow and scripts are this repository's. Two files, one
+    commit, and the state run 49639519102 failed in.
     """
     tree = git(repo, "rev-parse", f"{tree_commit}^{{tree}}")
     parent = git(repo, "rev-parse", f"{tree_commit}^")
-    if version is not None:
-        blob = git(repo, "hash-object", "-w", "--stdin", stdin=f"{version}\n")
+    if rewrites:
         index_file = holder / f"index-{role}"
         if index_file.exists():
             index_file.unlink()
         env = dict(os.environ)
         env["GIT_INDEX_FILE"] = str(index_file)
         git(repo, "read-tree", tree, env=env)
-        git(repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},VERSION", env=env)
+        for name, content in rewrites.items():
+            blob = git(repo, "hash-object", "-w", "--stdin", stdin=content)
+            git(repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},{name}", env=env)
         tree = git(repo, "write-tree", env=env)
         index_file.unlink()
     commit = git(
@@ -541,6 +833,12 @@ def apply_release_please(state: dict, tag: str, version: str) -> bool:
 
 def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_commit: str, version: str, tag: str) -> bool:
     """Run one case end to end. Returns True when the case behaved as declared."""
+    # The version this case acts at, and its tag. It is the channel manifest's
+    # version by default - what the lane itself acts on - and a case may name it,
+    # because a promotion push carries a manifest and a VERSION that disagree and
+    # the case has to be able to say which is which.
+    case_version = case.get("manifest_version") or version
+    case_tag = f"v{case_version}"
     holder = pathlib.Path(tempfile.mkdtemp(prefix=f"release-rehearsal-{case['name']}."))
     try:
         # A checkout of the tree under test: its workflow, its scripts, its
@@ -560,7 +858,11 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
         recorded_merge = make_commit(definition_tree, tree_commit, "recorded", None, holder)
         foreign = make_commit(definition_tree, tree_commit, "foreign", None, holder)
         other_version = make_commit(
-            definition_tree, tree_commit, "other-version", f"{version}-rehearsal-other", holder
+            definition_tree,
+            tree_commit,
+            "other-version",
+            {"VERSION": f"{version}-rehearsal-other\n"},
+            holder,
         )
         commits = {
             "run": tree_commit,
@@ -568,7 +870,25 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
             "foreign": foreign,
             "other-version": other_version,
         }
+        case_facts = {"manifest_version": case_version}
+        for role, rewrites in render(case.get("commits") or {}, case_facts).items():
+            commits[role] = make_commit(definition_tree, tree_commit, role, rewrites, holder)
+        # A promotion push is its own tree: `VERSION` and the manifest are the ones
+        # the promotion carried, and everything else is this tree's.
+        if case.get("run_tree"):
+            commits["run"] = make_commit(
+                definition_tree, tree_commit, "run", render(case["run_tree"], case_facts), holder
+            )
         release_commit = commits[case["recorded_merge"] if case["recorded_merge"] != "run" else "run"]
+
+        # This run's tree is the one the lane's first job stands on, so a case that
+        # models a promotion push stands there too: the manifest the recovery step
+        # and the postcondition read, and the `VERSION` a fallback would have read,
+        # are the ones that push carried.
+        if commits["run"] != tree_commit:
+            subprocess.run(
+                ["git", "-C", str(definition_tree), "checkout", "--quiet", "--detach", commits["run"]], check=True
+            )
 
         # The release tree: the commit the release is bound to, checked out for the
         # jobs that stand on it. In production `actions/checkout` does this; here it
@@ -596,32 +916,57 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
             return False
 
         state_path = holder / "gh-state.json"
-        pr_number = 1422
-        label = case["pr_label"]
-        state = {
-            "releases": {},
-            "pull_requests": [
-                {
-                    "number": pr_number,
-                    "title": f"fix({'premain' if args.channel == 'prerelease' else 'main'}): release {version}",
-                    "state": "MERGED",
-                    "baseRefName": "premain" if args.channel == "prerelease" else "main",
-                    "labels": [label],
-                    "mergeCommit": {"oid": release_commit},
+        if case.get("state"):
+            declared = render(case["state"], case_facts)
+            state = {"releases": {}, "pull_requests": [], "history": []}
+            for release in declared.get("releases", []):
+                state["releases"][release["tag"]] = {
+                    "tagName": release["tag"],
+                    "isDraft": bool(release.get("draft")),
+                    "isPrerelease": "-" in release["tag"],
+                    "targetCommitish": commits[release["at"]],
+                    "url": f"https://example.invalid/{release['tag']}",
+                    "assets": {},
                 }
-            ],
-            "history": [],
-        }
-        if case["release_present"]:
-            target = commits[case["draft_target"]]
-            state["releases"][tag] = {
-                "tagName": tag,
-                "isDraft": True,
-                "isPrerelease": "-rc" in tag,
-                "targetCommitish": target,
-                "url": f"https://example.invalid/{tag}",
-                "assets": {},
+            for pull in declared.get("pull_requests", []):
+                merge = pull.get("mergeCommit")
+                state["pull_requests"].append(
+                    {
+                        "number": pull["number"],
+                        "title": pull["title"],
+                        "state": pull["state"],
+                        "baseRefName": pull["base"],
+                        "labels": list(pull.get("labels", [])),
+                        "mergeCommit": {"oid": commits[merge]} if merge else None,
+                    }
+                )
+        else:
+            pr_number = 1422
+            label = case["pr_label"]
+            state = {
+                "releases": {},
+                "pull_requests": [
+                    {
+                        "number": pr_number,
+                        "title": f"fix({'premain' if args.channel == 'prerelease' else 'main'}): release {case_tag[1:]}",
+                        "state": "MERGED",
+                        "baseRefName": "premain" if args.channel == "prerelease" else "main",
+                        "labels": [label],
+                        "mergeCommit": {"oid": release_commit},
+                    }
+                ],
+                "history": [],
             }
+            if case["release_present"]:
+                target = commits[case["draft_target"]]
+                state["releases"][case_tag] = {
+                    "tagName": case_tag,
+                    "isDraft": True,
+                    "isPrerelease": "-rc" in case_tag,
+                    "targetCommitish": target,
+                    "url": f"https://example.invalid/{case_tag}",
+                    "assets": {},
+                }
         state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
         # A sandboxed origin. The lane's module-tag step PUSHES refs to `origin`,
@@ -683,21 +1028,27 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
         shutil.copy2(repo_root / "scripts/fixtures/release-rehearsal/stub-go", stub_go)
         stub_go.chmod(0o755)
 
+        # `tag_name` is Release Please's output and exists only when it created a
+        # release: a case that models a push which created nothing hands the lane
+        # the empty string GitHub hands it, which is the whole point of these
+        # cases - the lane must then act on its own manifest, never on `VERSION`.
+        tag_name = case.get("tag_name", case_tag)
         context = {
-            "steps.release.outputs.tag_name": tag,
+            "steps.release.outputs.tag_name": tag_name,
             "steps.release.outputs.release_created": "false",
-            "steps.release.outputs.version": version,
-            "needs.release-please.outputs.tag_name": tag,
-            "needs.release-please.outputs.tag": tag,
+            "steps.release.outputs.version": case_version,
+            "needs.release-please.outputs.tag_name": tag_name,
+            "needs.release-please.outputs.tag": tag_name,
             "needs.release-please.outputs.release_created": "false",
-            "needs.release-please.outputs.version": version,
+            "needs.release-please.outputs.version": case_version,
             "github.repository": "theory-cloud/AppTheory",
-            "github.sha": tree_commit,
+            "github.sha": commits["run"],
             "github.ref": f"refs/heads/{'premain' if args.channel == 'prerelease' else 'main'}",
             "github.event_name": "push",
         }
 
         all_steps = parse_steps(workflow_path)
+        gates = job_gates(workflow_path)
         steps = [step for step in all_steps if is_publish_step(step)]
         if not steps:
             fail(f"no publish step found in {workflow_rel} at {tree_commit}; the rehearsal would prove nothing")
@@ -729,7 +1080,7 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
             step["toolchain"] = installed.get(job_name, RUNNER_DEFAULT_GO)
             step["setup_go"] = job_name in installed
 
-        python_version = re.sub(r"-rc$", "-rc.0", version).replace("-rc.", "rc").replace("-", "")
+        python_version = re.sub(r"-rc$", "-rc.0", case_version).replace("-rc.", "rc").replace("-", "")
         dist = release_tree / "dist"
         dist_names: list[str] = []
         dist_ready = False
@@ -739,7 +1090,7 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
             "HOME": str(holder / "home"),
             "GITHUB_ACTIONS": "true",
             "GITHUB_REPOSITORY": "theory-cloud/AppTheory",
-            "GITHUB_SHA": tree_commit,
+            "GITHUB_SHA": commits["run"],
             "GITHUB_REF": context["github.ref"],
             "GITHUB_EVENT_NAME": "push",
             "GITHUB_RUN_ID": "1000",
@@ -780,6 +1131,9 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
                 dist_names = build_fixture_dist(dist, python_version)
                 dist_ready = True
 
+            if not evaluate_if(gates.get(job, ""), context):
+                note(f"[{case['name']}] skip {step['name']!r} (its job's if: is false)")
+                continue
             if not evaluate_if(step.get("if", ""), context):
                 note(f"[{case['name']}] skip {step['name']!r} (its if: is false)")
                 continue
@@ -834,11 +1188,15 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
             # applied where the runner would apply it: after the steps that precede
             # it, on the state they leave.
             current_state = json.loads(state_path.read_text(encoding="utf-8"))
-            if apply_release_please(current_state, tag, version):
+            if apply_release_please(current_state, case_tag, case_version):
                 state_path.write_text(json.dumps(current_state, indent=2), encoding="utf-8")
+                # The action names both outputs at once, because a lane that is told
+                # it created a release and handed no tag would have to guess one.
                 context["steps.release.outputs.release_created"] = "true"
                 context["needs.release-please.outputs.release_created"] = "true"
-                note(f"[{case['name']}] release-please re-created {tag} at the recorded merge commit")
+                context["steps.release.outputs.tag_name"] = case_tag
+                context["needs.release-please.outputs.tag_name"] = case_tag
+                note(f"[{case['name']}] release-please re-created {case_tag} at the recorded merge commit")
 
             if completed.returncode != 0:
                 failed_step = step["name"]
@@ -873,8 +1231,9 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
                 break
 
         final_state = json.loads(state_path.read_text(encoding="utf-8"))
-        final = final_state.get("releases", {}).get(tag)
+        final = final_state.get("releases", {}).get(case_tag)
         label_edits = [entry for entry in final_state.get("history", []) if entry.get("op") == "pr-edit"]
+        said = "\n".join(output for _, output in transcript)
 
         if case["expect"] == "fail":
             if not failed_step:
@@ -889,15 +1248,19 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
                     f"({case['needle']!r}):\n{failure_text[-800:]}"
                 )
                 return False
-            if bool(label_edits) != case["expect_label_reset"]:
+            if bool(label_edits) != case.get("expect_label_reset", False):
                 fail(
                     f"[{case['name']}] the label was "
                     f"{'reset' if label_edits else 'left alone'} and this case requires it to be "
                     f"{'reset' if case['expect_label_reset'] else 'left alone'}"
                 )
                 return False
-            if case["expect_label_reset"] is False and final is not None and final.get("isDraft") is False:
-                fail(f"[{case['name']}] a refused case published {tag}")
+            # A refused case must have published nothing. The stub only records the
+            # writes it makes, so the assertion is over them: a case handed a
+            # published release (the promotion push's own state) is not a case that
+            # published one.
+            if writes := [entry for entry in final_state.get("history", []) if entry.get("op") != "release-please-create"]:
+                fail(f"[{case['name']}] a refused case wrote {writes}; it must publish nothing")
                 return False
             note(f"[{case['name']}] PASS (refused by name at {failed_step!r}, which is what this case exists to prove)")
             return True
@@ -906,30 +1269,92 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
             fail(f"[{case['name']}] step {failed_step!r} failed:\n{failure_text[-1500:]}")
             return False
 
+        # A push that created no release publishes nothing, and that is a property
+        # of what it did *not* do. It is asserted from the stub's own records: the
+        # release it named is unchanged at its own recorded commit, nothing was
+        # created or written, and no other version was named for an action.
+        if case.get("expect_no_publish"):
+            action = case.get("expect_action", "verify")
+            wanted = f"release-publish: {case_tag} -> {action}"
+            if wanted not in said:
+                fail(
+                    f"[{case['name']}] the lane never named {case_tag} as {action}; a push that creates nothing has to "
+                    f"account for the version its manifest records, by name:\n{said[-1200:]}"
+                )
+                return False
+            forbidden = case.get("forbidden_tag")
+            if forbidden and f"release-publish: {forbidden} ->" in said:
+                fail(
+                    f"[{case['name']}] the lane named {forbidden} for an action. On a promotion push that version is "
+                    "the other lane's release, its release pull request is on the other base, and naming it is "
+                    "exactly how run 49639519102 failed"
+                )
+                return False
+            writes = [entry for entry in final_state.get("history", []) if entry.get("op") != "release-please-create"]
+            if writes:
+                fail(f"[{case['name']}] a push that created no release wrote {writes}; nothing here fills or publishes")
+                return False
+            if final is None:
+                fail(f"[{case['name']}] no release {case_tag} exists, so there was nothing for this push to verify")
+                return False
+            if final.get("isDraft") is not False:
+                fail(f"[{case['name']}] {case_tag} is a draft and this push published nothing")
+                return False
+            expected_target = commits[case["expect_published_at"]]
+            if final.get("targetCommitish") != expected_target:
+                fail(
+                    f"[{case['name']}] {case_tag} sits at {final.get('targetCommitish')}, not at its own recorded "
+                    f"merge {expected_target}; a push that publishes nothing moves nothing"
+                )
+                return False
+            if final.get("assets"):
+                fail(f"[{case['name']}] {case_tag} gained assets {sorted(final['assets'])}; this push publishes nothing")
+                return False
+            if action == "verify" and "release-published-tag: PASS" not in said:
+                fail(
+                    f"[{case['name']}] the lane named {case_tag} as verify without the published-tag proof's PASS; a "
+                    "naming that proves nothing is not a verification"
+                )
+                return False
+            note(
+                f"[{case['name']}] PASS (named {case_tag} -> {action} and published nothing: no version was created, "
+                f"uploaded, published or dispatched, and {case_tag} is unchanged at its recorded merge)"
+            )
+            return True
+
         # The end state, read from the stub's own records rather than assumed.
         if final is None:
-            fail(f"[{case['name']}] the rehearsal ran {ran} step(s) but no release {tag} exists")
+            fail(f"[{case['name']}] the rehearsal ran {ran} step(s) but no release {case_tag} exists")
             return False
         if final.get("isDraft") is not False:
-            fail(f"[{case['name']}] the rehearsal ran {ran} step(s) but {tag} is still a draft; the lane did not publish")
+            fail(
+                f"[{case['name']}] the rehearsal ran {ran} step(s) but {case_tag} is still a draft; the lane did not publish"
+            )
             return False
         resolved_target = final.get("targetCommitish")
         if resolved_target != release_commit:
             fail(
-                f"[{case['name']}] {tag} is published at {resolved_target}, not at the release's commit {release_commit}"
+                f"[{case['name']}] {case_tag} is published at {resolved_target}, not at the release's commit {release_commit}"
             )
             return False
-        if case["expect_label_reset"] and not label_edits:
+        if case.get("expect_label_reset", False) and not label_edits:
             fail(
                 f"[{case['name']}] the recovery step never reset the merged release pull request's label, so Release "
                 "Please would not create the release this case models"
             )
             return False
-        if not case["expect_label_reset"] and label_edits:
+        if not case.get("expect_label_reset", False) and label_edits:
             fail(f"[{case['name']}] the recovery step edited a label although the release already existed")
             return False
-        if case["expect_release_commit_differs_from_run"] and release_commit == tree_commit:
+        if case.get("expect_release_commit_differs_from_run", False) and release_commit == tree_commit:
             fail(f"[{case['name']}] the release's commit is this run's commit; this case proves nothing about a moved head")
+            return False
+        forbidden = case.get("forbidden_tag")
+        if forbidden and f"release-publish: {forbidden} ->" in said:
+            fail(
+                f"[{case['name']}] the lane named {forbidden} for an action; on a promotion push that version is the "
+                "other lane's release, and naming it is how run 49639519102 failed"
+            )
             return False
         carried = sorted(final.get("assets", {}).keys())
         if carried != dist_names:
@@ -941,7 +1366,6 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
             # The live state: the previous run created both module tags at the
             # release commit. Re-creating one is impossible and moving one is
             # forbidden, so the lane has to keep what it finds - and say so.
-            said = "\n".join(output for _, output in transcript)
             if "go-module-tags: CREATE" in said:
                 fail(
                     f"[{case['name']}] the run created a module tag although both already existed at "
@@ -964,7 +1388,7 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
             kept_tags = ", both module tags kept at the release commit"
 
         note(
-            f"[{case['name']}] PASS ({tag} published at {release_commit} from {ran} of {len(steps)} publish step(s), "
+            f"[{case['name']}] PASS ({case_tag} published at {release_commit} from {ran} of {len(steps)} publish step(s), "
             f"{len(carried)} assets byte for byte"
             + (", label reset before Release Please re-created it" if label_edits else "")
             + kept_tags
@@ -994,10 +1418,26 @@ def main() -> int:
 
     if args.list:
         for case in CASES:
-            print(f"{case['name']}: {case['what']}")
+            print(f"{case['name']} [{case.get('channel', 'both')}]: {case['what']}")
         return 0
 
-    selected = [case for case in CASES if args.case in ("all", case["name"])]
+    # A case models one lane's push or both lanes' shape. The ones that model a
+    # channel's own state name it, so `--channel stable` never rehearses the
+    # prerelease lane's promotion push against the stable workflow, which would
+    # report a defect in the case rather than in the lane.
+    eligible = [case for case in CASES if case.get("channel", "both") in ("both", args.channel)]
+    if args.case != "all":
+        named = [case for case in CASES if case["name"] == args.case]
+        if not named:
+            fail(f"{args.case} is not a case; run --list")
+            return 1
+        if not any(case["name"] == args.case for case in eligible):
+            fail(
+                f"{args.case} models the {named[0].get('channel', 'both')} lane; "
+                f"run it with --channel {named[0].get('channel', 'both')}"
+            )
+            return 1
+    selected = [case for case in eligible if args.case in ("all", case["name"])]
     if not selected:
         fail(f"{args.case} is not a case; run --list")
         return 1

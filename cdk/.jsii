@@ -10053,7 +10053,7 @@
   },
   "description": "AppTheory CDK constructs (TS-first jsii)",
   "homepage": "https://github.com/theory-cloud/AppTheory.git",
-  "jsiiVersion": "6.0.25 (build a771806)",
+  "jsiiVersion": "6.0.26 (build f23ad01)",
   "license": "Apache-2.0",
   "metadata": {
     "jsii": {
@@ -36554,6 +36554,6 @@
       "symbolId": "lib/path-routed-frontend:SpaOriginConfig"
     }
   },
-  "version": "7.10.0",
-  "fingerprint": "HUfEdEWLDgkXqAnZLpzNQhlVIWyPyMth5G8RQP1Ux8Q="
+  "version": "7.11.0-rc",
+  "fingerprint": "dgDQ9oukQRAQjbbnmFu/Ey5Hw4jiKI9WJ1HOUqcRKqE="
 }
