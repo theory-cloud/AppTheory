@@ -726,6 +726,9 @@ func (c *commandConfig) applyLane(options *localrunner.Options, command string) 
 	// this command may not join starts nothing with them, and the host names are
 	// never a permission the daemon grants.
 	options.Lane = lane.LaneID
+	// The root the lane was read from is the root this run recovers from: a lane
+	// allocated under another root names no owner this run can test otherwise.
+	options.LaneRoot = c.laneRoot
 	options.LaneMarker = lane.Owner.Marker
 	options.LaneHosts = append([]string(nil), lane.Hostnames...)
 	info, err := localrunner.EngineIdentity(context.Background(), options.DockerHost, lane.Engine.Architecture)
