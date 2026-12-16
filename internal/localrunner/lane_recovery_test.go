@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // A start in a lane recovers what a dead owner left, removes nothing a live owner
@@ -195,11 +194,3 @@ func TestStartInALaneKeepsTheNetworkALiveRunHolds(t *testing.T) {
 		t.Fatalf("the recovery removed the network a live run holds: %v", networks)
 	}
 }
-
-// laneTestRunner builds one runner that belongs to a lane with the marker.
-func laneTestRunnerForRecovery(t *testing.T, marker string) *Runner {
-	t.Helper()
-	return laneTestRunner(t, marker)
-}
-
-var _ = time.Second
