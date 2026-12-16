@@ -141,7 +141,9 @@ distinguish a draft from a published release.
 If a release that must exist does not, the recovery runs. It is not a special mode: the `Recover missing current
 <channel> Release Please state` step is at the top of every run, push or dispatch, and it is what makes that
 work: when no release and no tag exist for the
-manifest's version, it finds the merged release pull request for exactly that version and moves it from
+manifest's version, it finds the merged release pull request for exactly that version - reading every page of the
+closed pull requests against the branch, and refusing by name when more than one merged release pull request
+records that version, because the label it resets is what decides which merge commit is tagged - and moves it from
 `autorelease: tagged` back to `autorelease: pending`, which is the state Release Please creates a release from.
 If that pull request already carries `autorelease: pending`, there is nothing to do. If the release or the tag
 already exists, it says so and changes nothing. If no merged release pull request for that version carries
@@ -156,8 +158,13 @@ again in the job that publishes, and proves three things before anything is buil
   pull request up by its title. On the push that created the release - `RELEASE_CREATED` is Release Please's own
   output for that push - the target must **be** the push's own commit, because `buildRelease` sets the release's
   `sha` to the merge commit of the release pull request that push merged. In every other state (a recovery
-  dispatch, a draft a failed run left behind, a published release) the target must be a commit on
-  `origin/<base-branch>`'s history, which is what a release merge on that branch is;
+  dispatch, a draft a failed run left behind, a published release) the target must **be the merge commit of the
+  merged release pull request** whose tree records the draft's version, read from the REST pulls list by
+  release-please's label and that `VERSION` - and refused by name when two merged release pull requests record one
+  version, because a release belongs to exactly one merge. Being *on* `origin/<base-branch>`'s history is not
+  enough, and the difference is the whole point: a commit merged after the release is on that history and records
+  the same version, so a tag there would land on a tree carrying changes merged after the release, never approved
+  for that version;
 - that commit's tree records the draft's version in `VERSION`;
 - the tag the draft carries is `v<that version>`.
 
@@ -255,8 +262,9 @@ job gated on `action=publish` (which is where the build reads the release tree's
 release names), or a step gated on `release_created == 'true'`.
 `scripts/test-verify-release-workflows.sh` proves that refusal against the base and against mutants on every pull
 request, and the rehearsal runs the states themselves: `stable-promotion-push-before-release-pr` with its twins
-`promotion-push-missing-manifest-release-recovers` and `promotion-push-draft-still-publishes`,
-`stable-manifest-records-a-candidate`, and `prerelease-promotion-push-candidate-open`.
+`promotion-dispatch-missing-manifest-release-recovers`, `promotion-push-missing-manifest-release-is-refused` and
+`promotion-push-draft-still-publishes`, `stable-manifest-records-a-candidate`, and
+`prerelease-promotion-push-candidate-open`.
 
 ### Recovering a missing release
 
@@ -294,7 +302,8 @@ What the run does, in the state `v7.10.0-rc` is actually in (checked against the
 So: the recovery step finds the merged, tagged release pull request, proves its merge commit records `7.10.0-rc`,
 and moves it back to `autorelease: pending`; Release Please re-creates the release as a draft **bound to
 `f2bedd64`**, the merge commit of that pull request, because that is the commit a release belongs to; the draft
-proof reads that target, proves it is a commit on `premain`'s history whose tree records `7.10.0-rc`, and the lane
+proof reads that target, proves it is the merge commit of the merged release pull request whose tree records
+`7.10.0-rc`, and the lane
 checks `f2bedd64` out as the release tree, builds there, publishes there, and the tag lands on `f2bedd64`. The
 run's own commit supplies the scripts and nothing else about the release.
 
@@ -303,11 +312,29 @@ of the branch dispatched at, so a lane that compared the two could not fill it o
 release is likewise verified at its own commit (`scripts/verify-published-release-tag.sh <tag> -`), so a second
 dispatch after publication reports what is true instead of damage.
 
-The recovery is not a mode a run has to be put into. Because the recovery step runs on every push as well, the
-first run of a lane that carries this binding - the promotion merge that lands it - recovers the stranded
-candidate itself: it resets the label, Release Please re-creates the release at the recorded merge, and the same
-run publishes it there. A dispatch is the fallback for when that run failed for an unrelated reason before
-Release Please, and it follows exactly the same path.
+The recovery is not a mode a run has to be put into: the recovery step runs on every push as well as on every
+dispatch, and it resets the label in the same state on either. What differs is what a **push** may then do with
+the release Release Please re-creates. A release a recovery has re-created is bound to the merged release pull
+request's merge commit, not to this push's commit, and the push path's fact is equality - so the lane refuses by
+name (`must be this push's own commit`) and publishes nothing. That is the correct answer for a push: the release
+it would publish is not the release it created. It is rehearsed as
+`promotion-push-missing-manifest-release-is-refused`.
+
+So the recovery is a `workflow_dispatch` (the invocation above, rehearsed as
+`promotion-dispatch-missing-manifest-release-recovers`) or a re-run of the same run. Neither stands at the
+release's commit, so `RELEASE_CREATED` is false for both and the not-push proof applies - the target must be the
+merge commit of the merged release pull request that records this version - which is exactly the draft the label
+reset makes Release Please re-create. The dispatch then fills and publishes it at that merge commit, never at the
+head it stands on.
+
+**One binding was kept, deliberately, and it is not a rule about a title.** The generated release pull request's
+title is still cross-checked, but against the pattern release-please renders **from this lane's own
+configuration** (`scripts/lib/release-generated-messages.py render-title` over `release-please-config.json` and
+`release-please-config.premain.json`, in `scripts/verify-release-pr-postcondition.sh`), so it proves the generated
+messages are the ones this repository configures - never that a title reads a particular way. A deliberate change
+to `pull-request-title-pattern` must therefore touch, in the same change, the postcondition's scope literal
+(`fix(<branch>): `) and the rendered-title literals pinned in `scripts/verify-release-generated-messages.sh`;
+that verifier fails closed by name on the configured output otherwise.
 
 Do not create a manual tag, do not publish a different head, and do not retag a tag that points elsewhere.
 
