@@ -165,8 +165,8 @@ manifests. Any vulnerable bundle, AWS CDK, minimatch, brace-expansion, package-p
 The TypeScript lint graph carries one active `overrides` block; its only dependency-audit exception is E5 picomatch.
 `ts/package.json` pins `minimatch` to the patched `11.0.10` with a single flat override, and `eslint-plugin-import-x`
 declares `^9.0.9 || ^10.2.6 || ^11.0.12`; the flat override, not those ranges, is what puts every consumer
-(`eslint`, `@eslint/config-array`, `@typescript-eslint/typescript-estree`, `eslint-plugin-import-x`) on the single
-hoisted `node_modules/minimatch` node.
+(`eslint`, `@eslint/config-array`, `@typescript-eslint/typescript-estree`, `eslint-plugin-import-x`,
+`eslint-plugin-unicorn`) on the single hoisted `node_modules/minimatch` node.
 The 2026-11-17 refresh moved the override from `11.0.1` to `11.0.9` because `eslint` 10.15.0 raised its own
 minimatch range to `^11.0.5`. The 2026-12-07 refresh moved it to `11.0.10` - the fixed version for
 `GHSA-3924-r96c-gp9w` - and collapsed the four per-parent entries into that one flat pin: npm applies a top-level
@@ -182,6 +182,13 @@ consumer ranges: npm applies a top-level override to every resolution, and `npm 
 reports one hoisted `11.0.10`, `overridden` under `eslint-plugin-import-x` and `deduped` under the other three
 parents. `11.0.10` is still the fixed version for `GHSA-3924-r96c-gp9w`, so the reviewed graph, the override and the
 exception set are unchanged and only the recorded parent range moved.
+The 2026-12-16 take of Dependabot #1437 moved `eslint-plugin-unicorn` from 80.0.0 to 81.0.1, which made it a
+`minimatch` consumer: 81.x declares `minimatch` `^11.0.8` where 80.x declared `^10.0.0`, so the reviewed parent set
+grew from four consumers to five and the anchor records `81.0.1` with that range. Unicorn's floor sits *below* the
+reviewed `11.0.10`, so - unlike `eslint-plugin-import-x`'s `^11.0.12` - its own range is satisfied by the pinned node
+directly rather than by the flat override. `npm ls minimatch --all` inside `ts/` still reports one hoisted
+`11.0.10` under all five consumers, `npm audit` reports no vulnerability, and the reviewed graph, the override and
+the exception set are unchanged: this is maintenance of a reviewed graph, not a new or widened exception.
 The 2026-11-06 adoption of 4.18.0 retired the dev-only exception E4: upstream #570 replaced the
 `no-internal-modules` rule's `makeRe` import with `Minimatch#match`, which is what had blocked minimatch 11 under
 4.17.1. The 10.2.6 override, the exception, its registry-backed removal probe, and its `recheck_by` deadline were
