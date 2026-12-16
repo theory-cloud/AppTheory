@@ -5,17 +5,17 @@
         "bash",
         "scripts/verify-cdk-go-drift.sh"
       ],
-      "durationSeconds": 22.27,
+      "durationSeconds": 22.521,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-15T23:03:37Z",
+      "finishedAt": "2026-12-16T03:04:51Z",
       "id": "cdk-go-drift",
-      "inputsDigest": "sha256:1d1138492ce8b77e626138cdc5e334bdf36c836e1b98d29785c62432937d3b4a",
+      "inputsDigest": "sha256:45bc34c814a6f9c2422875f0a73cd00312bd4b62aa0b6aa53a6f935a1dbe179e",
       "logAuthority": "host-local",
       "logDigest": "sha256:0fb1a50ecdb5e82ad4632d35d474a409fdcf984756eab0586207f189d3de5ea5",
-      "logRef": "gov-infra/evidence/proportionate/local/cdk-go-drift-cdk-go-drift-20261215T230314Z-4078.log",
+      "logRef": "gov-infra/evidence/proportionate/local/cdk-go-drift-cdk-go-drift-20261216T030428Z-24800.log",
       "reused": false,
-      "startedAt": "2026-12-15T23:03:14Z"
+      "startedAt": "2026-12-16T03:04:28Z"
     }
   ],
   "consumed": [],
@@ -37,17 +37,17 @@
   },
   "profile": "floor-node22",
   "reason": "",
-  "recordedAt": "2026-12-15T23:03:37Z",
+  "recordedAt": "2026-12-16T03:04:51Z",
   "releaseOnly": {
-    "digest": "sha256:b4ff13d787cd8ee94b5d9f2b50cbe1ea140e6308982522449eed193e4c99d829",
+    "digest": "sha256:cf9f0e4b8b2e5485357edd7325f773fd7689a2a62715bd34893f74c2a239459b",
     "fileCount": 566,
-    "normalizedDigest": "sha256:dfe388fc36b4fb26c28b2a03a0e7e1ed59de8db65d6b0dabbf3718b48ed7ed65",
+    "normalizedDigest": "sha256:19e346e20534332c1706ec6b36a1fd897de1eafb0289a701841a47f013b5eead",
     "version": "7.10.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:cce6d97a1eac49e6d2000adbc9a9641143d343075e628d91fe8d9b0e18aff2be",
+    "digest": "sha256:ce57dc5d44780cf0a3996aeb1b39c98543b23c259c3a9760081cec7a62cdc376",
     "fileCount": 691,
     "paths": [
       "cdk/",
@@ -60,8 +60,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:cacd1906bd5bc5e5d3ca168abddff72dbbf585c9c6d6c611b67600c37e7ad81a",
-    "fileCount": 3009
+    "digest": "sha256:c9632f03573f68981c2f6d42400f025081f82337f5a4df2ba9adf812a4e02f55",
+    "fileCount": 3012
   },
   "verdict": "PASS"
 }
