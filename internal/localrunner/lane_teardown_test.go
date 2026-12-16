@@ -124,6 +124,19 @@ func dockerLabelFilters(argv []string) []string {
 	return selectors
 }
 
+// dockerNetworkFilter reads the --filter network=... argument of one command.
+func dockerNetworkFilter(argv []string) string {
+	for index := 0; index < len(argv); index++ {
+		if argv[index] != "--filter" || index+1 >= len(argv) {
+			continue
+		}
+		if value, found := strings.CutPrefix(argv[index+1], "network="); found {
+			return value
+		}
+	}
+	return ""
+}
+
 func (d *laneMarkerDocker) exec(_ context.Context, argv []string) (string, string, error) {
 	if len(argv) < 2 {
 		return "", "", nil
@@ -146,14 +159,20 @@ func (d *laneMarkerDocker) exec(_ context.Context, argv []string) (string, strin
 }
 
 // ps lists the identifiers carrying every filter, in any state: `docker ps -aq`
-// enumerates stopped and restarting containers as well as running ones.
+// enumerates stopped and restarting containers as well as running ones. A
+// `network=` filter is the network's own endpoint list, which is what a network's
+// removal is gated on.
 func (d *laneMarkerDocker) ps(argv []string) string {
 	selectors := dockerLabelFilters(argv)
+	network := dockerNetworkFilter(argv)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	ids := []string{}
 	for id, container := range d.containers {
 		if !matches(container.labels, selectors) {
+			continue
+		}
+		if network != "" && container.net != network {
 			continue
 		}
 		if strings.Contains(strings.Join(argv, " "), ".Label") {
@@ -361,4 +380,24 @@ func syncText(runner *Runner) string {
 		return ""
 	}
 	return buffer.String()
+}
+
+// A sibling run in the same lane holding another bridge does not keep this run's
+// bridge: the gate is the network's own endpoints, not the lane's marker.
+func TestStopRemovesTheBridgeWhileASiblingRunHoldsAnother(t *testing.T) {
+	marker := "lane:lane-teardown-test:cafebabecafebabe"
+	runner := laneTestRunner(t, marker)
+	docker := newLaneMarkerDocker()
+	runner.docker = docker.docker()
+
+	docker.addNetwork("net-own", runner.network, map[string]string{labelLane: marker})
+	docker.addNetwork("net-sibling", "sibling-net", map[string]string{labelLane: marker})
+	docker.addContainer("sibling-a", "sibling-sweep", "running", "sibling-net",
+		laneRunLabels("sibling-run", runner.appHash, marker))
+
+	runner.removeRunNetwork()
+
+	if names := docker.networkNames(); len(names) != 1 || names[0] != "sibling-net" {
+		t.Fatalf("the sibling run's bridge was taken, or this run's was kept: %v\n%s", names, syncText(runner))
+	}
 }

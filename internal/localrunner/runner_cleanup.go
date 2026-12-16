@@ -148,22 +148,6 @@ func (r *Runner) teardownLabels() []string {
 	return labels
 }
 
-// networkGateLabels are the labels that answer "does anything of this run or this
-// lane still hold the network": the lane's marker when the run is in a lane, and
-// the run's own label otherwise.
-//
-// The lane is the unit because the network is the lane's: one bridge serves every
-// run the lane holds, so it is only removable when no container carrying the
-// lane's marker is attached to it. Listing by the marker catches the containers
-// the sweep is not entitled to remove, which is what turns "the network would not
-// come off" into "the network was not attempted".
-func (r *Runner) networkGateLabels() []string {
-	if marker := strings.TrimSpace(r.options.LaneMarker); marker != "" {
-		return []string{labelLane + "=" + marker}
-	}
-	return []string{labelRun + "=" + r.runID}
-}
-
 // trackedContainerNames names the containers the run's own maps remember.
 func (r *Runner) trackedContainerNames() []string {
 	names := make([]string, 0, len(r.invokers)+len(r.backends))
@@ -244,27 +228,31 @@ func (r *Runner) removeContainersNamed(names []string, attempted map[string]stru
 	return removed, failure
 }
 
-// removeRunNetwork removes the run's own network, once every container carrying
-// the run's label - or, in a lane, the lane's marker - is gone.
+// removeRunNetwork removes the run's own network, once nothing is attached to it.
 //
-// The gate is a listing, not an assumption: the network's removal is attempted
-// only when a listing by the lane's marker (the run's label outside a lane) returns
-// nothing, so a container that survived the sweep is reported by identifier instead
-// of being mistaken for one the sweep removed. Docker refuses to remove a network
-// that still has an endpoint, and that refusal is the evidence that a container of
-// the run survived; a refused removal with nothing enumerated is reported on its own
-// terms, because nothing else can explain it.
+// The gate is a listing of the network's own endpoints, not an assumption and not a
+// label: the removal is attempted only when no container holds the bridge, so a
+// survivor is reported by identifier instead of being mistaken for one the sweep
+// removed. Docker refuses to remove a network that still has an endpoint, and that
+// refusal is the evidence that a container of the run survived; asking first is what
+// turns "the bridge would not come off" into "the bridge was not attempted, and this
+// is what held it".
+//
+// The holders are the network's containers and nothing else. A listing by the lane's
+// marker would be the wrong question for a co-resident lane: two runs of one lane can
+// hold two bridges, and a container of the sibling run attached to the other one says
+// nothing about this one.
 func (r *Runner) removeRunNetwork() {
 	gateCtx, cancelGate := context.WithTimeout(context.Background(), cleanupStepTimeout)
-	remaining, listErr := r.docker.ListContainersByLabels(gateCtx, r.networkGateLabels())
+	holders, listErr := r.docker.ContainersOnNetwork(gateCtx, r.network)
 	cancelGate()
 	if listErr != nil {
-		r.logf("cleanup: network %s was not removed: what still holds it could not be listed: %v", r.network, listErr)
+		r.logf("cleanup: network %s was not removed: its containers could not be listed: %v", r.network, listErr)
 		return
 	}
-	if len(remaining) > 0 {
-		r.logf("cleanup: network %s was not removed: %d container(s) still attached, carrying %s: %s",
-			r.network, len(remaining), strings.Join(r.networkGateLabels(), " "), joinNames(remaining))
+	if len(holders) > 0 {
+		r.logf("cleanup: network %s was not removed: %d container(s) still attached: %s",
+			r.network, len(holders), joinNames(holders))
 		return
 	}
 	networkCtx, cancel := context.WithTimeout(context.Background(), cleanupStepTimeout)
