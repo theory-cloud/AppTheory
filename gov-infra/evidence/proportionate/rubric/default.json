@@ -5,17 +5,17 @@
         "make",
         "rubric"
       ],
-      "durationSeconds": 650.566,
+      "durationSeconds": 606.804,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-16T04:04:19Z",
+      "finishedAt": "2026-12-16T12:24:19Z",
       "id": "rubric",
-      "inputsDigest": "sha256:e6232ba3ee9eea999df5ac6b7d1f4d99be1312dd5fbe52a450a255c0eac26d95",
+      "inputsDigest": "sha256:461a5d99983434e08e2241c834912fcf9c48b451ec6294e3f703625b4f110d5f",
       "logAuthority": "host-local",
-      "logDigest": "sha256:16ae7b6a6ca7ed32b533172d6602edbcaba77bf058bbb2917437fc8e72e96da2",
-      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261216T035328Z-72455.log",
+      "logDigest": "sha256:f93ae47ced994368f865d30ac56ad655ffd9deb4d992cedfee27fc28d6df6607",
+      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261216T121412Z-80734.log",
       "reused": false,
-      "startedAt": "2026-12-16T03:53:28Z"
+      "startedAt": "2026-12-16T12:14:12Z"
     }
   ],
   "consumed": [
@@ -48,7 +48,7 @@
   "description": "Full local rubric gate used by the staging required context; composes independently produced product records and executes only rubric-unique checks",
   "environment": {
     "go": "go1.27.5",
-    "node": "v24.13.1",
+    "node": "v24.21.0",
     "platform": {
       "arch": "arm64",
       "os": "darwin"
@@ -63,7 +63,7 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-16T04:04:19Z",
+  "recordedAt": "2026-12-16T12:24:19Z",
   "releaseOnly": {
     "digest": "sha256:10c58c10fdb08205823039ee78cf39f14da6a95d25b1283eb5256a9ee5d3ca1e",
     "fileCount": 566,
@@ -73,16 +73,16 @@
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:227c390a80868d753458b910417d24a4914bd700d037dd5b7cddc881971470b7",
-    "fileCount": 3578,
+    "digest": "sha256:17887e7ee848bb5b22bda6056e84cb414c65f4f84337794c01e499adc3161970",
+    "fileCount": 3579,
     "paths": [
       "**"
     ],
     "version": 1
   },
   "source": {
-    "digest": "sha256:99f4c2bce16cf0339e0153616f3d9e28d50f27ef1f3caf3df88d4788dad0cb8a",
-    "fileCount": 3012
+    "digest": "sha256:b7722de5be748f8e5bbaac7bf83d476e10a7dcbd5a5997125b4bf73cd05a9746",
+    "fileCount": 3013
   },
   "verdict": "PASS"
 }
