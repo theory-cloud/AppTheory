@@ -152,11 +152,20 @@ release pull request for that version.
 `scripts/verify-release-draft-target.sh <tag> <base-branch>` runs first, in the job that decides to publish and
 again in the job that publishes, and proves three things before anything is built or uploaded:
 
-- the draft's `targetCommitish` is the `mergeCommit` of the merged release pull request on the release-please
-  branch - found by the config's title pattern (`fix(premain): release <version>`, `fix(main): release
-  <version>`), its base branch and its release-please label;
+- the draft's `targetCommitish` is a commit this release is bound to, by one of two facts and never by looking a
+  pull request up by its title. On the push that created the release - `RELEASE_CREATED` is Release Please's own
+  output for that push - the target must **be** the push's own commit, because `buildRelease` sets the release's
+  `sha` to the merge commit of the release pull request that push merged. In every other state (a recovery
+  dispatch, a draft a failed run left behind, a published release) the target must be a commit on
+  `origin/<base-branch>`'s history, which is what a release merge on that branch is;
 - that commit's tree records the draft's version in `VERSION`;
 - the tag the draft carries is `v<that version>`.
+
+The code owner's approval of the promotion or release pull request is the release intent. No proof here reads a
+pull request's title, a label's text, a version's shape or a `Release-As:` footer, and the merged release pull
+request is read through GitHub's REST pulls list - never through `gh pr list --label`/`--search`, whose index is
+eventually consistent (see the `v7.11.0` incident: 1m56s after the merge it answered nothing, while the REST list
+already showed the pull request merged).
 
 The commit those proofs name is the run's `release_commit`, and the jobs act on it: `build-assets` and `publish`
 check that commit out as **the release tree** and stand on it, `scripts/release/release-tree.sh` proves it (standing
@@ -285,7 +294,7 @@ What the run does, in the state `v7.10.0-rc` is actually in (checked against the
 So: the recovery step finds the merged, tagged release pull request, proves its merge commit records `7.10.0-rc`,
 and moves it back to `autorelease: pending`; Release Please re-creates the release as a draft **bound to
 `f2bedd64`**, the merge commit of that pull request, because that is the commit a release belongs to; the draft
-proof reads that target, proves it is the recorded release merge whose tree records `7.10.0-rc`, and the lane
+proof reads that target, proves it is a commit on `premain`'s history whose tree records `7.10.0-rc`, and the lane
 checks `f2bedd64` out as the release tree, builds there, publishes there, and the tag lands on `f2bedd64`. The
 run's own commit supplies the scripts and nothing else about the release.
 
@@ -695,7 +704,8 @@ evidence, and do not claim CI can sign generated sync commits by holding private
   range before the PR can become ready.
 - Merge the stable release PR only after required checks pass.
 - The stable publish job creates immutable assets for the `vX.Y.Z` GitHub Release.
-  `main` owns stable releases only; RC-shaped stable PR titles, versions, or tags are rejected.
+  `main` owns stable releases only; a stable release `VERSION` that is not stable semver, or a tag that names one,
+  is refused as a fact about the version rather than as a rule about a title.
 - For v2+, stable publication applies the same create-only two-tag transaction with
   `scripts/publish-go-module-tags.sh`: `vX.Y.Z` and `cdk-go/apptheorycdk/vX.Y.Z` must target the exact same
   stable release commit. Any conflicting existing ref fails closed; neither tag is moved, deleted, or recreated.
