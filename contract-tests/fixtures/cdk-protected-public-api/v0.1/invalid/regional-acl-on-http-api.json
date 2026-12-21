@@ -1,0 +1,28 @@
+{
+  "contract": "apptheory_cdk_protected_public_api.v0.1",
+  "fixture_id": "regional-acl-on-http-api",
+  "scenario": {
+    "api_kind": "HTTP_API",
+    "origin_domain_name": "api-origin.example.com",
+    "public_domain_names": [
+      "api.example.com"
+    ],
+    "name_prefix": "example",
+    "props_override": {
+      "regional_waf": true
+    }
+  },
+  "expected": {
+    "refused_at_synthesis": true,
+    "error_contains": [
+      "rule 1",
+      "props.regionalWaf on apiKind HTTP_API"
+    ]
+  },
+  "proof": {
+    "does_not_prove": [
+      "aws_behaviour_proof",
+      "deployment_proof"
+    ]
+  }
+}

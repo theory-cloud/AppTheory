@@ -1,0 +1,68 @@
+{
+  "contract": "apptheory_cdk_protected_public_api.v0.1",
+  "fixture_id": "m2-rule-baseline",
+  "scenario": {
+    "surface": "baseline"
+  },
+  "expected": {
+    "rules": [
+      {
+        "name": "RateLimitPerIp",
+        "priority": 0,
+        "rateLimitPerIp": 2000,
+        "sourceRecord": "M2-TCA/THE-3759 OBS-B5/TCA-P3-adjacent: the edge rate cap and the stage throttling budget, theorycloud-ai infra/lib/security-controls.js (createEdgeWebAcl rateBasedStatement limit 2000 / 5-minute window; CONTROL_PLANE_THROTTLING_RATE_LIMIT 300, CONTROL_PLANE_THROTTLING_BURST_LIMIT 600); the values are deliberately generous because a cap tight enough to shape a portal session would be a self-DoS"
+      },
+      {
+        "name": "AWSManagedRulesAmazonIpReputationList",
+        "priority": 1,
+        "managedRuleGroupName": "AWSManagedRulesAmazonIpReputationList",
+        "sourceRecord": "M2-TCA/THE-3759 OBS-B5: the edge web ACL as built, theorycloud-ai infra/lib/security-controls.js createEdgeWebAcl managedRule('AWSManagedRulesAmazonIpReputationList', 1); one of the four managed groups of the complete shape the lab deploy of 2026-12-17 found the other two applications had each got a subset of"
+      },
+      {
+        "name": "AWSManagedRulesCommonRuleSet",
+        "priority": 2,
+        "managedRuleGroupName": "AWSManagedRulesCommonRuleSet",
+        "countedRules": [
+          "NoUserAgent_HEADER"
+        ],
+        "sourceRecord": "M2-TCA/THE-3759 OBS-B5 for the group (createEdgeWebAcl managedRule('AWSManagedRulesCommonRuleSet', 2)); the NoUserAgent_HEADER count override is the recorded WAF finding of the 2026-12-17 lab deploy (factory-receipts lab-deploy-20261217/README.md: the common rule set's NoUserAgent_HEADER was confirmed Block, and is the rule the proof's own no-user-agent request met) and is in the complete shape as built (EDGE_WAF_COUNTED_MANAGED_RULES)"
+      },
+      {
+        "name": "AWSManagedRulesKnownBadInputsRuleSet",
+        "priority": 3,
+        "managedRuleGroupName": "AWSManagedRulesKnownBadInputsRuleSet",
+        "sourceRecord": "M2-TCA/THE-3759 OBS-B5: the edge web ACL as built, theorycloud-ai infra/lib/security-controls.js createEdgeWebAcl managedRule('AWSManagedRulesKnownBadInputsRuleSet', 3)"
+      },
+      {
+        "name": "AWSManagedRulesBotControlRuleSet",
+        "priority": 4,
+        "managedRuleGroupName": "AWSManagedRulesBotControlRuleSet",
+        "countedRules": [
+          "CategoryHttpLibrary",
+          "CategoryMiscellaneous",
+          "CategoryMonitoring",
+          "CategoryScrapingFramework",
+          "CategoryAI",
+          "SignalAutomatedBrowser",
+          "SignalKnownBotDataCenter",
+          "SignalNonBrowserUserAgent"
+        ],
+        "sourceRecord": "M2-TCA/THE-3759 OBS-B5 for the group (createEdgeWebAcl managedRule('AWSManagedRulesBotControlRuleSet', 4)); the eight Count categories are what the 2026-12-17 lab receipt records as the remedy for its WAF finding and as landed by Autheory (#689, eight Bot Control categories counting) and TheoryMCP (#1269, the eight Count overrides)"
+      }
+    ],
+    "journey_budget": {
+      "windowSeconds": 300,
+      "requestsPerWindowPerIp": 2000,
+      "stageThrottlingRatePerSecond": 300,
+      "stageThrottlingBurst": 600,
+      "sourceRecord": "M2-TCA/THE-3759 OBS-B5/TCA-P3-adjacent: the edge rate cap and the stage throttling budget, theorycloud-ai infra/lib/security-controls.js (createEdgeWebAcl rateBasedStatement limit 2000 / 5-minute window; CONTROL_PLANE_THROTTLING_RATE_LIMIT 300, CONTROL_PLANE_THROTTLING_BURST_LIMIT 600); the values are deliberately generous because a cap tight enough to shape a portal session would be a self-DoS"
+    }
+  },
+  "proof": {
+    "does_not_prove": [
+      "aws_behaviour_proof",
+      "deployment_proof",
+      "waf_evaluation_proof"
+    ]
+  }
+}

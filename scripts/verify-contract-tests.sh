@@ -39,4 +39,12 @@ go run ./contract-tests/runners/naming
 node contract-tests/runners/naming/run.cjs
 python3 contract-tests/runners/naming/run.py
 
+# apptheory_cdk_protected_public_api.v0.1 conformance: the CDK construct's
+# cross-language contract fixtures are read by each surface's own suite, because
+# a CDK synthesis fixture is proved by synthesizing a template and not by an HTTP
+# request. Go and TypeScript read them here; the Python (jsii) binding is covered
+# by scripts/verify-cdk-python-bindings.sh, which needs the pacmak wheel.
+(cd cdk-go/apptheorycdk && go test -count=1 -run 'TestProtectedPublicApiContract' ./...)
+(cd cdk && node --test test/protected-public-api-contract.test.cjs)
+
 echo "contract-tests: PASS"
