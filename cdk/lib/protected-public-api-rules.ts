@@ -49,8 +49,10 @@ export interface AppTheoryProtectedApiRuleAddition {
   readonly managedRuleGroupName?: string;
 
   /**
-   * Per-IP rate cap for the rule, in requests per five-minute window — the
-   * evaluation window of a WAFv2 rate-based statement.
+   * Per-IP rate cap for the rule, in requests per evaluation window —
+   * `JourneyBudget().windowSeconds`, the window the construct sets as the
+   * statement's `EvaluationWindowSec` (a WAFv2 rate-based statement's window;
+   * the web ACL carries none of its own).
    *
    * Must not be tighter than the shipped baseline's cap: a cap below the
    * legitimate-journey budget refuses the application's own clients (a
@@ -377,6 +379,13 @@ function rateBasedRule(
       rateBasedStatement: {
         limit,
         aggregateKeyType: "IP",
+        // The cap is a count per evaluation window, and the window is a
+        // property of the rate-based statement — not of the web ACL. Left
+        // unset the statement takes the WAFv2 default (300 s), which is the
+        // window `JourneyBudget()` publishes as its budget; the construct
+        // states the window it sized the cap to, so a reader of the template
+        // (and a change of the default) cannot silently re-read the budget.
+        evaluationWindowSec: APP_THEORY_PROTECTED_API_JOURNEY_BUDGET.windowSeconds,
       },
     },
     visibilityConfig: visibility(`${metricPrefix}-${name.toLowerCase()}`),

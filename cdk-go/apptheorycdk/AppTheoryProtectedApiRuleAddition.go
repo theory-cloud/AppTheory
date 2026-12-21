@@ -26,7 +26,7 @@ type AppTheoryProtectedApiRuleAddition struct {
 	//
 	// Exactly one of `managedRuleGroupName` and `rateLimitPerIp` is required.
 	ManagedRuleGroupName *string `field:"optional" json:"managedRuleGroupName" yaml:"managedRuleGroupName"`
-	// Per-IP rate cap for the rule, in requests per five-minute window — the evaluation window of a WAFv2 rate-based statement.
+	// Per-IP rate cap for the rule, in requests per evaluation window — `JourneyBudget().windowSeconds`, the window the construct sets as the statement's `EvaluationWindowSec` (a WAFv2 rate-based statement's window; the web ACL carries none of its own).
 	//
 	// Must not be tighter than the shipped baseline's cap: a cap below the
 	// legitimate-journey budget refuses the application's own clients (a

@@ -101,6 +101,13 @@ def facts_of(template: dict, api_kind: str) -> dict:
         else:
             arn_contains.append(arn)
 
+    def rate_windows(acl: dict) -> list:
+        return [
+            rule["Statement"]["RateBasedStatement"].get("EvaluationWindowSec")
+            for rule in (acl["Properties"].get("Rules") or [])
+            if isinstance(rule.get("Statement"), dict) and "RateBasedStatement" in rule["Statement"]
+        ]
+
     return {
         "api_default_endpoint_disabled": apis[0]["Properties"].get("DisableExecuteApiEndpoint") is True,
         "api_custom_domain_name": domains[0]["Properties"]["DomainName"],
@@ -114,6 +121,10 @@ def facts_of(template: dict, api_kind: str) -> dict:
         "waf_association_resource_arn_contains": arn_contains,
         "edge_managed_rule_group_names": edge_groups,
         "rule_count_by_scope": {"CLOUDFRONT": len(edge_rules), "REGIONAL": len(regional_rules)},
+        "rate_evaluation_window_sec_by_scope": {
+            "CLOUDFRONT": rate_windows(edge[0]) if edge else [],
+            "REGIONAL": rate_windows(regional[0]) if regional else [],
+        },
     }
 
 

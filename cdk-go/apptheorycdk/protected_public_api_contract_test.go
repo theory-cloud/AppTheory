@@ -187,6 +187,31 @@ func protectedContractFacts(t *testing.T, template protectedTemplate, apiKind st
 		regionalRules = float64(len(rules))
 	}
 
+	// Every rate-based statement the construct authors states the evaluation
+	// window it sized its cap to; a statement without one reads as null, so the
+	// fixture fails if the window stops being stated.
+	rateWindows := func(acl map[string]interface{}) []interface{} {
+		windows := []interface{}{}
+		rules, _ := acl["Rules"].([]interface{})
+		for _, rule := range rules {
+			ruleMap, _ := rule.(map[string]interface{})
+			statement, _ := ruleMap["Statement"].(map[string]interface{})
+			rateStatement, ok := statement["RateBasedStatement"].(map[string]interface{})
+			if !ok {
+				continue
+			}
+			windows = append(windows, rateStatement["EvaluationWindowSec"])
+		}
+		return windows
+	}
+	edgeWindows, regionalWindows := []interface{}{}, []interface{}{}
+	if len(edge) > 0 {
+		edgeWindows = rateWindows(edge[0])
+	}
+	if len(regional) > 0 {
+		regionalWindows = rateWindows(regional[0])
+	}
+
 	var arnContains []interface{}
 	for _, association := range associations {
 		arn := protectedContractFlat(association["ResourceArn"])
@@ -222,6 +247,7 @@ func protectedContractFacts(t *testing.T, template protectedTemplate, apiKind st
 		"waf_association_resource_arn_contains": arnContains,
 		"edge_managed_rule_group_names":         edgeGroups,
 		"rule_count_by_scope":                   map[string]interface{}{"CLOUDFRONT": edgeRules, "REGIONAL": regionalRules},
+		"rate_evaluation_window_sec_by_scope":   map[string]interface{}{"CLOUDFRONT": edgeWindows, "REGIONAL": regionalWindows},
 	}
 }
 

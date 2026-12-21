@@ -419,6 +419,7 @@ func TestProtectedPublicApiBaselineRulesAreShipped(t *testing.T) {
 		"\"Limit\":2000",
 		"AggregateKeyType",
 		`"AggregateKeyType":"IP"`,
+		`"EvaluationWindowSec":300`,
 		"AWSManagedRulesAmazonIpReputationList",
 		"AWSManagedRulesCommonRuleSet",
 		"AWSManagedRulesKnownBadInputsRuleSet",

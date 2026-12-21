@@ -57,6 +57,10 @@ function factsOf(template, apiKind) {
   const regional = acls.filter((acl) => acl.Properties.Scope === "REGIONAL");
   const associations = resourcesOfType(template, "AWS::WAFv2::WebACLAssociation");
   const edgeRules = edge.length === 0 ? [] : edge[0].Properties.Rules ?? [];
+  const rateWindows = (acl) =>
+    (acl.Properties.Rules ?? [])
+      .filter((rule) => rule.Statement?.RateBasedStatement !== undefined)
+      .map((rule) => rule.Statement.RateBasedStatement.EvaluationWindowSec ?? null);
   return {
     api_default_endpoint_disabled: api[0].Properties.DisableExecuteApiEndpoint === true,
     api_custom_domain_name: domain[0].Properties.DomainName,
@@ -75,6 +79,10 @@ function factsOf(template, apiKind) {
     rule_count_by_scope: {
       CLOUDFRONT: edge.length === 0 ? 0 : (edge[0].Properties.Rules ?? []).length,
       REGIONAL: regional.length === 0 ? 0 : (regional[0].Properties.Rules ?? []).length,
+    },
+    rate_evaluation_window_sec_by_scope: {
+      CLOUDFRONT: edge.length === 0 ? [] : rateWindows(edge[0]),
+      REGIONAL: regional.length === 0 ? [] : rateWindows(regional[0]),
     },
   };
 }

@@ -154,7 +154,11 @@ test("the ACL the construct authors carries the baseline with the managed groups
   assert.deepEqual(acls[0].Properties.DefaultAction, { Allow: {} });
   const rules = acls[0].Properties.Rules;
   assert.equal(rules.length, 5);
-  assert.deepEqual(rules[0].Statement.RateBasedStatement, { AggregateKeyType: "IP", Limit: 2000 });
+  assert.deepEqual(rules[0].Statement.RateBasedStatement, {
+    AggregateKeyType: "IP",
+    EvaluationWindowSec: 300,
+    Limit: 2000,
+  });
   assert.deepEqual(rules[0].Action, { Block: {} });
   for (const rule of rules.slice(1)) {
     assert.deepEqual(rule.OverrideAction, { None: {} }, `${rule.Name} keeps its own rule-group actions`);
@@ -165,6 +169,44 @@ test("the ACL the construct authors carries the baseline with the managed groups
   for (const override of bot) {
     assert.deepEqual(override.ActionToUse, { Count: {} }, "the automation-affecting rules count");
   }
+});
+
+test("every rate-based statement the construct authors states the evaluation window the budget is sized to", () => {
+  // The cap is a count per window and the window is a property of the
+  // rate-based statement, not of the web ACL. Unset, the statement takes the
+  // WAFv2 default — the same 300 s by accident rather than by contract, and an
+  // AWS default change would silently re-read the budget the baseline names.
+  const window = apptheory.AppTheoryProtectedPublicApi.journeyBudget().windowSeconds;
+  assert.equal(window, 300, "the recorded legitimate-journey window");
+  const rateStatements = (json) =>
+    resourcesOfType(json, "AWS::WAFv2::WebACL").flatMap((acl) =>
+      (acl.Properties.Rules ?? [])
+        .filter((rule) => rule.Statement?.RateBasedStatement !== undefined)
+        .map((rule) => ({ scope: acl.Properties.Scope, name: rule.Name, statement: rule.Statement.RateBasedStatement })),
+    );
+
+  const http = rateStatements(protectedHttp().json);
+  assert.deepEqual(
+    http.map((entry) => [entry.scope, entry.name, entry.statement.EvaluationWindowSec]),
+    [["CLOUDFRONT", "RateLimitPerIp", window]],
+    "the HTTP edge ACL's baseline rate rule states the window",
+  );
+
+  const rest = rateStatements(
+    protectedRest({
+      ruleAdditions: [{ name: "ApplicationRateCap", priority: 5, rateLimitPerIp: 5000 }],
+    }).json,
+  );
+  assert.deepEqual(
+    rest.map((entry) => [entry.scope, entry.name, entry.statement.EvaluationWindowSec]),
+    [
+      ["CLOUDFRONT", "RateLimitPerIp", window],
+      ["CLOUDFRONT", "ApplicationRateCap", window],
+      ["REGIONAL", "RateLimitPerIp", window],
+      ["REGIONAL", "ApplicationRateCap", window],
+    ],
+    "both scopes' ACLs state the window, on the baseline and on an addition",
+  );
 });
 
 test("the ACL is not authored without its decision log, and the log redacts credentials", () => {

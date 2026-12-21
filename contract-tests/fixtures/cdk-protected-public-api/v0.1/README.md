@@ -35,6 +35,7 @@ additionally compares the two surfaces' templates after key-sort.
 | `waf_association_resource_arn_contains` | for every association, the substrings that must appear in its `ResourceArn`, with `Fn::Join` flattened to its static parts |
 | `edge_managed_rule_group_names` | `Name` of every `AWS ManagedRuleGroupStatement` in the `CLOUDFRONT`-scope web ACL's `Rules`, in rule order |
 | `rule_count_by_scope` | `Rules` length of the web ACL of each scope (`REGIONAL` is `0` when no such ACL exists) |
+| `rate_evaluation_window_sec_by_scope` | `EvaluationWindowSec` of every rate-based statement of each scope's web ACL, in rule order (`null` when a statement states no window; `[]` when no such ACL exists) |
 
 ## The forbidden shapes
 

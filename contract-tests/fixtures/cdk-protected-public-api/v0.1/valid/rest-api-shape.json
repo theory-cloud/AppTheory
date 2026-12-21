@@ -38,6 +38,14 @@
     "rule_count_by_scope": {
       "CLOUDFRONT": 5,
       "REGIONAL": 5
+    },
+    "rate_evaluation_window_sec_by_scope": {
+      "CLOUDFRONT": [
+        300
+      ],
+      "REGIONAL": [
+        300
+      ]
     }
   },
   "proof": {

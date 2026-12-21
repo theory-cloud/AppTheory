@@ -27641,7 +27641,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/protected-public-api-rules.ts",
-        "line": 75
+        "line": 77
       },
       "name": "AppTheoryProtectedApiBaselineRule",
       "properties": [
@@ -27653,7 +27653,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api-rules.ts",
-            "line": 79
+            "line": 81
           },
           "name": "name",
           "type": {
@@ -27668,7 +27668,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api-rules.ts",
-            "line": 83
+            "line": 85
           },
           "name": "priority",
           "type": {
@@ -27684,7 +27684,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api-rules.ts",
-            "line": 103
+            "line": 105
           },
           "name": "sourceRecord",
           "type": {
@@ -27699,7 +27699,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api-rules.ts",
-            "line": 95
+            "line": 97
           },
           "name": "countedRules",
           "optional": true,
@@ -27720,7 +27720,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api-rules.ts",
-            "line": 87
+            "line": 89
           },
           "name": "managedRuleGroupName",
           "optional": true,
@@ -27736,7 +27736,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api-rules.ts",
-            "line": 91
+            "line": 93
           },
           "name": "rateLimitPerIp",
           "optional": true,
@@ -27786,7 +27786,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/protected-public-api-rules.ts",
-        "line": 114
+        "line": 116
       },
       "name": "AppTheoryProtectedApiLegitimateJourneyBudget",
       "properties": [
@@ -27798,7 +27798,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api-rules.ts",
-            "line": 123
+            "line": 125
           },
           "name": "requestsPerWindowPerIp",
           "type": {
@@ -27813,7 +27813,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api-rules.ts",
-            "line": 144
+            "line": 146
           },
           "name": "sourceRecord",
           "type": {
@@ -27828,7 +27828,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api-rules.ts",
-            "line": 140
+            "line": 142
           },
           "name": "stageThrottlingBurst",
           "type": {
@@ -27844,7 +27844,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api-rules.ts",
-            "line": 136
+            "line": 138
           },
           "name": "stageThrottlingRatePerSecond",
           "type": {
@@ -27859,7 +27859,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api-rules.ts",
-            "line": 118
+            "line": 120
           },
           "name": "windowSeconds",
           "type": {
@@ -27969,7 +27969,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api-rules.ts",
-            "line": 69
+            "line": 71
           },
           "name": "countedRules",
           "optional": true,
@@ -28003,12 +28003,12 @@
           "abstract": true,
           "docs": {
             "remarks": "Must not be tighter than the shipped baseline's cap: a cap below the\nlegitimate-journey budget refuses the application's own clients (a\nself-DoS), which is what the M2 evidence recorded.\n\nExactly one of `managedRuleGroupName` and `rateLimitPerIp` is required.",
-            "summary": "Per-IP rate cap for the rule, in requests per five-minute window — the evaluation window of a WAFv2 rate-based statement."
+            "summary": "Per-IP rate cap for the rule, in requests per evaluation window — `JourneyBudget().windowSeconds`, the window the construct sets as the statement's `EvaluationWindowSec` (a WAFv2 rate-based statement's window; the web ACL carries none of its own)."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api-rules.ts",
-            "line": 61
+            "line": 63
           },
           "name": "rateLimitPerIp",
           "optional": true,
@@ -37439,5 +37439,5 @@
     }
   },
   "version": "7.11.0",
-  "fingerprint": "b4rrJCf/NFsYxZT6rguGnzwc6oF4LQrKnf7CKv2z+1w="
+  "fingerprint": "Mo7zu0POfbcX8FM8k/wNx8hkKYsZ576p3NEtTIBZWzM="
 }
