@@ -177,7 +177,8 @@ func TestDeriveCloudFrontWithWebACLIsServedAndStated(t *testing.T) {
 	if acl["emulated"] != false {
 		t.Fatalf("the evidence must state that WAF is not emulated: %+v", acl)
 	}
-	if effect, _ := acl["effect"].(string); !strings.Contains(effect, "every request passes") {
+	effect, hasEffect := acl["effect"].(string)
+	if !hasEffect || !strings.Contains(effect, "every request passes") {
 		t.Fatalf("the evidence must state that every request passes: %+v", acl)
 	}
 }
@@ -445,7 +446,8 @@ func TestStartServersServesDistributionWithWebACL(t *testing.T) {
 	if acl["emulated"] != false || acl["arn"] != distribution.WebACLID {
 		t.Fatalf("the evidence must name the ACL and state that WAF is not emulated: %+v", acl)
 	}
-	if effect, _ := acl["effect"].(string); !strings.Contains(effect, "every request passes") {
+	effect, hasEffect := acl["effect"].(string)
+	if !hasEffect || !strings.Contains(effect, "every request passes") {
 		t.Fatalf("the evidence must state that every request passes: %+v", acl)
 	}
 }
