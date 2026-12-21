@@ -85,6 +85,13 @@ export interface AppTheoryProtectedApiBaselineRule {
      * Managed rule group rules overridden to count.
      */
     readonly countedRules?: readonly string[];
+    /**
+     * The record this rule comes from: the M2 evidence that names or observes it.
+     *
+     * Every baseline rule carries one, and a control asserts it: a rule with no
+     * record is a rule someone invented, not one the evidence requires.
+     */
+    readonly sourceRecord: string;
 }
 /**
  * The legitimate-journey budget the shipped baseline is sized to.
@@ -104,6 +111,27 @@ export interface AppTheoryProtectedApiLegitimateJourneyBudget {
      * blocks it.
      */
     readonly requestsPerWindowPerIp: number;
+    /**
+     * The other half of the recorded budget: the API stage's own request-rate
+     * bound, in requests per second, as the M2 record encodes it.
+     *
+     * The M2 record puts this bound on the stage — "the request-rate bound on the
+     * control plane's own entry is the stage's throttling setting rather than a
+     * WebACL rule" — because AWS WAFv2 cannot associate with an API Gateway v2
+     * HTTP API stage. The stage belongs to the application, so the construct does
+     * not impose it; it is recorded here so the budget is read in one place and an
+     * application that sets its stage throttle reads the same figure the evidence
+     * does.
+     */
+    readonly stageThrottlingRatePerSecond: number;
+    /**
+     * The stage's burst bound beside `stageThrottlingRatePerSecond`.
+     */
+    readonly stageThrottlingBurst: number;
+    /**
+     * The record this budget comes from.
+     */
+    readonly sourceRecord: string;
 }
 /**
  * The baseline's legitimate-journey budget: 2000 requests per IP per

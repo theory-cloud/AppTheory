@@ -93,6 +93,14 @@ export interface AppTheoryProtectedApiBaselineRule {
    * Managed rule group rules overridden to count.
    */
   readonly countedRules?: readonly string[];
+
+  /**
+   * The record this rule comes from: the M2 evidence that names or observes it.
+   *
+   * Every baseline rule carries one, and a control asserts it: a rule with no
+   * record is a rule someone invented, not one the evidence requires.
+   */
+  readonly sourceRecord: string;
 }
 
 /**
@@ -113,6 +121,27 @@ export interface AppTheoryProtectedApiLegitimateJourneyBudget {
    * blocks it.
    */
   readonly requestsPerWindowPerIp: number;
+  /**
+   * The other half of the recorded budget: the API stage's own request-rate
+   * bound, in requests per second, as the M2 record encodes it.
+   *
+   * The M2 record puts this bound on the stage — "the request-rate bound on the
+   * control plane's own entry is the stage's throttling setting rather than a
+   * WebACL rule" — because AWS WAFv2 cannot associate with an API Gateway v2
+   * HTTP API stage. The stage belongs to the application, so the construct does
+   * not impose it; it is recorded here so the budget is read in one place and an
+   * application that sets its stage throttle reads the same figure the evidence
+   * does.
+   */
+  readonly stageThrottlingRatePerSecond: number;
+  /**
+   * The stage's burst bound beside `stageThrottlingRatePerSecond`.
+   */
+  readonly stageThrottlingBurst: number;
+  /**
+   * The record this budget comes from.
+   */
+  readonly sourceRecord: string;
 }
 
 /**
@@ -127,6 +156,9 @@ export interface AppTheoryProtectedApiLegitimateJourneyBudget {
 export const APP_THEORY_PROTECTED_API_JOURNEY_BUDGET: AppTheoryProtectedApiLegitimateJourneyBudget = Object.freeze({
   windowSeconds: 300,
   requestsPerWindowPerIp: 2000,
+  stageThrottlingRatePerSecond: 300,
+  stageThrottlingBurst: 600,
+  sourceRecord: "M2-TCA/THE-3759 OBS-B5/TCA-P3-adjacent: the edge rate cap and the stage throttling budget, theorycloud-ai infra/lib/security-controls.js (createEdgeWebAcl rateBasedStatement limit 2000 / 5-minute window; CONTROL_PLANE_THROTTLING_RATE_LIMIT 300, CONTROL_PLANE_THROTTLING_BURST_LIMIT 600); the values are deliberately generous because a cap tight enough to shape a portal session would be a self-DoS",
 });
 
 /**
@@ -163,22 +195,26 @@ export const APP_THEORY_PROTECTED_API_RULE_BASELINE: readonly AppTheoryProtected
     name: "RateLimitPerIp",
     priority: 0,
     rateLimitPerIp: APP_THEORY_PROTECTED_API_JOURNEY_BUDGET.requestsPerWindowPerIp,
+    sourceRecord: APP_THEORY_PROTECTED_API_JOURNEY_BUDGET.sourceRecord,
   }),
   Object.freeze({
     name: "AWSManagedRulesAmazonIpReputationList",
     priority: 1,
     managedRuleGroupName: "AWSManagedRulesAmazonIpReputationList",
+    sourceRecord: "M2-TCA/THE-3759 OBS-B5: the edge web ACL as built, theorycloud-ai infra/lib/security-controls.js createEdgeWebAcl managedRule('AWSManagedRulesAmazonIpReputationList', 1); one of the four managed groups of the complete shape the lab deploy of 2026-12-17 found the other two applications had each got a subset of",
   }),
   Object.freeze({
     name: "AWSManagedRulesCommonRuleSet",
     priority: 2,
     managedRuleGroupName: "AWSManagedRulesCommonRuleSet",
     countedRules: Object.freeze(["NoUserAgent_HEADER"]) as readonly string[],
+    sourceRecord: "M2-TCA/THE-3759 OBS-B5 for the group (createEdgeWebAcl managedRule('AWSManagedRulesCommonRuleSet', 2)); the NoUserAgent_HEADER count override is the recorded WAF finding of the 2026-12-17 lab deploy (factory-receipts lab-deploy-20261217/README.md: the common rule set's NoUserAgent_HEADER was confirmed Block, and is the rule the proof's own no-user-agent request met) and is in the complete shape as built (EDGE_WAF_COUNTED_MANAGED_RULES)",
   }),
   Object.freeze({
     name: "AWSManagedRulesKnownBadInputsRuleSet",
     priority: 3,
     managedRuleGroupName: "AWSManagedRulesKnownBadInputsRuleSet",
+    sourceRecord: "M2-TCA/THE-3759 OBS-B5: the edge web ACL as built, theorycloud-ai infra/lib/security-controls.js createEdgeWebAcl managedRule('AWSManagedRulesKnownBadInputsRuleSet', 3)",
   }),
   Object.freeze({
     name: "AWSManagedRulesBotControlRuleSet",
@@ -194,6 +230,7 @@ export const APP_THEORY_PROTECTED_API_RULE_BASELINE: readonly AppTheoryProtected
       "SignalKnownBotDataCenter",
       "SignalNonBrowserUserAgent",
     ]) as readonly string[],
+    sourceRecord: "M2-TCA/THE-3759 OBS-B5 for the group (createEdgeWebAcl managedRule('AWSManagedRulesBotControlRuleSet', 4)); the eight Count categories are what the 2026-12-17 lab receipt records as the remedy for its WAF finding and as landed by Autheory (#689, eight Bot Control categories counting) and TheoryMCP (#1269, the eight Count overrides)",
   }),
 ]);
 

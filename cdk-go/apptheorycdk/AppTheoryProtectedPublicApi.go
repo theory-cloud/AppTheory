@@ -197,6 +197,26 @@ func NewAppTheoryProtectedPublicApi_Override(a AppTheoryProtectedPublicApi, scop
 	)
 }
 
+// The M2 rule baseline every protected public API ships, in evaluation order, with the record each rule comes from.
+//
+// Read-only: it is the specification a consumer inherits, not a knob. A
+// consumer that needs different rules grows the baseline through the contract;
+// additions append after it through `props.ruleAdditions`.
+func AppTheoryProtectedPublicApi_BaselineRules() *[]*AppTheoryProtectedApiBaselineRule {
+	_init_.Initialize()
+
+	var returns *[]*AppTheoryProtectedApiBaselineRule
+
+	_jsii_.StaticInvoke(
+		"@theory-cloud/apptheory-cdk.AppTheoryProtectedPublicApi",
+		"baselineRules",
+		nil, // no parameters
+		&returns,
+	)
+
+	return returns
+}
+
 // Checks if `x` is a construct.
 //
 // Use this method instead of `instanceof` to properly detect `Construct`
@@ -226,6 +246,22 @@ func AppTheoryProtectedPublicApi_IsConstruct(x interface{}) *bool {
 		"@theory-cloud/apptheory-cdk.AppTheoryProtectedPublicApi",
 		"isConstruct",
 		[]interface{}{x},
+		&returns,
+	)
+
+	return returns
+}
+
+// The legitimate-journey budget the shipped baseline is sized to: the per-IP cap, its window, and the stage throttling figures the M2 record pairs with it.
+func AppTheoryProtectedPublicApi_JourneyBudget() *AppTheoryProtectedApiLegitimateJourneyBudget {
+	_init_.Initialize()
+
+	var returns *AppTheoryProtectedApiLegitimateJourneyBudget
+
+	_jsii_.StaticInvoke(
+		"@theory-cloud/apptheory-cdk.AppTheoryProtectedPublicApi",
+		"journeyBudget",
+		nil, // no parameters
 		&returns,
 	)
 

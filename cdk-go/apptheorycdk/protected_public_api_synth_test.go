@@ -9,8 +9,11 @@ import (
 
 	"github.com/aws/aws-cdk-go/awscdk/v2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awscertificatemanager"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awscloudfront"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awscloudfrontorigins"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awslambda"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsroute53"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awswafv2"
 	"github.com/aws/jsii-runtime-go"
 )
 
@@ -626,5 +629,182 @@ func TestProtectedPublicApiParityTemplate(t *testing.T) {
 	}
 	if err := os.WriteFile(out, data, 0o600); err != nil {
 		t.Fatalf("write parity template: %v", err)
+	}
+}
+
+// TestProtectedPublicApiDecisionLogIsAuthoredWithTheAcl proves the Go surface
+// gets the ACL's decision log with the ACL: a group named for the WAF
+// destination prefix, the delivery policy the WAF service needs, and a
+// logging configuration whose redaction keeps credentials out of a year-long
+// retained group.
+func TestProtectedPublicApiDecisionLogIsAuthoredWithTheAcl(t *testing.T) {
+	template, err := synthProtected(t, func(stack awscdk.Stack) { protectedBuildHttp(stack, nil) })
+	if err != nil {
+		t.Fatalf("synthesize protected HTTP API: %v", err)
+	}
+	configurations := protectedResourcesOfType(template, "AWS::WAFv2::LoggingConfiguration")
+	if len(configurations) != 1 {
+		t.Fatalf("expected exactly one WAF logging configuration, got %d", len(configurations))
+	}
+	rendered, _ := json.Marshal(configurations[0])
+	text := string(rendered)
+	for _, want := range []string{
+		"authorization",
+		"proxy-authorization",
+		"cookie",
+		"x-api-key",
+		"x-amz-security-token",
+		"UriPath",
+		"QueryString",
+		"EdgeWebAcl",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("the decision log must carry %q, got %s", want, text)
+		}
+	}
+	groups := protectedResourcesOfType(template, "AWS::Logs::LogGroup")
+	if len(groups) != 1 {
+		t.Fatalf("expected exactly one WAF log group, got %d", len(groups))
+	}
+	if name, _ := groups[0]["LogGroupName"].(string); name != "aws-waf-logs-example-edge" {
+		t.Fatalf("the WAF log group name must carry the aws-waf-logs- prefix, got %v", groups[0]["LogGroupName"])
+	}
+	if retention, _ := groups[0]["RetentionInDays"].(float64); retention != 365 {
+		t.Fatalf("the WAF log group must retain a year, got %v", groups[0]["RetentionInDays"])
+	}
+	policies := protectedResourcesOfType(template, "AWS::Logs::ResourcePolicy")
+	if len(policies) != 1 {
+		t.Fatalf("expected exactly one delivery resource policy, got %d", len(policies))
+	}
+	policy, _ := json.Marshal(policies[0])
+	if !strings.Contains(string(policy), "delivery.logs.amazonaws.com") {
+		t.Fatalf("the delivery policy must name the WAF log delivery principal, got %s", policy)
+	}
+}
+
+// TestProtectedPublicApiBaselineIsReadableFromGo proves the Go surface can read
+// the reviewed baseline and the legitimate-journey budget it inherits, so a
+// consumer does not have to guess either.
+func TestProtectedPublicApiBaselineIsReadableFromGo(t *testing.T) {
+	rulesPtr := AppTheoryProtectedPublicApi_BaselineRules()
+	if rulesPtr == nil || len(*rulesPtr) != 5 {
+		t.Fatalf("the shipped baseline is five rules, got %v", rulesPtr)
+	}
+	rules := *rulesPtr
+	wantNames := []string{
+		"RateLimitPerIp",
+		"AWSManagedRulesAmazonIpReputationList",
+		"AWSManagedRulesCommonRuleSet",
+		"AWSManagedRulesKnownBadInputsRuleSet",
+		"AWSManagedRulesBotControlRuleSet",
+	}
+	for index, rule := range rules {
+		if rule.Name == nil || *rule.Name != wantNames[index] {
+			t.Fatalf("baseline rule %d must be %s, got %v", index, wantNames[index], rule.Name)
+		}
+		if rule.SourceRecord == nil || !strings.Contains(*rule.SourceRecord, "M2") {
+			t.Fatalf("baseline rule %s must name the M2 record it comes from", wantNames[index])
+		}
+	}
+	if rules[0].RateLimitPerIp == nil || *rules[0].RateLimitPerIp != 2000 {
+		t.Fatalf("the baseline's per-IP cap must be 2000, got %v", rules[0].RateLimitPerIp)
+	}
+
+	budget := AppTheoryProtectedPublicApi_JourneyBudget()
+	if budget == nil {
+		t.Fatalf("the construct must expose the legitimate-journey budget")
+	}
+	if budget.RequestsPerWindowPerIp == nil || *budget.RequestsPerWindowPerIp != 2000 {
+		t.Fatalf("the budget's per-IP cap must be 2000")
+	}
+	if budget.WindowSeconds == nil || *budget.WindowSeconds != 300 {
+		t.Fatalf("the budget's window must be 300 seconds")
+	}
+	if budget.StageThrottlingRatePerSecond == nil || *budget.StageThrottlingRatePerSecond != 300 {
+		t.Fatalf("the recorded stage rate bound must be 300")
+	}
+	if budget.StageThrottlingBurst == nil || *budget.StageThrottlingBurst != 600 {
+		t.Fatalf("the recorded stage burst bound must be 600")
+	}
+	if budget.SourceRecord == nil || !strings.Contains(*budget.SourceRecord, "self-DoS") {
+		t.Fatalf("the budget must name the record it comes from")
+	}
+}
+
+// TestProtectedPublicApiRulesTwoAndThreeNegativeControls records the drift the
+// rules exist to prevent from the Go surface: the forbidden shape synthesizes in
+// raw CDK through the same kernel, and the construct refuses the same intent.
+func TestProtectedPublicApiRulesTwoAndThreeNegativeControls(t *testing.T) {
+	// Rule 2: a CloudFront distribution whose origin is a raw execute-api host.
+	raw, err := synthProtected(t, func(stack awscdk.Stack) {
+		awswafv2.NewCfnWebACL(stack, jsii.String("RawRegionalAcl"), &awswafv2.CfnWebACLProps{
+			Scope:         jsii.String("REGIONAL"),
+			DefaultAction: &awswafv2.CfnWebACL_DefaultActionProperty{Allow: &awswafv2.CfnWebACL_AllowActionProperty{}},
+			VisibilityConfig: &awswafv2.CfnWebACL_VisibilityConfigProperty{
+				CloudWatchMetricsEnabled: jsii.Bool(true),
+				MetricName:               jsii.String("raw"),
+				SampledRequestsEnabled:   jsii.Bool(true),
+			},
+		})
+		awscloudfront.NewDistribution(stack, jsii.String("RawDistribution"), &awscloudfront.DistributionProps{
+			DefaultBehavior: &awscloudfront.BehaviorOptions{
+				Origin: awscloudfrontorigins.NewHttpOrigin(jsii.String("a1b2c3d4e5.execute-api.us-east-1.amazonaws.com"), &awscloudfrontorigins.HttpOriginProps{
+					ProtocolPolicy: awscloudfront.OriginProtocolPolicy_HTTPS_ONLY,
+				}),
+				ViewerProtocolPolicy: awscloudfront.ViewerProtocolPolicy_REDIRECT_TO_HTTPS,
+			},
+		})
+	})
+	if err != nil {
+		t.Fatalf("the forbidden shape must synthesize in raw CDK: %v", err)
+	}
+	config := protectedDistributionConfig(t, raw)
+	origins := protectedOriginDomains(t, config)
+	if len(origins) != 1 || !strings.Contains(origins[0], "execute-api") {
+		t.Fatalf("raw CDK must synthesize the execute-api origin this rule refuses, got %v", origins)
+	}
+
+	_, err = synthProtected(t, func(stack awscdk.Stack) {
+		protectedBuildHttp(stack, func(props *AppTheoryProtectedPublicApiProps) {
+			props.OriginDomainName = jsii.String("a1b2c3d4e5.execute-api.us-east-1.amazonaws.com")
+		})
+	})
+	if err == nil || !strings.Contains(err.Error(), "rule 2") {
+		t.Fatalf("the construct must refuse the same shape by name, got %v", err)
+	}
+
+	// Rule 3: a REGIONAL-scope ACL on a distribution.
+	rawRegional, err := synthProtected(t, func(stack awscdk.Stack) {
+		acl := awswafv2.NewCfnWebACL(stack, jsii.String("RawRegionalAcl"), &awswafv2.CfnWebACLProps{
+			Scope:         jsii.String("REGIONAL"),
+			DefaultAction: &awswafv2.CfnWebACL_DefaultActionProperty{Allow: &awswafv2.CfnWebACL_AllowActionProperty{}},
+			VisibilityConfig: &awswafv2.CfnWebACL_VisibilityConfigProperty{
+				CloudWatchMetricsEnabled: jsii.Bool(true),
+				MetricName:               jsii.String("raw"),
+				SampledRequestsEnabled:   jsii.Bool(true),
+			},
+		})
+		awscloudfront.NewDistribution(stack, jsii.String("RawDistribution"), &awscloudfront.DistributionProps{
+			DefaultBehavior: &awscloudfront.BehaviorOptions{
+				Origin:               awscloudfrontorigins.NewHttpOrigin(jsii.String(protectedOriginDomain), nil),
+				ViewerProtocolPolicy: awscloudfront.ViewerProtocolPolicy_REDIRECT_TO_HTTPS,
+			},
+			WebAclId: acl.AttrArn(),
+		})
+	})
+	if err != nil {
+		t.Fatalf("the forbidden shape must synthesize in raw CDK: %v", err)
+	}
+	if len(protectedResourcesWithScope(rawRegional, "CLOUDFRONT")) != 0 {
+		t.Fatalf("the raw shape's ACL must be REGIONAL-scope, which a distribution must not carry")
+	}
+
+	_, err = synthProtected(t, func(stack awscdk.Stack) {
+		protectedBuildHttp(stack, func(props *AppTheoryProtectedPublicApiProps) {
+			props.EdgeWebAclArn = jsii.String("arn:aws:wafv2:us-east-1:111111111111:regional/webacl/example/11111111-2222-3333-4444-555555555555")
+		})
+	})
+	if err == nil || !strings.Contains(err.Error(), "rule 3") {
+		t.Fatalf("the construct must refuse the same shape by name, got %v", err)
 	}
 }

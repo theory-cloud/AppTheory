@@ -27678,6 +27678,22 @@
         {
           "abstract": true,
           "docs": {
+            "remarks": "Every baseline rule carries one, and a control asserts it: a rule with no\nrecord is a rule someone invented, not one the evidence requires.",
+            "summary": "The record this rule comes from: the M2 evidence that names or observes it."
+          },
+          "immutable": true,
+          "locationInModule": {
+            "filename": "lib/protected-public-api-rules.ts",
+            "line": 103
+          },
+          "name": "sourceRecord",
+          "type": {
+            "primitive": "string"
+          }
+        },
+        {
+          "abstract": true,
+          "docs": {
             "summary": "Managed rule group rules overridden to count."
           },
           "immutable": true,
@@ -27740,7 +27756,7 @@
       "kind": "enum",
       "locationInModule": {
         "filename": "lib/protected-public-api.ts",
-        "line": 26
+        "line": 30
       },
       "members": [
         {
@@ -27770,7 +27786,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/protected-public-api-rules.ts",
-        "line": 106
+        "line": 114
       },
       "name": "AppTheoryProtectedApiLegitimateJourneyBudget",
       "properties": [
@@ -27782,9 +27798,55 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api-rules.ts",
-            "line": 115
+            "line": 123
           },
           "name": "requestsPerWindowPerIp",
+          "type": {
+            "primitive": "number"
+          }
+        },
+        {
+          "abstract": true,
+          "docs": {
+            "summary": "The record this budget comes from."
+          },
+          "immutable": true,
+          "locationInModule": {
+            "filename": "lib/protected-public-api-rules.ts",
+            "line": 144
+          },
+          "name": "sourceRecord",
+          "type": {
+            "primitive": "string"
+          }
+        },
+        {
+          "abstract": true,
+          "docs": {
+            "summary": "The stage's burst bound beside `stageThrottlingRatePerSecond`."
+          },
+          "immutable": true,
+          "locationInModule": {
+            "filename": "lib/protected-public-api-rules.ts",
+            "line": 140
+          },
+          "name": "stageThrottlingBurst",
+          "type": {
+            "primitive": "number"
+          }
+        },
+        {
+          "abstract": true,
+          "docs": {
+            "remarks": "The M2 record puts this bound on the stage — \"the request-rate bound on the\ncontrol plane's own entry is the stage's throttling setting rather than a\nWebACL rule\" — because AWS WAFv2 cannot associate with an API Gateway v2\nHTTP API stage. The stage belongs to the application, so the construct does\nnot impose it; it is recorded here so the budget is read in one place and an\napplication that sets its stage throttle reads the same figure the evidence\ndoes.",
+            "summary": "The other half of the recorded budget: the API stage's own request-rate bound, in requests per second, as the M2 record encodes it."
+          },
+          "immutable": true,
+          "locationInModule": {
+            "filename": "lib/protected-public-api-rules.ts",
+            "line": 136
+          },
+          "name": "stageThrottlingRatePerSecond",
           "type": {
             "primitive": "number"
           }
@@ -27797,7 +27859,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api-rules.ts",
-            "line": 110
+            "line": 118
           },
           "name": "windowSeconds",
           "type": {
@@ -27968,7 +28030,7 @@
       "initializer": {
         "locationInModule": {
           "filename": "lib/protected-public-api.ts",
-          "line": 233
+          "line": 275
         },
         "parameters": [
           {
@@ -27994,8 +28056,48 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/protected-public-api.ts",
-        "line": 195
+        "line": 199
       },
+      "methods": [
+        {
+          "docs": {
+            "remarks": "Read-only: it is the specification a consumer inherits, not a knob. A\nconsumer that needs different rules grows the baseline through the contract;\nadditions append after it through `props.ruleAdditions`.",
+            "summary": "The M2 rule baseline every protected public API ships, in evaluation order, with the record each rule comes from."
+          },
+          "locationInModule": {
+            "filename": "lib/protected-public-api.ts",
+            "line": 245
+          },
+          "name": "baselineRules",
+          "returns": {
+            "type": {
+              "collection": {
+                "elementtype": {
+                  "fqn": "@theory-cloud/apptheory-cdk.AppTheoryProtectedApiBaselineRule"
+                },
+                "kind": "array"
+              }
+            }
+          },
+          "static": true
+        },
+        {
+          "docs": {
+            "summary": "The legitimate-journey budget the shipped baseline is sized to: the per-IP cap, its window, and the stage throttling figures the M2 record pairs with it."
+          },
+          "locationInModule": {
+            "filename": "lib/protected-public-api.ts",
+            "line": 264
+          },
+          "name": "journeyBudget",
+          "returns": {
+            "type": {
+              "fqn": "@theory-cloud/apptheory-cdk.AppTheoryProtectedApiLegitimateJourneyBudget"
+            }
+          },
+          "static": true
+        }
+      ],
       "name": "AppTheoryProtectedPublicApi",
       "properties": [
         {
@@ -28005,7 +28107,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 199
+            "line": 203
           },
           "name": "distribution",
           "type": {
@@ -28019,7 +28121,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 222
+            "line": 226
           },
           "name": "edgeWebAclArn",
           "type": {
@@ -28033,7 +28135,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 213
+            "line": 217
           },
           "name": "originDomainName",
           "type": {
@@ -28048,7 +28150,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 218
+            "line": 222
           },
           "name": "edgeWebAcl",
           "optional": true,
@@ -28063,7 +28165,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 204
+            "line": 208
           },
           "name": "httpApiDomain",
           "optional": true,
@@ -28079,7 +28181,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 231
+            "line": 235
           },
           "name": "regionalWafAssociation",
           "optional": true,
@@ -28095,7 +28197,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 227
+            "line": 231
           },
           "name": "regionalWebAcl",
           "optional": true,
@@ -28110,7 +28212,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 209
+            "line": 213
           },
           "name": "restApiDomain",
           "optional": true,
@@ -28128,7 +28230,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/protected-public-api.ts",
-        "line": 37
+        "line": 41
       },
       "name": "AppTheoryProtectedPublicApiProps",
       "properties": [
@@ -28141,7 +28243,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 42
+            "line": 46
           },
           "name": "apiKind",
           "type": {
@@ -28157,7 +28259,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 82
+            "line": 86
           },
           "name": "originDomainName",
           "type": {
@@ -28172,7 +28274,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 87
+            "line": 91
           },
           "name": "originHostedZone",
           "type": {
@@ -28187,7 +28289,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 92
+            "line": 96
           },
           "name": "publicDomainNames",
           "type": {
@@ -28208,7 +28310,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 167
+            "line": 171
           },
           "name": "comment",
           "optional": true,
@@ -28226,7 +28328,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 146
+            "line": 150
           },
           "name": "edgeWebAclArn",
           "optional": true,
@@ -28243,7 +28345,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 52
+            "line": 56
           },
           "name": "httpApi",
           "optional": true,
@@ -28260,7 +28362,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 58
+            "line": 62
           },
           "name": "httpStage",
           "optional": true,
@@ -28277,7 +28379,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 161
+            "line": 165
           },
           "name": "namePrefix",
           "optional": true,
@@ -28294,7 +28396,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 107
+            "line": 111
           },
           "name": "originCertificate",
           "optional": true,
@@ -28311,7 +28413,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 98
+            "line": 102
           },
           "name": "publicHostedZone",
           "optional": true,
@@ -28329,7 +28431,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 133
+            "line": 137
           },
           "name": "regionalWaf",
           "optional": true,
@@ -28346,7 +28448,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 67
+            "line": 71
           },
           "name": "restApi",
           "optional": true,
@@ -28363,7 +28465,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 73
+            "line": 77
           },
           "name": "restStage",
           "optional": true,
@@ -28380,7 +28482,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 155
+            "line": 159
           },
           "name": "ruleAdditions",
           "optional": true,
@@ -28402,7 +28504,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 117
+            "line": 121
           },
           "name": "viewerCertificate",
           "optional": true,
@@ -37337,5 +37439,5 @@
     }
   },
   "version": "7.11.0",
-  "fingerprint": "S7FoOb8Z2rDSOApPmt5SfhePkXwE5TRQ7KkBYSyyeUA="
+  "fingerprint": "p+QtHo2Nkv02XXQLNq2E1KgJKdSbFnWdSqzp9vLreeY="
 }

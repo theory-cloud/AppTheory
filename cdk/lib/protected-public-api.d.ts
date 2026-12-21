@@ -5,7 +5,7 @@ import * as cloudfront from "aws-cdk-lib/aws-cloudfront";
 import * as route53 from "aws-cdk-lib/aws-route53";
 import * as wafv2 from "aws-cdk-lib/aws-wafv2";
 import { Construct } from "constructs";
-import { AppTheoryProtectedApiRuleAddition } from "./protected-public-api-rules";
+import { AppTheoryProtectedApiBaselineRule, AppTheoryProtectedApiLegitimateJourneyBudget, AppTheoryProtectedApiRuleAddition } from "./protected-public-api-rules";
 /**
  * Which API Gateway API the protected public API fronts.
  */
@@ -198,10 +198,25 @@ export declare class AppTheoryProtectedPublicApi extends Construct {
      * The REST API stage's web ACL association. Absent for a `HTTP_API`.
      */
     readonly regionalWafAssociation?: wafv2.CfnWebACLAssociation;
+    /**
+     * The M2 rule baseline every protected public API ships, in evaluation order,
+     * with the record each rule comes from.
+     *
+     * Read-only: it is the specification a consumer inherits, not a knob. A
+     * consumer that needs different rules grows the baseline through the contract;
+     * additions append after it through `props.ruleAdditions`.
+     */
+    static baselineRules(): AppTheoryProtectedApiBaselineRule[];
+    /**
+     * The legitimate-journey budget the shipped baseline is sized to: the per-IP
+     * cap, its window, and the stage throttling figures the M2 record pairs with
+     * it.
+     */
+    static journeyBudget(): AppTheoryProtectedApiLegitimateJourneyBudget;
     constructor(scope: Construct, id: string, props: AppTheoryProtectedPublicApiProps);
 }
 /**
  * The legitimate-journey budget the shipped baseline is sized to, re-exported
  * so a consumer can read the cap it inherits.
  */
-export declare const APP_THEORY_PROTECTED_API_BUDGET: import("./protected-public-api-rules").AppTheoryProtectedApiLegitimateJourneyBudget;
+export declare const APP_THEORY_PROTECTED_API_BUDGET: AppTheoryProtectedApiLegitimateJourneyBudget;

@@ -11,10 +11,14 @@ import { Construct } from "constructs";
 
 import { AppTheoryApiDomain } from "./api-domain";
 import { AppTheoryCertificate } from "./certificate";
+import { attachProtectedApiDecisionLog } from "./private/protected-api-decision-log";
 import { restApiStageArn } from "./private/rest-api-waf";
 import { RECOMMENDED_CLOUD_FRONT_SECURITY_POLICY, RECOMMENDED_HTTP_API_SECURITY_POLICY } from "./private/secure-defaults";
 import {
   APP_THEORY_PROTECTED_API_JOURNEY_BUDGET,
+  APP_THEORY_PROTECTED_API_RULE_BASELINE,
+  AppTheoryProtectedApiBaselineRule,
+  AppTheoryProtectedApiLegitimateJourneyBudget,
   AppTheoryProtectedApiRuleAddition,
   protectedApiWebAclRules,
   sanitizeWafMetricName,
@@ -230,6 +234,44 @@ export class AppTheoryProtectedPublicApi extends Construct {
    */
   public readonly regionalWafAssociation?: wafv2.CfnWebACLAssociation;
 
+  /**
+   * The M2 rule baseline every protected public API ships, in evaluation order,
+   * with the record each rule comes from.
+   *
+   * Read-only: it is the specification a consumer inherits, not a knob. A
+   * consumer that needs different rules grows the baseline through the contract;
+   * additions append after it through `props.ruleAdditions`.
+   */
+  public static baselineRules(): AppTheoryProtectedApiBaselineRule[] {
+    // Fresh copies, never the frozen table: the jsii kernel tags the values it
+    // marshals, and a consumer in Go or Python must not be able to edit the
+    // specification it inherits.
+    return APP_THEORY_PROTECTED_API_RULE_BASELINE.map((rule) => ({
+      name: rule.name,
+      priority: rule.priority,
+      managedRuleGroupName: rule.managedRuleGroupName,
+      rateLimitPerIp: rule.rateLimitPerIp,
+      countedRules: rule.countedRules ? [...rule.countedRules] : undefined,
+      sourceRecord: rule.sourceRecord,
+    }));
+  }
+
+  /**
+   * The legitimate-journey budget the shipped baseline is sized to: the per-IP
+   * cap, its window, and the stage throttling figures the M2 record pairs with
+   * it.
+   */
+  public static journeyBudget(): AppTheoryProtectedApiLegitimateJourneyBudget {
+    const budget = APP_THEORY_PROTECTED_API_JOURNEY_BUDGET;
+    return {
+      windowSeconds: budget.windowSeconds,
+      requestsPerWindowPerIp: budget.requestsPerWindowPerIp,
+      stageThrottlingRatePerSecond: budget.stageThrottlingRatePerSecond,
+      stageThrottlingBurst: budget.stageThrottlingBurst,
+      sourceRecord: budget.sourceRecord,
+    };
+  }
+
   constructor(scope: Construct, id: string, props: AppTheoryProtectedPublicApiProps) {
     super(scope, id);
 
@@ -369,6 +411,15 @@ export class AppTheoryProtectedPublicApi extends Construct {
         });
     this.edgeWebAcl = edgeWebAcl;
     this.edgeWebAclArn = props.edgeWebAclArn ?? (edgeWebAcl as wafv2.CfnWebACL).attrArn;
+    if (edgeWebAcl) {
+      // An ACL that refuses a request without a decision log is enforcing and
+      // unreadable. The log is authored with the ACL.
+      attachProtectedApiDecisionLog(this, "EdgeWebAcl", {
+        webAcl: edgeWebAcl,
+        logGroupNameSuffix: `${namePrefix}-edge`,
+        policyNameSuffix: `${namePrefix}-edge`,
+      });
+    }
 
     requireCloudFrontScopeRegion(this, "the edge web ACL");
 
@@ -406,6 +457,11 @@ export class AppTheoryProtectedPublicApi extends Construct {
         visibilityConfig: visibility(`${metricPrefix}regional`),
       });
       this.regionalWebAcl = regionalWebAcl;
+      attachProtectedApiDecisionLog(this, "RegionalWebAcl", {
+        webAcl: regionalWebAcl,
+        logGroupNameSuffix: `${namePrefix}-regional`,
+        policyNameSuffix: `${namePrefix}-regional`,
+      });
       this.regionalWafAssociation = new wafv2.CfnWebACLAssociation(this, "RegionalWebAclAssociation", {
         resourceArn: restApiStageArn(props.restApi as apigw.RestApi, (props.restStage ?? (props.restApi as apigw.RestApi).deploymentStage) as apigw.Stage),
         webAclArn: regionalWebAcl.attrArn,
