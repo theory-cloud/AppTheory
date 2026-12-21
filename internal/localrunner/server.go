@@ -1053,6 +1053,38 @@ func RouteTable(spec *Spec) []string {
 		for _, refusal := range distribution.Refusals {
 			lines = append(lines, "  refused: "+refusal)
 		}
+		lines = append(lines, distributionReportedLines(distribution)...)
+	}
+	return lines
+}
+
+// distributionReportedLines prints what a served distribution uses and the
+// gateway does not emulate. The plan states it beside the distribution it
+// applies to: a distribution that carries a web ACL is served, and the line
+// says WAF is not emulated so a passing request is never read as a WAF
+// decision.
+func distributionReportedLines(distribution *localcloudfront.Distribution) []string {
+	var lines []string
+	for _, reported := range distribution.Reported {
+		lines = append(lines, "  not emulated: "+reported)
+	}
+	defaultBehavior := distribution.DefaultBehavior
+	addBehavior := func(pattern string, behavior *localcloudfront.Behavior) {
+		if behavior == nil {
+			return
+		}
+		for _, reported := range behavior.Reported {
+			lines = append(lines, fmt.Sprintf("  not emulated (%s): %s", pattern, reported))
+		}
+	}
+	addBehavior("*", defaultBehavior)
+	for _, behavior := range distribution.CacheBehaviors {
+		addBehavior(behavior.PathPattern, behavior)
+	}
+	for _, origin := range distribution.Origins {
+		for _, reported := range origin.Reported {
+			lines = append(lines, fmt.Sprintf("  not emulated (origin %s): %s", origin.ID, reported))
+		}
 	}
 	return lines
 }

@@ -55,7 +55,12 @@ var distributionPropertyInventory = map[string]Disposition{
 	"Restrictions":                 Implemented,
 	"Staging":                      Reported,
 	"ViewerCertificate":            Reported,
-	"WebACLId":                     Refused,
+	// WebACLId is reported, not refused: a distribution that carries a web ACL
+	// still has an origin path a lane can exercise, and refusing it left every
+	// protected distribution unserved. The runner serves the distribution and
+	// says in the plan and the evidence that WAF is not emulated — every
+	// request passes.
+	"WebACLId": Reported,
 }
 
 var behaviorPropertyInventory = map[string]Disposition{
@@ -335,6 +340,8 @@ func reportReason(key string) string {
 	switch key {
 	case "Aliases", "ViewerCertificate":
 		return "the local gateway serves plain HTTP on a loopback address with no certificate or alias"
+	case "WebACLId":
+		return "WAF is not emulated: the distribution is served with its web ACL recorded, and every request passes the local gateway"
 	case propertyComment:
 		return "metadata only"
 	case "Compress":
@@ -380,8 +387,6 @@ func refusalReason(key string) string {
 	switch key {
 	case "ContinuousDeploymentPolicyId":
 		return "continuous deployment policies are not supported locally"
-	case "WebACLId":
-		return "a WAF web ACL decides which requests are served and is not emulated"
 	case "ForwardedValues":
 		return "legacy ForwardedValues cache policies are not supported; use a cache policy and an origin request policy"
 	case "GrpcConfig":
