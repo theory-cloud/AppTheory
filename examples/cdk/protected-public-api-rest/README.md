@@ -18,6 +18,10 @@ instead of at deploy time. A REST API gets all three:
    associated with the REST stage (`/restapis/…/stages/…`), which is a supported
    regional association target.
 
+The reference for the construct — the three rules, the single-origin decision,
+how a mixed-origin site composes in front of it and where each surface reads the
+shipped baseline — is [`docs/cdk/protected-public-api.md`](../../../docs/cdk/protected-public-api.md).
+
 ## What the stack states
 
 The stack (`lib/protected-public-api-rest-stack.ts`) supplies only the inputs

@@ -4,7 +4,13 @@ import (
 	"encoding/json"
 	"os"
 	"testing"
+
+	apptheory "github.com/theory-cloud/apptheory/cdk-go/apptheorycdk/v7"
 )
+
+// exampleAdditionPriority is the priority the example's own rule addition takes
+// in SynthProtectedHttpApi; the baseline occupies the priorities before it.
+const exampleAdditionPriority = 5.0
 
 type template struct {
 	Resources map[string]struct {
@@ -102,5 +108,46 @@ func TestProtectedShape(t *testing.T) {
 	}
 	if got := len(synthesized.ofType("AWS::WAFv2::WebACLAssociation")); got != 0 {
 		t.Fatalf("an HTTP API stage takes no regional WAFv2 association, got %d", got)
+	}
+}
+
+// TestBaselineIsReadableFromGo is the consumer's reading of the specification
+// the construct ships, from the Go surface. jsii spells a TypeScript static as
+// a package-level function in Go, so the spelling is
+// apptheory.AppTheoryProtectedPublicApi_BaselineRules() and
+// apptheory.AppTheoryProtectedPublicApi_JourneyBudget(), not a method on the
+// struct: a rule addition is sized against the cap the construct publishes
+// rather than against a number restated in a comment.
+func TestBaselineIsReadableFromGo(t *testing.T) {
+	rules := apptheory.AppTheoryProtectedPublicApi_BaselineRules()
+	if rules == nil || len(*rules) == 0 {
+		t.Fatal("the shipped baseline is not readable from Go")
+	}
+	highest := 0.0
+	for _, rule := range *rules {
+		if rule == nil || rule.Priority == nil {
+			t.Fatalf("a baseline rule carries no priority: %+v", rule)
+		}
+		if *rule.Priority > highest {
+			highest = *rule.Priority
+		}
+	}
+
+	budget := apptheory.AppTheoryProtectedPublicApi_JourneyBudget()
+	if budget == nil {
+		t.Fatal("the legitimate-journey budget is not readable from Go")
+	}
+	if budget.RequestsPerWindowPerIp == nil || *budget.RequestsPerWindowPerIp <= 0 {
+		t.Fatalf("the budget carries no per-IP cap: %+v", budget)
+	}
+	if budget.WindowSeconds == nil || *budget.WindowSeconds <= 0 {
+		t.Fatalf("the budget carries no window: %+v", budget)
+	}
+
+	// The example's own rule addition must sort after the baseline: the
+	// construct refuses an addition that claims a baseline priority.
+	if exampleAdditionPriority <= highest {
+		t.Fatalf("the example's rule addition takes priority %v, which is not past the baseline's highest priority %v",
+			exampleAdditionPriority, highest)
 	}
 }

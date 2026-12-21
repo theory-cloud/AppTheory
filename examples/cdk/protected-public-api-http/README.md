@@ -18,6 +18,10 @@ instead of at deploy time. An HTTP API gets the first two of them and no third:
    Gateway v2 HTTP API stage is not a supported WAFv2 regional association
    target, so no code path of the construct can produce one.
 
+The reference for the construct — the three rules, the single-origin decision,
+how a mixed-origin site composes in front of it and where each surface reads the
+shipped baseline — is [`docs/cdk/protected-public-api.md`](../../../docs/cdk/protected-public-api.md).
+
 ## What the stack states
 
 The stack (`lib/protected-public-api-http-stack.ts`) supplies only the inputs
@@ -33,6 +37,12 @@ whose `SynthProtectedHttpApi` builds the stack and synthesizes it, and whose tes
 asserts the protected shape on the synthesized template — the default endpoint
 off, the API custom domain as the distribution origin, the `CLOUDFRONT`-scope
 ACL, and no `REGIONAL`-scope ACL and no web ACL association anywhere.
+
+The Go test also reads the specification the construct ships from the Go
+surface: `apptheory.AppTheoryProtectedPublicApi_BaselineRules()` and
+`apptheory.AppTheoryProtectedPublicApi_JourneyBudget()` — jsii spells a
+TypeScript static as a package-level function in Go — and asserts the example's
+own rule addition sorts after the baseline.
 
 It is a Go test module, not a Go CDK app, because the examples harness has no row
 that runs a Go CDK application; the TypeScript half of the example runs in the
