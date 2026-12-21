@@ -569,3 +569,62 @@ func TestProtectedPublicApiRefusesRegionalWafOnAppTheoryHttpApiAlone(t *testing.
 		t.Fatalf("the API construct must name its refusal, got: %s", err.Error())
 	}
 }
+
+// TestProtectedPublicApiParityTemplate emits the template this surface
+// synthesizes for the parity fixture's canonical inputs, so the TypeScript
+// surface and the Go surface can be compared on the same inputs
+// (cdk/test/protected-public-api-parity.test.cjs).
+//
+// It writes nothing unless APPTHEORY_PROTECTED_API_PARITY_OUT names a path: the
+// fixture sets it, an ordinary `go test ./...` leaves the test a no-op that only
+// proves the stack still synthesizes.
+func TestProtectedPublicApiParityTemplate(t *testing.T) {
+	out := os.Getenv("APPTHEORY_PROTECTED_API_PARITY_OUT")
+	outdir := t.TempDir()
+	app := awscdk.NewApp(&awscdk.AppProps{Outdir: jsii.String(outdir)})
+	stack := awscdk.NewStack(app, jsii.String("Stack"), &awscdk.StackProps{
+		Env: &awscdk.Environment{Account: jsii.String(protectedAccount), Region: jsii.String(protectedSynthRegion)},
+	})
+	zone := protectedTestZone(stack)
+	handler := awslambda.NewFunction(stack, jsii.String("Handler"), &awslambda.FunctionProps{
+		Code:    awslambda.Code_FromInline(jsii.String(testHandlerInline)),
+		Handler: jsii.String(testHandlerFileHandler),
+		Runtime: awslambda.Runtime_NODEJS_24_X(),
+	})
+	api := NewAppTheoryHttpApi(stack, jsii.String("Api"), &AppTheoryHttpApiProps{Handler: handler})
+	NewAppTheoryProtectedPublicApi(stack, jsii.String("Protected"), &AppTheoryProtectedPublicApiProps{
+		ApiKind:           AppTheoryProtectedApiKind_HTTP_API,
+		HttpApi:           api.Api(),
+		HttpStage:         api.Stage(),
+		OriginDomainName:  jsii.String(protectedOriginDomain),
+		OriginHostedZone:  zone,
+		PublicDomainNames: &[]*string{jsii.String(protectedPublicDomain)},
+		OriginCertificate: awscertificatemanager.Certificate_FromCertificateArn(stack, jsii.String("OriginCertificate"), jsii.String(testOriginCertificate)),
+		ViewerCertificate: awscertificatemanager.Certificate_FromCertificateArn(stack, jsii.String("ViewerCertificate"), jsii.String(testViewerCertificate)),
+		NamePrefix:        jsii.String("example"),
+		RuleAdditions: &[]*AppTheoryProtectedApiRuleAddition{
+			{
+				Name:                 jsii.String("ApplicationBotControl"),
+				Priority:             jsii.Number(5),
+				ManagedRuleGroupName: jsii.String("AWSManagedRulesBotControlRuleSet"),
+				Action:               AppTheoryProtectedApiRuleAction_COUNT,
+			},
+			{
+				Name:           jsii.String("ApplicationRateCap"),
+				Priority:       jsii.Number(6),
+				RateLimitPerIp: jsii.Number(5000),
+			},
+		},
+	})
+	app.Synth(nil)
+	if out == "" {
+		return
+	}
+	data, err := os.ReadFile(filepath.Join(outdir, "Stack.template.json"))
+	if err != nil {
+		t.Fatalf("read synthesized template: %v", err)
+	}
+	if err := os.WriteFile(out, data, 0o600); err != nil {
+		t.Fatalf("write parity template: %v", err)
+	}
+}

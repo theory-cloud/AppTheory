@@ -151,6 +151,22 @@ new AppTheoryHttpApi(stack, "Api", { handler: fn, apiName: "my-api" });
   `/restapis/{apiId}/stages/{stageName}` ARN shape. `AppTheoryHttpApi` and
   top-level `AppTheoryApp` fail closed if `waf` is supplied because API Gateway
   v2 HTTP API `/apis/...` stages are not supported WAFv2 association targets.
+- `AppTheoryProtectedPublicApi` is the one path to a public API behind
+  CloudFront with WAF: it sets `DisableExecuteApiEndpoint: true` on the API,
+  creates the API Gateway custom domain, the CloudFront distribution whose
+  origin is that custom domain, and the web ACLs AWS accepts. Three shapes are
+  refused at synthesis by name: a regional WAF association on an API Gateway v2
+  HTTP API (`props.regionalWaf` with `HTTP_API`), an origin that is a raw
+  `execute-api` host — the API custom domain is the origin — and a
+  REGIONAL-scope ACL ARN on a CloudFront distribution. A REST API additionally
+  gets a REGIONAL-scope ACL and its stage association, and `props.regionalWaf =
+  false` on a REST API is refused rather than silently dropping it. Rule
+  additions append after the shipped M2 baseline and cannot rename, re-prioritise
+  or remove a baseline rule, nor tighten the per-IP cap below the
+  legitimate-journey budget (`APP_THEORY_PROTECTED_API_JOURNEY_BUDGET`: 2000
+  requests per IP per five-minute window, the M2 edge ACL as built and observed).
+  A CloudFront viewer certificate lives in `us-east-1`, so a stack in any other
+  region must supply `viewerCertificate`.
 - `AppTheoryObservability` alarms query the runtime EMF schema with CloudWatch
   Metrics Insights over dimensions `service`, `method`, `path`, `status`,
   `tenant_id`, and `error_code`; dashboards retain SEARCH widgets for
