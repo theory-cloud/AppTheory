@@ -29,6 +29,56 @@ synthesis by name rather than at deploy time:
 3. **A CloudFront distribution takes a `CLOUDFRONT`-scope web ACL.** A regional
    ARN supplied as `props.edgeWebAclArn` is refused.
 
+## The default-endpoint posture is the template property, proved once
+
+`DisableExecuteApiEndpoint` is one CloudFormation property, and there are two
+writes that set it:
+
+- the **typed L1 property** (`cfnApi.disableExecuteApiEndpoint = true`), which
+  `AppTheoryMcpServer` writes on the API it constructs; and
+- a **raw property override** (`addPropertyOverride("DisableExecuteApiEndpoint",
+  true)`), which this construct writes, because the API it protects was
+  constructed — and its L1 built — before this construct ran.
+
+Both writes reach the same template property. A proof that reads only the typed
+field therefore proves a writing path rather than the posture: it refuses a
+stack whose template is right and accepts one whose template is wrong (a typed
+`true` undone by a later override). `AppTheoryMcpServer`'s attach-mode
+`originReachability: DISABLED` proof, its owned-mode proofs and this construct's
+own synthesis proof all read the property through one reader,
+`cdk/lib/private/api-default-endpoint-posture.ts`, which resolves what the
+emitted template will carry — CDK's own precedence, so an override wins over the
+typed value and a deletion override deletes the property instead of falling back
+to it. Nothing but the literal `true` satisfies any of them; a token does not.
+
+The consequence for a consumer is the point of the construct: an application
+composing `AppTheoryMcpServer` in attach mode with `AppTheoryProtectedPublicApi`
+sets nothing of its own. The construct establishes the posture, the MCP server's
+attach-mode proof recognises it, and a stack that re-opens the default endpoint
+fails synthesis by name — the construct refuses it too, because its promise is a
+property of the emitted template, not of the line that wrote it.
+
+`cdk/test/mcp-origin-reachability.test.cjs` is the control on the TypeScript
+surface, `cdk-go/apptheorycdk/protected_public_api_composition_test.go`
+(`TestProtectedPublicApiComposesWithAnAttachedMcpServer`) on Go and
+`cdk/test-python/protected_public_api_bindings_test.py` on Python: the
+composition synthesises with no consumer setter, and the same composition with
+the default endpoint reachable is still refused.
+
+## The rate cap's evaluation window is stated, not inherited
+
+The per-IP cap is a count per evaluation window, and the window is a property of
+the **rate-based statement** — `EvaluationWindowSec` — not of the web ACL. Left
+unset the statement takes the WAFv2 default, 300 seconds, which happens to be
+the window `JourneyBudget().windowSeconds` publishes; the construct therefore
+states it explicitly, on every rate-based statement it authors (the baseline's
+`RateLimitPerIp` and any rate-based `props.ruleAdditions`), from the journey
+budget itself. A reader of the template sees the window the cap was sized to, and
+a change of the AWS default cannot silently re-read the budget.
+
+The contract fixtures carry it as
+`rate_evaluation_window_sec_by_scope`, read in all three surfaces.
+
 ## The shape it builds: one origin, on purpose
 
 The distribution the construct builds has **one origin**: the API custom domain
