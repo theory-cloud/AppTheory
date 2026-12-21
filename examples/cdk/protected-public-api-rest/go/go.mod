@@ -1,4 +1,4 @@
-module github.com/theory-cloud/apptheory/examples/cdk/protected-public-api-rest/go
+module example/protected-public-api-rest
 
 go 1.26.0
 
