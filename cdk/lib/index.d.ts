@@ -11,6 +11,8 @@ export * from "./hosted-zone";
 export * from "./certificate";
 export * from "./api-domain";
 export * from "./regional-waf";
+export * from "./protected-public-api-rules";
+export * from "./protected-public-api";
 export * from "./codebuild-job-runner";
 export * from "./kms-key";
 export * from "./enhanced-security";

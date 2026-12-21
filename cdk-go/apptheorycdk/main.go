@@ -1207,6 +1207,60 @@ func init() {
 		reflect.TypeOf((*AppTheoryPhysicalName)(nil)).Elem(),
 	)
 	_jsii_.RegisterStruct(
+		"@theory-cloud/apptheory-cdk.AppTheoryProtectedApiBaselineRule",
+		reflect.TypeOf((*AppTheoryProtectedApiBaselineRule)(nil)).Elem(),
+	)
+	_jsii_.RegisterEnum(
+		"@theory-cloud/apptheory-cdk.AppTheoryProtectedApiKind",
+		reflect.TypeOf((*AppTheoryProtectedApiKind)(nil)).Elem(),
+		map[string]interface{}{
+			"HTTP_API": AppTheoryProtectedApiKind_HTTP_API,
+			"REST_API": AppTheoryProtectedApiKind_REST_API,
+		},
+	)
+	_jsii_.RegisterStruct(
+		"@theory-cloud/apptheory-cdk.AppTheoryProtectedApiLegitimateJourneyBudget",
+		reflect.TypeOf((*AppTheoryProtectedApiLegitimateJourneyBudget)(nil)).Elem(),
+	)
+	_jsii_.RegisterEnum(
+		"@theory-cloud/apptheory-cdk.AppTheoryProtectedApiRuleAction",
+		reflect.TypeOf((*AppTheoryProtectedApiRuleAction)(nil)).Elem(),
+		map[string]interface{}{
+			"BLOCK": AppTheoryProtectedApiRuleAction_BLOCK,
+			"COUNT": AppTheoryProtectedApiRuleAction_COUNT,
+		},
+	)
+	_jsii_.RegisterStruct(
+		"@theory-cloud/apptheory-cdk.AppTheoryProtectedApiRuleAddition",
+		reflect.TypeOf((*AppTheoryProtectedApiRuleAddition)(nil)).Elem(),
+	)
+	_jsii_.RegisterClass(
+		"@theory-cloud/apptheory-cdk.AppTheoryProtectedPublicApi",
+		reflect.TypeOf((*AppTheoryProtectedPublicApi)(nil)).Elem(),
+		[]_jsii_.Member{
+			_jsii_.MemberProperty{JsiiProperty: "distribution", GoGetter: "Distribution"},
+			_jsii_.MemberProperty{JsiiProperty: "edgeWebAcl", GoGetter: "EdgeWebAcl"},
+			_jsii_.MemberProperty{JsiiProperty: "edgeWebAclArn", GoGetter: "EdgeWebAclArn"},
+			_jsii_.MemberProperty{JsiiProperty: "httpApiDomain", GoGetter: "HttpApiDomain"},
+			_jsii_.MemberProperty{JsiiProperty: "node", GoGetter: "Node"},
+			_jsii_.MemberProperty{JsiiProperty: "originDomainName", GoGetter: "OriginDomainName"},
+			_jsii_.MemberProperty{JsiiProperty: "regionalWafAssociation", GoGetter: "RegionalWafAssociation"},
+			_jsii_.MemberProperty{JsiiProperty: "regionalWebAcl", GoGetter: "RegionalWebAcl"},
+			_jsii_.MemberProperty{JsiiProperty: "restApiDomain", GoGetter: "RestApiDomain"},
+			_jsii_.MemberMethod{JsiiMethod: "toString", GoMethod: "ToString"},
+			_jsii_.MemberMethod{JsiiMethod: "with", GoMethod: "With"},
+		},
+		func() interface{} {
+			j := jsiiProxy_AppTheoryProtectedPublicApi{}
+			_jsii_.InitJsiiProxy(&j.Type__constructsConstruct)
+			return &j
+		},
+	)
+	_jsii_.RegisterStruct(
+		"@theory-cloud/apptheory-cdk.AppTheoryProtectedPublicApiProps",
+		reflect.TypeOf((*AppTheoryProtectedPublicApiProps)(nil)).Elem(),
+	)
+	_jsii_.RegisterStruct(
 		"@theory-cloud/apptheory-cdk.AppTheoryPythonAppProps",
 		reflect.TypeOf((*AppTheoryPythonAppProps)(nil)).Elem(),
 	)

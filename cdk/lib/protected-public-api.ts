@@ -1,0 +1,538 @@
+import { Stack, Token } from "aws-cdk-lib";
+import * as acm from "aws-cdk-lib/aws-certificatemanager";
+import * as apigw from "aws-cdk-lib/aws-apigateway";
+import * as apigwv2 from "aws-cdk-lib/aws-apigatewayv2";
+import * as cloudfront from "aws-cdk-lib/aws-cloudfront";
+import * as origins from "aws-cdk-lib/aws-cloudfront-origins";
+import * as route53 from "aws-cdk-lib/aws-route53";
+import * as route53targets from "aws-cdk-lib/aws-route53-targets";
+import * as wafv2 from "aws-cdk-lib/aws-wafv2";
+import { Construct } from "constructs";
+
+import { AppTheoryApiDomain } from "./api-domain";
+import { AppTheoryCertificate } from "./certificate";
+import { restApiStageArn } from "./private/rest-api-waf";
+import { RECOMMENDED_CLOUD_FRONT_SECURITY_POLICY, RECOMMENDED_HTTP_API_SECURITY_POLICY } from "./private/secure-defaults";
+import {
+  APP_THEORY_PROTECTED_API_JOURNEY_BUDGET,
+  AppTheoryProtectedApiRuleAddition,
+  protectedApiWebAclRules,
+  sanitizeWafMetricName,
+} from "./protected-public-api-rules";
+
+/**
+ * Which API Gateway API the protected public API fronts.
+ */
+export enum AppTheoryProtectedApiKind {
+  /**
+   * An API Gateway v2 HTTP API.
+   */
+  HTTP_API = "HTTP_API",
+  /**
+   * An API Gateway v1 REST API.
+   */
+  REST_API = "REST_API",
+}
+
+export interface AppTheoryProtectedPublicApiProps {
+  /**
+   * Which API this construct protects. Required: the two kinds take different
+   * AWS shapes, so an unstated kind cannot be inferred safely.
+   */
+  readonly apiKind: AppTheoryProtectedApiKind;
+
+  /**
+   * The HTTP API (API Gateway v2) to protect. Required when `apiKind` is
+   * `HTTP_API`.
+   *
+   * The construct sets `DisableExecuteApiEndpoint: true` on the API's
+   * `AWS::ApiGatewayV2::Api`, so the API's `execute-api` default endpoint is
+   * off and the API answers only its custom domain.
+   */
+  readonly httpApi?: apigwv2.IHttpApi;
+
+  /**
+   * The HTTP API stage the custom-domain mapping targets.
+   * @default the HTTP API's default stage
+   */
+  readonly httpStage?: apigwv2.IStage;
+
+  /**
+   * The REST API (API Gateway v1) to protect. Required when `apiKind` is
+   * `REST_API`.
+   *
+   * The construct sets `DisableExecuteApiEndpoint: true` on the API's
+   * `AWS::ApiGateway::RestApi`.
+   */
+  readonly restApi?: apigw.RestApi;
+
+  /**
+   * The REST API stage the base-path mapping targets.
+   * @default the REST API's deployment stage
+   */
+  readonly restStage?: apigw.Stage;
+
+  /**
+   * The API Gateway custom domain name — and the CloudFront origin host.
+   *
+   * This is the name the API answers on and the name CloudFront calls. It must
+   * be a domain the consumer controls; a raw `execute-api` host is refused at
+   * synthesis.
+   */
+  readonly originDomainName: string;
+
+  /**
+   * The hosted zone that holds the origin domain's record onto API Gateway.
+   */
+  readonly originHostedZone: route53.IHostedZone;
+
+  /**
+   * The public domain names viewers use — the distribution's aliases.
+   */
+  readonly publicDomainNames: string[];
+
+  /**
+   * The hosted zone that holds the public aliases.
+   * @default props.originHostedZone
+   */
+  readonly publicHostedZone?: route53.IHostedZone;
+
+  /**
+   * The regional certificate the API custom domain presents, covering
+   * `originDomainName`.
+   *
+   * @default the construct creates one and validates it by DNS in
+   * `props.originHostedZone`
+   */
+  readonly originCertificate?: acm.ICertificate;
+
+  /**
+   * The `us-east-1` certificate the distribution presents to viewers, covering
+   * `props.publicDomainNames`.
+   *
+   * @default the construct creates one when the stack synthesizes for
+   * `us-east-1`; a stack in any other region must supply it, because a
+   * CloudFront viewer certificate lives in `us-east-1`
+   */
+  readonly viewerCertificate?: acm.ICertificate;
+
+  /**
+   * Whether the construct associates a REGIONAL-scope web ACL with the API
+   * Gateway stage.
+   *
+   * For `REST_API` the answer is the shape: the construct creates the
+   * REGIONAL-scope ACL from the shipped baseline and associates it with the
+   * REST stage, and `false` is refused.
+   *
+   * For `HTTP_API` any truthy value is refused at synthesis: an API Gateway v2
+   * HTTP API stage is not a supported regional WAFv2 association target, so no
+   * code path of this construct can produce that association.
+   *
+   * @default true
+   */
+  readonly regionalWaf?: boolean;
+
+  /**
+   * An existing CLOUDFRONT-scope web ACL ARN to attach to the distribution.
+   *
+   * A REGIONAL-scope ARN is refused at synthesis: a CloudFront distribution
+   * takes a CLOUDFRONT-scope ACL. A consumer that supplies an ARN takes
+   * responsibility for its rule set, which is why supplying one is the
+   * consumer's explicit choice and not a default.
+   *
+   * @default the construct creates the CLOUDFRONT-scope ACL from the shipped
+   * baseline
+   */
+  readonly edgeWebAclArn?: string;
+
+  /**
+   * Application-specific rules added on top of the shipped baseline.
+   *
+   * Additions are strictly additive: the baseline cannot be renamed,
+   * re-prioritised, replaced or removed, and an addition cannot tighten the
+   * baseline's per-IP cap below the legitimate-journey budget.
+   */
+  readonly ruleAdditions?: AppTheoryProtectedApiRuleAddition[];
+
+  /**
+   * Prefix for the web ACL names and the metric names this construct authors.
+   * @default "apptheory-protected-public-api"
+   */
+  readonly namePrefix?: string;
+
+  /**
+   * Comment for the CloudFront distribution.
+   * @default "AppTheory protected public API <first public domain>"
+   */
+  readonly comment?: string;
+}
+
+/**
+ * A protected public API: API Gateway behind CloudFront, with the entry point
+ * the platform requires and the web ACLs AWS actually accepts.
+ *
+ * The construct encodes the three AWS rules the 2026-12-17 M2 lab deploy found
+ * the applications re-deriving. Each is a control the construct ships, so a
+ * forbidden shape is refused at synthesis by name instead of at deploy time:
+ *
+ * 1. AWS WAFv2 cannot associate a regional web ACL with an API Gateway HTTP API
+ *    stage. The regional targets are ALB, REST API (`/restapis/…`), AppSync,
+ *    Cognito user pools, App Runner, Verified Access and Amplify. A `REST_API`
+ *    gets a REGIONAL-scope ACL and its stage association; a `HTTP_API` gets
+ *    neither, and no code path here can produce one.
+ * 2. A public API with its default endpoint disabled answers only its API
+ *    Gateway custom domain name, so the CloudFront origin is that custom domain
+ *    — never a raw `execute-api` host, which answers 404 on every route.
+ * 3. A CloudFront distribution takes a CLOUDFRONT-scope ACL; a REST API stage
+ *    takes a REGIONAL-scope one. A regional ARN is refused on the distribution.
+ *
+ * Inputs: the API (HTTP or REST) and its stage, the public domain(s) behind
+ * CloudFront, the origin domain and its hosted zone, the certificate (or the
+ * inputs to make one), and the rule additions.
+ *
+ * Outputs: the distribution, the API custom domain, and the web ACL(s).
+ */
+export class AppTheoryProtectedPublicApi extends Construct {
+  /**
+   * The CloudFront distribution viewers reach.
+   */
+  public readonly distribution: cloudfront.Distribution;
+  /**
+   * The API custom domain, a construct of the API's own kind: an
+   * `AppTheoryApiDomain` for an HTTP API, or the REST API's `IPublicApiDomain`.
+   */
+  public readonly httpApiDomain?: apigwv2.DomainName;
+  /**
+   * The REST API's custom domain (and base-path mapping target), for a
+   * `REST_API`.
+   */
+  public readonly restApiDomain?: apigw.DomainName;
+  /**
+   * The CloudFront origin host: the API custom domain name.
+   */
+  public readonly originDomainName: string;
+  /**
+   * The CLOUDFRONT-scope web ACL attached to the distribution. Absent when the
+   * consumer supplied `edgeWebAclArn`.
+   */
+  public readonly edgeWebAcl?: wafv2.CfnWebACL;
+  /**
+   * The ARN of the CLOUDFRONT-scope web ACL the distribution carries.
+   */
+  public readonly edgeWebAclArn: string;
+  /**
+   * The REGIONAL-scope web ACL for a `REST_API` stage. Absent for a `HTTP_API`,
+   * which has no such association.
+   */
+  public readonly regionalWebAcl?: wafv2.CfnWebACL;
+  /**
+   * The REST API stage's web ACL association. Absent for a `HTTP_API`.
+   */
+  public readonly regionalWafAssociation?: wafv2.CfnWebACLAssociation;
+
+  constructor(scope: Construct, id: string, props: AppTheoryProtectedPublicApiProps) {
+    super(scope, id);
+
+    const kind = props.apiKind;
+    if (kind !== AppTheoryProtectedApiKind.HTTP_API && kind !== AppTheoryProtectedApiKind.REST_API) {
+      throw new Error(
+        `AppTheoryProtectedPublicApi requires props.apiKind to be HTTP_API or REST_API (got ${String(kind)}): the two API kinds take different AWS shapes`,
+      );
+    }
+
+    const originDomainName = requireConsumerDomain(props.originDomainName, "props.originDomainName", "the CloudFront origin");
+    const publicDomainNames = requirePublicDomainNames(props.publicDomainNames, originDomainName);
+    const originHostedZone = props.originHostedZone;
+    if (!originHostedZone) {
+      throw new Error(
+        "AppTheoryProtectedPublicApi requires props.originHostedZone: the origin domain's record onto API Gateway cannot be authored without the zone it lives in",
+      );
+    }
+    const publicHostedZone = props.publicHostedZone ?? originHostedZone;
+
+    // Rule 1, as a control: an API Gateway v2 HTTP API stage has no regional
+    // WAFv2 association target, and a REST API stage's association is the shape.
+    if (kind === AppTheoryProtectedApiKind.HTTP_API && props.regionalWaf) {
+      throw new Error(
+        `AppTheoryProtectedPublicApi refuses props.regionalWaf on apiKind HTTP_API (${originDomainName}): AWS WAFv2 has no regional association target for an API Gateway v2 HTTP API stage — its regional targets are ALB, REST API (/restapis/…), AppSync, Cognito user pools, App Runner, Verified Access and Amplify. Declare the API as REST_API to get the REGIONAL-scope ACL and its stage association, or leave regionalWaf unset for the CLOUDFRONT-scope ACL on the distribution (rule 1)`,
+      );
+    }
+    if (kind === AppTheoryProtectedApiKind.REST_API && props.regionalWaf === false) {
+      throw new Error(
+        `AppTheoryProtectedPublicApi refuses props.regionalWaf = false on apiKind REST_API (${originDomainName}): the REGIONAL-scope ACL and its stage association are part of the protected REST shape, so there is no way to omit them. Add rules through props.ruleAdditions; grow the baseline instead of dropping it`,
+      );
+    }
+
+    // Rule 3, as a control: a CloudFront distribution takes a CLOUDFRONT-scope ACL.
+    if (props.edgeWebAclArn !== undefined) {
+      refuseRegionalEdgeWebAclArn(props.edgeWebAclArn, originDomainName);
+    }
+
+    const namePrefix = String(props.namePrefix ?? "apptheory-protected-public-api").trim() || "apptheory-protected-public-api";
+    const metricPrefix = sanitizeWafMetricName(namePrefix);
+
+    const originCertificate = props.originCertificate
+      ?? new AppTheoryCertificate(this, "OriginCertificate", {
+        domainName: originDomainName,
+        hostedZone: originHostedZone,
+      }).certificate;
+    const viewerCertificate = props.viewerCertificate
+      ?? createViewerCertificate(this, publicDomainNames, publicHostedZone);
+
+    if (kind === AppTheoryProtectedApiKind.HTTP_API) {
+      this.originDomainName = originDomainName;
+      const httpApi = props.httpApi;
+      if (!httpApi) {
+        throw new Error(
+          `AppTheoryProtectedPublicApi requires props.httpApi for apiKind HTTP_API (${originDomainName})`,
+        );
+      }
+      if (props.restApi || props.restStage) {
+        throw new Error(
+          `AppTheoryProtectedPublicApi refuses props.restApi/props.restStage on apiKind HTTP_API (${originDomainName}): one protected public API per construct`,
+        );
+      }
+      const cfnApi = requireDefaultChild(httpApi, "AWS::ApiGatewayV2::Api", "props.httpApi");
+      cfnApi.addPropertyOverride("DisableExecuteApiEndpoint", true);
+      const stage = props.httpStage ?? httpApi.defaultStage;
+      if (!stage) {
+        throw new Error(
+          `AppTheoryProtectedPublicApi requires props.httpStage (${originDomainName}): the HTTP API declares no default stage for the custom-domain mapping`,
+        );
+      }
+      const domain = new AppTheoryApiDomain(this, "ApiDomain", {
+        domainName: originDomainName,
+        certificate: originCertificate,
+        httpApi,
+        stage,
+        hostedZone: originHostedZone,
+        securityPolicy: RECOMMENDED_HTTP_API_SECURITY_POLICY,
+      });
+      this.httpApiDomain = domain.domainName;
+    } else {
+      this.originDomainName = originDomainName;
+      const restApi = props.restApi;
+      if (!restApi) {
+        throw new Error(
+          `AppTheoryProtectedPublicApi requires props.restApi for apiKind REST_API (${originDomainName})`,
+        );
+      }
+      if (props.httpApi || props.httpStage) {
+        throw new Error(
+          `AppTheoryProtectedPublicApi refuses props.httpApi/props.httpStage on apiKind REST_API (${originDomainName}): one protected public API per construct`,
+        );
+      }
+      const cfnApi = requireDefaultChild(restApi, "AWS::ApiGateway::RestApi", "props.restApi");
+      cfnApi.addPropertyOverride("DisableExecuteApiEndpoint", true);
+      const stage = props.restStage ?? restApi.deploymentStage;
+      if (!stage) {
+        throw new Error(
+          `AppTheoryProtectedPublicApi requires props.restStage (${originDomainName}): the REST API declares no deployment stage for the base-path mapping`,
+        );
+      }
+      const domain = new apigw.DomainName(this, "RestApiDomain", {
+        domainName: originDomainName,
+        certificate: originCertificate,
+        endpointType: apigw.EndpointType.REGIONAL,
+        securityPolicy: apigw.SecurityPolicy.TLS_1_2,
+      });
+      new apigw.BasePathMapping(this, "RestBasePathMapping", {
+        domainName: domain,
+        restApi,
+        stage,
+      });
+      new route53.ARecord(this, "OriginRecord", {
+        zone: originHostedZone,
+        recordName: relativeRecordName(originDomainName, originHostedZone),
+        target: route53.RecordTarget.fromAlias(new route53targets.ApiGatewayDomain(domain)),
+      });
+      this.restApiDomain = domain;
+    }
+
+    // Rule 2, as a control: the CloudFront origin is the API custom domain.
+    // The origin host is exactly the name the custom domain above was created
+    // for, and `requireConsumerDomain` has already refused a raw execute-api
+    // host — so no path through this construct can point CloudFront at one.
+    const origin = new origins.HttpOrigin(this.originDomainName, {
+      protocolPolicy: cloudfront.OriginProtocolPolicy.HTTPS_ONLY,
+    });
+
+    // Rule 3: the ACL the distribution carries is CLOUDFRONT-scope.
+    const edgeWebAcl = props.edgeWebAclArn
+      ? undefined
+      : new wafv2.CfnWebACL(this, "EdgeWebAcl", {
+          name: `${namePrefix}-edge`,
+          scope: "CLOUDFRONT",
+          defaultAction: { allow: {} },
+          rules: protectedApiWebAclRules(props.ruleAdditions, `${metricPrefix}edge`),
+          visibilityConfig: visibility(metricPrefix),
+        });
+    this.edgeWebAcl = edgeWebAcl;
+    this.edgeWebAclArn = props.edgeWebAclArn ?? (edgeWebAcl as wafv2.CfnWebACL).attrArn;
+
+    requireCloudFrontScopeRegion(this, "the edge web ACL");
+
+    const distribution = new cloudfront.Distribution(this, "Distribution", {
+      comment: props.comment ?? `AppTheory protected public API ${publicDomainNames[0]}`,
+      defaultBehavior: {
+        origin,
+        viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+        cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
+        originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+        allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
+      },
+      domainNames: publicDomainNames,
+      certificate: viewerCertificate,
+      minimumProtocolVersion: RECOMMENDED_CLOUD_FRONT_SECURITY_POLICY,
+      webAclId: this.edgeWebAclArn,
+    });
+    this.distribution = distribution;
+
+    for (const [index, name] of publicDomainNames.entries()) {
+      const recordName = relativeRecordName(name, publicHostedZone);
+      const target = route53.RecordTarget.fromAlias(new route53targets.CloudFrontTarget(distribution));
+      new route53.ARecord(this, `PublicAliasRecord${index}`, { zone: publicHostedZone, recordName, target });
+      new route53.AaaaRecord(this, `PublicAliasRecordIpv6${index}`, { zone: publicHostedZone, recordName, target });
+    }
+
+    if (kind === AppTheoryProtectedApiKind.REST_API) {
+      // Rule 3: the REST stage takes a REGIONAL-scope ACL and its association,
+      // built from the same shipped baseline.
+      const regionalWebAcl = new wafv2.CfnWebACL(this, "RegionalWebAcl", {
+        name: `${namePrefix}-regional`,
+        scope: "REGIONAL",
+        defaultAction: { allow: {} },
+        rules: protectedApiWebAclRules(props.ruleAdditions, `${metricPrefix}regional`),
+        visibilityConfig: visibility(`${metricPrefix}regional`),
+      });
+      this.regionalWebAcl = regionalWebAcl;
+      this.regionalWafAssociation = new wafv2.CfnWebACLAssociation(this, "RegionalWebAclAssociation", {
+        resourceArn: restApiStageArn(props.restApi as apigw.RestApi, (props.restStage ?? (props.restApi as apigw.RestApi).deploymentStage) as apigw.Stage),
+        webAclArn: regionalWebAcl.attrArn,
+      });
+    }
+  }
+}
+
+/**
+ * The legitimate-journey budget the shipped baseline is sized to, re-exported
+ * so a consumer can read the cap it inherits.
+ */
+export const APP_THEORY_PROTECTED_API_BUDGET = APP_THEORY_PROTECTED_API_JOURNEY_BUDGET;
+
+function visibility(metricName: string): wafv2.CfnWebACL.VisibilityConfigProperty {
+  return {
+    cloudWatchMetricsEnabled: true,
+    metricName: sanitizeWafMetricName(metricName),
+    sampledRequestsEnabled: true,
+  };
+}
+
+function requireConsumerDomain(input: string, prop: string, role: string): string {
+  const domain = String(input ?? "").trim().replace(/\.$/, "");
+  if (!domain) {
+    throw new Error(`AppTheoryProtectedPublicApi requires ${prop}: ${role} has no name`);
+  }
+  if (/\.execute-api\./i.test(domain)) {
+    throw new Error(
+      `AppTheoryProtectedPublicApi refuses ${prop} = '${domain}': a raw execute-api host cannot be ${role} for an API whose default endpoint is disabled — such a host answers 404 on every route, and the origin is the API Gateway custom domain instead (rule 2)`,
+    );
+  }
+  if (/(^|\.)amazonaws\.com$/i.test(domain)) {
+    throw new Error(
+      `AppTheoryProtectedPublicApi refuses ${prop} = '${domain}': ${role} must be a domain the consumer controls, not an AWS-owned hostname`,
+    );
+  }
+  return domain;
+}
+
+function requirePublicDomainNames(input: string[], originDomainName: string): string[] {
+  const names = (input ?? []).map((value) => requireConsumerDomain(value, "props.publicDomainNames", "a public viewer domain"));
+  if (names.length === 0) {
+    throw new Error(
+      "AppTheoryProtectedPublicApi requires props.publicDomainNames: a distribution with no alias answers only its cloudfront.net name, which the edge web ACL does not front the API for",
+    );
+  }
+  const seen = new Set<string>();
+  for (const name of names) {
+    if (name === originDomainName) {
+      throw new Error(
+        `AppTheoryProtectedPublicApi refuses publicDomainNames = '${name}': it is also props.originDomainName, and the public alias and the origin would be the same name`,
+      );
+    }
+    if (seen.has(name)) {
+      throw new Error(`AppTheoryProtectedPublicApi refuses the duplicate public domain '${name}'`);
+    }
+    seen.add(name);
+  }
+  return names;
+}
+
+function refuseRegionalEdgeWebAclArn(arn: string, originDomainName: string): void {
+  const value = String(arn ?? "").trim();
+  if (!value) {
+    throw new Error(
+      `AppTheoryProtectedPublicApi refuses an empty props.edgeWebAclArn (${originDomainName}): omit the prop to have the construct create the CLOUDFRONT-scope ACL`,
+    );
+  }
+  if (/:regional\/webacl\//i.test(value) || /\/regional\//.test(value)) {
+    throw new Error(
+      `AppTheoryProtectedPublicApi refuses props.edgeWebAclArn = '${value}' (${originDomainName}): it is a REGIONAL-scope web ACL, and a CloudFront distribution takes a CLOUDFRONT-scope one (rule 3)`,
+    );
+  }
+  if (!/:global\/webacl\//i.test(value)) {
+    throw new Error(
+      `AppTheoryProtectedPublicApi refuses props.edgeWebAclArn = '${value}' (${originDomainName}): a CloudFront distribution's web ACL ARN carries the CLOUDFRONT-scope '/global/webacl/' segment (rule 3)`,
+    );
+  }
+}
+
+function createViewerCertificate(
+  scope: Construct,
+  publicDomainNames: string[],
+  zone: route53.IHostedZone,
+): acm.ICertificate {
+  const region = Stack.of(scope).region;
+  if (!Token.isUnresolved(region) && String(region) !== "us-east-1") {
+    throw new Error(
+      `AppTheoryProtectedPublicApi requires props.viewerCertificate: this stack synthesizes for ${String(region)}, and a CloudFront viewer certificate lives in us-east-1`,
+    );
+  }
+  return new AppTheoryCertificate(scope, "ViewerCertificate", {
+    domainName: publicDomainNames[0],
+    subjectAlternativeNames: publicDomainNames.length > 1 ? publicDomainNames.slice(1) : undefined,
+    hostedZone: zone,
+  }).certificate;
+}
+
+function requireCloudFrontScopeRegion(scope: Construct, label: string): void {
+  const region = Stack.of(scope).region;
+  if (Token.isUnresolved(region)) return;
+  if (String(region) !== "us-east-1") {
+    throw new Error(
+      `AppTheoryProtectedPublicApi requires ${label} to be authored in us-east-1: a CLOUDFRONT-scope web ACL lives in us-east-1, and this stack synthesizes for ${String(region)}`,
+    );
+  }
+}
+
+function requireDefaultChild(api: unknown, resourceType: string, prop: string): {
+  addPropertyOverride: (propertyPath: string, value: unknown) => unknown;
+} {
+  const child = (api as { node?: { defaultChild?: { cfnResourceType?: string } } })?.node?.defaultChild;
+  if (!child || child.cfnResourceType !== resourceType) {
+    throw new Error(
+      `AppTheoryProtectedPublicApi requires ${prop} to resolve to an ${resourceType}: the default endpoint can only be disabled on that resource, so the construct refuses to synthesize a stage whose direct origin would quietly stay open`,
+    );
+  }
+  return child as unknown as { addPropertyOverride: (propertyPath: string, value: unknown) => unknown };
+}
+
+function relativeRecordName(domainName: string, zone: route53.IHostedZone): string {
+  const fqdn = String(domainName ?? "").trim().replace(/\.$/, "");
+  const zoneName = String(zone.zoneName ?? "").trim().replace(/\.$/, "");
+  if (!zoneName) return fqdn;
+  if (fqdn === zoneName) return "";
+  const suffix = `.${zoneName}`;
+  if (fqdn.endsWith(suffix)) return fqdn.slice(0, -suffix.length);
+  return fqdn;
+}

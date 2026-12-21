@@ -26,6 +26,7 @@ The inventory below is generated from `cdk/lib/index.ts` exports. Run `./scripts
 - `AppTheoryHostedZone` — exported from `cdk/lib/hosted-zone.ts`.
 - `AppTheoryCertificate` — exported from `cdk/lib/certificate.ts`.
 - `AppTheoryApiDomain` — exported from `cdk/lib/api-domain.ts`.
+- `AppTheoryProtectedPublicApi` — exported from `cdk/lib/protected-public-api.ts`.
 - `AppTheoryCodeBuildJobRunner` — exported from `cdk/lib/codebuild-job-runner.ts`.
 - `AppTheoryKmsKey` — exported from `cdk/lib/kms-key.ts`.
 - `AppTheoryEnhancedSecurity` — exported from `cdk/lib/enhanced-security.ts`.
