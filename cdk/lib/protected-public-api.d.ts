@@ -30,8 +30,12 @@ export interface AppTheoryProtectedPublicApiProps {
      * `HTTP_API`.
      *
      * The construct sets `DisableExecuteApiEndpoint: true` on the API's
-     * `AWS::ApiGatewayV2::Api`, so the API's `execute-api` default endpoint is
-     * off and the API answers only its custom domain.
+     * `AWS::ApiGatewayV2::Api` as a property override — the API is already
+     * constructed when the construct runs — and proves the emitted template
+     * carries it at synthesis, so the API's `execute-api` default endpoint is off
+     * and the API answers only its custom domain. `AppTheoryMcpServer`'s
+     * attach-mode `originReachability: DISABLED` proof reads the same emitted
+     * property, so a consumer composes the two with nothing of its own.
      */
     readonly httpApi?: apigwv2.IHttpApi;
     /**
@@ -44,7 +48,8 @@ export interface AppTheoryProtectedPublicApiProps {
      * `REST_API`.
      *
      * The construct sets `DisableExecuteApiEndpoint: true` on the API's
-     * `AWS::ApiGateway::RestApi`.
+     * `AWS::ApiGateway::RestApi` as a property override and proves the emitted
+     * template carries it at synthesis.
      */
     readonly restApi?: apigw.RestApi;
     /**

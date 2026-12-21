@@ -150,6 +150,80 @@ test("HTTP API: the default endpoint is off, the custom domain is the CloudFront
   assert.equal(protectedApi.originDomainName, ORIGIN_DOMAIN);
 });
 
+// ---------------------------------------------------------------------------
+// The posture is proved on the emitted template, and the construct proves it.
+//
+// The construct writes `DisableExecuteApiEndpoint` as a raw property override
+// because the API it protects was constructed before the construct ran. Its
+// promise is a property of the emitted template, so it reads the property back
+// through the same reader `AppTheoryMcpServer`'s attach-mode proof uses, and a
+// later override that reopens the default endpoint fails synthesis by name.
+// ---------------------------------------------------------------------------
+
+test("the construct refuses a later override that reopens the default endpoint, in both API kinds", () => {
+  for (const kind of ["HTTP_API", "REST_API"]) {
+    const { stack } = newStack();
+    const { zone, originCertificate, viewerCertificate } = certificates(stack);
+    const props = {
+      originDomainName: ORIGIN_DOMAIN,
+      originHostedZone: zone,
+      publicDomainNames: [PUBLIC_DOMAIN],
+      originCertificate,
+      viewerCertificate,
+      namePrefix: "example",
+    };
+    let apiResource;
+    if (kind === "HTTP_API") {
+      const api = new apptheory.AppTheoryHttpApi(stack, "Api", { handler: handlerFor(stack) });
+      apiResource = api.api.node.defaultChild;
+      new apptheory.AppTheoryProtectedPublicApi(stack, "Protected", {
+        apiKind: apptheory.AppTheoryProtectedApiKind.HTTP_API,
+        httpApi: api.api,
+        httpStage: api.stage,
+        ...props,
+      });
+    } else {
+      const api = new apptheory.AppTheoryRestApi(stack, "Api", { handler: handlerFor(stack), apiName: "example-rest" });
+      apiResource = api.api.node.defaultChild;
+      new apptheory.AppTheoryProtectedPublicApi(stack, "Protected", {
+        apiKind: apptheory.AppTheoryProtectedApiKind.REST_API,
+        restApi: api.api,
+        ...props,
+      });
+    }
+    apiResource.addPropertyOverride("DisableExecuteApiEndpoint", false);
+
+    assert.throws(
+      () => assertions.Template.fromStack(stack),
+      /AppTheoryProtectedPublicApi requires .* to keep DisableExecuteApiEndpoint=true/,
+      kind,
+    );
+  }
+});
+
+test("the construct refuses a deletion override that removes the posture it established", () => {
+  const { stack } = newStack();
+  const { zone, originCertificate, viewerCertificate } = certificates(stack);
+  const api = new apptheory.AppTheoryHttpApi(stack, "Api", { handler: handlerFor(stack) });
+  new apptheory.AppTheoryProtectedPublicApi(stack, "Protected", {
+    apiKind: apptheory.AppTheoryProtectedApiKind.HTTP_API,
+    httpApi: api.api,
+    httpStage: api.stage,
+    originDomainName: ORIGIN_DOMAIN,
+    originHostedZone: zone,
+    publicDomainNames: [PUBLIC_DOMAIN],
+    originCertificate,
+    viewerCertificate,
+    namePrefix: "example",
+  });
+  api.api.node.defaultChild.addPropertyDeletionOverride("DisableExecuteApiEndpoint");
+
+  assert.throws(
+    () => assertions.Template.fromStack(stack),
+    /to keep DisableExecuteApiEndpoint=true .*is deleted by a property deletion override/,
+  );
+});
+
 test("HTTP API: the origin record points the origin domain at the API Gateway custom domain", () => {
   const { json } = synthHttp();
   const records = resourcesOfType(json, "AWS::Route53::RecordSet");

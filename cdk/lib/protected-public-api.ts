@@ -1,4 +1,5 @@
 import { Stack, Token } from "aws-cdk-lib";
+import type { CfnResource } from "aws-cdk-lib";
 import * as acm from "aws-cdk-lib/aws-certificatemanager";
 import * as apigw from "aws-cdk-lib/aws-apigateway";
 import * as apigwv2 from "aws-cdk-lib/aws-apigatewayv2";
@@ -11,6 +12,11 @@ import { Construct } from "constructs";
 
 import { AppTheoryApiDomain } from "./api-domain";
 import { AppTheoryCertificate } from "./certificate";
+import {
+  API_DEFAULT_ENDPOINT_PROPERTY,
+  apiDefaultEndpointPosture,
+  describeApiDefaultEndpointPosture,
+} from "./private/api-default-endpoint-posture";
 import { attachProtectedApiDecisionLog } from "./private/protected-api-decision-log";
 import { restApiStageArn } from "./private/rest-api-waf";
 import { RECOMMENDED_CLOUD_FRONT_SECURITY_POLICY, RECOMMENDED_HTTP_API_SECURITY_POLICY } from "./private/secure-defaults";
@@ -50,8 +56,12 @@ export interface AppTheoryProtectedPublicApiProps {
    * `HTTP_API`.
    *
    * The construct sets `DisableExecuteApiEndpoint: true` on the API's
-   * `AWS::ApiGatewayV2::Api`, so the API's `execute-api` default endpoint is
-   * off and the API answers only its custom domain.
+   * `AWS::ApiGatewayV2::Api` as a property override — the API is already
+   * constructed when the construct runs — and proves the emitted template
+   * carries it at synthesis, so the API's `execute-api` default endpoint is off
+   * and the API answers only its custom domain. `AppTheoryMcpServer`'s
+   * attach-mode `originReachability: DISABLED` proof reads the same emitted
+   * property, so a consumer composes the two with nothing of its own.
    */
   readonly httpApi?: apigwv2.IHttpApi;
 
@@ -66,7 +76,8 @@ export interface AppTheoryProtectedPublicApiProps {
    * `REST_API`.
    *
    * The construct sets `DisableExecuteApiEndpoint: true` on the API's
-   * `AWS::ApiGateway::RestApi`.
+   * `AWS::ApiGateway::RestApi` as a property override and proves the emitted
+   * template carries it at synthesis.
    */
   readonly restApi?: apigw.RestApi;
 
@@ -335,7 +346,7 @@ export class AppTheoryProtectedPublicApi extends Construct {
         );
       }
       const cfnApi = requireDefaultChild(httpApi, "AWS::ApiGatewayV2::Api", "props.httpApi");
-      cfnApi.addPropertyOverride("DisableExecuteApiEndpoint", true);
+      establishDefaultEndpointPosture(this, cfnApi, originDomainName);
       const stage = props.httpStage ?? httpApi.defaultStage;
       if (!stage) {
         throw new Error(
@@ -365,7 +376,7 @@ export class AppTheoryProtectedPublicApi extends Construct {
         );
       }
       const cfnApi = requireDefaultChild(restApi, "AWS::ApiGateway::RestApi", "props.restApi");
-      cfnApi.addPropertyOverride("DisableExecuteApiEndpoint", true);
+      establishDefaultEndpointPosture(this, cfnApi, originDomainName);
       const stage = props.restStage ?? restApi.deploymentStage;
       if (!stage) {
         throw new Error(
@@ -571,16 +582,49 @@ function requireCloudFrontScopeRegion(scope: Construct, label: string): void {
   }
 }
 
-function requireDefaultChild(api: unknown, resourceType: string, prop: string): {
-  addPropertyOverride: (propertyPath: string, value: unknown) => unknown;
-} {
+function requireDefaultChild(api: unknown, resourceType: string, prop: string): CfnResource {
   const child = (api as { node?: { defaultChild?: { cfnResourceType?: string } } })?.node?.defaultChild;
   if (!child || child.cfnResourceType !== resourceType) {
     throw new Error(
       `AppTheoryProtectedPublicApi requires ${prop} to resolve to an ${resourceType}: the default endpoint can only be disabled on that resource, so the construct refuses to synthesize a stage whose direct origin would quietly stay open`,
     );
   }
-  return child as unknown as { addPropertyOverride: (propertyPath: string, value: unknown) => unknown };
+  return child as CfnResource;
+}
+
+/**
+ * Establish `DisableExecuteApiEndpoint: true` on the API's own CloudFormation
+ * resource, and prove at synthesis that the emitted template still carries it.
+ *
+ * The write is `addPropertyOverride`: the API belongs to the consumer, so it
+ * was constructed — and its L1 built — before this construct ran, which makes
+ * the override the one write that reaches the template regardless of when the
+ * L1 captured its properties. `AppTheoryMcpServer`'s attach-mode proof and this
+ * construct both read the posture back through `apiDefaultEndpointPosture`, so
+ * the proof recognises this write as the posture it is.
+ *
+ * The proof is here as well as in the consumer's own construct because the
+ * construct's promise is a property of the emitted template: a later
+ * `addPropertyDeletionOverride`/`addPropertyOverride` that reopens the default
+ * endpoint fails synthesis by name instead of leaving a "protected" API whose
+ * direct origin answers.
+ */
+function establishDefaultEndpointPosture(
+  scope: Construct,
+  cfnApi: CfnResource,
+  originDomainName: string,
+): void {
+  cfnApi.addPropertyOverride(API_DEFAULT_ENDPOINT_PROPERTY, true);
+  const stack = Stack.of(scope);
+  stack.node.addValidation({
+    validate: () => {
+      const posture = apiDefaultEndpointPosture(scope, cfnApi);
+      if (posture.disabled) return [];
+      return [
+        `AppTheoryProtectedPublicApi requires ${cfnApi.node.path} to keep ${API_DEFAULT_ENDPOINT_PROPERTY}=true (${originDomainName}): ${describeApiDefaultEndpointPosture(posture)}, so the default execute-api endpoint would answer beside the custom domain`,
+      ];
+    },
+  });
 }
 
 function relativeRecordName(domainName: string, zone: route53.IHostedZone): string {

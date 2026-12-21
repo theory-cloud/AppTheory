@@ -40,8 +40,12 @@ type AppTheoryProtectedPublicApiProps struct {
 	// The HTTP API (API Gateway v2) to protect. Required when `apiKind` is `HTTP_API`.
 	//
 	// The construct sets `DisableExecuteApiEndpoint: true` on the API's
-	// `AWS::ApiGatewayV2::Api`, so the API's `execute-api` default endpoint is
-	// off and the API answers only its custom domain.
+	// `AWS::ApiGatewayV2::Api` as a property override — the API is already
+	// constructed when the construct runs — and proves the emitted template
+	// carries it at synthesis, so the API's `execute-api` default endpoint is off
+	// and the API answers only its custom domain. `AppTheoryMcpServer`'s
+	// attach-mode `originReachability: DISABLED` proof reads the same emitted
+	// property, so a consumer composes the two with nothing of its own.
 	HttpApi awsapigatewayv2.IHttpApi `field:"optional" json:"httpApi" yaml:"httpApi"`
 	// The HTTP API stage the custom-domain mapping targets.
 	// Default: the HTTP API's default stage.
@@ -75,7 +79,8 @@ type AppTheoryProtectedPublicApiProps struct {
 	// The REST API (API Gateway v1) to protect. Required when `apiKind` is `REST_API`.
 	//
 	// The construct sets `DisableExecuteApiEndpoint: true` on the API's
-	// `AWS::ApiGateway::RestApi`.
+	// `AWS::ApiGateway::RestApi` as a property override and proves the emitted
+	// template carries it at synthesis.
 	RestApi awsapigateway.RestApi `field:"optional" json:"restApi" yaml:"restApi"`
 	// The REST API stage the base-path mapping targets.
 	// Default: the REST API's deployment stage.

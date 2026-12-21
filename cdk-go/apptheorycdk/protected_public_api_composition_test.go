@@ -5,8 +5,10 @@ import (
 	"testing"
 
 	awscdk "github.com/aws/aws-cdk-go/awscdk/v2"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awsapigatewayv2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awscloudfront"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awscloudfrontorigins"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awslambda"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awswafv2"
 	"github.com/aws/jsii-runtime-go"
 )
@@ -119,5 +121,71 @@ func TestProtectedPublicApiComposesWithASiteDistribution(t *testing.T) {
 	}
 	if associations := protectedResourcesOfType(template, "AWS::WAFv2::WebACLAssociation"); len(associations) != 0 {
 		t.Fatalf("rule 1: an HTTP API composition authors no web ACL association, got %d", len(associations))
+	}
+}
+
+// The second composition the construct exists for: an AppTheoryMcpServer in
+// attach mode on the API this construct protects. The MCP server's attach-mode
+// proof reads the emitted `DisableExecuteApiEndpoint`, not the write that set
+// it, so a consumer composes the two with no setter of its own — the gap the
+// 2026-12-21 TheoryMCP harness hit (`applyDirectOriginPosture`) is closed, and
+// it is closed on the Go surface too.
+//
+// The negative is asserted beside it: with the default endpoint reachable the
+// MCP server's attach-mode proof still refuses.
+//
+// Evidence class: local synth only. No deploy, no AWS call.
+func mcpAttachProps(handler awslambda.IFunction, api awsapigatewayv2.IHttpApi) *AppTheoryMcpServerProps {
+	return &AppTheoryMcpServerProps{
+		Handler:            handler,
+		Api:                api,
+		OriginReachability: AppTheoryMcpOriginReachability_DISABLED,
+		TransportPosture:   AppTheoryMcpTransportPosture_RUNTIME_BEARER,
+		RuntimePosture: &AppTheoryMcpRuntimePostureOptions{
+			RequireBearerToken: jsii.Bool(true),
+		},
+		DenialSignal: &AppTheoryMcpDenialSignalOptions{},
+		OwningApiDefense: &AppTheoryMcpOwningApiDefenseOptions{
+			AccessLogging: jsii.Bool(true),
+			Throttling: &AppTheoryMcpOwningApiThrottlingOptions{
+				RateLimit:  jsii.Number(50),
+				BurstLimit: jsii.Number(100),
+			},
+		},
+		SessionState: &AppTheoryMcpSessionStateOptions{Enabled: jsii.Bool(false)},
+	}
+}
+
+func TestProtectedPublicApiComposesWithAnAttachedMcpServer(t *testing.T) {
+	// Nothing is set by the consumer: the construct establishes the posture and
+	// the MCP server's attach-mode proof recognises it.
+	template, err := synthProtected(t, func(stack awscdk.Stack) {
+		handler := protectedTestHandler(stack)
+		api := NewAppTheoryHttpApi(stack, jsii.String("Api"), &AppTheoryHttpApiProps{Handler: handler})
+		NewAppTheoryMcpServer(stack, jsii.String("McpServer"), mcpAttachProps(handler, api.Api()))
+
+		props := protectedBaseProps(stack)
+		props.ApiKind = AppTheoryProtectedApiKind_HTTP_API
+		props.HttpApi = api.Api()
+		props.HttpStage = api.Stage()
+		NewAppTheoryProtectedPublicApi(stack, jsii.String("Protected"), props)
+	})
+	if err != nil {
+		t.Fatalf("the attached MCP server and the protected public API must compose with no consumer setter: %v", err)
+	}
+	apis := protectedResourcesOfType(template, "AWS::ApiGatewayV2::Api")
+	if len(apis) != 1 || apis[0]["DisableExecuteApiEndpoint"] != true {
+		t.Fatalf("the composition must keep the API's default endpoint off: %+v", apis)
+	}
+
+	// The negative: a provider that leaves the default endpoint reachable is
+	// still refused by the attach-mode proof.
+	_, err = synthProtected(t, func(stack awscdk.Stack) {
+		handler := protectedTestHandler(stack)
+		api := awsapigatewayv2.NewHttpApi(stack, jsii.String("Api"), &awsapigatewayv2.HttpApiProps{})
+		NewAppTheoryMcpServer(stack, jsii.String("McpServer"), mcpAttachProps(handler, api))
+	})
+	if err == nil || !strings.Contains(err.Error(), "requires the attached AWS::ApiGatewayV2::Api to set DisableExecuteApiEndpoint=true") {
+		t.Fatalf("the attach-mode proof must still refuse a reachable default endpoint, got %v", err)
 	}
 }

@@ -19262,7 +19262,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/mcp-server.ts",
-        "line": 297
+        "line": 298
       },
       "name": "AppTheoryMcpDenialSignalOptions",
       "properties": [
@@ -19276,7 +19276,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 301
+            "line": 302
           },
           "name": "dimensions",
           "optional": true,
@@ -19299,7 +19299,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 299
+            "line": 300
           },
           "name": "metricName",
           "optional": true,
@@ -19461,7 +19461,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/mcp-server.ts",
-        "line": 131
+        "line": 132
       },
       "name": "AppTheoryMcpFacadeAttachment",
       "properties": [
@@ -19474,7 +19474,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 133
+            "line": 134
           },
           "name": "providerId",
           "type": {
@@ -19495,7 +19495,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/mcp-server.ts",
-        "line": 289
+        "line": 290
       },
       "name": "AppTheoryMcpFrontDoorHeader",
       "properties": [
@@ -19507,7 +19507,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 291
+            "line": 292
           },
           "name": "headerName",
           "type": {
@@ -19522,7 +19522,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 293
+            "line": 294
           },
           "name": "headerValue",
           "type": {
@@ -19543,7 +19543,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/mcp-server.ts",
-        "line": 200
+        "line": 201
       },
       "name": "AppTheoryMcpFrontDoorVerificationOptions",
       "properties": [
@@ -19556,7 +19556,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 279
+            "line": 280
           },
           "name": "asserted",
           "type": {
@@ -19572,7 +19572,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 211
+            "line": 212
           },
           "name": "headerName",
           "type": {
@@ -19589,7 +19589,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 269
+            "line": 270
           },
           "name": "secretParameterKmsKey",
           "optional": true,
@@ -19607,7 +19607,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 255
+            "line": 256
           },
           "name": "secretParameterName",
           "optional": true,
@@ -19625,7 +19625,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 228
+            "line": 229
           },
           "name": "secretValue",
           "optional": true,
@@ -19784,7 +19784,7 @@
       "kind": "enum",
       "locationInModule": {
         "filename": "lib/mcp-server.ts",
-        "line": 143
+        "line": 144
       },
       "members": [
         {
@@ -19821,7 +19821,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/mcp-server.ts",
-        "line": 313
+        "line": 314
       },
       "name": "AppTheoryMcpOwningApiDefenseOptions",
       "properties": [
@@ -19834,7 +19834,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 315
+            "line": 316
           },
           "name": "accessLogging",
           "type": {
@@ -19849,7 +19849,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 317
+            "line": 318
           },
           "name": "throttling",
           "type": {
@@ -19869,7 +19869,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/mcp-server.ts",
-        "line": 305
+        "line": 306
       },
       "name": "AppTheoryMcpOwningApiThrottlingOptions",
       "properties": [
@@ -19881,7 +19881,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 309
+            "line": 310
           },
           "name": "burstLimit",
           "type": {
@@ -19896,7 +19896,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 307
+            "line": 308
           },
           "name": "rateLimit",
           "type": {
@@ -20954,7 +20954,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/mcp-server.ts",
-        "line": 420
+        "line": 421
       },
       "name": "AppTheoryMcpRouteFamily",
       "properties": [
@@ -20967,7 +20967,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 428
+            "line": 429
           },
           "name": "patterns",
           "type": {
@@ -20989,7 +20989,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 435
+            "line": 436
           },
           "name": "rootAuthorizationServerDiscovery",
           "optional": true,
@@ -21009,7 +21009,7 @@
       "kind": "enum",
       "locationInModule": {
         "filename": "lib/mcp-server.ts",
-        "line": 100
+        "line": 101
       },
       "members": [
         {
@@ -21038,7 +21038,7 @@
       "kind": "enum",
       "locationInModule": {
         "filename": "lib/mcp-server.ts",
-        "line": 81
+        "line": 82
       },
       "members": [
         {
@@ -21069,7 +21069,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/mcp-server.ts",
-        "line": 137
+        "line": 138
       },
       "name": "AppTheoryMcpRuntimePostureOptions",
       "properties": [
@@ -21081,7 +21081,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 139
+            "line": 140
           },
           "name": "requireBearerToken",
           "type": {
@@ -21102,7 +21102,7 @@
       "initializer": {
         "locationInModule": {
           "filename": "lib/mcp-server.ts",
-          "line": 837
+          "line": 838
         },
         "parameters": [
           {
@@ -21128,7 +21128,7 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/mcp-server.ts",
-        "line": 773
+        "line": 774
       },
       "name": "AppTheoryMcpServer",
       "properties": [
@@ -21136,7 +21136,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 778
+            "line": 779
           },
           "name": "api",
           "type": {
@@ -21153,7 +21153,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 812
+            "line": 813
           },
           "name": "endpoint",
           "type": {
@@ -21168,7 +21168,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 798
+            "line": 799
           },
           "name": "endpoints",
           "type": {
@@ -21188,7 +21188,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 815
+            "line": 816
           },
           "name": "mcpPath",
           "type": {
@@ -21199,7 +21199,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 799
+            "line": 800
           },
           "name": "mcpPaths",
           "type": {
@@ -21219,7 +21219,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 818
+            "line": 819
           },
           "name": "protectedResourceMetadataPath",
           "type": {
@@ -21230,7 +21230,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 800
+            "line": 801
           },
           "name": "protectedResourceMetadataPaths",
           "type": {
@@ -21246,7 +21246,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 801
+            "line": 802
           },
           "name": "routeInventory",
           "type": {
@@ -21261,7 +21261,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 788
+            "line": 789
           },
           "name": "transportPosture",
           "type": {
@@ -21272,7 +21272,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 823
+            "line": 824
           },
           "name": "accessLogGroup",
           "optional": true,
@@ -21284,7 +21284,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 821
+            "line": 822
           },
           "name": "apiMapping",
           "optional": true,
@@ -21296,7 +21296,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 822
+            "line": 823
           },
           "name": "cnameRecord",
           "optional": true,
@@ -21308,7 +21308,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 820
+            "line": 821
           },
           "name": "domainName",
           "optional": true,
@@ -21324,7 +21324,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 835
+            "line": 836
           },
           "name": "frontDoorOriginHeader",
           "optional": true,
@@ -21336,7 +21336,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 779
+            "line": 780
           },
           "name": "ownedApi",
           "optional": true,
@@ -21348,7 +21348,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 780
+            "line": 781
           },
           "name": "sessionTable",
           "optional": true,
@@ -21369,7 +21369,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/mcp-server.ts",
-        "line": 333
+        "line": 334
       },
       "name": "AppTheoryMcpServerDomainOptions",
       "properties": [
@@ -21381,7 +21381,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 335
+            "line": 336
           },
           "name": "domainName",
           "type": {
@@ -21397,7 +21397,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 338
+            "line": 339
           },
           "name": "certificate",
           "optional": true,
@@ -21414,7 +21414,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 341
+            "line": 342
           },
           "name": "certificateArn",
           "optional": true,
@@ -21431,7 +21431,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 347
+            "line": 348
           },
           "name": "hostedZone",
           "optional": true,
@@ -21449,7 +21449,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 359
+            "line": 360
           },
           "name": "mutualTlsAuthentication",
           "optional": true,
@@ -21467,7 +21467,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 370
+            "line": 371
           },
           "name": "securityPolicy",
           "optional": true,
@@ -21488,7 +21488,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/mcp-server.ts",
-        "line": 472
+        "line": 473
       },
       "name": "AppTheoryMcpServerFacadeRoute",
       "properties": [
@@ -21497,7 +21497,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 481
+            "line": 482
           },
           "name": "authorizationRoutesAttached",
           "type": {
@@ -21509,7 +21509,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 478
+            "line": 479
           },
           "name": "authorizePattern",
           "type": {
@@ -21521,7 +21521,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 476
+            "line": 477
           },
           "name": "discoveryCanonicalPattern",
           "type": {
@@ -21533,7 +21533,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 477
+            "line": 478
           },
           "name": "discoverySuffixPattern",
           "type": {
@@ -21545,7 +21545,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 474
+            "line": 475
           },
           "name": "mcpMethods",
           "type": {
@@ -21562,7 +21562,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 473
+            "line": 474
           },
           "name": "mcpPattern",
           "type": {
@@ -21574,7 +21574,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 475
+            "line": 476
           },
           "name": "protectedResourcePattern",
           "type": {
@@ -21586,7 +21586,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 480
+            "line": 481
           },
           "name": "registerPattern",
           "type": {
@@ -21598,7 +21598,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 479
+            "line": 480
           },
           "name": "tokenPattern",
           "type": {
@@ -21618,7 +21618,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/mcp-server.ts",
-        "line": 405
+        "line": 406
       },
       "name": "AppTheoryMcpServerOwnedApiOptions",
       "properties": [
@@ -21630,7 +21630,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 407
+            "line": 408
           },
           "name": "apiName",
           "optional": true,
@@ -21646,7 +21646,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 410
+            "line": 411
           },
           "name": "domain",
           "optional": true,
@@ -21664,7 +21664,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 416
+            "line": 417
           },
           "name": "stage",
           "optional": true,
@@ -21685,7 +21685,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/mcp-server.ts",
-        "line": 494
+        "line": 495
       },
       "name": "AppTheoryMcpServerProps",
       "properties": [
@@ -21697,7 +21697,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 496
+            "line": 497
           },
           "name": "handler",
           "type": {
@@ -21714,7 +21714,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 573
+            "line": 574
           },
           "name": "api",
           "optional": true,
@@ -21731,7 +21731,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 720
+            "line": 721
           },
           "name": "apiName",
           "optional": true,
@@ -21749,7 +21749,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 582
+            "line": 583
           },
           "name": "attachedApiStageName",
           "optional": true,
@@ -21767,7 +21767,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 710
+            "line": 711
           },
           "name": "authorizationServerIssuer",
           "optional": true,
@@ -21785,7 +21785,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 566
+            "line": 567
           },
           "name": "cors",
           "optional": true,
@@ -21811,7 +21811,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 650
+            "line": 651
           },
           "name": "denialSignal",
           "optional": true,
@@ -21828,7 +21828,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 756
+            "line": 757
           },
           "name": "domain",
           "optional": true,
@@ -21845,7 +21845,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 745
+            "line": 746
           },
           "name": "enableSessionTable",
           "optional": true,
@@ -21863,7 +21863,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 612
+            "line": 613
           },
           "name": "facade",
           "optional": true,
@@ -21881,7 +21881,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 644
+            "line": 645
           },
           "name": "frontDoorVerification",
           "optional": true,
@@ -21899,7 +21899,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 717
+            "line": 718
           },
           "name": "jwksUri",
           "optional": true,
@@ -21917,7 +21917,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 740
+            "line": 741
           },
           "name": "logicalName",
           "optional": true,
@@ -21935,7 +21935,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 703
+            "line": 704
           },
           "name": "mcpPath",
           "optional": true,
@@ -21953,7 +21953,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 732
+            "line": 733
           },
           "name": "namingContext",
           "optional": true,
@@ -21971,7 +21971,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 629
+            "line": 630
           },
           "name": "originReachability",
           "optional": true,
@@ -21989,7 +21989,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 696
+            "line": 697
           },
           "name": "ownedApi",
           "optional": true,
@@ -22006,7 +22006,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 657
+            "line": 658
           },
           "name": "owningApiDefense",
           "optional": true,
@@ -22024,7 +22024,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 592
+            "line": 593
           },
           "name": "routeFamily",
           "optional": true,
@@ -22042,7 +22042,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 558
+            "line": 559
           },
           "name": "routeIdMode",
           "optional": true,
@@ -22060,7 +22060,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 537
+            "line": 538
           },
           "name": "routeModel",
           "optional": true,
@@ -22078,7 +22078,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 621
+            "line": 622
           },
           "name": "runtimePosture",
           "optional": true,
@@ -22096,7 +22096,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 511
+            "line": 512
           },
           "name": "scopePermissionToRoute",
           "optional": true,
@@ -22114,7 +22114,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 690
+            "line": 691
           },
           "name": "sessionState",
           "optional": true,
@@ -22131,7 +22131,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 748
+            "line": 749
           },
           "name": "sessionTableName",
           "optional": true,
@@ -22148,7 +22148,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 751
+            "line": 752
           },
           "name": "sessionTtlMinutes",
           "optional": true,
@@ -22165,7 +22165,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 761
+            "line": 762
           },
           "name": "stage",
           "optional": true,
@@ -22183,7 +22183,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 669
+            "line": 670
           },
           "name": "transportAuthorizer",
           "optional": true,
@@ -22201,7 +22201,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 603
+            "line": 604
           },
           "name": "transportPosture",
           "optional": true,
@@ -22219,7 +22219,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 684
+            "line": 685
           },
           "name": "upstreamCallbackPath",
           "optional": true,
@@ -22240,7 +22240,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/mcp-server.ts",
-        "line": 485
+        "line": 486
       },
       "name": "AppTheoryMcpServerRouteInventory",
       "properties": [
@@ -22249,7 +22249,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 490
+            "line": 491
           },
           "name": "callbackPattern",
           "type": {
@@ -22261,7 +22261,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 486
+            "line": 487
           },
           "name": "contractVersion",
           "type": {
@@ -22273,7 +22273,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 489
+            "line": 490
           },
           "name": "rootAuthorizationServerAttached",
           "type": {
@@ -22285,7 +22285,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 488
+            "line": 489
           },
           "name": "rootAuthorizationServerPattern",
           "type": {
@@ -22297,7 +22297,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 487
+            "line": 488
           },
           "name": "routes",
           "type": {
@@ -22322,7 +22322,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/mcp-server.ts",
-        "line": 374
+        "line": 375
       },
       "name": "AppTheoryMcpServerStageOptions",
       "properties": [
@@ -22334,7 +22334,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 379
+            "line": 380
           },
           "name": "accessLogging",
           "optional": true,
@@ -22352,7 +22352,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 386
+            "line": 387
           },
           "name": "accessLogRetention",
           "optional": true,
@@ -22368,7 +22368,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 376
+            "line": 377
           },
           "name": "stageName",
           "optional": true,
@@ -22385,7 +22385,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 401
+            "line": 402
           },
           "name": "throttlingBurstLimit",
           "optional": true,
@@ -22401,7 +22401,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 389
+            "line": 390
           },
           "name": "throttlingEnabled",
           "optional": true,
@@ -22418,7 +22418,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 395
+            "line": 396
           },
           "name": "throttlingRateLimit",
           "optional": true,
@@ -22439,7 +22439,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/mcp-server.ts",
-        "line": 439
+        "line": 440
       },
       "name": "AppTheoryMcpSessionStateOptions",
       "properties": [
@@ -22453,7 +22453,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 468
+            "line": 469
           },
           "name": "deletionProtection",
           "optional": true,
@@ -22469,7 +22469,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 441
+            "line": 442
           },
           "name": "enabled",
           "optional": true,
@@ -22487,7 +22487,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 460
+            "line": 461
           },
           "name": "removalPolicy",
           "optional": true,
@@ -22505,7 +22505,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 447
+            "line": 448
           },
           "name": "tableName",
           "optional": true,
@@ -22523,7 +22523,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 454
+            "line": 455
           },
           "name": "ttlMinutes",
           "optional": true,
@@ -22611,7 +22611,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/mcp-server.ts",
-        "line": 321
+        "line": 322
       },
       "name": "AppTheoryMcpTransportAuthorizerOptions",
       "properties": [
@@ -22625,7 +22625,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 325
+            "line": 326
           },
           "name": "audience",
           "optional": true,
@@ -22647,7 +22647,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 329
+            "line": 330
           },
           "name": "authorizerName",
           "optional": true,
@@ -22664,7 +22664,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 327
+            "line": 328
           },
           "name": "identitySource",
           "optional": true,
@@ -22687,7 +22687,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/mcp-server.ts",
-            "line": 323
+            "line": 324
           },
           "name": "issuer",
           "optional": true,
@@ -22707,7 +22707,7 @@
       "kind": "enum",
       "locationInModule": {
         "filename": "lib/mcp-server.ts",
-        "line": 119
+        "line": 120
       },
       "members": [
         {
@@ -27756,7 +27756,7 @@
       "kind": "enum",
       "locationInModule": {
         "filename": "lib/protected-public-api.ts",
-        "line": 30
+        "line": 36
       },
       "members": [
         {
@@ -28030,7 +28030,7 @@
       "initializer": {
         "locationInModule": {
           "filename": "lib/protected-public-api.ts",
-          "line": 275
+          "line": 286
         },
         "parameters": [
           {
@@ -28056,7 +28056,7 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/protected-public-api.ts",
-        "line": 199
+        "line": 210
       },
       "methods": [
         {
@@ -28066,7 +28066,7 @@
           },
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 245
+            "line": 256
           },
           "name": "baselineRules",
           "returns": {
@@ -28087,7 +28087,7 @@
           },
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 264
+            "line": 275
           },
           "name": "journeyBudget",
           "returns": {
@@ -28107,7 +28107,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 203
+            "line": 214
           },
           "name": "distribution",
           "type": {
@@ -28121,7 +28121,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 226
+            "line": 237
           },
           "name": "edgeWebAclArn",
           "type": {
@@ -28135,7 +28135,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 217
+            "line": 228
           },
           "name": "originDomainName",
           "type": {
@@ -28150,7 +28150,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 222
+            "line": 233
           },
           "name": "edgeWebAcl",
           "optional": true,
@@ -28165,7 +28165,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 208
+            "line": 219
           },
           "name": "httpApiDomain",
           "optional": true,
@@ -28181,7 +28181,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 235
+            "line": 246
           },
           "name": "regionalWafAssociation",
           "optional": true,
@@ -28197,7 +28197,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 231
+            "line": 242
           },
           "name": "regionalWebAcl",
           "optional": true,
@@ -28212,7 +28212,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 213
+            "line": 224
           },
           "name": "restApiDomain",
           "optional": true,
@@ -28230,7 +28230,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/protected-public-api.ts",
-        "line": 41
+        "line": 47
       },
       "name": "AppTheoryProtectedPublicApiProps",
       "properties": [
@@ -28243,7 +28243,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 46
+            "line": 52
           },
           "name": "apiKind",
           "type": {
@@ -28259,7 +28259,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 86
+            "line": 97
           },
           "name": "originDomainName",
           "type": {
@@ -28274,7 +28274,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 91
+            "line": 102
           },
           "name": "originHostedZone",
           "type": {
@@ -28289,7 +28289,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 96
+            "line": 107
           },
           "name": "publicDomainNames",
           "type": {
@@ -28310,7 +28310,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 171
+            "line": 182
           },
           "name": "comment",
           "optional": true,
@@ -28328,7 +28328,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 150
+            "line": 161
           },
           "name": "edgeWebAclArn",
           "optional": true,
@@ -28339,13 +28339,13 @@
         {
           "abstract": true,
           "docs": {
-            "remarks": "The construct sets `DisableExecuteApiEndpoint: true` on the API's\n`AWS::ApiGatewayV2::Api`, so the API's `execute-api` default endpoint is\noff and the API answers only its custom domain.",
+            "remarks": "The construct sets `DisableExecuteApiEndpoint: true` on the API's\n`AWS::ApiGatewayV2::Api` as a property override — the API is already\nconstructed when the construct runs — and proves the emitted template\ncarries it at synthesis, so the API's `execute-api` default endpoint is off\nand the API answers only its custom domain. `AppTheoryMcpServer`'s\nattach-mode `originReachability: DISABLED` proof reads the same emitted\nproperty, so a consumer composes the two with nothing of its own.",
             "summary": "The HTTP API (API Gateway v2) to protect. Required when `apiKind` is `HTTP_API`."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 56
+            "line": 66
           },
           "name": "httpApi",
           "optional": true,
@@ -28362,7 +28362,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 62
+            "line": 72
           },
           "name": "httpStage",
           "optional": true,
@@ -28379,7 +28379,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 165
+            "line": 176
           },
           "name": "namePrefix",
           "optional": true,
@@ -28396,7 +28396,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 111
+            "line": 122
           },
           "name": "originCertificate",
           "optional": true,
@@ -28413,7 +28413,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 102
+            "line": 113
           },
           "name": "publicHostedZone",
           "optional": true,
@@ -28431,7 +28431,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 137
+            "line": 148
           },
           "name": "regionalWaf",
           "optional": true,
@@ -28442,13 +28442,13 @@
         {
           "abstract": true,
           "docs": {
-            "remarks": "The construct sets `DisableExecuteApiEndpoint: true` on the API's\n`AWS::ApiGateway::RestApi`.",
+            "remarks": "The construct sets `DisableExecuteApiEndpoint: true` on the API's\n`AWS::ApiGateway::RestApi` as a property override and proves the emitted\ntemplate carries it at synthesis.",
             "summary": "The REST API (API Gateway v1) to protect. Required when `apiKind` is `REST_API`."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 71
+            "line": 82
           },
           "name": "restApi",
           "optional": true,
@@ -28465,7 +28465,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 77
+            "line": 88
           },
           "name": "restStage",
           "optional": true,
@@ -28482,7 +28482,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 159
+            "line": 170
           },
           "name": "ruleAdditions",
           "optional": true,
@@ -28504,7 +28504,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 121
+            "line": 132
           },
           "name": "viewerCertificate",
           "optional": true,
@@ -37439,5 +37439,5 @@
     }
   },
   "version": "7.11.0",
-  "fingerprint": "p+QtHo2Nkv02XXQLNq2E1KgJKdSbFnWdSqzp9vLreeY="
+  "fingerprint": "b4rrJCf/NFsYxZT6rguGnzwc6oF4LQrKnf7CKv2z+1w="
 }

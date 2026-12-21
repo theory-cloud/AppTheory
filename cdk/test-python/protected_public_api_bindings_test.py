@@ -18,6 +18,7 @@ import tempfile
 import unittest
 
 import aws_cdk as cdk
+from aws_cdk import aws_apigatewayv2 as apigwv2
 from aws_cdk import aws_certificatemanager as acm
 from aws_cdk import aws_lambda as lambda_module
 from aws_cdk import aws_route53 as route53
@@ -114,6 +115,30 @@ def facts_of(template: dict, api_kind: str) -> dict:
         "edge_managed_rule_group_names": edge_groups,
         "rule_count_by_scope": {"CLOUDFRONT": len(edge_rules), "REGIONAL": len(regional_rules)},
     }
+
+
+def attach_mode_mcp_server(stack, handler, api):
+    """An AppTheoryMcpServer in attach mode with the direct-origin posture.
+
+    Nothing here disables the API's default endpoint: that is the protected
+    public API construct's to establish, and the MCP server's attach-mode proof
+    reads the emitted template property, so it recognises the construct's write.
+    """
+    return apptheory.AppTheoryMcpServer(
+        stack,
+        "McpServer",
+        handler=handler,
+        api=api,
+        origin_reachability=apptheory.AppTheoryMcpOriginReachability.DISABLED,
+        transport_posture=apptheory.AppTheoryMcpTransportPosture.RUNTIME_BEARER,
+        runtime_posture=apptheory.AppTheoryMcpRuntimePostureOptions(require_bearer_token=True),
+        denial_signal=apptheory.AppTheoryMcpDenialSignalOptions(),
+        owning_api_defense=apptheory.AppTheoryMcpOwningApiDefenseOptions(
+            access_logging=True,
+            throttling=apptheory.AppTheoryMcpOwningApiThrottlingOptions(rate_limit=50, burst_limit=100),
+        ),
+        session_state=apptheory.AppTheoryMcpSessionStateOptions(enabled=False),
+    )
 
 
 def synth(scenario: dict, outdir: str) -> dict:
@@ -242,6 +267,70 @@ class ProtectedPublicApiBindingTests(unittest.TestCase):
                 message = str(raised.exception)
                 for fragment in fixture["expected"]["error_contains"]:
                     self.assertIn(fragment, message)
+
+    def test_the_attach_mode_proof_composes_with_the_construct_with_no_consumer_setter(self) -> None:
+        outdir = tempfile.mkdtemp()
+        app = cdk.App(outdir=outdir)
+        stack = cdk.Stack(
+            app, "Stack", env=cdk.Environment(account="111111111111", region="us-east-1")
+        )
+        zone = route53.PublicHostedZone(stack, "Zone", zone_name="example.com")
+        handler = lambda_module.Function(
+            stack,
+            "Handler",
+            runtime=lambda_module.Runtime.NODEJS_24_X,
+            handler="index.handler",
+            code=lambda_module.Code.from_inline("exports.handler = async () => ({ statusCode: 204 });"),
+        )
+        api = apptheory.AppTheoryHttpApi(stack, "Api", handler=handler)
+        attach_mode_mcp_server(stack, handler, api.api)
+        apptheory.AppTheoryProtectedPublicApi(
+            stack,
+            "Protected",
+            api_kind=apptheory.AppTheoryProtectedApiKind.HTTP_API,
+            http_api=api.api,
+            http_stage=api.stage,
+            origin_domain_name="api-origin.example.com",
+            origin_hosted_zone=zone,
+            public_domain_names=["api.example.com"],
+            origin_certificate=acm.Certificate.from_certificate_arn(stack, "OriginCertificate", ORIGIN_CERTIFICATE),
+            viewer_certificate=acm.Certificate.from_certificate_arn(stack, "ViewerCertificate", VIEWER_CERTIFICATE),
+            name_prefix="example",
+        )
+        app.synth()
+
+        with open(os.path.join(outdir, "Stack.template.json"), encoding="utf-8") as handle:
+            template = json.load(handle)
+        apis = resources_of_type(template, "AWS::ApiGatewayV2::Api")
+        self.assertEqual(len(apis), 1)
+        self.assertIs(
+            apis[0]["Properties"].get("DisableExecuteApiEndpoint"),
+            True,
+            "the construct establishes the posture and the attach-mode proof accepts it",
+        )
+
+    def test_the_attach_mode_proof_refuses_a_reachable_default_endpoint(self) -> None:
+        outdir = tempfile.mkdtemp()
+        app = cdk.App(outdir=outdir)
+        stack = cdk.Stack(
+            app, "Stack", env=cdk.Environment(account="111111111111", region="us-east-1")
+        )
+        handler = lambda_module.Function(
+            stack,
+            "Handler",
+            runtime=lambda_module.Runtime.NODEJS_24_X,
+            handler="index.handler",
+            code=lambda_module.Code.from_inline("exports.handler = async () => ({ statusCode: 204 });"),
+        )
+        # A raw API Gateway v2 HTTP API: its default endpoint stays reachable.
+        api = apigwv2.HttpApi(stack, "Api")
+        attach_mode_mcp_server(stack, handler, api)
+        with self.assertRaises(Exception) as raised:
+            app.synth()
+        self.assertIn(
+            "requires the attached AWS::ApiGatewayV2::Api to set DisableExecuteApiEndpoint=true",
+            str(raised.exception),
+        )
 
 
 if __name__ == "__main__":
