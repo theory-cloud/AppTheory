@@ -197,6 +197,7 @@ class ProtectedPublicApiBindingTests(unittest.TestCase):
         fixture = next(
             item for item in fixtures_in("valid") if item["fixture_id"] == "m2-rule-baseline"
         )
+        budget = apptheory.AppTheoryProtectedPublicApi.journey_budget()
         as_json = json.loads(
             json.dumps(
                 {
