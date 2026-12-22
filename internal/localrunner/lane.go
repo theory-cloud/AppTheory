@@ -223,6 +223,35 @@ func lanePortSeed(laneID string) uint64 {
 	return hasher.Sum64()
 }
 
+// laneRootOrDefault is the lane root a request names, or the default root.
+func laneRootOrDefault(root string) (string, error) {
+	if strings.TrimSpace(root) != "" {
+		return root, nil
+	}
+	return LaneRoot()
+}
+
+// refuseOccupiedLaneDirectory refuses a lane directory that already exists. One
+// that holds a record is a live lane. One that holds no record is not a lane
+// this runner will write into: it is a teardown that has not finished or did not
+// finish, and the record is what a reader would look for. Allocating over it
+// would put a new lane's record in a tree another teardown may still be emptying,
+// so the leftover is named instead - the operator sees the path to finish
+// removing, and the new lane takes an id whose path is its own.
+func refuseOccupiedLaneDirectory(directory, laneID string) error {
+	if _, statErr := os.Stat(filepath.Join(directory, laneRecordFileName)); statErr == nil {
+		return fmt.Errorf("lane %s already exists at %s; take it down or choose another id", laneID, directory)
+	}
+	if _, statErr := os.Lstat(directory); statErr == nil {
+		return fmt.Errorf(
+			"lane %s has a directory at %s with no %s: a half-removed lane tree is left there and is not a path a new lane claims; remove that directory or choose another id",
+			laneID, directory, laneRecordFileName)
+	} else if !os.IsNotExist(statErr) {
+		return fmt.Errorf("inspect the lane directory %s: %w", directory, statErr)
+	}
+	return nil
+}
+
 // AllocateLane claims a lane's namespaces and writes its record.
 func AllocateLane(ctx context.Context, req LaneUpRequest) (*LaneRecord, error) {
 	laneID := strings.TrimSpace(req.LaneID)
@@ -233,33 +262,16 @@ func AllocateLane(ctx context.Context, req LaneUpRequest) (*LaneRecord, error) {
 	if roleErr != nil {
 		return nil, roleErr
 	}
-	root := req.Root
-	if strings.TrimSpace(root) == "" {
-		defaultRoot, rootErr := LaneRoot()
-		if rootErr != nil {
-			return nil, rootErr
-		}
-		root = defaultRoot
+	root, rootErr := laneRootOrDefault(req.Root)
+	if rootErr != nil {
+		return nil, rootErr
 	}
 	if err := os.MkdirAll(root, 0o750); err != nil {
 		return nil, fmt.Errorf("create the lane root %s: %w", root, err)
 	}
 	directory := laneDirectory(root, laneID)
-	if _, statErr := os.Stat(filepath.Join(directory, laneRecordFileName)); statErr == nil {
-		return nil, fmt.Errorf("lane %s already exists at %s; take it down or choose another id", laneID, directory)
-	}
-	// A directory with no record in it is not a lane this runner will write into:
-	// it is a teardown that has not finished or did not finish, and the record is
-	// what a reader would look for. Allocating over it would put a new lane's
-	// record in a tree another teardown may still be emptying, so the leftover is
-	// named instead - the operator sees the path to finish removing, and the new
-	// lane takes an id whose path is its own.
-	if _, statErr := os.Lstat(directory); statErr == nil {
-		return nil, fmt.Errorf(
-			"lane %s has a directory at %s with no %s: a half-removed lane tree is left there and is not a path a new lane claims; remove that directory or choose another id",
-			laneID, directory, laneRecordFileName)
-	} else if !os.IsNotExist(statErr) {
-		return nil, fmt.Errorf("inspect the lane directory %s: %w", directory, statErr)
+	if occupiedErr := refuseOccupiedLaneDirectory(directory, laneID); occupiedErr != nil {
+		return nil, occupiedErr
 	}
 	engine, err := laneEngineFor(ctx, &req)
 	if err != nil {

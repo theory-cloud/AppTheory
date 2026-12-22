@@ -31,12 +31,12 @@ func TestLaneTeardownKeepsTheRecordUntilTheTreeIsGone(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stuckDir, "entry"), []byte("x"), 0o600); err != nil {
 		t.Fatalf("write the stuck entry: %v", err)
 	}
-	if err := os.Chmod(stuckDir, 0o500); err != nil {
+	if err := os.Chmod(stuckDir, 0o500); err != nil { //nolint:gosec // the test makes its own temp directory unwritable
 		t.Fatalf("make the stuck entry refuse writes: %v", err)
 	}
 	// The directory is restored before the test's own cleanup removes it.
 	t.Cleanup(func() {
-		_ = os.Chmod(stuckDir, 0o750) //nolint:errcheck // cleanup best effort
+		_ = os.Chmod(stuckDir, 0o750) //nolint:errcheck,gosec // cleanup restores the directory mode
 	})
 
 	remover := &laneTestRemover{owned: lane.Owner.Marker}
@@ -56,7 +56,7 @@ func TestLaneTeardownKeepsTheRecordUntilTheTreeIsGone(t *testing.T) {
 
 	// Once the obstruction is gone, the teardown completes synchronously: when it
 	// returns, the directory, the record and every entry of them are gone.
-	if err := os.Chmod(stuckDir, 0o750); err != nil {
+	if err := os.Chmod(stuckDir, 0o750); err != nil { //nolint:gosec // cleanup restores the directory mode
 		t.Fatalf("release the stuck entry: %v", err)
 	}
 	if _, err := removeLaneWith(context.Background(), root, lane.LaneID, remover); err != nil {
@@ -120,11 +120,11 @@ func TestRemoveOwnedDirectoryKeepingRemovesTheRecordLast(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stuck, "entry"), []byte("x"), 0o600); err != nil {
 		t.Fatalf("write the stuck entry: %v", err)
 	}
-	if err := os.Chmod(stuck, 0o500); err != nil {
+	if err := os.Chmod(stuck, 0o500); err != nil { //nolint:gosec // the test makes its own temp directory unwritable
 		t.Fatalf("make the stuck entry refuse writes: %v", err)
 	}
 	t.Cleanup(func() {
-		_ = os.Chmod(stuck, 0o750) //nolint:errcheck // cleanup best effort
+		_ = os.Chmod(stuck, 0o750) //nolint:errcheck,gosec // cleanup restores the directory mode
 	})
 
 	if err := removeOwnedDirectoryKeeping(directory, laneRecordFileName); err == nil {
@@ -134,7 +134,7 @@ func TestRemoveOwnedDirectoryKeepingRemovesTheRecordLast(t *testing.T) {
 		t.Fatalf("the record was removed before the rest of the directory: %v", statErr)
 	}
 
-	if err := os.Chmod(stuck, 0o750); err != nil {
+	if err := os.Chmod(stuck, 0o750); err != nil { //nolint:gosec // cleanup restores the directory mode
 		t.Fatalf("release the stuck entry: %v", err)
 	}
 	if err := removeOwnedDirectoryKeeping(directory, laneRecordFileName); err != nil {

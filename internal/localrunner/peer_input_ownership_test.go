@@ -97,9 +97,10 @@ func TestPeerInputMaterializationsAreRunOwnedAndDistinct(t *testing.T) {
 	// A materialization into a tree another live run holds refuses by name and
 	// writes nothing: the live peer tree is not overwritten, mixed with or
 	// removed.
-	if _, err := harnessInputMaterialize(context.Background(), checkout, head, destinations[1]); err == nil ||
-		!strings.Contains(err.Error(), "is not empty") {
-		t.Fatalf("a materialization into a live peer tree = %v, want a refusal naming the occupied directory", err)
+	if _, secondErr := harnessInputMaterialize(context.Background(), checkout, head, destinations[1]); secondErr == nil {
+		t.Fatalf("a materialization into a live peer tree succeeded, want a refusal naming the occupied directory")
+	} else if !strings.Contains(secondErr.Error(), "is not empty") {
+		t.Fatalf("a materialization into a live peer tree = %v, want a refusal naming the occupied directory", secondErr)
 	}
 	content, err = os.ReadFile(filepath.Join(destinations[1], "app.txt")) //nolint:gosec // a path this test built
 	if err != nil {

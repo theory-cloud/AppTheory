@@ -301,6 +301,40 @@ func removeOwnedDirectory(directory string) error {
 	return removeOwnedDirectoryKeeping(directory, "")
 }
 
+// resolveOwnedDirectoryTarget proves the cleanup target is one this runner may
+// remove - absolute, a real directory rather than a symlink, and neither a
+// protected path nor an unowned root - and returns the path to empty. An empty
+// path and a nil error mean there is nothing there to remove.
+func resolveOwnedDirectoryTarget(directory string) (string, error) {
+	if err := requireAbsoluteCleanupPath("target", directory); err != nil {
+		return "", err
+	}
+	info, statErr := os.Lstat(directory)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			return "", nil
+		}
+		return "", fmt.Errorf("inspect the cleanup target %s: %w", directory, statErr)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("the cleanup target %s is a symlink; a link is never followed or deleted", directory)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("the cleanup target %s is not a directory; a recursive delete needs a directory target", directory)
+	}
+	path, err := resolveAllowingMissing(directory)
+	if err != nil {
+		return "", fmt.Errorf("resolve the cleanup target %q: %w", directory, err)
+	}
+	if protectedErr := refuseProtectedTarget(path); protectedErr != nil {
+		return "", protectedErr
+	}
+	if rootErr := refuseUnownedRoot(path); rootErr != nil {
+		return "", rootErr
+	}
+	return path, nil
+}
+
 // removeOwnedDirectoryKeeping removes an owned directory entry by entry and then
 // the directory itself, with the one entry named by keepLast removed after every
 // other entry.
@@ -315,31 +349,12 @@ func removeOwnedDirectory(directory string) error {
 // teardown it is - or a directory that is already gone, and a teardown that
 // fails leaves the record in place to say so.
 func removeOwnedDirectoryKeeping(directory, keepLast string) error {
-	if err := requireAbsoluteCleanupPath("target", directory); err != nil {
-		return err
+	path, resolveErr := resolveOwnedDirectoryTarget(directory)
+	if resolveErr != nil {
+		return resolveErr
 	}
-	info, statErr := os.Lstat(directory)
-	if statErr != nil {
-		if os.IsNotExist(statErr) {
-			return nil
-		}
-		return fmt.Errorf("inspect the cleanup target %s: %w", directory, statErr)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("the cleanup target %s is a symlink; a link is never followed or deleted", directory)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("the cleanup target %s is not a directory; a recursive delete needs a directory target", directory)
-	}
-	path, err := resolveAllowingMissing(directory)
-	if err != nil {
-		return fmt.Errorf("resolve the cleanup target %q: %w", directory, err)
-	}
-	if protectedErr := refuseProtectedTarget(path); protectedErr != nil {
-		return protectedErr
-	}
-	if rootErr := refuseUnownedRoot(path); rootErr != nil {
-		return rootErr
+	if path == "" {
+		return nil
 	}
 	entries, readErr := os.ReadDir(path)
 	if readErr != nil {
