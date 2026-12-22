@@ -288,8 +288,8 @@ or deprecation posture must add or update a section here before the release is p
   surface gains exactly one symbol, `WithControllerNamespaceClaim`.
 
 - **TableTheory v7: the Go module path moves to `/v7`, and managed lifecycle timestamps become opt-in.** AppTheory
-  now builds on `github.com/theory-cloud/tabletheory/v7 v7.2.2` in Go, `theory-cloud-tabletheory-ts-7.2.2.tgz` in
-  TypeScript and `tabletheory_py-7.2.2-py3-none-any.whl` in Python (the v7 line has since taken the `7.2.2` patch).
+  now builds on `github.com/theory-cloud/tabletheory/v7 v7.2.4` in Go, `theory-cloud-tabletheory-ts-7.2.4.tgz` in
+  TypeScript and `tabletheory_py-7.2.4-py3-none-any.whl` in Python (the v7 line has since taken the `7.2.4` patch).
   Nothing about routing, the error envelope, event normalization, middleware order or any contract fixture
   changes: the 328 contract fixtures and 83 resource-naming
   fixtures pass unchanged in all three runtimes, and no CDK construct, template, resource name or synthesized
@@ -311,7 +311,7 @@ or deprecation posture must add or update a section here before the release is p
   | `NewTableTheorySessionRegistry(db tablecore.DB) (*TableTheorySessionRegistry, error)` | `runtime/microvm` |
 
   Their names and shapes are unchanged; only the TableTheory major behind their `core.DB` parameter moves. Before
-  upgrading, `go get github.com/theory-cloud/tabletheory/v7@v7.2.2`, then rewrite every TableTheory `/v6` import to
+  upgrading, `go get github.com/theory-cloud/tabletheory/v7@v7.2.4`, then rewrite every TableTheory `/v6` import to
   `/v7` and pass a v7 handle. Do not keep both TableTheory majors in one application — their otherwise similar
   interfaces are distinct types, and mixing them fails at compile time.
 
@@ -349,7 +349,7 @@ or deprecation posture must add or update a section here before the release is p
   the conditional create (`Create()` in Go, `ifNotExists` in TypeScript) when you need write-once to be enforced
   rather than observed.
 
-  **TableTheory 7.0.1, retained through the 7.2.2 patch this line now pins, fixes what v7.0.0 wrote and read.** Managed `created_at` and `updated_at` are
+  **TableTheory 7.0.1, retained through the 7.2.4 patch this line now pins, fixes what v7.0.0 wrote and read.** Managed `created_at` and `updated_at` are
   now always written in UTC, so a clock that returns a local-zone instant can no longer put an offset in a stored
   timestamp. A transaction's creation-time pre-reads are now one `BatchGetItem` per 100 keys inside the execute
   context (the Go `ctx`, the TypeScript abort signal), matched by canonical key value with duplicate keys asked once,
@@ -553,6 +553,42 @@ or deprecation posture must add or update a section here before the release is p
 
   Take the TypeScript package, the CDK package and the generated Go bindings from the same immutable AppTheory GitHub
   Release as before; do not mix generated artifacts across releases.
+
+- **The TableTheory pin moves to `v7.2.4` in every runtime, and nothing else about the dependency moves.**
+  AppTheory now builds on `github.com/theory-cloud/tabletheory/v7 v7.2.4` in Go,
+  `theory-cloud-tabletheory-ts-7.2.4.tgz` in TypeScript and `tabletheory_py-7.2.4-py3-none-any.whl` in Python,
+  taken from the immutable TableTheory `v7.2.4` GitHub Release
+  (`https://github.com/theory-cloud/TableTheory/releases/tag/v7.2.4`, `main@c36d79d7bec97d991612f3d993a764a7dc2d8684`,
+  published `2026-12-22T20:10:56Z`) — the pin this line states moves from the `7.2.2` patch, as a patch-line
+  carry-through that closes the P2-3 stale-pin gate.
+
+  - **Release assets, exactly as AppTheory pins them:**
+    - Go: `github.com/theory-cloud/tabletheory/v7@v7.2.4`.
+    - TypeScript: `https://github.com/theory-cloud/TableTheory/releases/download/v7.2.4/theory-cloud-tabletheory-ts-7.2.4.tgz`
+      — sha256 `c18089a845b5cbc2846cdf5c1874d211c7402c528ffffefeeb879c1c1fd2cf81`; sha512 (the lockfile `integrity`)
+      `o3R4gnnsbGaSosGG6cF7NcLJUOKEMjt/xQk+8QBBzUAj2wPdMDgme+B9vs2gks/tgqU16E94IV5m82MFkjmVMg==`.
+    - Python: `https://github.com/theory-cloud/TableTheory/releases/download/v7.2.4/tabletheory_py-7.2.4-py3-none-any.whl`
+      — sha256 `a4c9e0b38ba24f84a012b8359ff4cb500de4a807ac4971cc7f5eaa753def616f`.
+
+    Every digest was checked against the published `tabletheory-SHA256SUMS.txt` on a fresh download
+    (`shasum -a 256 -c`, all 7 entries `OK`) before it was pinned. There is no registry publish and no alternate
+    install path: these are the immutable GitHub Release assets.
+  - **What TableTheory `7.2.3` and `7.2.4` actually carry:** dependency consolidation only — Dependabot rounds for
+    TableTheory's TypeScript, example and contract-test-runner dependencies, the evidence records re-collected for
+    those bumps, and the staging → premain promotion and back-merge commits that publish each patch. No `.go` file
+    differs between the `v7.2.2` and `v7.2.4` module trees, the published TypeScript tarball differs only in
+    `package.json` (version string and its devDependency floors), and the published Python wheel differs only in
+    `tabletheory_py/version.json` and its `dist-info` directory.
+  - **What that means for AppTheory:** no runtime behavior, exported API, error envelope, middleware order, schema
+    rule or contract fixture moves with the pin; the contract fixtures pass unchanged in all three runtimes and no
+    AppTheory API snapshot moves. The four pinned example templates that embed the Go module graph in
+    `.go.buildinfo`, and the templates that stage the TypeScript runtime's dependency tree, are re-pinned for the new
+    version string — that is the whole diff.
+  - **Consumer action: none beyond the refresh.** Go applications take `github.com/theory-cloud/tabletheory/v7 v7.2.4`
+    with the AppTheory module pin (`go get github.com/theory-cloud/tabletheory/v7@v7.2.4` if you require TableTheory
+    yourself); TypeScript and Python consumers get it with an ordinary install or lockfile refresh. The `/v7` Go module
+    path, the TableTheory package specifiers and every statement above about what the v7 line requires are unchanged —
+    only the patch moves.
 
 ### 7.1.0
 
