@@ -19,7 +19,7 @@
 #
 #   * the 28 pinned SHA-256 template hashes, compared under the epoch the pins were
 #     made under (`SOURCE_DATE_EPOCH`, else the checkout's HEAD commit time);
-#   * the 13 focused assertions for the stacks whose template must still show the
+#   * the 14 focused assertions for the stacks whose template must still show the
 #     resource the example exists to demonstrate;
 #   * the sanitized environment: `CDK_DEFAULT_ACCOUNT`, `CDK_DEFAULT_REGION` and
 #     `CDK_CONTEXT_JSON` are unset, so an operator's values never reach a template;
@@ -145,6 +145,7 @@ asserted_stacks=(
   "PathRoutedFrontendExample"
   "RestV1RouterExample"
   "LambdaPackagingExample"
+  "AppTheoryImportPipelineDemo"
   "SqsQueueExample"
   "AppTheoryWebFunctionExample"
   "AppTheoryWebFunctionPythonExample"
