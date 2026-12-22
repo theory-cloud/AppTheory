@@ -179,7 +179,7 @@ const E5 = {
       name: "@typescript-eslint/parser",
       path: "node_modules/@typescript-eslint/parser",
       via: "@typescript-eslint/typescript-estree",
-      range: "8.75.0",
+      range: "8.76.0",
     },
   ],
   // The chain root must be a devDependency of the ts package, never a runtime
@@ -459,6 +459,20 @@ const expectation = {
   // of a REVIEWED graph; it is not an exception, and the "unreviewed parent"
   // negative control below was repointed off unicorn so it still proves what it
   // means to prove.
+  //
+  // The 2026-12-22 take of Dependabot #1455's ts-runtime group moved three
+  // recorded nodes: @typescript-eslint/eslint-plugin and
+  // @typescript-eslint/parser 8.75.0 -> 8.76.0 (which moves
+  // @typescript-eslint/typescript-estree to 8.76.0, the version the parser
+  // declares exactly), eslint-plugin-import-x 4.20.1 -> 4.20.3 and
+  // eslint-plugin-unicorn 81.0.1 -> 81.0.2. All three keep the ranges they
+  // shipped before (`^11.0.1`, `^9.0.9 || ^10.2.6 || ^11.0.12`, `^11.0.8`), so
+  // only the recorded versions move, and the E5 chain's parser ->
+  // typescript-estree edge moves 8.75.0 -> 8.76.0 with them. The reviewed shape
+  // is still exactly what it was: one hoisted dev `11.0.10` at
+  // node_modules/minimatch, the same single flat override, no nested copy under
+  // any consumer, one dev picomatch 4.0.7 through the same chain, and no new,
+  // widened or renewed exception.
   minimatchParents: [
     {
       dependencyRange: "^11.0.5",
@@ -468,7 +482,7 @@ const expectation = {
     {
       dependencyRange: "^11.0.1",
       path: "node_modules/@typescript-eslint/typescript-estree",
-      version: "8.75.0",
+      version: "8.76.0",
     },
     {
       dependencyRange: "^11.0.5",
@@ -478,12 +492,12 @@ const expectation = {
     {
       dependencyRange: "^9.0.9 || ^10.2.6 || ^11.0.12",
       path: "node_modules/eslint-plugin-import-x",
-      version: "4.20.1",
+      version: "4.20.3",
     },
     {
       dependencyRange: "^11.0.8",
       path: "node_modules/eslint-plugin-unicorn",
-      version: "81.0.1",
+      version: "81.0.2",
     },
   ],
   // The npm override that produces the reviewed graph. The lockfile does not
@@ -718,16 +732,16 @@ function runSelfTest() {
     "node_modules/@isaacs/nonrecursive-glob-match": { version: "1.1.0", dev: true },
     "node_modules/@eslint/config-array": { version: "0.23.7", dependencies: { minimatch: "^11.0.5" } },
     "node_modules/@typescript-eslint/typescript-estree": {
-      version: "8.75.0",
+      version: "8.76.0",
       dependencies: { minimatch: "^11.0.1" },
     },
     "node_modules/eslint": { version: "10.17.0", dependencies: { minimatch: "^11.0.5" } },
     "node_modules/eslint-plugin-import-x": {
-      version: "4.20.1",
+      version: "4.20.3",
       dependencies: { minimatch: "^9.0.9 || ^10.2.6 || ^11.0.12" },
     },
     "node_modules/eslint-plugin-unicorn": {
-      version: "81.0.1",
+      version: "81.0.2",
       dependencies: { minimatch: "^11.0.8" },
     },
   });
@@ -797,7 +811,7 @@ function runSelfTest() {
   expect("the retired import-x version fails the graph", lockfileGraphProblems(retiredImportX).length, 1);
 
   // An unreviewed consumer outside the set must still fail. Since eslint-plugin-
-  // unicorn 81.0.1 IS in the set now, this control uses a different package: the
+  // unicorn 81.0.2 IS in the set now, this control uses a different package: the
   // control has to prove that any parent the reviewed set does not name is
   // refused, so it cannot use a package the set names.
   const sixthParent = validPackages();
@@ -882,7 +896,7 @@ function runSelfTest() {
   // a non-dev path, an extra path, a runtime dependency, a drifted version, a
   // satisfied removal condition, or a drifted chain — fails closed.
   const validPicomatchPackages = () => ({
-    "": { devDependencies: { "@typescript-eslint/parser": "^8.75.0" } },
+    "": { devDependencies: { "@typescript-eslint/parser": "^8.76.0" } },
     "node_modules/picomatch": { version: "4.0.7", dev: true },
     "node_modules/tinyglobby": {
       version: "0.2.17",
@@ -896,14 +910,14 @@ function runSelfTest() {
       peerDependenciesMeta: { picomatch: { optional: true } },
     },
     "node_modules/@typescript-eslint/typescript-estree": {
-      version: "8.75.0",
+      version: "8.76.0",
       dev: true,
       dependencies: { tinyglobby: "^0.2.15" },
     },
     "node_modules/@typescript-eslint/parser": {
-      version: "8.75.0",
+      version: "8.76.0",
       dev: true,
-      dependencies: { "@typescript-eslint/typescript-estree": "8.75.0" },
+      dependencies: { "@typescript-eslint/typescript-estree": "8.76.0" },
     },
   });
 
