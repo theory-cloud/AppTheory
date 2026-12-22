@@ -2172,6 +2172,16 @@ object-database redirection variable removed, so a `refs/replace/*` ref planted 
 the deriving checkout cannot pass substituted bytes off as a genuine commit
 identifier.
 
+**A destination is the caller's own, never a shared one.** The runner names no
+peer path and derives no directory from a repository name and a commit id: the
+materialization directory is the caller's `--into`, and two runs materializing
+the same repository at the same commit into their own directories write two
+trees. A destination that already holds anything is refused by name — so a tree
+another live run is serving is never overwritten, mixed with or removed — and
+one run's teardown reaches only its own directory. A lane's state directory is
+keyed by that lane's own id, which is the parent a harness puts a peer tree
+under, so two lanes' peer trees cannot collide.
+
 Materialization writes into a fresh directory of the caller's own and refuses a
 `.git` entry, a link, a device, a setuid or setgid mode and an escaping or
 absolute path. It executes nothing. The deriving checkout is read only: nothing
