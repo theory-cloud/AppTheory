@@ -740,9 +740,13 @@ CASES = (
         "records the version main just released, Release Please creates no candidate, and the push has opened the "
         "candidate's release pull request - the lane names that state and passes over, publishing nothing",
         "commits": {"previous-release": {"VERSION": "{manifest_version}\n"}},
-        "manifest_version": "",
+        "run_tree": {
+            "VERSION": "7.10.0-rc.1\n",
+            ".release-please-manifest.premain.json": '{\n  ".": "7.9.0"\n}\n',
+        },
+        "manifest_version": "7.9.0",
         "tag_name": "",
-        "recorded_merge": "run",
+        "recorded_merge": "previous-release",
         "state": {
             "releases": [{"tag": "v{manifest_version}", "draft": False, "at": "previous-release"}],
             "pull_requests": [
