@@ -21,7 +21,7 @@
   "scripts": {
     "build": "jsii",
     "pretest": "npm run build",
-    "test": "node --test test/*.test.cjs"
+    "test": "node --require ./test/helpers/owned-assembly.cjs --test test/*.test.cjs"
   },
   "peerDependencies": {
     "aws-cdk-lib": "2.279.0",

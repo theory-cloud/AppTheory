@@ -337,7 +337,7 @@ func (a *App) servePortableCore(ctx context.Context, req Request, tier Tier, sta
 	trace := portableTrace(state.origin)
 
 	if isCorsPreflight(req.Method, headers) {
-		return preflightResponse(headers)
+		return preflightResponse(a.cors)
 	}
 
 	normalized, err := normalizeRequestWithMaxBytes(req, a.limits.MaxRequestBytes)
@@ -574,13 +574,19 @@ func portableTrace(origin string) []string {
 	return trace
 }
 
-func preflightResponse(headers map[string][]string) Response {
-	allow := firstHeaderValue(headers, "access-control-request-method")
+// preflightResponse answers a CORS preflight with the stage's declared method
+// set. The answer is cache-safe — it does not depend on
+// Access-Control-Request-Method — so `vary: origin` alone is sufficient and
+// Access-Control-Request-Method is never echoed. A stage that declares no
+// method answers no method: the header is omitted rather than echoed.
+func preflightResponse(cors CORSConfig) Response {
+	headers := map[string][]string{}
+	if allowMethods := corsAllowMethodsValue(cors); allowMethods != "" {
+		headers["access-control-allow-methods"] = []string{allowMethods}
+	}
 	return Response{
-		Status: 204,
-		Headers: map[string][]string{
-			"access-control-allow-methods": {allow},
-		},
+		Status:  204,
+		Headers: headers,
 	}
 }
 

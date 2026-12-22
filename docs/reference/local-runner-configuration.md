@@ -674,6 +674,7 @@ AWS_CONFIG_FILE=/dev/null
 AWS_SHARED_CREDENTIALS_FILE=/dev/null
 CDK_DEFAULT_ACCOUNT=123456789012
 CDK_DEFAULT_REGION=us-east-1
+CDK_OUTDIR=<scratch>/cdk.out
 CI=1
 NO_COLOR=1
 FORCE_COLOR=0
@@ -683,6 +684,13 @@ TS_NODE_TRANSPILE_ONLY=1
 
 `TS_NODE_TRANSPILE_ONLY=1` keeps local synthesis independent of a stale
 `cdk/node_modules`; `make verify-cdk-synth` owns type checking.
+
+`CDK_OUTDIR` is the same absolute directory `-o` names, so the app the CLI runs
+cannot fall back to `new App()`'s temporary assembly: aws-cdk-lib creates
+`$TMPDIR/cdk.outXXXXXX` for a synthesis that names no output directory, and
+removes it only from a process-exit handler that a killed or cancelled run never
+reaches. The directory is `<scratch>/cdk.out` - the run's own scratch - so the
+run removes it when it ends, on success and on failure.
 
 ## Derived surface
 
@@ -2164,6 +2172,16 @@ object-database redirection variable removed, so a `refs/replace/*` ref planted 
 the deriving checkout cannot pass substituted bytes off as a genuine commit
 identifier.
 
+**A destination is the caller's own, never a shared one.** The runner names no
+peer path and derives no directory from a repository name and a commit id: the
+materialization directory is the caller's `--into`, and two runs materializing
+the same repository at the same commit into their own directories write two
+trees. A destination that already holds anything is refused by name — so a tree
+another live run is serving is never overwritten, mixed with or removed — and
+one run's teardown reaches only its own directory. A lane's state directory is
+keyed by that lane's own id, which is the parent a harness puts a peer tree
+under, so two lanes' peer trees cannot collide.
+
 Materialization writes into a fresh directory of the caller's own and refuses a
 `.git` entry, a link, a device, a setuid or setgid mode and an escaping or
 absolute path. It executes nothing. The deriving checkout is read only: nothing
@@ -2315,6 +2333,17 @@ own directories — and nothing else. A sibling lane's resources, record and
 addresses are untouched. Its teardown proves the lane's own directory and reads no
 other: a lane directory carrying a git checkout is refused, and a sibling lane
 coming up or going down cannot fail the proof.
+
+The lane's record is removed last, after every other entry of its directory. The
+record (`lane.json`) is the only thing that says the lane exists, so a reader —
+`lane hosts`, `lane admit`, `lane publish`, the prune — sees either a lane that
+still has its record or a directory that is already gone, never a lane reported
+gone beside a tree that is still there. A teardown that stops part-way, on an
+entry it cannot empty, leaves the record behind to say the lane is still there;
+the same order applies when `prune --apply` removes a dead lane's directory. A
+directory left with no record in it is a teardown that has not finished, so
+`lane up` refuses that path by name rather than writing a new lane's record into a
+tree another teardown may still be emptying.
 
 ## The book: `prune` and `census`
 

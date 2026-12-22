@@ -52,6 +52,7 @@ type FixtureCORSConfig struct {
 	AllowedOrigins   []string `json:"allowed_origins,omitempty"`
 	AllowCredentials bool     `json:"allow_credentials,omitempty"`
 	AllowHeaders     []string `json:"allow_headers,omitempty"`
+	AllowMethods     []string `json:"allow_methods,omitempty"`
 }
 
 type FixtureRoute struct {

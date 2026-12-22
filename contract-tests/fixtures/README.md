@@ -12,7 +12,7 @@ File layout is organized by behavior domain. The historical tier/milestone label
 - `contract-tests/fixtures/errors/` — P0 canonical framework error envelopes, panic recovery, 404/405, and Lift flat-legacy JSON parse compatibility
 - `contract-tests/fixtures/routing/` — P0 fail-closed route registration setup errors plus the nested shared MCP route-algebra and MCP auth-facade tables (`mcp-route-algebra/` and `mcp-auth-facade/`) consumed directly by the Go, TypeScript, and Python loader suites and the CDK-TS tests
 - `contract-tests/fixtures/openapi/` — P0 descriptive OpenAPI generation with byte-pinned canonical JSON output
-- `contract-tests/fixtures/middleware-guardrails/` — P1 request-id, tenant, auth, CORS, guardrails, and legacy flat-error behavior
+- `contract-tests/fixtures/middleware-guardrails/` — P1 request-id, tenant, auth, CORS (the preflight answer is the stage's declared `allow_methods` set, never an echo of `access-control-request-method`), guardrails, and legacy flat-error behavior
 - `contract-tests/fixtures/secure-app-p0/` — SecureApp P0 posture-gate ordering without importing portable stages
 - `contract-tests/fixtures/secure-app-p1/` — SecureApp uniform, non-oracular P1 preflight behavior
 - `contract-tests/fixtures/secure-app-p2/` — SecureApp principal, scope, AppSync, WebSocket, introspection, OpenAPI, and denial-challenge-header parity. Resolver denials may carry bounded response headers (for example `WWW-Authenticate`) through `AppTheoryError.Headers`; plain denials stay byte-identical without challenge headers.
@@ -31,8 +31,8 @@ File layout is organized by behavior domain. The historical tier/milestone label
 - `contract-tests/fixtures/vectorstore/` — SP14 semantic vector-store, Bedrock Titan embedding, metadata filter, and deterministic fake behavior
 - `contract-tests/fixtures/cdk-protected-public-api/v0.1/` — the `AppTheoryProtectedPublicApi` CDK construct: the HTTP and REST shapes its three AWS rules require, the M2 rule baseline it ships, the Go-to-TypeScript parity fixture, and the three shapes it refuses by name (read by `cdk/test/protected-public-api-contract.test.cjs`, `cdk-go/apptheorycdk/protected_public_api_contract_test.go`, and `cdk/test-python/protected_public_api_bindings_test.py` — see that directory's README for the fact definitions)
 
-The current corpus contains 469 machine-readable contract vectors plus the internal schema file. <!-- apptheory-fixture-count: 469 -->
-Of those, 328 are single-envelope behavior fixtures executed by the Go, TypeScript, and Python runners, and 116 are
+The current corpus contains 470 machine-readable contract vectors plus the internal schema file. <!-- apptheory-fixture-count: 470 -->
+Of those, 329 are single-envelope behavior fixtures executed by the Go, TypeScript, and Python runners, and 116 are
 `resource-naming/v0.1/` conformance fixtures executed by the per-language resource-naming runners. The sixteen
 nested tables under `routing/` — `limiter/multi-window-cancellation.v1.json`, `mcp-route-algebra/expectations.json`, `mcp-route-algebra/facade-route-inventory.json`,
 `mcp-auth-facade/facade-transport-posture.v1.json`, `mcp-auth-facade/facade-route-model.v1.json`,

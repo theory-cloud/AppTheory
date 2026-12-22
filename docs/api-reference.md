@@ -645,7 +645,7 @@ they should not be treated as the canonical external root.
 This index is maintained with `scripts/verify-api-docs.sh` so handwritten docs cannot drift from `api-snapshots/go.txt`.
 
 <details>
-<summary>1360 exported top-level symbols</summary>
+<summary>1380 exported top-level symbols</summary>
 
 ```text
 AccountAssertion, AccountAssertionAssumeFailed, AccountAssertionMismatch, AccountAssertionNotConfigured, AccountAssertionState, AccountAssertionUnavailable,
@@ -678,7 +678,12 @@ Completion, CompletionArgument, CompletionContext, CompletionHook, CompletionRef
 ConformanceEpoch, Connection, ContentBlock, Context, ContextKeyBearerClaims, ContextKeyBearerToken, ContractKind, ContractName, ContractVersion,
 ContractVersionM16, ContractVersionV1, Controller, ControllerAuthContract, ControllerAuthDefaultDeny, ControllerCommandContract, ControllerContract,
 ControllerDeploymentDefaults, ControllerEnvelopeContract, ControllerInvokeRequest, ControllerOption, ControllerRequest, ControllerResponse, CORSConfig,
-CreatedJSON, CreateIdempotencyRecordInput, CreateJobInput, CreateSessionInput, CreateTaskResult, DCRResult, DecodeCloudWatchLogsSubscription,
+CreatedJSON, CreateIdempotencyRecordInput, CreateJobInput, CreateSessionInput, CreateTaskResult, DCRApplicationTypeNative,
+DCRApplicationTypeWeb, DCRRedirectReason, DCRRedirectReasonAllowlistedWeb, DCRRedirectReasonApplicationTypeUnknown,
+DCRRedirectReasonAuthorityNotCanonical, DCRRedirectReasonControlCharacter, DCRRedirectReasonEmpty, DCRRedirectReasonFragmentPresent,
+DCRRedirectReasonHostNotLoopback, DCRRedirectReasonMalformedEscape, DCRRedirectReasonNativeLoopback, DCRRedirectReasonNonASCII,
+DCRRedirectReasonNotAbsolute, DCRRedirectReasonNotAllowlisted, DCRRedirectReasonSchemeNotAllowed, DCRRedirectReasonUserinfoPresent,
+DCRRedirectReasonWhitespacePresent, DCRRedirectVerdict, DCRResult, DecodeCloudWatchLogsSubscription,
 DecodeLoggingProfileJSON, DecodeLoggingProfileYAML, DefaultAuthorizationCodeTTL, DefaultCallbackPath, DefaultCapabilities, DefaultCapabilityConfig,
 DefaultConfig, DefaultControllerContract, DefaultEmbeddingDimensions, DefaultEnvironmentErrorNotifications, DefaultEventBusConfig, DefaultFrontDoorSecretTTL, DefaultLifecycleContract,
 DefaultLoggingProfile, DefaultOperationContract, DefaultProviderStateMappings, DefaultQueryTopK, DefaultRateLimitWindow, DefaultRealLifecycleContract,
@@ -723,7 +728,8 @@ IdempotencyStatusCompleted, IdempotencyStatusInProgress, IdentifierKey, IDGenera
 InputRequest, InputRequiredResult, InspectSemaphoreInput, InsufficientScopeWWWAuthenticate, InternalOnly, IsLambda, IsPerRequestTokenVerdict,
 IsRefusalStatus, IssuerMode, IssuerModeFamily, IssuerModeRoute, IsTerminalState, IsTerminalTokenVerdict, IsWellFormedClientRequestID, JobLedger, JobLock,
 JobLockSortKey, JobMeta, JobMetaSortKey, JobPartitionKey, JobRecord, JobRecordSortKey, JobRequest, JobRequestSortKey, JobStatus, JobStatusCanceled,
-JobStatusFailed, JobStatusPending, JobStatusRunning, JobStatusSucceeded, JSON, JWKSValidatorOptions, KindControllerSession, KindLifecycle,
+JobStatusFailed, JobStatusPending, JobStatusRunning, JobStatusSucceeded, JSON, JudgeDCRRedirectURI, JWKSValidatorOptions, KindControllerSession,
+KindLifecycle,
 KinesisCloudWatchLogsSubscriptionRecord, KinesisCloudWatchLogsSubscriptionRecordOptions, KinesisEvent, KinesisEventOptions, KinesisHandler,
 KinesisJSONRecord, KinesisJSONRecordOptions, KinesisJSONRecordSummary, KinesisPutRecordsFailure, KinesisPutRecordsFailureReport,
 KinesisPutRecordsFailureReportSummary, KinesisPutRecordsResultRecord, KinesisRecordOptions, LambdaFunctionURLRequest, LifecycleAdapter, LifecycleContract,

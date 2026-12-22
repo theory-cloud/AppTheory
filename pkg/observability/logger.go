@@ -54,6 +54,22 @@ type StructuredLogger interface {
 	GetStats() LoggerStats
 }
 
+// LoggerStats is the health and volume snapshot a logger reports through
+// GetStats.
+//
+// Two counters are easy to confuse, so they mean different things on purpose:
+//
+//   - EntriesDropped counts successful writes whose in-memory history entry was
+//     evicted by the bounded history ring. It measures retention, not failure:
+//     the ProfileLogger retains the newest 1,024 entries and every write beyond
+//     that evicts the oldest one, while the writer still receives every line.
+//     A logger with a full history therefore reports a growing EntriesDropped
+//     on every successful write, and alerting on it is a false alarm.
+//   - ErrorCount counts failed writes — an encode/marshal error or a writer
+//     error — once per failed attempt. It is monotonic and shared by a logger's
+//     root and its scoped children, so two identical failures are two failures
+//     even though LastError can only show the most recent text. Alert on this
+//     counter, never on EntriesDropped.
 type LoggerStats struct {
 	LastFlush      time.Time     `json:"last_flush"`
 	LastError      string        `json:"last_error,omitempty"`

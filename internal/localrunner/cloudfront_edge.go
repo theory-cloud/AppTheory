@@ -267,6 +267,15 @@ func distributionSecurityReport(distribution *localcloudfront.Distribution) map[
 		}
 		if distribution.WebACLID != "" {
 			acl["arn"] = distribution.WebACLID
+		} else {
+			// The template writes WebACLId as an intrinsic (a CDK construct
+			// writes Fn::GetAtt on the ACL it created), so no ARN is known at
+			// synthesis time. The evidence says that outright instead of
+			// leaving a reader to assume the ACL was resolved, and it says the
+			// one thing that does not depend on which ACL it is: whatever the
+			// ACL turns out to be, no rule of it is evaluated here.
+			acl["arnResolved"] = false
+			acl["note"] = "the template writes WebACLId as an intrinsic, so the web ACL's ARN is only known at deploy time; no WAF rule is evaluated locally whatever the ACL is"
 		}
 		report["webAcl"] = acl
 	}

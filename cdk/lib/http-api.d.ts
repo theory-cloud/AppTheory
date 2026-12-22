@@ -15,7 +15,15 @@ export interface AppTheoryHttpApiCorsOptions {
      */
     readonly allowOrigins?: string[];
     /**
-     * Allowed HTTP methods.
+     * Allowed HTTP methods: the exact set the gateway's CORS preflight answer
+     * declares in `Access-Control-Allow-Methods`.
+     *
+     * The set is exact, never a reflection of what the browser asked for, and it
+     * mirrors the runtime's own `CORSConfig.AllowMethods` rule — declare the same
+     * set in both halves. Omitting the prop uses the documented default; an
+     * explicitly empty set (or one that normalizes to nothing) fails synthesis
+     * instead of deploying, because a method set that admits nothing is a
+     * deployment error, not a posture.
      * @default ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]
      */
     readonly allowMethods?: string[];
@@ -114,12 +122,18 @@ export interface AppTheoryHttpApiStageOptions {
      */
     readonly accessLogFormat?: string;
     /**
-     * Throttling rate limit.
+     * Throttling rate limit, applied to the stage's `DefaultRouteSettings`.
+     *
+     * The throttle is a property of the stage the stack already has, so enabling,
+     * changing or removing it updates that stage in place and never replaces it.
      * @default undefined
      */
     readonly throttlingRateLimit?: number;
     /**
-     * Throttling burst limit.
+     * Throttling burst limit, applied to the stage's `DefaultRouteSettings`.
+     *
+     * The throttle is a property of the stage the stack already has, so enabling,
+     * changing or removing it updates that stage in place and never replaces it.
      * @default undefined
      */
     readonly throttlingBurstLimit?: number;

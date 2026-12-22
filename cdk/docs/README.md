@@ -139,6 +139,37 @@ kinds take the shapes rule 1 names. Outputs: `distribution`, `originDomainName`,
 the consumer then owns that ACL's rule set. For `REST_API` the construct also publishes `regionalWebAcl` and
 `regionalWafAssociation`, both absent for `HTTP_API`.
 
+Every refusal the construct (and the two helpers it calls: `protected-public-api-rules.ts` and the
+default-endpoint posture reader) makes at synthesis, in the order the construct reaches them. Each names the
+prop or the value it refuses:
+
+- `props.apiKind` — required, and refused unless it is `AppTheoryProtectedApiKind.HTTP_API` or `REST_API`.
+- `props.originHostedZone` — refused when absent: the origin domain's record has no zone to live in.
+- `props.regionalWaf` — refused when truthy on `HTTP_API` (rule 1), and refused when `false` on `REST_API`.
+- `props.edgeWebAclArn` — refused when empty, when it is not a WAFv2 web ACL ARN, when its scope is not
+  `global` (a REGIONAL-scope ARN is refused, rule 3) and when its region is not `us-east-1`.
+- the stack's region — refused unless it is `us-east-1`; the refusal holds whether or not the consumer
+  supplied `props.viewerCertificate` or `props.edgeWebAclArn`.
+- `props.httpApi` — required on `HTTP_API`; `props.restApi` / `props.restStage` are refused alongside it
+  (one protected public API per construct), as is a `props.httpApi` / `props.httpStage` pair supplied on
+  `REST_API`, and a `props.restApi` supplied on `HTTP_API`.
+- `props.httpStage` — required on `HTTP_API` when the API declares no default stage; `props.restStage`
+  likewise on `REST_API` when the REST API declares no deployment stage.
+- `props.originDomainName` — required, and refused when it is a raw `execute-api` host (rule 2), when it is
+  an AWS-owned hostname, or when it has no name.
+- `props.publicDomainNames` — required, and refused when empty; a name equal to `props.originDomainName` is
+  refused, as is a duplicate.
+- the default-endpoint posture — refused when the API's own CloudFormation resource is not the resource type
+  whose default endpoint can be disabled, when the CDK raw property overrides cannot be read, and when the
+  emitted template's `DisableExecuteApiEndpoint` does not resolve to the literal `true` (rule 2).
+- `props.ruleAdditions` — a rule addition is refused without a `name`, when its `name` collides with a
+  baseline rule, when its `priority` is not an integer, is not greater than the baseline's highest priority,
+  or is already used in the web ACL, when it carries both or neither of `managedRuleGroupName` and
+  `rateLimitPerIp`, when `managedRuleGroupName` is empty, and when `rateLimitPerIp` is not a positive
+  integer or is tighter than the shipped legitimate-journey budget.
+- the decision log's log-group suffix — refused when the construct has no suffix to name its web ACL
+  decision log group with (`protected-api-decision-log.ts`).
+
 Two statics publish the shipped specification, read-only, as fresh copies: `baselineRules()` and
 `journeyBudget()`. A consumer that sizes its own cap or picks its own rule addition reads the figures from
 them rather than restating them.
@@ -157,9 +188,9 @@ them rather than restating them.
 | `publicDomainNames` | `string[]` | required | The public domain names viewers use — the distribution's aliases. |
 | `publicHostedZone` | `aws_route53.IHostedZone` | `props.originHostedZone` | The hosted zone that holds the public aliases. |
 | `originCertificate` | `aws_certificatemanager.ICertificate` | the construct creates one and validates it by DNS in `props.originHostedZone` | The regional certificate the API custom domain presents, covering `originDomainName`. |
-| `viewerCertificate` | `aws_certificatemanager.ICertificate` | the construct creates one when the stack synthesizes for `us-east-1`; a stack in any other region must supply it | The `us-east-1` certificate the distribution presents to viewers, covering `props.publicDomainNames`. |
-| `regionalWaf` | `boolean` | `true` | Whether the construct associates a REGIONAL-scope web ACL with the API Gateway stage. Any truthy value on `HTTP_API` is refused; `false` on `REST_API` is refused. |
-| `edgeWebAclArn` | `string` | the construct creates the CLOUDFRONT-scope web ACL from the shipped baseline | An existing CLOUDFRONT-scope web ACL ARN to attach to the distribution. A REGIONAL-scope ARN is refused. Supplying one is the consumer's explicit choice, and the consumer takes responsibility for that ACL's rule set. |
+| `viewerCertificate` | `aws_certificatemanager.ICertificate` | the construct creates one and validates it by DNS in `props.publicHostedZone`, in the stack's own `us-east-1` region | The `us-east-1` certificate the distribution presents to viewers, covering `props.publicDomainNames`. A CloudFront viewer certificate lives in `us-east-1` and this construct synthesizes for `us-east-1` only — a stack in any other region is refused at synthesis whether or not this prop is supplied, so supplying a certificate chooses the certificate and does not make another region viable. |
+| `regionalWaf` | `boolean` | `REST_API` always authors the REGIONAL-scope ACL and its stage association, so `false` is refused; `HTTP_API` authors no regional ACL when the prop is unset, and any truthy value is refused | Whether the construct associates a REGIONAL-scope web ACL with the API Gateway stage. Leaving it unset on `HTTP_API` authors no regional ACL at all; the distribution's CLOUDFRONT-scope ACL is authored either way. |
+| `edgeWebAclArn` | `string` | the construct creates the CLOUDFRONT-scope web ACL from the shipped baseline | An existing CLOUDFRONT-scope web ACL ARN to attach to the distribution. The ARN must be a WAFv2 web ACL ARN of the CLOUDFRONT scope — `arn:<partition>:wafv2:us-east-1:<account>:global/webacl/<name>/<id>` — and every other value is refused at synthesis, a REGIONAL-scope ARN included. Supplying one is the consumer's explicit choice, and the consumer takes responsibility for that ACL's rule set. |
 | `ruleAdditions` | `AppTheoryProtectedApiRuleAddition[]` | none | Application-specific rules added on top of the shipped baseline. Strictly additive: nothing renames, re-prioritises, replaces or removes a baseline rule. |
 | `namePrefix` | `string` | `"apptheory-protected-public-api"` | Prefix for the web ACL names and the metric names the construct authors. |
 | `comment` | `string` | `"AppTheory protected public API <first public domain>"` | Comment for the CloudFront distribution. |

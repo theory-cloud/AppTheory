@@ -6437,30 +6437,439 @@ function validatedDCRRedirectURIs(raw: string[] | null): {
 }
 
 /**
- * Reports whether one redirect URI is an absolute https URL or an absolute http
- * loopback URL, and returns its trimmed form. RFC 6749 §3.1.2 forbids a fragment
- * component on a redirection endpoint URI, and any "#" begins a fragment whether
- * or not anything follows it, so the rule is applied to the raw string: the
- * local parseURL leaves `hash` empty for a bare trailing "#". The parsed hash
- * check below stays as defense in depth.
+ * The dynamic-client-registration redirect-URI rule, in the framework's own
+ * byte grammar.
+ *
+ * This is the framework's implementation of Factory's paired contract
+ * `contracts/dcr-redirect-rule/v0.1` (vendored verbatim under
+ * `contract-tests/conformance/dcr-redirect-rule-v0.1`). The rule exists because
+ * three implementations of the identical admission had drifted: the provider's
+ * rule and the facade admission admitted the whole 127.0.0.0/8 range and
+ * IPv4-mapped loopback spellings, while this runtime admitted only `127.0.0.1`,
+ * `::1` and `localhost`, so the effective rule was the narrowest of three and
+ * nobody had written down which one was true.
+ *
+ * The rule is its own grammar: it does not parse the URI with the language's
+ * parser, does not trim it with an idiom, and does not case-fold it with a
+ * Unicode fold. The only two operations performed on text are an ASCII fold
+ * (A-Z to a-z, every other code point unchanged) and exact comparison, because
+ * the parsers disagree with each other — and with themselves across releases —
+ * on the same bytes.
+ */
+export const DCR_APPLICATION_TYPE_WEB = "web" as const;
+export const DCR_APPLICATION_TYPE_NATIVE = "native" as const;
+
+/**
+ * The contract's fifteen reason codes: the rule that decided a redirect-URI
+ * admission and the reason it gives. Every refusal and every admission carries
+ * exactly one.
+ */
+export type DCRRedirectReason =
+  | "application_type_unknown"
+  | "empty"
+  | "whitespace_present"
+  | "fragment_present"
+  | "control_character"
+  | "non_ascii"
+  | "malformed_escape"
+  | "not_absolute"
+  | "scheme_not_allowed"
+  | "userinfo_present"
+  | "authority_not_canonical"
+  | "host_not_loopback"
+  | "not_allowlisted"
+  | "native_loopback"
+  | "allowlisted_web";
+
+/** The rule's decision for one redirect URI: whether it is admitted, and why. */
+export interface DCRRedirectVerdict {
+  admitted: boolean;
+  reason: DCRRedirectReason;
+}
+
+/**
+ * The contract's closed loopback set: exactly three canonical spellings,
+ * compared as text after an ASCII fold. Not the rest of 127.0.0.0/8; not an
+ * IPv4-mapped form; not the same address in another spelling; not a name that
+ * merely starts like an address.
+ */
+const DCR_REDIRECT_LOOPBACK_HOSTS: readonly string[] = [
+  "127.0.0.1",
+  "::1",
+  "localhost",
+];
+
+function dcrRedirectRefuse(reason: DCRRedirectReason): DCRRedirectVerdict {
+  return { admitted: false, reason };
+}
+
+function dcrRedirectAdmit(reason: DCRRedirectReason): DCRRedirectVerdict {
+  return { admitted: true, reason };
+}
+
+/** The grammar's reading of one redirect URI: scheme and host, or a refusal. */
+interface DCRRedirectParts {
+  scheme?: string;
+  host?: string;
+  reason?: DCRRedirectReason;
+}
+
+/**
+ * Applies DCR redirect rule v0.1 to one redirect URI.
+ *
+ * `applicationType` is the client's `application_type` member as sent: `null`
+ * is the member absent (the contract's `omitted` branch, the union of the two
+ * rules), and the literal string the client sent otherwise — so a client that
+ * sends `" native "` or `"omitted"` is refused as `application_type_unknown`,
+ * exactly as the contract requires.
+ *
+ * `httpsAllowlist` is the deployment's closed https allowlist (contract R11). It
+ * is an input to the rule, not a constant of it: the contract governs how a
+ * member is matched — exact, byte-for-byte — and never which members a
+ * deployment admits. An empty allowlist admits no web client.
+ *
+ * The rules are applied in the contract's order and the first one that applies
+ * decides: R2 the application type as sent, R3 empty, R4 whitespace anywhere,
+ * R5 any `#`, R6 the other control code points, R7 any code point above
+ * U+007E, R8 a malformed percent-escape anywhere, R9 an absolute http or https
+ * URI with `//`, R10 the authority's shape, R11 the branch.
+ */
+export function judgeDCRRedirectURI(
+  redirectURI: string,
+  applicationType: string | null,
+  httpsAllowlist: readonly string[],
+): DCRRedirectVerdict {
+  // R2 — the application type is judged first, as sent.
+  if (applicationType !== null) {
+    if (
+      applicationType !== DCR_APPLICATION_TYPE_WEB &&
+      applicationType !== DCR_APPLICATION_TYPE_NATIVE
+    ) {
+      return dcrRedirectRefuse("application_type_unknown");
+    }
+  }
+
+  const parts = parseDCRRedirectURI(String(redirectURI ?? ""));
+  if (parts.reason !== undefined) {
+    return dcrRedirectRefuse(parts.reason);
+  }
+
+  const scheme = parts.scheme ?? "";
+  const host = parts.host ?? "";
+  const loopback = scheme === "http" && dcrRedirectHostIsLoopback(host);
+  const allowlisted =
+    scheme === "https" && httpsAllowlist.includes(String(redirectURI));
+
+  if (applicationType === null) {
+    // The member absent: the union of the two rules, never a widening of either.
+    if (allowlisted) {
+      return dcrRedirectAdmit("allowlisted_web");
+    }
+    if (loopback) {
+      return dcrRedirectAdmit("native_loopback");
+    }
+    if (scheme === "http") {
+      return dcrRedirectRefuse("host_not_loopback");
+    }
+    return dcrRedirectRefuse("not_allowlisted");
+  }
+  if (applicationType === DCR_APPLICATION_TYPE_NATIVE) {
+    // The native type: the loopback rule only. Nothing else admits a native
+    // client — not the allowlist, not an https loopback.
+    if (loopback) {
+      return dcrRedirectAdmit("native_loopback");
+    }
+    if (scheme === "http") {
+      return dcrRedirectRefuse("host_not_loopback");
+    }
+    return dcrRedirectRefuse("scheme_not_allowed");
+  }
+  // The web type: the allowlist only, exact and byte-for-byte.
+  if (allowlisted) {
+    return dcrRedirectAdmit("allowlisted_web");
+  }
+  return dcrRedirectRefuse("not_allowlisted");
+}
+
+/**
+ * Applies rules R3 to R10 — every rule that judges the value's own bytes — and
+ * returns the scheme and host the branch rules need. R3 to R8 are whole-value
+ * rules in the contract's order; R9 reads the scheme's shape and requires
+ * `//`; R10 reads the authority's shape with the tail and the port judged
+ * before an empty host.
+ */
+function parseDCRRedirectURI(redirectURI: string): DCRRedirectParts {
+  // R3 — the empty string.
+  if (redirectURI === "") {
+    return { reason: "empty" };
+  }
+
+  // R4 — no whitespace anywhere: the six ASCII whitespace code points.
+  for (let index = 0; index < redirectURI.length; index += 1) {
+    const unit = redirectURI.charCodeAt(index);
+    if (
+      unit === 0x09 ||
+      unit === 0x0a ||
+      unit === 0x0b ||
+      unit === 0x0c ||
+      unit === 0x0d ||
+      unit === 0x20
+    ) {
+      return { reason: "whitespace_present" };
+    }
+  }
+
+  // R5 — any `#`, the empty fragment marker included.
+  if (redirectURI.includes("#")) {
+    return { reason: "fragment_present" };
+  }
+
+  // R6 — no other control code point. R4 has already taken the six that are
+  // whitespace, and a unit above U+007F is a non-ASCII code point (R7).
+  for (let index = 0; index < redirectURI.length; index += 1) {
+    const unit = redirectURI.charCodeAt(index);
+    if (unit < 0x20 || unit === 0x7f) {
+      return { reason: "control_character" };
+    }
+  }
+
+  // R7 — no code point above U+007E: the rule reads ASCII only, before any
+  // comparison, so a look-alike a Unicode fold would read as ASCII is refused
+  // here.
+  for (let index = 0; index < redirectURI.length; index += 1) {
+    if (redirectURI.charCodeAt(index) > 0x7e) {
+      return { reason: "non_ascii" };
+    }
+  }
+
+  // R8 — every `%` starts a two-digit hexadecimal escape.
+  for (let index = 0; index < redirectURI.length; index += 1) {
+    if (redirectURI[index] !== "%") {
+      continue;
+    }
+    if (
+      index + 2 >= redirectURI.length ||
+      !dcrRedirectHexDigit(redirectURI[index + 1]) ||
+      !dcrRedirectHexDigit(redirectURI[index + 2])
+    ) {
+      return { reason: "malformed_escape" };
+    }
+  }
+
+  const split = dcrRedirectSplitAuthority(redirectURI);
+  if (split.reason !== undefined) {
+    return split;
+  }
+  const host = dcrRedirectAuthorityHost(split.host ?? "");
+  if (host.reason !== undefined) {
+    return host;
+  }
+  return { scheme: split.scheme ?? "", host: host.host ?? "" };
+}
+
+/**
+ * Applies R9: the text before the first `:` is the scheme when it has a scheme's
+ * shape, the scheme ASCII-folded must be `http` or `https`, exactly `//` must
+ * follow the colon, and the authority runs from there to the first `/`, `?` or
+ * the end of the value.
+ */
+function dcrRedirectSplitAuthority(redirectURI: string): DCRRedirectParts {
+  const colon = redirectURI.indexOf(":");
+  if (colon < 0 || !dcrRedirectSchemeShape(redirectURI.slice(0, colon))) {
+    return { reason: "not_absolute" };
+  }
+  const scheme = dcrRedirectASCIIFold(redirectURI.slice(0, colon));
+  if (scheme !== "http" && scheme !== "https") {
+    return { reason: "scheme_not_allowed" };
+  }
+  const after = redirectURI.slice(colon + 1);
+  if (!after.startsWith("//")) {
+    return { reason: "not_absolute" };
+  }
+  const rest = after.slice(2);
+  let end = rest.length;
+  for (let index = 0; index < rest.length; index += 1) {
+    if (rest[index] === "/" || rest[index] === "?") {
+      end = index;
+      break;
+    }
+  }
+  return { scheme, host: rest.slice(0, end) };
+}
+
+/**
+ * Applies R10: the authority's shape.
+ *
+ * An `@` anywhere is a userinfo component, and a `%` or a `\` anywhere is not
+ * canonical — the authority is compared as text and never decoded. A host in
+ * brackets is the text between `[` and the first `]`, and it must be an IP
+ * literal's text (hexadecimal digits, `:` and `.`, with at least one `:`),
+ * followed by nothing, by `:` and digits, or by `:` alone. Otherwise a trailing
+ * `:` and digits — or `:` alone — is the port and the host is what precedes it,
+ * carrying no `:`, `[` or `]`. The shape of the tail and the port is judged
+ * before the empty host.
+ */
+function dcrRedirectAuthorityHost(authority: string): DCRRedirectParts {
+  if (authority === "") {
+    return { reason: "not_absolute" };
+  }
+  if (authority.includes("@")) {
+    return { reason: "userinfo_present" };
+  }
+  if (authority.includes("%") || authority.includes("\\")) {
+    return { reason: "authority_not_canonical" };
+  }
+
+  if (authority.startsWith("[")) {
+    const close = authority.indexOf("]");
+    if (close < 0) {
+      return { reason: "authority_not_canonical" };
+    }
+    const host = authority.slice(1, close);
+    const tail = authority.slice(close + 1);
+    if (tail !== "") {
+      if (tail[0] !== ":" || !dcrRedirectAllDigits(tail.slice(1))) {
+        return { reason: "authority_not_canonical" };
+      }
+    }
+    if (host === "") {
+      return { reason: "not_absolute" };
+    }
+    if (!host.includes(":") || !dcrRedirectIPLiteralShape(host)) {
+      return { reason: "authority_not_canonical" };
+    }
+    return { host };
+  }
+
+  let host = authority;
+  const colon = authority.lastIndexOf(":");
+  if (colon >= 0) {
+    if (!dcrRedirectAllDigits(authority.slice(colon + 1))) {
+      return { reason: "authority_not_canonical" };
+    }
+    host = authority.slice(0, colon);
+  }
+  if (host.includes(":") || host.includes("[") || host.includes("]")) {
+    return { reason: "authority_not_canonical" };
+  }
+  if (host === "") {
+    return { reason: "not_absolute" };
+  }
+  return { host };
+}
+
+/** A scheme's shape: a letter, then letters, digits, `+`, `-` or `.`. */
+function dcrRedirectSchemeShape(text: string): boolean {
+  if (text === "") {
+    return false;
+  }
+  for (let index = 0; index < text.length; index += 1) {
+    const unit = text.charCodeAt(index);
+    const isLetter =
+      (unit >= 0x41 && unit <= 0x5a) || (unit >= 0x61 && unit <= 0x7a);
+    if (isLetter) {
+      continue;
+    }
+    const isTail =
+      (unit >= 0x30 && unit <= 0x39) ||
+      unit === 0x2b ||
+      unit === 0x2d ||
+      unit === 0x2e;
+    if (index > 0 && isTail) {
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+/** An IP literal's text: hexadecimal digits, `:` and `.`. */
+function dcrRedirectIPLiteralShape(text: string): boolean {
+  for (let index = 0; index < text.length; index += 1) {
+    const unit = text.charCodeAt(index);
+    const isHex =
+      (unit >= 0x30 && unit <= 0x39) ||
+      (unit >= 0x41 && unit <= 0x46) ||
+      (unit >= 0x61 && unit <= 0x66);
+    if (isHex || unit === 0x3a || unit === 0x2e) {
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+/** Every unit is an ASCII decimal digit; an empty tail is all digits. */
+function dcrRedirectAllDigits(text: string): boolean {
+  for (let index = 0; index < text.length; index += 1) {
+    const unit = text.charCodeAt(index);
+    if (unit < 0x30 || unit > 0x39) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function dcrRedirectHexDigit(value: string | undefined): boolean {
+  if (value === undefined) {
+    return false;
+  }
+  const unit = value.charCodeAt(0);
+  return (
+    (unit >= 0x30 && unit <= 0x39) ||
+    (unit >= 0x41 && unit <= 0x46) ||
+    (unit >= 0x61 && unit <= 0x66)
+  );
+}
+
+/**
+ * The contract's only case operation: A-Z to a-z, every other code point
+ * unchanged. A Unicode fold would read `localhoſt` as `localhost`, which is why
+ * this rule does not use one.
+ */
+function dcrRedirectASCIIFold(text: string): string {
+  let folded = "";
+  for (let index = 0; index < text.length; index += 1) {
+    const unit = text.charCodeAt(index);
+    folded +=
+      unit >= 0x41 && unit <= 0x5a
+        ? String.fromCharCode(unit + 0x20)
+        : text[index];
+  }
+  return folded;
+}
+
+/** The host text, ASCII-folded, is one of the three canonical loopback spellings. */
+function dcrRedirectHostIsLoopback(host: string): boolean {
+  return DCR_REDIRECT_LOOPBACK_HOSTS.includes(dcrRedirectASCIIFold(host));
+}
+
+/**
+ * Reports whether one redirect URI passes the facade's admission shape check,
+ * and returns it byte-identically.
+ *
+ * The check is DCR redirect rule v0.1's grammar ({@link parseDCRRedirectURI} —
+ * R3 to R10 of `contracts/dcr-redirect-rule/v0.1`, vendored under
+ * `contract-tests/conformance/dcr-redirect-rule-v0.1`) rather than a language
+ * parser: the value is never trimmed, never decoded, never folded by Unicode,
+ * and a value with whitespace anywhere is refused instead of accepted in a
+ * trimmed form. The branch is the contract's native one for http — exactly the
+ * three canonical loopback spellings, compared as text — and the https branch
+ * admits any host, which is the shape check the contract names as this runtime's:
+ * the web branch's closed https allowlist (R11) is the admission's rule, judged
+ * in front of this runtime.
  */
 function validDCRRedirectURI(raw: string): string | null {
-  const candidate = String(raw ?? "").trim();
-  if (candidate === "") {
+  const candidate = String(raw ?? "");
+  const parts = parseDCRRedirectURI(candidate);
+  if (parts.reason !== undefined) {
     return null;
   }
-  if (candidate.includes("#")) {
-    return null;
-  }
-  const parsed = parseAbsoluteURL(candidate);
-  if (parsed === null || parsed.hash !== "") {
-    return null;
-  }
-  if (parsed.scheme === "https") {
+  if (parts.scheme === "https") {
     return candidate;
   }
-  if (parsed.scheme === "http") {
-    return isLoopbackRedirectHost(parsed.hostname) ? candidate : null;
+  if (parts.scheme === "http" && dcrRedirectHostIsLoopback(parts.host ?? "")) {
+    return candidate;
   }
   return null;
 }

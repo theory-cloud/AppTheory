@@ -420,7 +420,7 @@ channel not currently being released is not rehearsed rather than falsely passin
 
 | Branch | Role | Allowed incoming changes |
 | --- | --- | --- |
-| `staging` | Integration branch for all normal work. | Feature/fix PRs that contain current `main`; `main` back-merges after stable releases. |
+| `staging` | Integration branch for all normal work. | Feature/fix PRs that contain current `main`; `main` back-merges after stable releases; `premain` release-candidate back-merges between RCs of one cycle. |
 | `premain` | Prerelease branch. | Human `staging` promotion PRs and generated `release-please--branches--premain` RC PRs only. |
 | `main` | Stable release branch. | Human `premain` promotion PRs and generated `release-please--branches--main` stable PRs only. |
 
@@ -717,6 +717,43 @@ evidence, and do not claim CI can sign generated sync commits by holding private
   the exact version through direct VCS lookup. The module tags are created after the release is published and
   before the run's final `scripts/verify-published-release-tag.sh`.
 
+### 2b. Cut a second release candidate in one cycle
+
+Once the first release candidate of a cycle is published, `premain` carries the generated release-please
+commits that `staging` does not (the merged `release-please--branches--premain` RC PR and its artifact-sync
+commit). `premain` is therefore no longer an ancestor of `staging`, and the unchanged promotion gate refuses the
+next `staging` → `premain` promotion with:
+
+```text
+release-train-promotion: FAIL (premain is not an ancestor of staging; recreate the release-train PR from the
+current branch heads and do not merge around staging → premain → main → staging; premain carries commits staging
+does not have (a generated release-candidate release commit is the usual one): open the premain → staging
+release-candidate back-merge PR first and then promote staging → premain (docs/release-process.md, 'Cutting a
+second release candidate in one cycle'))
+```
+
+That refusal is the gate working, not a deadlock. The path for a second RC in the same cycle is the
+**release-candidate back-merge**:
+
+1. Open a pull request **from `premain` into `staging`**, titled
+   `fix(release): back-merge the <version> release candidate into staging`. The release-train gate classifies it
+   as `premain → staging release-candidate back-merge` and requires only that `premain` still contains the current
+   `main` baseline. `premain` may not be merged into `staging` any other way, and `staging` accepts no other
+   release-branch head.
+2. Merge it. `premain` is an ancestor of `staging` again, so the topology is back to `staging → premain → main →
+   staging`. Nothing is released by this merge: no manifest changes, so Release Please creates no release.
+3. Open the ordinary `staging` → `premain` promotion PR. The gate passes again, and
+   `scripts/compute-release-line-version.sh --channel premain` names the next candidate of the declared cycle
+   line — `X.Y.Z-rc` → `X.Y.Z-rc.1`, and a mid-cycle `feat:` does not re-declare the line.
+4. Continue with step 2 as usual. The generated RC PR, the publish lane and the module tags are unchanged.
+
+Do **not** work around this by pushing to `premain`, by re-opening the stable lane early, or by hand-editing
+`.release-please-manifest.premain.json` to make the refusal go away: the refusal is a fact about ancestry, and
+the back-merge is the only action that changes it.
+
+`scripts/verify-release-train-promotion.sh --self-test` exercises this exact path on a stubbed git topology: a
+generated RC1 commit on `premain`, the refusal with the message above, the admitted `premain → staging` PR, the
+passing promotion after the merge, and the `7.11.1-rc.1` candidate the premain lane computes for the second RC.
 ### 3. Promote `premain` to `main`
 
 - Open a PR from `premain` into `main`.

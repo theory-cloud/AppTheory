@@ -196,6 +196,8 @@
           "additionalProperties": false,
           "properties": {
             "allow_credentials": { "type": "boolean" },
+            "allow_headers": { "$ref": "#/$defs/stringArray" },
+            "allow_methods": { "$ref": "#/$defs/stringArray" },
             "allowed_origins": { "$ref": "#/$defs/stringArray" }
           }
         },

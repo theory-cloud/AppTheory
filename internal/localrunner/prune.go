@@ -1035,6 +1035,17 @@ func removeBookItem(item *BookItem) error {
 		return err
 	}
 	if info.IsDir() {
+		// A lane directory holds its record beside everything else it owns, and the
+		// record is what says the lane exists. Prune removes a dead lane's directory
+		// the same way `lane down` does: the record goes last, so a reader never sees
+		// a lane that is gone while its tree is still being emptied.
+		if _, recordErr := os.Lstat(filepath.Join(item.Path, laneRecordFileName)); recordErr == nil {
+			if err := removeOwnedDirectoryKeeping(item.Path, laneRecordFileName); err != nil {
+				return err
+			}
+			item.Proof = "removeOwnedDirectory: " + item.Path
+			return nil
+		}
 		if err := removeOwnedDirectory(item.Path); err != nil {
 			return err
 		}

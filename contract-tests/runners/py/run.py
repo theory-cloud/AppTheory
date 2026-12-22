@@ -6857,15 +6857,22 @@ def run_fixture_p1(
             raw = cors_setup.get("allow_headers")
             allow_headers = [str(v) for v in raw] if isinstance(raw, list) else []
 
+        allow_methods = None
+        if "allow_methods" in cors_setup:
+            raw = cors_setup.get("allow_methods")
+            allow_methods = [str(v) for v in raw] if isinstance(raw, list) else []
+
         if (
             allowed_origins is not None
             or allow_headers is not None
+            or allow_methods is not None
             or bool(cors_setup.get("allow_credentials"))
         ):
             cors = runtime.CORSConfig(
                 allowed_origins=allowed_origins,
                 allow_credentials=bool(cors_setup.get("allow_credentials")),
                 allow_headers=allow_headers,
+                allow_methods=allow_methods,
             )
     app = runtime.create_app(
         tier="p1",
@@ -7007,15 +7014,22 @@ def run_fixture_p2(
             raw = cors_setup.get("allow_headers")
             allow_headers = [str(v) for v in raw] if isinstance(raw, list) else []
 
+        allow_methods = None
+        if "allow_methods" in cors_setup:
+            raw = cors_setup.get("allow_methods")
+            allow_methods = [str(v) for v in raw] if isinstance(raw, list) else []
+
         if (
             allowed_origins is not None
             or allow_headers is not None
+            or allow_methods is not None
             or bool(cors_setup.get("allow_credentials"))
         ):
             cors = runtime.CORSConfig(
                 allowed_origins=allowed_origins,
                 allow_credentials=bool(cors_setup.get("allow_credentials")),
                 allow_headers=allow_headers,
+                allow_methods=allow_methods,
             )
     app = runtime.create_app(
         tier="p2",
@@ -7114,15 +7128,22 @@ def run_fixture_p2_output(
             raw = cors_setup.get("allow_headers")
             allow_headers = [str(v) for v in raw] if isinstance(raw, list) else []
 
+        allow_methods = None
+        if "allow_methods" in cors_setup:
+            raw = cors_setup.get("allow_methods")
+            allow_methods = [str(v) for v in raw] if isinstance(raw, list) else []
+
         if (
             allowed_origins is not None
             or allow_headers is not None
+            or allow_methods is not None
             or bool(cors_setup.get("allow_credentials"))
         ):
             cors = runtime.CORSConfig(
                 allowed_origins=allowed_origins,
                 allow_credentials=bool(cors_setup.get("allow_credentials")),
                 allow_headers=allow_headers,
+                allow_methods=allow_methods,
             )
     app = runtime.create_app(
         tier="p2",

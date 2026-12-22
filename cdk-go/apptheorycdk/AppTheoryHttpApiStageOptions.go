@@ -24,11 +24,17 @@ type AppTheoryHttpApiStageOptions struct {
 	// Default: "$default".
 	//
 	StageName *string `field:"optional" json:"stageName" yaml:"stageName"`
-	// Throttling burst limit.
+	// Throttling burst limit, applied to the stage's `DefaultRouteSettings`.
+	//
+	// The throttle is a property of the stage the stack already has, so enabling,
+	// changing or removing it updates that stage in place and never replaces it.
 	// Default: undefined.
 	//
 	ThrottlingBurstLimit *float64 `field:"optional" json:"throttlingBurstLimit" yaml:"throttlingBurstLimit"`
-	// Throttling rate limit.
+	// Throttling rate limit, applied to the stage's `DefaultRouteSettings`.
+	//
+	// The throttle is a property of the stage the stack already has, so enabling,
+	// changing or removing it updates that stage in place and never replaces it.
 	// Default: undefined.
 	//
 	ThrottlingRateLimit *float64 `field:"optional" json:"throttlingRateLimit" yaml:"throttlingRateLimit"`

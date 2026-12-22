@@ -154,7 +154,12 @@ jobs:
           # matching pull request and refused by name naming an unrelated one, which
           # reads as "there is no release to recover" when the truth was "not on the
           # page I read".
-          pending_listing="$(release_merged_pull_requests_with_label premain "autorelease: pending")"
+          # Called, not captured: a `$(...)` capture runs in a subshell, so the page
+          # count the reader records would be lost and every refusal below would
+          # print "across 0 page(s)" (THE-3899). The listing and the count both come
+          # back in this shell's variables.
+          release_merged_pull_requests_with_label premain "autorelease: pending"
+          pending_listing="${RELEASE_PULLS_LABELED_LISTING}"
           pending_pages="${RELEASE_PULLS_PAGES}"
           while IFS=$'\t' read -r number merge recorded; do
             [[ -n "${number}" ]] || continue
@@ -163,7 +168,8 @@ jobs:
             exit 0
           done <<<"${pending_listing}"
 
-          tagged_listing="$(release_merged_pull_requests_with_label premain "autorelease: tagged")"
+          release_merged_pull_requests_with_label premain "autorelease: tagged"
+          tagged_listing="${RELEASE_PULLS_LABELED_LISTING}"
           tagged_pages="${RELEASE_PULLS_PAGES}"
           tagged_number=""
           tagged_merge=""

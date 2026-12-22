@@ -29,6 +29,7 @@ func newAppTheoryFixtureAppP1(
 			AllowedOrigins:   cors.AllowedOrigins,
 			AllowCredentials: cors.AllowCredentials,
 			AllowHeaders:     cors.AllowHeaders,
+			AllowMethods:     cors.AllowMethods,
 		}),
 		apptheory.WithAuthHook(func(ctx *apptheory.Context) (string, error) {
 			authz := strings.TrimSpace(headerFirstValue(ctx.Request.Headers, "authorization"))

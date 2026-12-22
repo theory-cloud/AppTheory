@@ -1,4 +1,7 @@
 import { execSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import type { Dirent } from "node:fs";
 import * as path from "node:path";
 
 import {
@@ -17,8 +20,94 @@ import * as eventsTargets from "aws-cdk-lib/aws-events-targets";
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import type { Construct } from "constructs";
 
-function goBootstrapCode(handlerDir: string): lambda.Code {
+function shouldSkipAssetEntry(name: string): boolean {
+  return (
+    name === "__pycache__" ||
+    name.endsWith("_test.go") ||
+    name.endsWith(".pyc") ||
+    name.endsWith(".pyo") ||
+    name.endsWith(".egg-info")
+  );
+}
+
+function cleanOutputDir(outputDir: string): void {
+  rmSync(outputDir, { force: true, recursive: true });
+  mkdirSync(outputDir, { recursive: true });
+}
+
+// The asset hash is CUSTOM, over every input the compiled `bootstrap` really
+// depends on: the handler's own directory, the repository packages it imports
+// (`pkg/jobs` and `pkg/sanitization`) and the module's `go.mod` and `go.sum`.
+// SOURCE hashing reads the handler directory alone, so a dependency bump in the
+// module's `go.mod`/`go.sum` — which changes the binary the bundling step builds
+// — left the asset key, and therefore the deployed Lambda code, unchanged.
+// `s3-vectors-semantic-search` hashes the same shape for its handler.
+function assetHashFor(paths: string[]): string {
+  const hash = createHash("sha256");
+  for (const inputPath of [...paths].sort()) {
+    addPathToHash(hash, inputPath, inputPath);
+  }
+  return hash.digest("hex");
+}
+
+function addPathToHash(hash: ReturnType<typeof createHash>, root: string, current: string, entry?: Dirent): void {
+  const name = entry?.name ?? path.basename(current);
+  if (shouldSkipAssetEntry(name)) {
+    return;
+  }
+  const rel = path.relative(path.dirname(root), current).replaceAll(path.sep, "/");
+  hash.update(rel);
+  if (!entry) {
+    let children: Dirent[];
+    try {
+      children = readdirSync(current, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOTDIR") {
+        hash.update(readFileSync(current));
+        return;
+      }
+      throw error;
+    }
+    addDirectoryEntriesToHash(hash, root, current, children);
+    return;
+  }
+  if (entry.isDirectory()) {
+    addDirectoryEntriesToHash(hash, root, current, readdirSync(current, { withFileTypes: true }));
+    return;
+  }
+  if (entry.isFile()) {
+    hash.update(readFileSync(current));
+  }
+}
+
+function addDirectoryEntriesToHash(
+  hash: ReturnType<typeof createHash>,
+  root: string,
+  current: string,
+  children: Dirent[],
+): void {
+  for (const child of children.sort(compareDirentNames)) {
+    addPathToHash(hash, root, path.join(current, child.name), child);
+  }
+}
+
+function compareDirentNames(left: Dirent, right: Dirent): number {
+  if (left.name === right.name) {
+    return 0;
+  }
+  return left.name < right.name ? -1 : 1;
+}
+
+function goBootstrapCode(handlerDir: string, repoRoot: string): lambda.Code {
   return lambda.Code.fromAsset(handlerDir, {
+    assetHashType: cdk.AssetHashType.CUSTOM,
+    assetHash: assetHashFor([
+      handlerDir,
+      path.join(repoRoot, "pkg", "jobs"),
+      path.join(repoRoot, "pkg", "sanitization"),
+      path.join(repoRoot, "go.mod"),
+      path.join(repoRoot, "go.sum"),
+    ]),
     bundling: {
       image: cdk.DockerImage.fromRegistry("golang:1.27"),
       command: [
@@ -32,6 +121,7 @@ function goBootstrapCode(handlerDir: string): lambda.Code {
       ],
       local: {
         tryBundle(outputDir: string) {
+          cleanOutputDir(outputDir);
           execSync(
             "go build -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o " +
               path.join(outputDir, "bootstrap") +
@@ -58,6 +148,7 @@ export class ImportPipelineStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: StackProps) {
     super(scope, id, props);
 
+    const repoRoot = path.resolve(__dirname, "../../../..");
     const tenantId = "demo";
 
     const jobs = new AppTheoryJobsTable(this, "Jobs");
@@ -74,7 +165,7 @@ export class ImportPipelineStack extends cdk.Stack {
     const ingestFn = new AppTheoryFunction(this, "IngestHandler", {
       runtime: lambda.Runtime.PROVIDED_AL2023,
       handler: "bootstrap",
-      code: goBootstrapCode(path.join(__dirname, "..", "handlers", "ingest")),
+      code: goBootstrapCode(path.join(__dirname, "..", "handlers", "ingest"), repoRoot),
       environment: {
         TENANT_ID: tenantId,
         WORK_QUEUE_URL: workQueue.queueUrl,
@@ -85,7 +176,7 @@ export class ImportPipelineStack extends cdk.Stack {
     const workerFn = new AppTheoryFunction(this, "WorkerHandler", {
       runtime: lambda.Runtime.PROVIDED_AL2023,
       handler: "bootstrap",
-      code: goBootstrapCode(path.join(__dirname, "..", "handlers", "worker")),
+      code: goBootstrapCode(path.join(__dirname, "..", "handlers", "worker"), repoRoot),
       environment: {
         TENANT_ID: tenantId,
       },

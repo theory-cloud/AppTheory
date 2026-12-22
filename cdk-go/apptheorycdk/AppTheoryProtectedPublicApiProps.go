@@ -29,10 +29,12 @@ type AppTheoryProtectedPublicApiProps struct {
 	Comment *string `field:"optional" json:"comment" yaml:"comment"`
 	// An existing CLOUDFRONT-scope web ACL ARN to attach to the distribution.
 	//
-	// A REGIONAL-scope ARN is refused at synthesis: a CloudFront distribution
-	// takes a CLOUDFRONT-scope ACL. A consumer that supplies an ARN takes
-	// responsibility for its rule set, which is why supplying one is the
-	// consumer's explicit choice and not a default.
+	// The ARN must be a WAFv2 web ACL ARN of the CLOUDFRONT scope —
+	// `arn:<partition>:wafv2:us-east-1:<account>:global/webacl/<name>/<id>` — and
+	// every other value is refused at synthesis, a REGIONAL-scope ARN included: a
+	// CloudFront distribution takes a CLOUDFRONT-scope ACL. A consumer that
+	// supplies an ARN takes responsibility for its rule set, which is why
+	// supplying one is the consumer's explicit choice and not a default.
 	// Default: the construct creates the CLOUDFRONT-scope ACL from the shipped
 	// baseline.
 	//
@@ -72,8 +74,12 @@ type AppTheoryProtectedPublicApiProps struct {
 	//
 	// For `HTTP_API` any truthy value is refused at synthesis: an API Gateway v2
 	// HTTP API stage is not a supported regional WAFv2 association target, so no
-	// code path of this construct can produce that association.
-	// Default: true.
+	// code path of this construct can produce that association. Leaving it unset
+	// authors no regional ACL at all; the distribution's CLOUDFRONT-scope ACL is
+	// authored either way.
+	// Default: - `REST_API` always authors the REGIONAL-scope ACL and its stage
+	// association, so `false` is refused; `HTTP_API` authors no regional ACL when
+	// the prop is unset, and any truthy value is refused.
 	//
 	RegionalWaf *bool `field:"optional" json:"regionalWaf" yaml:"regionalWaf"`
 	// The REST API (API Gateway v1) to protect. Required when `apiKind` is `REST_API`.
@@ -93,9 +99,14 @@ type AppTheoryProtectedPublicApiProps struct {
 	// baseline's per-IP cap below the legitimate-journey budget.
 	RuleAdditions *[]*AppTheoryProtectedApiRuleAddition `field:"optional" json:"ruleAdditions" yaml:"ruleAdditions"`
 	// The `us-east-1` certificate the distribution presents to viewers, covering `props.publicDomainNames`.
-	// Default: the construct creates one when the stack synthesizes for
-	// `us-east-1`; a stack in any other region must supply it, because a
-	// CloudFront viewer certificate lives in `us-east-1`.
+	//
+	// A CloudFront viewer certificate lives in `us-east-1`, and this construct
+	// synthesizes for `us-east-1` only: a stack in any other region is refused at
+	// synthesis whether or not this prop is supplied, because the CLOUDFRONT-scope
+	// web ACL the distribution takes lives in `us-east-1` too. Supplying a
+	// certificate chooses the certificate; it does not make another region viable.
+	// Default: the construct creates one and validates it by DNS in
+	// `props.publicHostedZone`, in the stack's own `us-east-1` region
 	//
 	ViewerCertificate awscertificatemanager.ICertificate `field:"optional" json:"viewerCertificate" yaml:"viewerCertificate"`
 }

@@ -13,6 +13,7 @@ import { defaultLogicalName } from "./private/logical-name";
 import { refuseExplicitName } from "./private/refuse-explicit-name";
 import { defaultDeletionProtection } from "./private/secure-defaults";
 import { httpApiAccessLogFormat, retentionFor } from "./private/standard-logging";
+import { applyStageThrottle } from "./http-stage-throttling";
 import type { AppTheoryNamingContext } from "./naming-context";
 import type { AppTheoryMicrovmImageLogging, IAppTheoryMicrovmImage } from "./microvm-image";
 import {
@@ -113,14 +114,21 @@ export interface AppTheoryMicrovmControllerStageOptions {
   readonly accessLogRetention?: logs.RetentionDays;
 
   /**
-   * Throttling rate limit (requests per second) for the stage.
+   * Throttling rate limit (requests per second), applied to the stage's
+   * `DefaultRouteSettings`.
+   *
+   * The throttle is a property of the stage the stack already has, so enabling,
+   * changing or removing it updates that stage in place and never replaces it.
    *
    * @default undefined (no throttling)
    */
   readonly throttlingRateLimit?: number;
 
   /**
-   * Throttling burst limit for the stage.
+   * Throttling burst limit, applied to the stage's `DefaultRouteSettings`.
+   *
+   * The throttle is a property of the stage the stack already has, so enabling,
+   * changing or removing it updates that stage in place and never replaces it.
    *
    * @default undefined (no throttling)
    */
@@ -519,19 +527,24 @@ export class AppTheoryMicrovmController extends Construct {
     logical?: string,
   ): apigwv2.IStage | undefined {
     if (!needsExplicitStage(stageOpts, stageName)) {
-      return this.api.defaultStage;
+      const defaultStage = this.api.defaultStage;
+      if (defaultStage) {
+        applyStageThrottle(defaultStage, "AppTheoryMicrovmController", {
+          rateLimit: stageOpts.throttlingRateLimit,
+          burstLimit: stageOpts.throttlingBurstLimit,
+        });
+      }
+      return defaultStage;
     }
 
     const stage = new apigwv2.HttpStage(this, "Stage", {
       httpApi: this.api,
       stageName,
       autoDeploy: true,
-      throttle: (stageOpts.throttlingRateLimit !== undefined || stageOpts.throttlingBurstLimit !== undefined)
-        ? {
-            rateLimit: stageOpts.throttlingRateLimit,
-            burstLimit: stageOpts.throttlingBurstLimit,
-          }
-        : undefined,
+    });
+    applyStageThrottle(stage, "AppTheoryMicrovmController", {
+      rateLimit: stageOpts.throttlingRateLimit,
+      burstLimit: stageOpts.throttlingBurstLimit,
     });
 
     if (stageOpts.accessLogging) {
@@ -700,10 +713,11 @@ function effectiveStageOptions(
 }
 
 function needsExplicitStage(stageOpts: AppTheoryMicrovmControllerStageOptions, stageName: string): boolean {
-  return stageName !== "$default"
-    || stageOpts.accessLogging === true
-    || stageOpts.throttlingRateLimit !== undefined
-    || stageOpts.throttlingBurstLimit !== undefined;
+  // A throttle does not need its own stage: it is written onto the stage the
+  // stack already has (applyStageThrottle), so enabling or changing it is an
+  // in-place property update rather than a replacement of the `$default` stage,
+  // which CloudFormation cannot delete (THE-3930).
+  return stageName !== "$default" || stageOpts.accessLogging === true;
 }
 
 function validateRequired(value: unknown, propName: string): void {

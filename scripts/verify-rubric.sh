@@ -65,6 +65,12 @@ bash ./scripts/test-verify-cdk-packaging.sh
 # that stops failing closed on $HOME, the filesystem root, the working directory,
 # the checkout, a symlink or an unowned override fails here (Factory docs/162).
 bash ./scripts/test-cleanup-safety.sh
+# Every repository CDK invocation synthesizes into an assembly directory the run
+# owns and removes, so no run leaves an aws-cdk-lib `$TMPDIR/cdk.outXXXXXX`
+# temporary assembly behind (Factory docs/173 item 29, THE-3929). The control
+# covers the deploy scripts' invocations, the helper's create/remove/refusal
+# behaviour and the CDK test suite's own census.
+bash ./scripts/test-cdk-owned-assembly.sh
 python3 ./scripts/evidence/check-policy.py
 bash ./scripts/verify-ci-evidence-wiring.sh
 # The release-lane guard proves the generated release pull request's required

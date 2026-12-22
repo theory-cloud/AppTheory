@@ -28,6 +28,46 @@ const apptheory = require("../lib");
 
 const ORIGIN_DOMAIN = "api-origin.example.com";
 const PUBLIC_DOMAIN = "api.example.com";
+const WAF_LOG_DELIVERY_SERVICE = "delivery.logs.amazonaws.com";
+
+// Every service principal a log-delivery policy document names, in document
+// order. The document is JSON text in the template, so it is parsed and read,
+// never pattern-matched: a service name is the whole string or it is some other
+// service.
+function deliveryServices(policyDocument) {
+  const text = policyDocumentText(policyDocument);
+  if (text === undefined) {
+    return [];
+  }
+  const parsed = JSON.parse(text);
+  const statements = Array.isArray(parsed.Statement) ? parsed.Statement : [parsed.Statement];
+  const services = [];
+  for (const statement of statements ?? []) {
+    const service = statement?.Principal?.Service;
+    if (service === undefined) {
+      continue;
+    }
+    for (const name of Array.isArray(service) ? service : [service]) {
+      services.push(name);
+    }
+  }
+  return services;
+}
+
+// The policy is authored with `toJsonString`, so the template carries it as an
+// `Fn::Join` of literal text and tokens. Every service name a policy names is
+// literal — a token would be a name this test cannot assert — so the literals are
+// joined with a placeholder standing in for each token and the result is parsed.
+function policyDocumentText(policyDocument) {
+  if (typeof policyDocument === "string") {
+    return policyDocument;
+  }
+  const parts = policyDocument?.["Fn::Join"]?.[1];
+  if (!Array.isArray(parts)) {
+    return undefined;
+  }
+  return parts.map((part) => (typeof part === "string" ? part : "TOKEN")).join("");
+}
 
 const ENV = { account: "111111111111", region: "us-east-1" };
 
@@ -233,7 +273,48 @@ test("the ACL is not authored without its decision log, and the log redacts cred
 
   const policies = resourcesOfType(json, "AWS::Logs::ResourcePolicy");
   assert.equal(policies.length, 1, "the WAF delivery principal needs a policy on the group");
-  assert.match(JSON.stringify(policies[0].Properties.PolicyDocument), /delivery\.logs\.amazonaws\.com/);
+  assert.deepEqual(
+    deliveryServices(policies[0].Properties.PolicyDocument),
+    [WAF_LOG_DELIVERY_SERVICE],
+    "the WAF log-delivery policy names the delivery principal and nothing else",
+  );
+});
+
+test("the delivery principal is read from the policy document, not matched inside it", () => {
+  // The policy document is JSON in the template, so the principal is read out of
+  // it and compared as a whole service name. A pattern that asked whether the
+  // service name appears somewhere in the document would accept a lookalike, and
+  // so would a policy naming both the principal and something else.
+  const document = (service) =>
+    JSON.stringify({
+      Version: "2012-10-17",
+      Statement: [{ Effect: "Allow", Principal: { Service: service } }],
+    });
+  assert.deepEqual(deliveryServices(document(WAF_LOG_DELIVERY_SERVICE)), [WAF_LOG_DELIVERY_SERVICE]);
+  for (const lookalike of [
+    `${WAF_LOG_DELIVERY_SERVICE}.evil.tld`,
+    `evil.tld/?${WAF_LOG_DELIVERY_SERVICE}`,
+    `evil-${WAF_LOG_DELIVERY_SERVICE}`,
+  ]) {
+    assert.deepEqual(
+      deliveryServices(document(lookalike)),
+      [lookalike],
+      `${lookalike} must read as itself, never as the delivery principal`,
+    );
+    assert.notDeepEqual(deliveryServices(document(lookalike)), [WAF_LOG_DELIVERY_SERVICE]);
+  }
+  assert.deepEqual(
+    deliveryServices(
+      JSON.stringify({
+        Statement: [
+          { Principal: { Service: "other.amazonaws.com" } },
+          { Principal: { Service: WAF_LOG_DELIVERY_SERVICE } },
+        ],
+      }),
+    ),
+    ["other.amazonaws.com", WAF_LOG_DELIVERY_SERVICE],
+    "every service the policy names is read, so a second principal is never hidden",
+  );
 });
 
 test("a REST API gets the same baseline in both scopes, each with its own decision log", () => {

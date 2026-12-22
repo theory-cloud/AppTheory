@@ -47,7 +47,18 @@ one that strands releases:
         for under the page size it asks for, so a lane that read one page and called
         it the list is distinguishable here: it misses the pull request and refuses
         by name naming an unrelated one - "no release to recover" when the release
-        was on page 2.
+        was on page 2. The case also asserts, from the stub's own record of the pages
+        it was asked for, that the lane walked exactly the pages it says it walked:
+        the count is what a refusal states, and a count lost in a subshell printed
+        "across 0 page(s)" (THE-3899).
+
+  ``pulls-list-page-body-is-not-json``
+        The same page-2 state with page 2 answered by a body that is not the JSON
+        array the pulls list answers - an intermediary's HTML error page, which `gh
+        api` prints and exits 0 on. A lane that swallowed the parse failure counted 0,
+        read it as the end of the list and refused naming an unrelated pull request;
+        the lane must refuse by name saying the page could not be read, with no label
+        touched.
 
   ``two-merged-release-pull-requests-claim-one-version``
         Two merged release pull requests, both labelled ``autorelease: tagged``,
@@ -259,6 +270,8 @@ CASES = (
         "expect": "pass",
         "expect_label_reset": True,
         "expect_release_commit_differs_from_run": True,
+        # One page holds this list: the lane walked page 1 and no further.
+        "expect_pulls_last_page": 1,
     },
     {
         "name": "recovery-reads-every-page-of-the-merged-list",
@@ -298,6 +311,55 @@ CASES = (
         "expect": "pass",
         "expect_label_reset": True,
         "expect_release_commit_differs_from_run": True,
+        # The pages the stub was asked for, asserted from its own record: the
+        # matching pull request is on page 2, so the read that found it walked page
+        # 2 and no further, and the count the lane holds is that read's page count.
+        "expect_pulls_last_page": 2,
+    },
+    {
+        # THE-3899, second half. The list is the only thing that decides which pull
+        # request a release belongs to, and a page body that is not the JSON array
+        # `gh api` is expected to print must be refused by name: read as "no more
+        # matches", it ends the walk early and the recovery refuses naming the
+        # unrelated pull request on page 1 - a refusal about the wrong thing.
+        "name": "pulls-list-page-body-is-not-json",
+        "channel": "stable",
+        "what": "the page-2 recovery state with page 2 answered by a body that is not the JSON array the pulls "
+        "list answers (an intermediary's HTML error page, which gh api prints and exits 0 on): the lane refuses "
+        "by name that the page could not be read rather than counting it as the end of the list and naming an "
+        "unrelated pull request, and it touches no label",
+        "event": "workflow_dispatch",
+        "pad_pull_requests": 99,
+        "recorded_merge": "recorded",
+        "state": {
+            "releases": [],
+            "pull_requests": [
+                {
+                    "number": 1400,
+                    "title": "fix(main): release an earlier version",
+                    "state": "MERGED",
+                    "base": "main",
+                    "labels": ["autorelease: tagged"],
+                    "mergeCommit": "other-version",
+                },
+                {
+                    "number": 1417,
+                    "title": "fix(main): release this version",
+                    "state": "MERGED",
+                    "base": "main",
+                    "labels": ["autorelease: tagged"],
+                    "mergeCommit": "recorded",
+                },
+            ],
+        },
+        # Handed to the stub: page 2 of the closed pull request list is answered by a
+        # body an intermediary wrote, which `gh api` prints and exits 0 on.
+        "pulls_non_json_page": {"page": 2, "body": "<html><head><title>502 Bad Gateway</title></head></html>"},
+        "expect": "fail",
+        "needle": "was answered with a body that is not the JSON array GitHub's pulls list answers",
+        "expect_label_reset": False,
+        # Page 2 was asked for, so the lane read past page 1 before it refused.
+        "expect_pulls_last_page": 2,
     },
     {
         "name": "two-merged-release-pull-requests-claim-one-version",
@@ -332,6 +394,11 @@ CASES = (
         "expect": "fail",
         "needle": "a release belongs to exactly one merge, so the lane will not reset a label",
         "expect_label_reset": False,
+        # The refusal states the pages its read walked, and this list is one page:
+        # a refusal printing "across 0 page(s)" is one that lost the count in a
+        # subshell and hid how much list it had actually read (THE-3899).
+        "expect_pages_said": 1,
+        "expect_pulls_last_page": 1,
     },
     {
         "name": "publish-without-setup-go",
@@ -1096,6 +1163,45 @@ def apply_release_please(state: dict, tag: str, version: str) -> bool:
     return False
 
 
+def check_pulls_pages(case: dict, final_state: dict, output_text: str) -> bool:
+    """Assert the pages the lane walked, from the stub's own record of them.
+
+    `expect_pulls_last_page` is the highest page of the closed pull request list the
+    stub was asked for: the fact that the lane followed the list rather than calling
+    one page the list. `expect_pages_said` is the page count the lane printed in its
+    refusal: the count travels out of the reader that walked the list, and a
+    refusal that printed 0 was one whose count was lost in a subshell (THE-3899).
+    """
+    wanted_last = case.get("expect_pulls_last_page")
+    if wanted_last:
+        walked = [
+            entry.get("page")
+            for entry in final_state.get("lookups", [])
+            if entry.get("op") in ("api-pulls", "api-pulls-non-json")
+        ]
+        if not walked:
+            fail(
+                f"[{case['name']}] the lane read no page of the closed pull request list; this case exists "
+                f"because the pull request it needs is past page 1 of that list"
+            )
+            return False
+        if max(walked) != wanted_last:
+            fail(
+                f"[{case['name']}] the stub was asked for pages {sorted(set(walked))} of the closed pull request "
+                f"list and this case requires the last page read to be page {wanted_last}"
+            )
+            return False
+    wanted_said = case.get("expect_pages_said")
+    if wanted_said is not None and f"across {wanted_said} page(s)" not in output_text:
+        fail(
+            f"[{case['name']}] the refusal does not state that it read across {wanted_said} page(s) of closed "
+            f"pull requests; the count is a fact about the read and a refusal that prints 0 or nothing hides "
+            f"how much list the lane walked"
+        )
+        return False
+    return True
+
+
 def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_commit: str, version: str, tag: str) -> bool:
     """Run one case end to end. Returns True when the case behaved as declared."""
     # The version this case acts at, and its tag. It is the channel manifest's
@@ -1279,6 +1385,12 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
                     "url": f"https://example.invalid/{case_tag}",
                     "assets": {},
                 }
+        if case.get("pulls_non_json_page"):
+            # Handed to the stub: this page of the closed pull request list is
+            # answered by a body that is not the array - a 200 with an
+            # intermediary's error page, which is what `gh api` prints and exits 0
+            # on, so the exit code says nothing about the body.
+            state["pulls_non_json_page"] = case["pulls_non_json_page"]
         state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
         # A sandboxed origin. The lane's module-tag step PUSHES refs to `origin`,
@@ -1572,6 +1684,8 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
                     f"({case['needle']!r}):\n{failure_text[-800:]}"
                 )
                 return False
+            if not check_pulls_pages(case, final_state, failure_text):
+                return False
             if bool(label_edits) != case.get("expect_label_reset", False):
                 fail(
                     f"[{case['name']}] the label was "
@@ -1727,6 +1841,9 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
                 "eventually consistent must never decide whether a release publishes, and this rehearsal's stub "
                 "answers it the way it answered at 14:27:28Z on 2026-12-16: nothing"
             )
+            return False
+
+        if not check_pulls_pages(case, final_state, said):
             return False
 
         note(
