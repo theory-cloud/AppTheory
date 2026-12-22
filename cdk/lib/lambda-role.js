@@ -63,7 +63,7 @@ const constructs_1 = require("constructs");
  * });
  */
 class AppTheoryLambdaRole extends constructs_1.Construct {
-    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryLambdaRole", version: "7.11.0" };
+    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryLambdaRole", version: "7.12.0-rc" };
     /**
      * The underlying IAM Role.
      */
