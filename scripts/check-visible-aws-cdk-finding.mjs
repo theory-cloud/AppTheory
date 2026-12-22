@@ -416,6 +416,8 @@ const AWS_CDK_LOCKFILES = [
   "examples/cdk/microvm-controller/package-lock.json",
   "examples/cdk/multilang/package-lock.json",
   "examples/cdk/path-routed-frontend/package-lock.json",
+  "examples/cdk/protected-public-api-http/package-lock.json",
+  "examples/cdk/protected-public-api-rest/package-lock.json",
   "examples/cdk/restv1-router/package-lock.json",
   "examples/cdk/s3-vectors-semantic-search/package-lock.json",
   "examples/cdk/sqs-queue/package-lock.json",
