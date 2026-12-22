@@ -35,7 +35,11 @@ What it reproduces, and why each part matters:
 
   The list is **paginated**, and it answers the page the caller asks for under the
   page size it asks for (`per_page`, capped at 100 as GitHub caps it; an empty page
-  past the end), so the two lanes are distinguishable here: one that reads page 1
+  past the end). A case can also name a page whose body is *not* that array
+  (`pulls_non_json_page` in the state): the call still exits 0, the way `gh api`
+  exits 0 on a body a proxy wrote, so a lane that swallows the parse failure reads
+  a body it could not parse as the end of the list. And so the two lanes are
+  distinguishable here: one that reads page 1
   and calls it the list, and one that follows the list. Each read is recorded under
   `lookups` with its `page`, `per_page` and how many pull requests it returned, so
   a case can prove every page was walked rather than assume it.
@@ -436,6 +440,24 @@ def cmd_api_pulls(args):
         if page < 1:
             sys.stderr.write(f"stub-gh: page {page} is not a page of the list\n")
             raise SystemExit(2)
+
+    # A page body that is not the JSON array this list answers. GitHub answers 200
+    # with a body an intermediary wrote - a proxy's error page, a truncated
+    # response - and `gh api` prints that body and exits 0, so the exit code says
+    # nothing about whether the body is the list. A lane that parsed it, swallowed
+    # the failure and counted 0 read the end of the list where the list had merely
+    # been unreadable, and then refused by name naming the wrong pull request
+    # (THE-3899). A case names the page whose body is not the array, and what that
+    # body is.
+    non_json = state.get("pulls_non_json_page") or {}
+    if str(non_json.get("page", "")) == str(page):
+        body = non_json.get("body") or "<html><head><title>502 Bad Gateway</title></head></html>"
+        state.setdefault("lookups", []).append(
+            {"op": "api-pulls-non-json", "query": query, "page": page, "per_page": per_page}
+        )
+        save(state)
+        print(body)
+        return
 
     start = (page - 1) * per_page
     window = selected[start : start + per_page]
