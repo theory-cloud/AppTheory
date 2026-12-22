@@ -88,7 +88,7 @@ operator-facing API guidance. Keep these human-authored groups current when the 
 This index is maintained with `scripts/verify-api-docs.sh` so handwritten docs cannot drift from `api-snapshots/py.txt`.
 
 <details>
-<summary>876 exported top-level symbols</summary>
+<summary>881 exported top-level symbols</summary>
 
 ```text
 AGENT_MCP_PATTERN, ASGIApp, App, AppError, AppSyncContext, AppSyncResolverEvent, AppSyncResolverInfo, AppSyncResolverRequest, AppTheoryError,
@@ -113,7 +113,8 @@ create_aws_lambda_microvm_provider, create_emf_metric_sink, create_fake_microvm_
 create_fake_vector_store, create_fake_websocket_client_factory, create_kinesis_json_record, create_mcp_server, create_mcp_test_harness,
 create_memory_microvm_session_registry, create_microvm_controller, create_microvm_lifecycle_adapter, create_microvm_registry_client,
 create_real_microvm_controller, create_reconstructing_microvm_session_registry, create_s3_object_store, create_s3_vector_store,
-create_tabletheory_microvm_session_registry, create_test_env, decode_cloudwatch_logs_subscription, decode_logging_profile_json, DEFAULT_CALLBACK_PATH,
+create_tabletheory_microvm_session_registry, create_test_env, DCR_APPLICATION_TYPE_NATIVE, DCR_APPLICATION_TYPE_WEB,
+DCR_REDIRECT_REASON_CODES, DCRRedirectVerdict, decode_cloudwatch_logs_subscription, decode_logging_profile_json, DEFAULT_CALLBACK_PATH,
 default_capabilities, default_config, DEFAULT_FRONT_DOOR_SECRET_TTL_SECONDS, default_jobs_config, DEFAULT_JOBS_TABLE_NAME, default_logging_profile, default_mcp_stream_model,
 default_mcp_task_model, default_microvm_controller_contract, default_microvm_lifecycle_contract, default_microvm_operation_contract,
 default_microvm_provider_state_mappings, default_microvm_real_lifecycle_contract, default_microvm_session_registry_contract, DEFAULT_REFRESH_BUDGET_SECONDS,
@@ -134,7 +135,7 @@ HOOK_READINESS, HOOK_READY, HOOK_RESUME, HOOK_RUN, HOOK_START, HOOK_STOP, HOOK_S
 hooks_from_emf_metric_sink, hooks_from_logger, hooks_from_profile_logger, html, html_stream, HTTP_ERROR_FORMAT_FLAT_LEGACY, HTTP_ERROR_FORMAT_NESTED,
 IdGenerator, IDGenerator, insufficient_scope_www_authenticate, internal_only, is_microvm_terminal_state, is_supported_profile_output_field,
 is_well_formed_client_request_id, ISSUER_MODE_FAMILY, ISSUER_MODE_ROUTE, job_lock_sort_key, job_meta_sort_key, job_partition_key, job_record_sort_key,
-job_request_sort_key, JobLedgerError, jobs_table_name, JobsConfig, json, JWKSValidatorOptions, kinesis_cloudwatch_logs_subscription_record,
+job_request_sort_key, JobLedgerError, jobs_table_name, JobsConfig, json, judge_dcr_redirect_uri, JWKSValidatorOptions, kinesis_cloudwatch_logs_subscription_record,
 KinesisJsonRecord, KinesisJsonRecordSummary, KinesisPutRecordsFailure, KinesisPutRecordsFailureReport, KinesisPutRecordsFailureReportSummary,
 KinesisPutRecordsResultRecord, Limit, LimitDecision, Limits, logging_profile_catalog, LOGGING_PROFILE_CLOUDWATCH_JSON, LOGGING_PROFILE_LEGACY,
 LOGGING_PROFILE_LOCAL_DEV, LOGGING_PROFILE_PAYTHEORY_ALERT_V1, LOGGING_PROFILE_SCHEMA_VERSION, logging_profile_validation_errors,

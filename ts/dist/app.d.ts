@@ -22,6 +22,18 @@ export interface CORSConfig {
     allowedOrigins?: string[];
     allowCredentials?: boolean;
     allowHeaders?: string[];
+    /**
+     * The exact set of HTTP methods the preflight answer declares in
+     * Access-Control-Allow-Methods.
+     *
+     * The runtime never echoes Access-Control-Request-Method: the preflight
+     * answer is the declared set, so a method the stage did not name is not
+     * admitted. It fails closed when no method is declared — an omitted and an
+     * explicit empty set behave identically and answer no method at all (no
+     * Access-Control-Allow-Methods header), rather than falling back to an echo
+     * of whatever the caller asked for.
+     */
+    allowMethods?: string[];
 }
 /** Per-route registration options. */
 export interface RouteOptions {

@@ -1,12 +1,13 @@
 {
   "id": "p1.cors.preflight",
   "tier": "p1",
-  "name": "CORS preflight requests are handled before routing",
+  "name": "CORS preflight requests are handled before routing and answer exactly the declared method set",
   "setup": {
     "routes": [],
     "cors": {
       "allowed_origins": ["https://example.com"],
-      "allow_credentials": true
+      "allow_credentials": true,
+      "allow_methods": ["GET", "POST"]
     }
   },
   "input": {
@@ -28,7 +29,7 @@
       "headers": {
         "access-control-allow-credentials": ["true"],
         "access-control-allow-headers": ["Content-Type, Authorization"],
-        "access-control-allow-methods": ["GET"],
+        "access-control-allow-methods": ["GET, POST"],
         "access-control-allow-origin": ["https://example.com"],
         "vary": ["origin"],
         "x-request-id": ["req_test_123"]

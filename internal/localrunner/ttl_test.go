@@ -1,9 +1,12 @@
 package localrunner
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -91,5 +94,135 @@ func TestTTLSweeperUnmarksFailedDelete(t *testing.T) {
 
 	if runner.ttl.take("probe", key, start.Add(time.Minute)) {
 		t.Fatal("a failed delete left a TTL marker")
+	}
+}
+
+// TestTTLZeroAttributeIsDiagnosedOnceAndExpired proves the zero-TTL control: a
+// row whose TTL attribute is 0 is still expired as due, and the sweep names it
+// once — table and key only — before it is deleted. The row is scanned twice, so
+// a diagnostic that repeated per sweep would show up twice.
+func TestTTLZeroAttributeIsDiagnosedOnceAndExpired(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var out bytes.Buffer
+	runner := &Runner{
+		clock:   NewTestClock(start),
+		ttl:     newTTLTracker(),
+		options: Options{Stdout: &out},
+	}
+
+	var (
+		mu      sync.Mutex
+		deletes []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.Header.Get("X-Amz-Target") {
+		case "DynamoDB_20120810.Scan":
+			// One zero-TTL row carrying an attribute that must never reach the
+			// log, and one expired-but-not-zero row as the contrast.
+			writeTestJSON(t, writer, `{"Items":[`+
+				`{"pk":{"S":"zero"},"expiresAt":{"N":"0"},"secret":{"S":"hunter2-customer-value"}},`+
+				`{"pk":{"S":"past"},"expiresAt":{"N":"100"}}`+
+				`],"Count":2}`)
+		case "DynamoDB_20120810.DeleteItem":
+			mu.Lock()
+			deletes = append(deletes, request.Header.Get("X-Amz-Target"))
+			mu.Unlock()
+			writeTestJSON(t, writer, `{}`)
+		default:
+			t.Errorf("unexpected target %s", request.Header.Get("X-Amz-Target"))
+		}
+	}))
+	defer server.Close()
+
+	client := dynamodb.New(dynamodb.Options{
+		Region:       LocalRegion,
+		Credentials:  localCredentials(),
+		BaseEndpoint: aws.String(server.URL),
+	})
+	table := ttlTable{
+		Name:      "probe",
+		Attribute: "expiresAt",
+		KeySchema: []keySchemaAttribute{{Name: "pk", Type: "S"}},
+	}
+	runner.sweepTTL(context.Background(), client, table)
+	runner.sweepTTL(context.Background(), client, table)
+
+	log := out.String()
+	const zeroKey = `{"pk":{"S":"zero"}}`
+	const diagnostic = `TTL diagnostic: zero TTL attribute expiresAt on table probe key ` + zeroKey
+	if got := strings.Count(log, "TTL diagnostic:"); got != 1 {
+		t.Fatalf("the zero-TTL diagnostic must be written once for the row, got %d in:\n%s", got, log)
+	}
+	if !strings.Contains(log, diagnostic) {
+		t.Fatalf("the diagnostic must name the table, attribute and key %q, got:\n%s", diagnostic, log)
+	}
+	if strings.Contains(log, "hunter2-customer-value") {
+		t.Fatalf("the diagnostic leaked a non-key attribute into the log:\n%s", log)
+	}
+	// The zero row is expired like any other due row, and its diagnostic comes
+	// before the deletion it explains.
+	expired := strings.Index(log, `TTL expired item `+zeroKey+` in probe`)
+	if expired < 0 {
+		t.Fatalf("the zero-TTL row must still be expired as due, got:\n%s", log)
+	}
+	if strings.Index(log, diagnostic) > expired {
+		t.Fatalf("the diagnostic must precede the expiry line:\n%s", log)
+	}
+	// The expired-but-not-zero row is deleted without a zero-TTL diagnostic.
+	if strings.Count(log, `TTL expired item `) != 4 {
+		t.Fatalf("both due rows expire on both sweeps, got:\n%s", log)
+	}
+	if strings.Contains(log, `zero TTL attribute expiresAt on table probe key {"pk":{"S":"past"}}`) {
+		t.Fatalf("a non-zero due value must not be diagnosed as zero TTL:\n%s", log)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(deletes) != 4 {
+		t.Fatalf("both due rows are deleted on both sweeps, got %d deletes", len(deletes))
+	}
+}
+
+// TestTTLUntouchedRowsAreNotDiagnosed proves the other two controls: a row with
+// no TTL attribute is skipped and a future TTL is kept, both without a
+// diagnostic and without a delete.
+func TestTTLUntouchedRowsAreNotDiagnosed(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	future := start.Add(time.Hour).Unix()
+	var out bytes.Buffer
+	runner := &Runner{
+		clock:   NewTestClock(start),
+		ttl:     newTTLTracker(),
+		options: Options{Stdout: &out},
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.Header.Get("X-Amz-Target") {
+		case "DynamoDB_20120810.Scan":
+			writeTestJSON(t, writer, `{"Items":[`+
+				`{"pk":{"S":"absent"}},`+
+				`{"pk":{"S":"future"},"expiresAt":{"N":"`+strconv.FormatInt(future, 10)+`"}}`+
+				`],"Count":2}`)
+		case "DynamoDB_20120810.DeleteItem":
+			t.Errorf("a row that is not due must not be deleted")
+			writeTestJSON(t, writer, `{}`)
+		default:
+			t.Errorf("unexpected target %s", request.Header.Get("X-Amz-Target"))
+		}
+	}))
+	defer server.Close()
+
+	client := dynamodb.New(dynamodb.Options{
+		Region:       LocalRegion,
+		Credentials:  localCredentials(),
+		BaseEndpoint: aws.String(server.URL),
+	})
+	runner.sweepTTL(context.Background(), client, ttlTable{
+		Name:      "probe",
+		Attribute: "expiresAt",
+		KeySchema: []keySchemaAttribute{{Name: "pk", Type: "S"}},
+	})
+
+	if log := out.String(); log != "" {
+		t.Fatalf("neither an absent nor a future TTL writes a line, got:\n%s", log)
 	}
 }

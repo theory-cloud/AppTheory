@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Purpose: synthesize CDK examples and compare deterministic template hashes.
 #
-# 26 entries over 25 example directories: `examples/cdk/hello-world` is synthesized
+# 28 entries over 27 example directories: `examples/cdk/hello-world` is synthesized
 # in three language contexts (go, ts, py). Entries that share an example directory
 # form one *group*: they install that example's dependencies once and then run one
 # after another, because they write the same paths inside the app (CDK stages assets
 # beside the app it synthesizes). Groups are independent of each other and run
 # through a bounded pool of `--jobs` workers, so this proof costs what its longest
-# group costs instead of the sum of all 26 entries.
+# group costs instead of the sum of all 28 entries.
 #
 # Installing once per example is the point: synthesizing in three contexts used to
 # mean three `npm ci` runs for hello-world, and removing the dependency tree after
@@ -17,9 +17,9 @@
 #
 # The proof is unchanged:
 #
-#   * the 26 pinned SHA-256 template hashes, compared under the epoch the pins were
+#   * the 28 pinned SHA-256 template hashes, compared under the epoch the pins were
 #     made under (`SOURCE_DATE_EPOCH`, else the checkout's HEAD commit time);
-#   * the 12 focused assertions for the stacks whose template must still show the
+#   * the 14 focused assertions for the stacks whose template must still show the
 #     resource the example exists to demonstrate;
 #   * the sanitized environment: `CDK_DEFAULT_ACCOUNT`, `CDK_DEFAULT_REGION` and
 #     `CDK_CONTEXT_JSON` are unset, so an operator's values never reach a template;
@@ -130,6 +130,8 @@ examples=(
   "examples/cdk/local-mcp-auth-facade|AppTheoryLocalMcpAuthFacade|"
   "examples/cdk/web-function|AppTheoryWebFunctionExample|"
   "examples/cdk/web-function-python|AppTheoryWebFunctionPythonExample|"
+  "examples/cdk/protected-public-api-http|AppTheoryProtectedPublicApiHttpExample|"
+  "examples/cdk/protected-public-api-rest|AppTheoryProtectedPublicApiRestExample|"
 )
 
 # Stacks whose template is also checked for the resources the example exists to
@@ -143,10 +145,13 @@ asserted_stacks=(
   "PathRoutedFrontendExample"
   "RestV1RouterExample"
   "LambdaPackagingExample"
+  "AppTheoryImportPipelineDemo"
   "SqsQueueExample"
   "AppTheoryWebFunctionExample"
   "AppTheoryWebFunctionPythonExample"
   "AppTheoryLocalTls"
+  "AppTheoryProtectedPublicApiHttpExample"
+  "AppTheoryProtectedPublicApiRestExample"
 )
 
 # --- one entry, from a parsed "dir|stack|args" line ---------------------------

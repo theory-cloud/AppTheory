@@ -4,6 +4,9 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+# shellcheck source=scripts/lib/cdk-owned-assembly.sh
+source "scripts/lib/cdk-owned-assembly.sh"
+
 need_cmd() {
   local cmd="$1"
   if ! command -v "${cmd}" >/dev/null 2>&1; then
@@ -40,11 +43,8 @@ cleanup() {
 
   if [[ "${deploy_attempted}" == "1" && "${keep_stack}" != "1" ]]; then
     if aws cloudformation describe-stacks --stack-name "${stack_name}" >/dev/null 2>&1; then
-      (
-        cd "${example_dir}"
-        APPTHEORY_SSR_ONLY_PROVIDED_ASSETS_STACK_NAME="${stack_name}" \
-          npx cdk destroy "${stack_name}" --force >/dev/null
-      ) || {
+      APPTHEORY_SSR_ONLY_PROVIDED_ASSETS_STACK_NAME="${stack_name}" \
+        cdk_owned_assembly_run "${example_dir}" destroy "${stack_name}" --force >/dev/null || {
         echo "ssr-only-provided-assets-smoke: WARN (failed to destroy ${stack_name})" >&2
         if [[ "${exit_code}" -eq 0 ]]; then
           exit_code=1
@@ -54,6 +54,13 @@ cleanup() {
   elif [[ "${deployed}" == "1" ]]; then
     echo "ssr-only-provided-assets-smoke: KEEP (${stack_name})"
   fi
+
+  cdk_owned_assembly_remove "ssr-only-provided-assets-smoke CDK assembly" || {
+    echo "ssr-only-provided-assets-smoke: WARN (could not remove the run's CDK assembly directory)" >&2
+    if [[ "${exit_code}" -eq 0 ]]; then
+      exit_code=1
+    fi
+  }
 
   rm -f "${outputs_file}" "${headers_file}" "${body_file}"
   exit "${exit_code}"
@@ -153,12 +160,18 @@ probe_s3_origin_4xx() {
 }
 
 deploy_attempted="1"
+# The deploy's cloud assembly is a directory this run owns and removes, not the
+# `$TMPDIR/cdk.outXXXXXX` aws-cdk-lib falls back to when a synthesis names no
+# output directory (THE-3929). It is removed by the exit trap, after a success
+# and after a failure.
+cdk_owned_assembly_create "ssr-only-provided-assets-smoke"
 (
   cd "${example_dir}"
   npm ci --ignore-scripts >/dev/null
-  APPTHEORY_SSR_ONLY_PROVIDED_ASSETS_STACK_NAME="${stack_name}" \
-    npx cdk deploy "${stack_name}" --require-approval never --outputs-file "${outputs_file}" >/dev/null
 )
+APPTHEORY_SSR_ONLY_PROVIDED_ASSETS_STACK_NAME="${stack_name}" \
+  cdk_owned_assembly_run "${example_dir}" deploy "${stack_name}" \
+    --require-approval never --outputs-file "${outputs_file}" >/dev/null
 deployed="1"
 
 cloudfront_url="$(extract_output "CloudFrontUrl")"

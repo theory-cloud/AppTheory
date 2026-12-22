@@ -15,6 +15,7 @@ import {
   RESOURCE_NAMING_CONTRACT,
 } from "./naming";
 import { LAMBDA_LOG_GROUP_LEAD, LOG_SOURCE_REMAINDER_RE } from "./private/log-source-grammar";
+import { quoteForMessage } from "./private/string-utils";
 
 /**
  * Accepted CloudWatch Logs `RetentionInDays` values. AWS rejects any other
@@ -531,9 +532,9 @@ export class AppTheoryNamingContext extends Construct {
     const prefix = this.logSourcePrefix();
     const remainder = name.startsWith(prefix) ? name.slice(prefix.length) : undefined;
     if (remainder !== undefined && LOG_SOURCE_REMAINDER_RE.test(remainder)) return;
-    const quoted = JSON.stringify(name);
+    const quoted = quoteForMessage(name);
     throw new Error(
-      `AppTheoryNamingContext cannot declare log_group ${quoted} because a fixed log-group name is either this context's section 3 log source, ${JSON.stringify(prefix)} followed by "logs" and the logical source's segments joined with "_", or the Lambda service path ${JSON.stringify(LAMBDA_LOG_GROUP_LEAD)} followed by a name that satisfies the lambda_function row (app ${this.app}, stage ${this.stage}, namespace ${this.namespace}); got ${quoted}`,
+      `AppTheoryNamingContext cannot declare log_group ${quoted} because a fixed log-group name is either this context's section 3 log source, ${JSON.stringify(prefix)} followed by "logs" and the logical source's segments joined with "_", or the Lambda service path ${JSON.stringify(LAMBDA_LOG_GROUP_LEAD)} followed by a name that satisfies the lambda_function row for app ${this.app}, stage ${this.stage}, namespace ${this.namespace}; got ${quoted}`,
     );
   }
 

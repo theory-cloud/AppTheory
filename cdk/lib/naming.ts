@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { LAMBDA_LOG_GROUP_LEAD, LOGICAL_SEGMENT_PATTERN } from "./private/log-source-grammar";
+import { quoteForMessage } from "./private/string-utils";
 
 /**
  * The resource-naming contract this module implements.
@@ -851,7 +852,7 @@ export class AppTheoryResourceNaming {
     const rule = namingRule(resourceType);
     if (rule === undefined) fail(UNKNOWN_NAMING_SCOPE);
     const charset = FIXED_NAME_CHARSETS.get(resourceType) ?? rule.charset;
-    const quoted = JSON.stringify(name);
+    const quoted = quoteForMessage(name);
     if (name.length === 0 || !new RegExp(`^(?:${charset})+$`).test(name)) {
       fail(`a fixed ${resourceType} name must match ${charset} (contract section 2), got ${quoted}`);
     }
@@ -901,7 +902,7 @@ export class AppTheoryResourceNaming {
         fail(`a fixed log_group name must not begin with aws/ (contract section 3), got ${quoted}`);
       } else if (!isFixedLogGroupShape(name)) {
         fail(
-          `a fixed log_group name must be either a section 3 log-source name (no "/") or the Lambda service path ${JSON.stringify(LAMBDA_LOG_GROUP_LEAD)} followed by a name that satisfies the lambda_function row (contract section 3), got ${quoted}`,
+          `a fixed log_group name must be either a section 3 log-source name (no "/") or the Lambda service path ${JSON.stringify(LAMBDA_LOG_GROUP_LEAD)} followed by a name that satisfies the lambda_function row of the contract section 3 naming table, got ${quoted}`,
         );
       }
     }

@@ -1208,7 +1208,12 @@ test("app: cors preflight and allowlist headers/origins are applied", async () =
   const { createApp } = await importDist("app.js");
 
   const app = createApp({
-    cors: { allowedOrigins: ["*"], allowCredentials: true, allowHeaders: ["X-One", " X-Two ", ""] },
+    cors: {
+      allowedOrigins: ["*"],
+      allowCredentials: true,
+      allowHeaders: ["X-One", " X-Two ", ""],
+      allowMethods: ["get", " POST ", "GET"],
+    },
   });
   app.get("/", async () => ({ status: 200, body: "ok" }));
 
@@ -1223,7 +1228,54 @@ test("app: cors preflight and allowlist headers/origins are applied", async () =
   assert.equal(preflight.headers["access-control-allow-origin"][0], "https://example.com");
   assert.equal(preflight.headers["access-control-allow-credentials"][0], "true");
   assert.equal(preflight.headers["access-control-allow-headers"][0], "X-One, X-Two");
-  assert.equal(preflight.headers["access-control-allow-methods"][0], "GET");
+  // Exactly the declared set, never the requested method.
+  assert.equal(preflight.headers["access-control-allow-methods"][0], "GET, POST");
+});
+
+test("app: an undeclared cors preflight method is never admitted", async () => {
+  const { createApp } = await importDist("app.js");
+
+  const app = createApp({ cors: { allowedOrigins: ["*"], allowMethods: ["GET"] } });
+  app.get("/", async () => ({ status: 200, body: "ok" }));
+
+  const preflight = await app.serve({
+    method: "OPTIONS",
+    path: "/",
+    headers: { origin: "https://example.com", "access-control-request-method": "DELETE" },
+    query: {},
+    body: "",
+  });
+  assert.equal(preflight.status, 204);
+  assert.deepEqual(preflight.headers["access-control-allow-methods"], ["GET"]);
+  for (const [name, values] of Object.entries(preflight.headers)) {
+    assert.equal(name.toLowerCase().includes("request-method"), false);
+    assert.equal(values.join(",").includes("DELETE"), false);
+  }
+});
+
+test("app: a cors preflight fails closed when no method is declared", async () => {
+  const { createApp } = await importDist("app.js");
+
+  for (const cors of [
+    { allowedOrigins: ["*"] },
+    { allowedOrigins: ["*"], allowMethods: [] },
+  ]) {
+    const app = createApp({ cors });
+    app.get("/", async () => ({ status: 200, body: "ok" }));
+
+    const preflight = await app.serve({
+      method: "OPTIONS",
+      path: "/",
+      headers: { origin: "https://example.com", "access-control-request-method": "GET" },
+      query: {},
+      body: "",
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(preflight.headers, "access-control-allow-methods"),
+      false,
+    );
+  }
 });
 
 test("app: policy hook, authRequired, and invalid handler results are enforced", async () => {

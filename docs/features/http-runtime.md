@@ -5,7 +5,7 @@ description: Tiered middleware, routing, normalization, and the AppTheory error 
 
 # HTTP Runtime (P0–P2)
 
-The HTTP runtime is AppTheory's largest shared contract surface. It defines route matching, the middleware chain, request/response normalization, and the error envelope — and it is enforced identically in all three runtimes by the shared fixtures. The [462-vector corpus](../reference/contract-fixtures.md) includes 330 shared runtime fixtures — including SP09 MCP, SP12 OAuth, and SP13 objectstore across Go, TypeScript, and Python — plus the sixteen nested MCP route-algebra, auth-facade and limiter cancellation tables and the 116 resource-naming conformance fixtures. <!-- apptheory-fixture-count: 462 -->
+The HTTP runtime is AppTheory's largest shared contract surface. It defines route matching, the middleware chain, request/response normalization, and the error envelope — and it is enforced identically in all three runtimes by the shared fixtures. The [470-vector corpus](../reference/contract-fixtures.md) includes 331 shared runtime fixtures — including SP09 MCP, SP12 OAuth, and SP13 objectstore across Go, TypeScript, and Python — plus the sixteen nested MCP route-algebra, auth-facade and limiter cancellation tables and the 116 resource-naming conformance fixtures, and seven CDK protected-public-api fixtures. <!-- apptheory-fixture-count: 470 -->
 
 The runtime is **tiered.** You opt into a tier when you create the app:
 
@@ -98,6 +98,42 @@ In server-issued mode the accessor is the only place the client value appears. T
 The request-ID source option is additive. `SecureApp` accepts the same option through its closed options surface and applies no different default.
 
 The setting applies to every surface that resolves a request ID from the request: the HTTP path and the AppSync path (which forwards `event.request.headers`), in all three runtimes. Surfaces that never read a client request ID are unchanged — WebSocket and the non-HTTP event sources derive their ID from the API Gateway request-context ID or the Lambda request ID, and their request contexts return an empty client value.
+
+## CORS
+
+CORS is opt-in and declarative. The same policy shape exists in all three runtimes —
+`CORSConfig` in Go, `CORSConfig` in TypeScript, and `CORSConfig` in Python — with the
+same four knobs:
+
+| Knob | Meaning |
+| --- | --- |
+| `AllowedOrigins` / `allowedOrigins` | Exact origins, or `*`. Omitted means "any origin" without credentials, and every origin once credentials are on. |
+| `AllowCredentials` / `allowCredentials` | Emits `Access-Control-Allow-Credentials: true`. |
+| `AllowHeaders` / `allowHeaders` | The exact `Access-Control-Allow-Headers` value; defaults to `Content-Type, Authorization` when credentials are on. |
+| `AllowMethods` / `allowMethods` | The exact `Access-Control-Allow-Methods` set the preflight answer declares. |
+
+**The preflight answer is the declared method set, never an echo.** A CORS preflight —
+`OPTIONS` carrying `Access-Control-Request-Method` — is answered `204` from the framework
+before routing, and its `Access-Control-Allow-Methods` value is the stage's declared
+`AllowMethods` set. The runtime does not read `Access-Control-Request-Method` to build that
+value, so an out-of-set method is never admitted by the preflight: the browser refuses the
+actual request because the declared set does not contain it.
+
+**It fails closed when the stage names no method.** An omitted (`nil`/`None`/`undefined`)
+`AllowMethods` and an explicit empty one behave identically: the preflight answers `204`
+with **no** `Access-Control-Allow-Methods` header, which allows no method at all. Nothing
+echoes the caller's request. Declare the methods you serve; there is no "allow whatever the
+browser asks" mode.
+
+**Cache safety.** Because the preflight answer no longer depends on
+`Access-Control-Request-Method`, `Vary: Origin` alone is sufficient and the runtime does not
+add `Access-Control-Request-Method` to `Vary`.
+
+The deployment half of the same contract is the API Gateway declaration: `AppTheoryHttpApi`
+and `AppTheoryRestApiRouter` both take `cors.allowMethods`, an exact set with a documented
+default, and both refuse an explicitly empty set at synthesis time. Declare the same method
+set in both halves so the gateway and the runtime cannot disagree about a preflight the
+gateway does not answer itself.
 
 ## Route registration
 
@@ -410,4 +446,4 @@ Deliberately conservative, and reported rather than assumed joined:
 - [Logging Profiles](logging-profiles.md) — profile-backed structured JSON log output
 - [Sanitization](sanitization.md) — safe logging helpers
 - [Event Workloads](event-workloads.md) — the non-HTTP side of the runtime
-- [Contract Fixtures](../reference/contract-fixtures.md) — 460 vectors: 330 shared runtime fixtures, sixteen nested conformance tables, and 116 resource-naming conformance fixtures <!-- apptheory-fixture-count: 462 -->
+- [Contract Fixtures](../reference/contract-fixtures.md) — 470 vectors: 331 shared runtime fixtures, sixteen nested conformance tables, and 116 resource-naming conformance fixtures, and seven CDK protected-public-api fixtures <!-- apptheory-fixture-count: 470 -->

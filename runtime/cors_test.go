@@ -19,6 +19,37 @@ func TestNormalizeCORSConfig(t *testing.T) {
 	}
 }
 
+func TestNormalizeCORSConfig_AllowMethods(t *testing.T) {
+	cfg := normalizeCORSConfig(CORSConfig{AllowMethods: []string{" get ", "POST", "", "  ", "get", "Get", "OPTIONS"}})
+	want := []string{"GET", "POST", "OPTIONS"}
+	if len(cfg.AllowMethods) != len(want) {
+		t.Fatalf("unexpected normalized allow methods: %v", cfg.AllowMethods)
+	}
+	for i, method := range want {
+		if cfg.AllowMethods[i] != method {
+			t.Fatalf("unexpected normalized allow methods: %v", cfg.AllowMethods)
+		}
+	}
+	if got := normalizeCORSConfig(CORSConfig{}).AllowMethods; got != nil {
+		t.Fatalf("expected nil allow methods for an unconfigured set, got %v", got)
+	}
+	if got := normalizeCORSConfig(CORSConfig{AllowMethods: []string{"  "}}).AllowMethods; len(got) != 0 {
+		t.Fatalf("expected an empty allow methods set for blank entries, got %v", got)
+	}
+}
+
+func TestCORSAllowMethodsValue(t *testing.T) {
+	if got := corsAllowMethodsValue(CORSConfig{AllowMethods: []string{"GET", "POST"}}); got != "GET, POST" {
+		t.Fatalf("unexpected allow methods: %q", got)
+	}
+	if got := corsAllowMethodsValue(CORSConfig{}); got != "" {
+		t.Fatalf("expected empty allow methods for an unconfigured set, got %q", got)
+	}
+	if got := corsAllowMethodsValue(CORSConfig{AllowMethods: []string{}}); got != "" {
+		t.Fatalf("expected empty allow methods for an empty set, got %q", got)
+	}
+}
+
 func TestCORSOriginAllowed(t *testing.T) {
 	if corsOriginAllowed("", CORSConfig{}) {
 		t.Fatal("expected empty origin to be rejected")

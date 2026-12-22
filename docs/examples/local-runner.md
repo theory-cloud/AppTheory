@@ -2060,9 +2060,22 @@ The `ssr-site`, `ssr-only-provided-assets-site`, `path-routed-frontend` and
 media distribution requires a signed URL or signed cookie, which the row proves
 against real keys generated at run time.
 
-Distributions that use a WAF web ACL, a gRPC config or a legacy
-`ForwardedValues` cache policy are refused with a named reason; they are listed
-under `skipped` and no listener is started. Lambda@Edge, key value stores,
+**A WAF web ACL is reported, not refused.** A distribution that carries a
+`WebACLId` is served: WAF decides which requests AWS serves and the local
+gateway emulates no rule, so every request passes. The distribution is served
+at its own `http://127.0.0.1:<port>` URL, the plan prints the classification
+beside it — `not emulated: distribution: WebACLId (WAF is not emulated: … every
+request passes the local gateway)` — and `session describe` reports the ACL
+under the distribution's `security.webAcl` with `emulated: false`. When the
+template writes `WebACLId` as an intrinsic — the shape a CDK construct
+synthesizes, since it writes `Fn::GetAtt` on the ACL it created — no ARN is
+known at synthesis time, and the evidence says so with `arnResolved: false` and
+a `note` naming that reason rather than passing over it. A passing
+request in a lane is therefore not evidence that a WAF rule allowed it, and a
+distribution whose origin path is protected by a construct like
+`AppTheoryProtectedPublicApi` is exercised end to end. Distributions that use a
+gRPC config or a legacy `ForwardedValues` cache policy are refused with a named
+reason; they are listed under `skipped` and no listener is started. Lambda@Edge, key value stores,
 trusted key groups, signed URLs and cookies, field-level encryption and geo
 restriction are served (see [Lambda@Edge, key value stores, signed access, geo
 restriction and field-level
@@ -3107,6 +3120,22 @@ On the real clock the sweep runs about once a second, so an item expires within
 a second of its due time; the wall-clock timing of AWS's background TTL process
 is a docs/125 true limit and is not reproduced. A scan that has not yet seen a
 newly written item is retried on the next sweep.
+
+A row whose TTL attribute is the number `0` — the Unix epoch, also written as
+`1970-01-01T00:00:00Z` — is already expired, so the sweep deletes it like any
+other due row and names it once, before the deletion the line explains:
+
+```
+TTL diagnostic: zero TTL attribute expiresAt on table orders key {"pk":{"S":"o-1"}}: expiring as due (zero TTL means expired)
+```
+
+The diagnostic carries the table, the TTL attribute and the row's key only: no
+other attribute of the row reaches the log. It is written on first sight of the
+row rather than once per sweep, so a failing delete does not repeat it every
+second, and a row that is re-created under the same key after a marker's
+lifetime is named again. Zero is a faithful TTL value, not a runner artifact:
+writing `0` to mean "no expiry" loses the row, and an item with no TTL attribute
+at all is skipped in silence.
 
 **DynamoDB Local behaviour the deliverer normalizes.** Observed against
 `amazon/dynamodb-local@sha256:7ef4a2c4` (3.1.0):

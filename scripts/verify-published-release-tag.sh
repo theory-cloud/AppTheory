@@ -17,9 +17,14 @@
 # the commit the run stands at: a recovery dispatch runs at a branch head that
 # has moved past the release merge, and a verifier that compared the two would
 # report a healthy release as `published-damaged`. Pass `-` as the commit and the
-# release's own `targetCommitish` is taken, then proven to be the recorded release
-# merge whose tree records the tag's version - the same three proofs the draft
-# path makes, so a published release and a draft are judged by one rule.
+# release's own `targetCommitish` is taken, then proven to BE the merge commit of
+# the merged release pull request whose tree records the tag's version - the same
+# fact the draft path proves, so a published release and a draft are judged by one
+# rule. Reachability alone is too wide: a commit merged after the release is on the
+# branch and records the version too, and a published release on it is a release of
+# another tree. Neither proof reads a pull request's title: the code owner's
+# approval of the release or promotion pull request is the release intent (operator
+# ruling, 2026-12-16).
 #
 # Usage: verify-published-release-tag.sh <tag> <commit|-> [dist-dir]
 #        `<base-branch>` must be in RELEASE_BASE when the commit is `-`.
@@ -95,7 +100,8 @@ resolved="$(release_target_commit "${target_commitish}")"
 if [[ "${expected_commit}" == "-" ]]; then
   base="${RELEASE_BASE:-}"
   [[ -n "${base}" ]] ||
-    fail "missing RELEASE_BASE; the release's own commit is proven against the merged release pull request on its release-please branch"
+    fail "missing RELEASE_BASE; the release's own commit is proven to be a commit on its release-please branch"
+  release_require_version_on_branch release-published-tag "${tag}" "${base}" "${resolved}" >/dev/null || exit 1
   release_require_recorded_merge release-published-tag "${tag}" "${base}" "${resolved}" >/dev/null || exit 1
   expected="${resolved}"
 else

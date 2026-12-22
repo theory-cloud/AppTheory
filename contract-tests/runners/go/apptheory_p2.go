@@ -44,6 +44,7 @@ func runFixtureP2(f Fixture) error {
 			AllowedOrigins:   f.Setup.CORS.AllowedOrigins,
 			AllowCredentials: f.Setup.CORS.AllowCredentials,
 			AllowHeaders:     f.Setup.CORS.AllowHeaders,
+			AllowMethods:     f.Setup.CORS.AllowMethods,
 		}),
 		apptheory.WithAuthHook(func(ctx *apptheory.Context) (string, error) {
 			authz := strings.TrimSpace(headerFirstValue(ctx.Request.Headers, "authorization"))

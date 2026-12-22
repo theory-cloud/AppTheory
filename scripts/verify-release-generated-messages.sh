@@ -37,11 +37,13 @@ render_title() { # <config> <branch> <version>
   python3 "${helper}" render-title --config "$1" --branch "$2" --version "$3"
 }
 
-# 1. Both lanes bind the same release-driving title pattern, still create draft
-#    PRs, and keep the pinned release-please implementation.
+# 1. Both lanes still create draft PRs and keep the pinned release-please
+#    implementation. What the generated title *says* is release-please's own
+#    output format, checked by rendering the config below rather than by pinning
+#    the literal string: the release lane no longer looks a pull request up by
+#    its title at all (operator ruling, 2026-12-16), so the literal pin that
+#    existed to make that lookup safe is gone with it.
 for config in release-please-config.premain.json release-please-config.json; do
-  grep -Fq '"pull-request-title-pattern": "fix${scope}: release${component} ${version}"' "${config}" ||
-    fail "${config} must generate a fix-type release PR title and commit subject"
   grep -Fq '"draft": true' "${config}" ||
     fail "${config} must keep the generated GitHub release draft until publish"
 done

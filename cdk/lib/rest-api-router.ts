@@ -8,6 +8,7 @@ import * as route53targets from "aws-cdk-lib/aws-route53-targets";
 import * as wafv2 from "aws-cdk-lib/aws-wafv2";
 import { Construct } from "constructs";
 
+import { normalizeCorsAllowMethods } from "./cors";
 import { defaultLogicalName } from "./private/logical-name";
 import { refuseExplicitName } from "./private/refuse-explicit-name";
 import { configureRestApiRegionalWaf } from "./private/rest-api-waf";
@@ -24,6 +25,14 @@ import type { AppTheoryNamingContext } from "./naming-context";
 import type { AppTheoryRegionalWafOptions } from "./regional-waf";
 
 /**
+ * The methods the REST API router's CORS preflight declares when the caller
+ * names no `cors.allowMethods`. It is an exact declared set, mirrored by the
+ * runtime's fail-closed rule: a stage that names no method answers none, so a
+ * set that normalizes to nothing is refused at synthesis instead of deployed.
+ */
+const DEFAULT_CORS_ALLOW_METHODS_REST = ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH", "HEAD"];
+
+/**
  * CORS configuration for the REST API router.
  */
 export interface AppTheoryRestApiRouterCorsOptions {
@@ -34,7 +43,14 @@ export interface AppTheoryRestApiRouterCorsOptions {
     readonly allowOrigins?: string[];
 
     /**
-     * Allowed HTTP methods.
+     * Allowed HTTP methods: the exact set the router's CORS preflight answer
+     * declares in `Access-Control-Allow-Methods`.
+     *
+     * The set is exact, never a reflection of what the browser asked for, and it
+     * mirrors the runtime's own `CORSConfig.AllowMethods` rule — declare the same
+     * set in both halves. Methods are upper-cased and de-duplicated; omitting the
+     * prop uses the documented default, and an explicitly empty set (or one that
+     * normalizes to nothing) fails synthesis instead of deploying.
      * @default ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH', 'HEAD']
      */
     readonly allowMethods?: string[];
@@ -783,7 +799,11 @@ export class AppTheoryRestApiRouter extends Construct {
     private addCorsPreflightMethod(resource: apigw.IResource): void {
         const opts = this.corsOptions ?? {};
         const allowOrigins = opts.allowOrigins ?? ["*"];
-        const allowMethods = opts.allowMethods ?? ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH", "HEAD"];
+        const allowMethods = normalizeCorsAllowMethods(
+            "AppTheoryRestApiRouter",
+            opts.allowMethods,
+            DEFAULT_CORS_ALLOW_METHODS_REST,
+        );
         const allowHeaders = opts.allowHeaders ?? [
             "Content-Type",
             "Authorization",

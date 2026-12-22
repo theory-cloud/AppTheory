@@ -34,13 +34,20 @@ export interface AppTheoryMicrovmControllerStageOptions {
      */
     readonly accessLogRetention?: logs.RetentionDays;
     /**
-     * Throttling rate limit (requests per second) for the stage.
+     * Throttling rate limit (requests per second), applied to the stage's
+     * `DefaultRouteSettings`.
+     *
+     * The throttle is a property of the stage the stack already has, so enabling,
+     * changing or removing it updates that stage in place and never replaces it.
      *
      * @default undefined (no throttling)
      */
     readonly throttlingRateLimit?: number;
     /**
-     * Throttling burst limit for the stage.
+     * Throttling burst limit, applied to the stage's `DefaultRouteSettings`.
+     *
+     * The throttle is a property of the stage the stack already has, so enabling,
+     * changing or removing it updates that stage in place and never replaces it.
      *
      * @default undefined (no throttling)
      */

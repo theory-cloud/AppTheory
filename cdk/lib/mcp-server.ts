@@ -13,6 +13,7 @@ import * as route53 from "aws-cdk-lib/aws-route53";
 import { Construct } from "constructs";
 
 import { AppTheoryMcpRouteAlgebra } from "./mcp-route-algebra";
+import { apiDefaultEndpointPosture } from "./private/api-default-endpoint-posture";
 import { defaultLogicalName } from "./private/logical-name";
 import { refuseExplicitName } from "./private/refuse-explicit-name";
 import {
@@ -2157,6 +2158,11 @@ function frontDoorPostureMetadata(
  * Final synthesis proof for an owned DISABLED API: the default execute-api
  * endpoint must still be disabled in the emitted template, even if a later L1
  * override tries to re-enable it.
+ *
+ * The proof reads the property the emitted template carries — the typed L1
+ * value with any `Properties.DisableExecuteApiEndpoint` override merged over it
+ * — through `apiDefaultEndpointPosture`, the same reader the attach-mode proof
+ * and `AppTheoryProtectedPublicApi` consult.
  */
 function registerOwnedDisabledOriginValidation(
   scope: Construct,
@@ -2166,7 +2172,7 @@ function registerOwnedDisabledOriginValidation(
   const cfnApi = api.node.defaultChild as apigwv2.CfnApi;
   stack.node.addValidation({
     validate: () => {
-      if (stack.resolve(cfnApi.disableExecuteApiEndpoint) === true) {
+      if (apiDefaultEndpointPosture(scope, cfnApi).disabled) {
         return [];
       }
       return [
@@ -2195,7 +2201,7 @@ function registerOwnedLockedOriginValidation(
   stack.node.addValidation({
     validate: () => {
       const errors: string[] = [];
-      if (stack.resolve(cfnApi.disableExecuteApiEndpoint) !== true) {
+      if (!apiDefaultEndpointPosture(scope, cfnApi).disabled) {
         errors.push(
           "AppTheoryMcpServer: originReachability LOCKED requires AWS::ApiGatewayV2::Api.Properties.DisableExecuteApiEndpoint to resolve to true",
         );
@@ -2278,6 +2284,14 @@ function cfnDomainNames(scope: Construct): apigwv2.CfnDomainName[] {
  * Final synthesis proof for an attach DISABLED declaration: the concrete API
  * must bind to exactly one in-stack CfnApi whose DisableExecuteApiEndpoint
  * resolves to literal true. The construct never mutates the attached API.
+ *
+ * The posture is read from the template property the resource emits
+ * (`apiDefaultEndpointPosture`), not from the typed L1 field alone: a construct
+ * that owns the API's construction may set the typed field, while a construct
+ * that receives an already-built API can only reach the property through
+ * `addPropertyOverride`. Both writes reach the same template property, and both
+ * are the posture — so both satisfy this proof, and neither satisfies it by
+ * itself when the emitted property is not literal `true`.
  */
 function registerAttachDisabledOriginValidation(
   scope: Construct,
@@ -2292,7 +2306,7 @@ function registerAttachDisabledOriginValidation(
           "AppTheoryMcpServer: originReachability DISABLED in attach mode requires exactly one same-stack AWS::ApiGatewayV2::Api; the attached API's DisableExecuteApiEndpoint cannot be proven",
         ];
       }
-      if (stack.resolve(cfnApis[0].disableExecuteApiEndpoint) !== true) {
+      if (!apiDefaultEndpointPosture(scope, cfnApis[0]).disabled) {
         return [
           "AppTheoryMcpServer: originReachability DISABLED in attach mode requires the attached AWS::ApiGatewayV2::Api to set DisableExecuteApiEndpoint=true",
         ];

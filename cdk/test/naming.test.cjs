@@ -3119,3 +3119,55 @@ test("N5-5: the account and Region stay caller inputs for a hosted context", () 
   assert.doesNotThrow(() => apptheory.AppTheoryResourceNaming.validateHostedNamespace("twelve-chars"));
   assert.doesNotThrow(() => apptheory.AppTheoryResourceNaming.validateHostedNamespace("theorycloud"));
 });
+
+test("K1: a refusal quotes the value it refused, and nothing in it can break out", () => {
+  // The value a refusal quotes is whatever the caller passed. `JSON.stringify`
+  // wraps it in quotes but leaves `<`, `>` and the Unicode line separators
+  // intact, so a name carrying `</script>` or U+2028 could end the string or the
+  // line it sits on. Those characters are escaped now; an ordinary name reads
+  // exactly as it did.
+  assert.throws(
+    () =>
+      apptheory.AppTheoryResourceNaming.validatePhysicalName(
+        "log_group",
+        "</script><script>alert(1)</script>",
+      ),
+    (error) => {
+      const message = String(error.message);
+      assert.ok(
+        message.includes('got "\\u003C/script\\u003E\\u003Cscript\\u003Ealert(1)\\u003C/script\\u003E"'),
+        `the quoted value must escape the characters that break out of it: ${message}`,
+      );
+      assert.equal(
+        message.includes("<script>"),
+        false,
+        "no raw angle bracket reaches the message",
+      );
+      return true;
+    },
+  );
+
+  assert.throws(
+    () => apptheory.AppTheoryResourceNaming.validatePhysicalName("log_group", "orders\u2028evil"),
+    (error) => {
+      const message = String(error.message);
+      assert.ok(
+        message.includes('got "orders\\u2028evil"'),
+        `U+2028 must be escaped, not left to break the line: ${message}`,
+      );
+      assert.equal(message.includes("\u2028"), false, "no raw line separator reaches the message");
+      return true;
+    },
+  );
+
+  // An ordinary name renders exactly as JSON.stringify rendered it: the escape
+  // changes nothing a naming contract admits.
+  assert.throws(
+    () => apptheory.AppTheoryResourceNaming.validatePhysicalName("lambda_function", "Bad/Name"),
+    (error) => {
+      const message = String(error.message);
+      assert.ok(message.includes('got "Bad/Name"'), `an ordinary refusal reads as before: ${message}`);
+      return true;
+    },
+  );
+});

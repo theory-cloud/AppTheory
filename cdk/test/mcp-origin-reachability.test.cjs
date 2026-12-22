@@ -8,6 +8,7 @@ const cdk = require("aws-cdk-lib");
 const acm = require("aws-cdk-lib/aws-certificatemanager");
 const apigwv2 = require("aws-cdk-lib/aws-apigatewayv2");
 const lambda = require("aws-cdk-lib/aws-lambda");
+const route53 = require("aws-cdk-lib/aws-route53");
 const s3 = require("aws-cdk-lib/aws-s3");
 const assertions = require("aws-cdk-lib/assertions");
 
@@ -195,6 +196,164 @@ test("attach DISABLED on a concrete disabled API is accepted without mutating it
   const [cfnApi] = resourcesOfType(template, "AWS::ApiGatewayV2::Api");
   assert.equal(cfnApi.Properties.DisableExecuteApiEndpoint, true);
   assert.match(server.endpoint, /execute-api/, "attach endpoints stay execute-api origin templates");
+});
+
+// ---------------------------------------------------------------------------
+// The posture is the emitted template property, not the write that set it.
+//
+// `AppTheoryMcpServer` owns the API it constructs, so it sets the typed L1
+// property `disableExecuteApiEndpoint`. `AppTheoryProtectedPublicApi` receives
+// an API somebody else constructed and reaches the same property through
+// `addPropertyOverride("DisableExecuteApiEndpoint", true)` — the only write that
+// cannot be lost by an L1 that already captured its properties. Both are the
+// posture; the proof reads the property the template carries, so a consumer
+// composes the two with nothing of its own (the 2026-12-21 TheoryMCP gap).
+// ---------------------------------------------------------------------------
+
+function attachedDisabledFloor() {
+  return runtimeBearerFloor({
+    ownedApi: undefined,
+    owningApiDefense: { accessLogging: true, throttling: { rateLimit: 50, burstLimit: 100 } },
+  });
+}
+
+test("attach DISABLED accepts a consumer's raw DisableExecuteApiEndpoint override as the posture", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "AttachOverrideDisabledStack");
+  const api = new apigwv2.HttpApi(stack, "Frontdoor");
+  const cfnApi = api.node.defaultChild;
+  cfnApi.addPropertyOverride("DisableExecuteApiEndpoint", true);
+  new apptheory.AppTheoryMcpServer(stack, "McpServer", {
+    handler: handler(stack),
+    api,
+    originReachability: apptheory.AppTheoryMcpOriginReachability.DISABLED,
+    ...attachedDisabledFloor(),
+  });
+  const template = assertions.Template.fromStack(stack).toJSON();
+  const [emitted] = resourcesOfType(template, "AWS::ApiGatewayV2::Api");
+  assert.equal(emitted.Properties.DisableExecuteApiEndpoint, true);
+});
+
+test("attach DISABLED refuses a raw override that reopens the default endpoint", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "AttachOverrideReopenedStack");
+  const api = new apigwv2.HttpApi(stack, "Frontdoor", { disableExecuteApiEndpoint: true });
+  // The typed property still says true; the override is what the template
+  // emits, so the typed field cannot be the proof.
+  api.node.defaultChild.addPropertyOverride("DisableExecuteApiEndpoint", false);
+  new apptheory.AppTheoryMcpServer(stack, "McpServer", {
+    handler: handler(stack),
+    api,
+    originReachability: apptheory.AppTheoryMcpOriginReachability.DISABLED,
+    ...attachedDisabledFloor(),
+  });
+  assert.throws(
+    () => assertions.Template.fromStack(stack),
+    /requires the attached AWS::ApiGatewayV2::Api to set DisableExecuteApiEndpoint=true/,
+  );
+});
+
+test("attach DISABLED refuses a deletion override that removes the posture", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "AttachOverrideDeletionStack");
+  const api = new apigwv2.HttpApi(stack, "Frontdoor", { disableExecuteApiEndpoint: true });
+  api.node.defaultChild.addPropertyDeletionOverride("DisableExecuteApiEndpoint");
+  new apptheory.AppTheoryMcpServer(stack, "McpServer", {
+    handler: handler(stack),
+    api,
+    originReachability: apptheory.AppTheoryMcpOriginReachability.DISABLED,
+    ...attachedDisabledFloor(),
+  });
+  assert.throws(
+    () => assertions.Template.fromStack(stack),
+    /requires the attached AWS::ApiGatewayV2::Api to set DisableExecuteApiEndpoint=true/,
+  );
+});
+
+test("owned DISABLED refuses a raw override that reopens the default endpoint", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "OwnedOverrideReopenedStack");
+  const server = new apptheory.AppTheoryMcpServer(stack, "McpServer", {
+    handler: handler(stack),
+    originReachability: apptheory.AppTheoryMcpOriginReachability.DISABLED,
+    ...runtimeBearerFloor({
+      ownedApi: { stage: { throttlingEnabled: true }, domain: ordinaryDomain(stack) },
+    }),
+  });
+  server.ownedApi.node.defaultChild.addPropertyOverride("DisableExecuteApiEndpoint", false);
+  assert.throws(
+    () => assertions.Template.fromStack(stack),
+    /requires AWS::ApiGatewayV2::Api\.Properties\.DisableExecuteApiEndpoint to resolve to true/,
+  );
+});
+
+test("attach DISABLED composes with AppTheoryProtectedPublicApi with nothing set by the consumer", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "AttachProtectedPublicApiStack", {
+    env: { account: "111111111111", region: "us-east-1" },
+  });
+  const zone = new route53.PublicHostedZone(stack, "Zone", { zoneName: "example.com" });
+  const api = new apigwv2.HttpApi(stack, "Frontdoor");
+  const server = new apptheory.AppTheoryMcpServer(stack, "McpServer", {
+    handler: handler(stack),
+    api,
+    originReachability: apptheory.AppTheoryMcpOriginReachability.DISABLED,
+    ...attachedDisabledFloor(),
+  });
+  // No setter here: the construct establishes the posture, and the attach-mode
+  // proof recognises it.
+  new apptheory.AppTheoryProtectedPublicApi(stack, "Protected", {
+    apiKind: apptheory.AppTheoryProtectedApiKind.HTTP_API,
+    httpApi: api,
+    httpStage: api.defaultStage,
+    originDomainName: "api-origin.example.com",
+    originHostedZone: zone,
+    publicDomainNames: ["api.example.com"],
+    originCertificate: certificate(stack, "OriginCertificate"),
+    viewerCertificate: certificate(stack, "ViewerCertificate"),
+    namePrefix: "example",
+  });
+
+  const template = assertions.Template.fromStack(stack).toJSON();
+  const apis = resourcesOfType(template, "AWS::ApiGatewayV2::Api");
+  assert.equal(apis.length, 1);
+  assert.equal(apis[0].Properties.DisableExecuteApiEndpoint, true, "the emitted template disables the default endpoint");
+  assert.ok(server.endpoints.length > 0);
+});
+
+test("attach DISABLED still refuses the composition when the default endpoint is reachable", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "AttachProtectedPublicApiOpenStack", {
+    env: { account: "111111111111", region: "us-east-1" },
+  });
+  const zone = new route53.PublicHostedZone(stack, "Zone", { zoneName: "example.com" });
+  const api = new apigwv2.HttpApi(stack, "Frontdoor");
+  new apptheory.AppTheoryMcpServer(stack, "McpServer", {
+    handler: handler(stack),
+    api,
+    originReachability: apptheory.AppTheoryMcpOriginReachability.DISABLED,
+    ...attachedDisabledFloor(),
+  });
+  new apptheory.AppTheoryProtectedPublicApi(stack, "Protected", {
+    apiKind: apptheory.AppTheoryProtectedApiKind.HTTP_API,
+    httpApi: api,
+    httpStage: api.defaultStage,
+    originDomainName: "api-origin.example.com",
+    originHostedZone: zone,
+    publicDomainNames: ["api.example.com"],
+    originCertificate: certificate(stack, "OriginCertificate"),
+    viewerCertificate: certificate(stack, "ViewerCertificate"),
+    namePrefix: "example",
+  });
+  // A later override reopens the endpoint the construct closed. The attach-mode
+  // proof reads the template, so it refuses: the posture is gone, whatever the
+  // earlier write said.
+  api.node.defaultChild.addPropertyOverride("DisableExecuteApiEndpoint", false);
+
+  assert.throws(
+    () => assertions.Template.fromStack(stack),
+    /AppTheoryProtectedPublicApi requires .* to keep DisableExecuteApiEndpoint=true/,
+  );
 });
 
 test("owned DISABLED rejects a later L1 re-enable of the default endpoint", () => {

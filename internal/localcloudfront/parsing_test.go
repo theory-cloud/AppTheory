@@ -73,7 +73,7 @@ func TestDistributionPropertyDispositions(t *testing.T) {
 		{name: "certificate", mutate: func(c map[string]any) { c["ViewerCertificate"] = map[string]any{"CloudFrontDefaultCertificate": true} }, wantReport: "ViewerCertificate"},
 		{name: "staging false", mutate: func(c map[string]any) { c["Staging"] = false }, wantReport: "Staging"},
 		{name: "staging true", mutate: func(c map[string]any) { c["Staging"] = true }, wantRefuse: "Staging"},
-		{name: "web acl", mutate: func(c map[string]any) { c["WebACLId"] = "arn:aws:wafv2:::global/webacl/x" }, wantRefuse: "WebACLId"},
+		{name: "web acl", mutate: func(c map[string]any) { c["WebACLId"] = "arn:aws:wafv2:::global/webacl/x" }, wantReport: "WebACLId"},
 		{name: "web acl empty", mutate: func(c map[string]any) { c["WebACLId"] = "" }, wantReport: "WebACLId"},
 		{name: "continuous deployment", mutate: func(c map[string]any) { c["ContinuousDeploymentPolicyId"] = "p" }, wantRefuse: "ContinuousDeploymentPolicyId"},
 		{name: "continuous deployment empty", mutate: func(c map[string]any) { c["ContinuousDeploymentPolicyId"] = "" }, wantReport: "ContinuousDeploymentPolicyId"},

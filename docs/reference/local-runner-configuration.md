@@ -674,6 +674,7 @@ AWS_CONFIG_FILE=/dev/null
 AWS_SHARED_CREDENTIALS_FILE=/dev/null
 CDK_DEFAULT_ACCOUNT=123456789012
 CDK_DEFAULT_REGION=us-east-1
+CDK_OUTDIR=<scratch>/cdk.out
 CI=1
 NO_COLOR=1
 FORCE_COLOR=0
@@ -683,6 +684,13 @@ TS_NODE_TRANSPILE_ONLY=1
 
 `TS_NODE_TRANSPILE_ONLY=1` keeps local synthesis independent of a stale
 `cdk/node_modules`; `make verify-cdk-synth` owns type checking.
+
+`CDK_OUTDIR` is the same absolute directory `-o` names, so the app the CLI runs
+cannot fall back to `new App()`'s temporary assembly: aws-cdk-lib creates
+`$TMPDIR/cdk.outXXXXXX` for a synthesis that names no output directory, and
+removes it only from a process-exit handler that a killed or cancelled run never
+reaches. The directory is `<scratch>/cdk.out` - the run's own scratch - so the
+run removes it when it ends, on success and on failure.
 
 ## Derived surface
 
@@ -1109,7 +1117,7 @@ refuses the distribution instead of being ignored.
 
 | Property group | Implemented | Reported (not emulated) | Refused |
 | --- | --- | --- | --- |
-| `DistributionConfig` | `DefaultCacheBehavior`, `CacheBehaviors`, `Origins`, `OriginGroups`, `DefaultRootObject`, `Enabled`, `CustomErrorResponses`, `Restrictions.GeoRestriction` | `Aliases`, `Comment`, `HttpVersion`, `IPV6Enabled`, `Logging`, `PriceClass`, `Staging` (false), `ViewerCertificate` | `ContinuousDeploymentPolicyId`, `Restrictions` members other than `GeoRestriction`, `WebACLId`, `Staging` (true), `Enabled` (false), unknown |
+| `DistributionConfig` | `DefaultCacheBehavior`, `CacheBehaviors`, `Origins`, `OriginGroups`, `DefaultRootObject`, `Enabled`, `CustomErrorResponses`, `Restrictions.GeoRestriction` | `Aliases`, `Comment`, `HttpVersion`, `IPV6Enabled`, `Logging`, `PriceClass`, `Staging` (false), `ViewerCertificate`, `WebACLId` (served; every request passes) | `ContinuousDeploymentPolicyId`, `Restrictions` members other than `GeoRestriction`, `Staging` (true), `Enabled` (false), unknown |
 | Cache behavior | `PathPattern`, `TargetOriginId`, `AllowedMethods`, `CachedMethods` (OPTIONS failover), `CachePolicyId`, `OriginRequestPolicyId`, `ResponseHeadersPolicyId`, `FunctionAssociations`, `LambdaFunctionAssociations`, `TrustedKeyGroups`, `FieldLevelEncryptionId` | `Compress`, `DefaultTTL`, `MinTTL`, `MaxTTL`, `RealtimeLogConfigArn`, `SmoothStreaming` (false), `ViewerProtocolPolicy` | `ForwardedValues`, `GrpcConfig`, `TrustedSigners`, `SmoothStreaming` (true), unknown |
 | Origin | `Id`, `DomainName` (literal, S3 bucket, Function URL), `OriginPath`, `CustomOriginConfig`, `S3OriginConfig`, `OriginAccessControlId`, `OriginCustomHeaders` | `ConnectionAttempts`, `ConnectionTimeout`, `OriginShield`, the custom origin protocol/SSL/ports/timeouts, `OriginAccessIdentity`, S3 OAC/OAI signing (the access model is applied, not the signature) | unresolved `DomainName`, missing or both origin configs, `OriginPath` without a leading slash, unknown |
 | CloudFront Function | `FunctionCode`, `FunctionConfig.Runtime`, `FunctionConfig.KeyValueStoreAssociations` (runtime 2.0 only) | `AutoPublish`, `Name`, `FunctionConfig.Comment` | unsupported runtime, empty code, unknown |
@@ -1438,8 +1446,13 @@ IAM/bucket policies and Lambda IAM policy evaluation are not emulated. A viewer
 `If-Range` is not carried to the S3 origin (CloudFront forwards it by default),
 so a conditional range is served as an unconditional range. Lambda@Edge, key
 value stores, signed URLs and cookies, geo restriction and field-level
-encryption are applied; a WAF web ACL is refused because managed rule content is
-a docs/125 true limit.
+encryption are applied. A WAF web ACL is reported rather than refused: managed
+rule content is a docs/125 true limit, and a distribution that carries one is
+served so its origin path can be exercised. The plan prints
+`not emulated: distribution: WebACLId (WAF is not emulated: every request
+passes the local gateway)` beside the distribution and `session describe`
+reports the ACL as `security.webAcl` with `emulated: false` and that effect, so
+no passing request is read as a WAF decision.
 
 ### Lambda@Edge, key value stores, signed access, geo restriction and field-level encryption
 
@@ -2159,6 +2172,16 @@ object-database redirection variable removed, so a `refs/replace/*` ref planted 
 the deriving checkout cannot pass substituted bytes off as a genuine commit
 identifier.
 
+**A destination is the caller's own, never a shared one.** The runner names no
+peer path and derives no directory from a repository name and a commit id: the
+materialization directory is the caller's `--into`, and two runs materializing
+the same repository at the same commit into their own directories write two
+trees. A destination that already holds anything is refused by name — so a tree
+another live run is serving is never overwritten, mixed with or removed — and
+one run's teardown reaches only its own directory. A lane's state directory is
+keyed by that lane's own id, which is the parent a harness puts a peer tree
+under, so two lanes' peer trees cannot collide.
+
 Materialization writes into a fresh directory of the caller's own and refuses a
 `.git` entry, a link, a device, a setuid or setgid mode and an escaping or
 absolute path. It executes nothing. The deriving checkout is read only: nothing
@@ -2310,6 +2333,17 @@ own directories — and nothing else. A sibling lane's resources, record and
 addresses are untouched. Its teardown proves the lane's own directory and reads no
 other: a lane directory carrying a git checkout is refused, and a sibling lane
 coming up or going down cannot fail the proof.
+
+The lane's record is removed last, after every other entry of its directory. The
+record (`lane.json`) is the only thing that says the lane exists, so a reader —
+`lane hosts`, `lane admit`, `lane publish`, the prune — sees either a lane that
+still has its record or a directory that is already gone, never a lane reported
+gone beside a tree that is still there. A teardown that stops part-way, on an
+entry it cannot empty, leaves the record behind to say the lane is still there;
+the same order applies when `prune --apply` removes a dead lane's directory. A
+directory left with no record in it is a teardown that has not finished, so
+`lane up` refuses that path by name rather than writing a new lane's record into a
+tree another teardown may still be emptying.
 
 ## The book: `prune` and `census`
 

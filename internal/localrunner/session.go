@@ -348,6 +348,12 @@ func (s *localSession) describe() (map[string]any, error) { //nolint:gocognit,go
 			"servable":  distribution.Servable(),
 			"refusals":  distribution.Refusals,
 		}
+		if len(distribution.Reported) > 0 {
+			// What the runner serves without emulating: the evidence carries
+			// the same statement the plan does, so a journey's green row is
+			// read beside the limits of the lane that produced it.
+			entry["reported"] = distribution.Reported
+		}
 		if distribution.DefaultBehavior != nil {
 			entry["defaultOrigin"] = distribution.DefaultBehavior.TargetOriginID
 		}

@@ -1,6 +1,6 @@
 {
   "name": "@theory-cloud/apptheory",
-  "version": "7.11.0-rc",
+  "version": "7.11.0",
   "description": "AppTheory — multi-language serverless application framework (TypeScript package)",
   "type": "module",
   "license": "Apache-2.0",
@@ -21,13 +21,13 @@
     }
   },
   "dependencies": {
-    "@aws-sdk/client-apigatewaymanagementapi": "^3.1189.0",
-    "@aws-sdk/client-bedrock-runtime": "^3.1189.0",
-    "@aws-sdk/client-lambda-microvms": "^3.1189.0",
-    "@aws-sdk/client-s3": "^3.1189.0",
-    "@aws-sdk/client-s3vectors": "^3.1189.0",
-    "@aws-sdk/client-ssm": "^3.1189.0",
-    "@aws-sdk/s3-request-presigner": "^3.1189.0",
+    "@aws-sdk/client-apigatewaymanagementapi": "^3.1194.0",
+    "@aws-sdk/client-bedrock-runtime": "^3.1194.0",
+    "@aws-sdk/client-lambda-microvms": "^3.1194.0",
+    "@aws-sdk/client-s3": "^3.1194.0",
+    "@aws-sdk/client-s3vectors": "^3.1194.0",
+    "@aws-sdk/client-ssm": "^3.1194.0",
+    "@aws-sdk/s3-request-presigner": "^3.1194.0",
     "@theory-cloud/tabletheory-ts": "https://github.com/theory-cloud/TableTheory/releases/download/v7.2.2/theory-cloud-tabletheory-ts-7.2.2.tgz#sha512-e/l0ITBq+CjzkaVozP0M2LZet8wXhrkZQzBcDKtZXUC+FTKVnFyORABe7XRfYe0tCIvna/LZVey/vBumkt4/2Q=="
   },
   "files": [
@@ -39,15 +39,15 @@
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@types/node": "^26.6.12",
-    "@typescript-eslint/eslint-plugin": "^8.75.0",
-    "@typescript-eslint/parser": "^8.75.0",
+    "@typescript-eslint/eslint-plugin": "^8.76.0",
+    "@typescript-eslint/parser": "^8.76.0",
     "eslint": "10.17.0",
     "eslint-config-prettier": "10.2.0",
-    "eslint-plugin-import-x": "4.20.1",
+    "eslint-plugin-import-x": "4.20.3",
     "eslint-plugin-promise": "7.3.0",
-    "eslint-plugin-unicorn": "^81.0.1",
+    "eslint-plugin-unicorn": "^81.0.2",
     "globals": "^17.15.0",
-    "prettier": "3.10.2",
+    "prettier": "3.10.3",
     "typescript": "5.9.3"
   },
   "engines": {

@@ -583,20 +583,22 @@ for workflow, channel in RELEASE_LANES:
 
 # --- the release's commit is the release's, and the lane proves it -----------
 #
-# The defect that stranded v7.10.0-rc was an identity: the lane asserted that the
-# release's commit was the commit the run stood at. It holds only on the push that
-# merges a release pull request, and a `workflow_dispatch` never stands there - so
-# the recovery step could reset the label, Release Please could re-create the
-# release, and no run could ever fill it. These pins are the shape that replaces
-# it, and they are stated as requirements on the lane rather than as advice:
+# Two incidents define this shape, and the lane must hold both at once:
 #
-#   * the release decision proves the draft against the release pull request's
-#     merge commit, not against `GITHUB_SHA`;
-#   * the release commit is a job output, derived from the proof, and the jobs that
-#     build and publish act on it;
-#   * the publish job re-proves it against the tree it stands on;
-#   * and nothing in either lane publishes at `github.sha` as if it were the
-#     release's commit.
+#   * `v7.10.0-rc` was stranded by an identity the lane asserted too broadly - that
+#     the release's commit was the commit the run stood at. It holds on the push
+#     that merges a release pull request and nowhere else: a `workflow_dispatch`
+#     never stands at the released merge, so the recovery could reset the label
+#     and Release Please could re-create the release, and no run could ever fill
+#     it. So the run's own commit is never named as the release's commit by a
+#     caller, and the release commit is a job output the build and publish jobs
+#     act on;
+#   * attempt 1 of run 49819372796 was refused by *going looking* for the release
+#     pull request by its title, through `gh pr list --label`, which answers from
+#     an eventually consistent search index. So the fact that decides which binding
+#     applies is `RELEASE_CREATED` - Release Please's own output, which says whether
+#     the draft was created on this push - and it is declared wherever the proof
+#     runs, on both sides of the publish gate.
 for workflow, channel in RELEASE_LANES:
     require_contains(
         workflow,
@@ -656,6 +658,52 @@ for workflow, channel in RELEASE_LANES:
         'scripts/verify-release-draft-target.sh "${tag}" "${GITHUB_SHA}"',
         f"the {channel} lane must not compare the draft's target with the run's commit",
     )
+
+# --- the lane verifies facts, and never a title ------------------------------
+#
+# Operator ruling, 2026-12-16: "why do we even have rules about titles for this,
+# all it does is cause unecessary failures"; "all content going into premain and
+# main requires code owner approval and that never occurs unless I want the change
+# released". The code owner's approval of the promotion or release pull request is
+# the release intent, so the lane verifies commits, trees, tags, draft targets,
+# assets and recorded evidence - and never a pull request's title, a label's text,
+# a version's shape or a release-please version override footer.
+#
+# This is the durable form of the census the removal was proved with: attempt 1 of
+# run 49819372796 was refused because `gh pr list --label` answered from an
+# eventually consistent search index, and the string that made that lookup "safe"
+# was a title literal. Reintroducing any of these needles is drift back to matching
+# strings, and it fails here by name instead of at a release.
+TITLE_RULE_NEEDLES = (
+    "EXPECTED_TITLE",
+    "RC-shaped",
+    "rc-shaped",
+    "advertises an RC",
+    ".title ==",
+    "in:title",
+    '--label "autorelease',
+    "Release-As:",
+)
+TITLE_RULE_FILES = (
+    ".github/workflows/release.yml",
+    ".github/workflows/prerelease.yml",
+    ".github/workflows/ci.yml",
+    "scripts/release/release-pull-request.sh",
+    "scripts/verify-release-draft-target.sh",
+    "scripts/verify-release-pr-postcondition.sh",
+    "scripts/verify-release-train-promotion.sh",
+    "scripts/verify-published-release-tag.sh",
+)
+for title_rule_file in TITLE_RULE_FILES:
+    for title_rule_needle in TITLE_RULE_NEEDLES:
+        require_not_contains(
+            title_rule_file,
+            title_rule_needle,
+            "the release lane verifies facts, never a title: a code owner's approval of the release or "
+            "promotion pull request is the release intent (operator ruling, 2026-12-16), so a rule that "
+            "refuses on a title, a label's text, a version's shape or a version override footer is drift "
+            "back to matching strings",
+        )
 
 # --- no step names a release from `VERSION` outside the publish gate --------
 #
@@ -769,6 +817,20 @@ for workflow, channel in RELEASE_LANES:
                 "how run 49639519102 failed; name it from Release Please's tag_name or the channel manifest, "
                 "inside the release_created gate)"
             )
+
+# --- both halves of the publish gate hold the same fact ---------------------
+#
+# The release decision and the publish job's re-proof must agree about which
+# binding applies to the draft, or one publishes what the other refused. That
+# fact is Release Please's own output, and the publish job - which stands on the
+# release tree rather than on this run's commit - has to carry it in.
+for workflow, channel in RELEASE_LANES:
+    require_step_contains(
+        workflow,
+        "Verify the draft targets the recorded release merge",
+        "RELEASE_CREATED: ${{ needs.release-please.outputs.release_created }}",
+        f"the {channel} publish job must carry Release Please's own release-creation output into its re-proof of the draft",
+    )
 
 # --- the retired controls are gone, not dormant ------------------------------
 #
@@ -1357,11 +1419,6 @@ require_contains(
 )
 require_contains(
     ".github/workflows/ci.yml",
-    'pr_title_args=(--pr-title "${PR_TITLE}")',
-    "release train promotion verifier must pass PR titles when trusted verifier code supports title checks",
-)
-require_contains(
-    ".github/workflows/ci.yml",
     '--github-repository "${GITHUB_REPOSITORY}"',
     "release train promotion verifier must identify the protected repository for compare checks",
 )
@@ -1429,11 +1486,6 @@ require_contains(
     "scripts/verify-release-train-promotion.sh",
     "does not match trusted origin/release-please--branches--premain",
     "release train promotion self-test must reject forged release-please head SHA",
-)
-require_contains(
-    "scripts/verify-release-train-promotion.sh",
-    "main release gate rejects RC-shaped PR titles/versions",
-    "main release promotion gate must reject RC-shaped main PR titles/versions",
 )
 require_contains(
     ".github/workflows/ci.yml",

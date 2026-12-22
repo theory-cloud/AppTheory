@@ -351,8 +351,52 @@ class TestApp(unittest.TestCase):
         self.assertNotIn("access-control-allow-headers", resp.headers)
         self.assertIn("x-request-id", resp.headers)
 
+    def test_cors_preflight_never_admits_an_undeclared_method(self) -> None:
+        app: App = create_app(
+            tier="p1",
+            cors=CORSConfig(allowed_origins=["*"], allow_methods=["GET"]),
+        )
+        app.get("/", _ok)
+
+        preflight = app.serve(
+            Request(
+                method="OPTIONS",
+                path="/",
+                headers={"origin": "https://example.com", "access-control-request-method": "DELETE"},
+                body="",
+            )
+        )
+
+        self.assertEqual(preflight.status, 204)
+        self.assertEqual(preflight.headers["access-control-allow-methods"], ["GET"])
+        for name, values in preflight.headers.items():
+            self.assertNotIn("request-method", name)
+            self.assertNotIn("DELETE", ",".join(values))
+
+    def test_cors_preflight_fails_closed_without_declared_methods(self) -> None:
+        for cors in (CORSConfig(allowed_origins=["*"]), CORSConfig(allowed_origins=["*"], allow_methods=[])):
+            app: App = create_app(tier="p1", cors=cors)
+            app.get("/", _ok)
+
+            preflight = app.serve(
+                Request(
+                    method="OPTIONS",
+                    path="/",
+                    headers={"origin": "https://example.com", "access-control-request-method": "GET"},
+                    body="",
+                )
+            )
+
+            self.assertEqual(preflight.status, 204)
+            self.assertNotIn("access-control-allow-methods", preflight.headers)
+
     def test_tier_p2_preflight_policy_auth_and_limits(self) -> None:
-        cors = CORSConfig(allowed_origins=["*"], allow_credentials=True, allow_headers=["X-One", " X-Two ", ""])
+        cors = CORSConfig(
+            allowed_origins=["*"],
+            allow_credentials=True,
+            allow_headers=["X-One", " X-Two ", ""],
+            allow_methods=["get", " POST ", "GET"],
+        )
         app: App = create_app(
             tier="p2",
             cors=cors,
@@ -369,7 +413,8 @@ class TestApp(unittest.TestCase):
             )
         )
         self.assertEqual(preflight.status, 204)
-        self.assertEqual(preflight.headers["access-control-allow-methods"], ["GET"])
+        # Exactly the declared set, never the requested method.
+        self.assertEqual(preflight.headers["access-control-allow-methods"], ["GET, POST"])
         self.assertEqual(preflight.headers["access-control-allow-origin"], ["https://example.com"])
         self.assertEqual(preflight.headers["access-control-allow-credentials"], ["true"])
         self.assertEqual(preflight.headers["access-control-allow-headers"], ["X-One, X-Two"])

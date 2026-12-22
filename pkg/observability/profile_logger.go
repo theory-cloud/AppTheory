@@ -85,6 +85,7 @@ type ProfileLogger struct {
 
 	closed        atomic.Bool
 	entriesLogged atomic.Int64
+	errorCount    atomic.Int64
 	lastError     atomic.Value
 }
 
@@ -291,6 +292,7 @@ func (l *ProfileLogger) GetStats() LoggerStats {
 	return LoggerStats{
 		EntriesLogged:  entriesLogged,
 		EntriesDropped: entriesDropped,
+		ErrorCount:     root.errorCount.Load(),
 		LastError:      l.lastErrorString(),
 	}
 }
@@ -330,8 +332,32 @@ func (l *ProfileLogger) clone() *ProfileLogger {
 }
 
 func (l *ProfileLogger) log(level string, message string, fields ...map[string]any) {
+	// The fire-and-forget Log path has no error to return: a failed write is
+	// counted in GetStats().ErrorCount and kept in LastError, and LogWithError is
+	// the additive API a caller uses to attribute one call's own failure.
+	_ = l.logWithError(level, message, fields...) //nolint:errcheck // see above: the failure is recorded in stats, not returned here
+}
+
+// LogWithError writes one log entry and returns the error this call's own
+// encode, marshal, or writer step produced.
+//
+// It is the additive counterpart to Debug/Info/Warn/Error for callers that must
+// attribute a failure to a specific write: GetStats() carries the shared
+// monotonic ErrorCount, but comparing shared stats before and after a call
+// cannot prove which caller failed under concurrency. LogWithError remains
+// nil for a caller whose own write succeeded, even when another goroutine's
+// write failed at the same time.
+//
+// A nil, closed, or otherwise skipped logger returns nil: nothing was attempted,
+// so there is no per-call failure to report. The shared ErrorCount and
+// LastError are still updated for any failure that does occur.
+func (l *ProfileLogger) LogWithError(level string, message string, fields ...map[string]any) error {
+	return l.logWithError(level, message, fields...)
+}
+
+func (l *ProfileLogger) logWithError(level string, message string, fields ...map[string]any) error {
 	if l == nil || l.rootLogger().closed.Load() {
-		return
+		return nil
 	}
 	merged := copyAnyMap(l.fields)
 	for _, set := range fields {
@@ -357,8 +383,8 @@ func (l *ProfileLogger) log(level string, message string, fields ...map[string]a
 
 	encoded, err := EncodeLoggingProfileEventWithSanitizer(l.config, l.environment, event, l.sanitizer)
 	if err != nil {
-		l.rootLogger().lastError.Store(err.Error())
-		return
+		l.recordFailure(err)
+		return err
 	}
 
 	root := l.rootLogger()
@@ -374,15 +400,29 @@ func (l *ProfileLogger) log(level string, message string, fields ...map[string]a
 	if l.writer != nil {
 		line, err := json.Marshal(encoded)
 		if err != nil {
-			root.lastError.Store(err.Error())
-			return
+			l.recordFailure(err)
+			return err
 		}
 		if _, err := l.writer.Write(append(line, '\n')); err != nil {
-			root.lastError.Store(err.Error())
-			return
+			l.recordFailure(err)
+			return err
 		}
 	}
 	root.entriesLogged.Add(1)
+	return nil
+}
+
+// recordFailure counts one failed encode, marshal, or writer call and keeps the
+// most recent failure text. The counter is monotonic and shared by the root and
+// every scoped logger, so two identical failures are two failures rather than
+// one indistinguishable LastError.
+func (l *ProfileLogger) recordFailure(err error) {
+	if err == nil {
+		return
+	}
+	root := l.rootLogger()
+	root.errorCount.Add(1)
+	root.lastError.Store(err.Error())
 }
 
 func (l *ProfileLogger) rootLogger() *ProfileLogger {

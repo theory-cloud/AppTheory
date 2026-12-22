@@ -21,23 +21,78 @@ What the cases cover
 A lane has one publication path and two ways to reach it, and the second is the
 one that strands releases:
 
-  ``push-release-merge``
-        The push that merges a release pull request. The release's commit *is*
-        the run's commit. This is the ordinary path, and it must keep working.
+  ``release-push-search-cold``
+        Attempt 1 of run 49819372796, exactly: the push that merges a release pull
+        request, the release already a draft at this push's own commit, and the
+        search index cold - which is what the stub answers for
+        ``gh pr list --label``, while its REST pulls list holds the merged pull
+        request. The lane must bind the draft to ``github.sha`` with no lookup at
+        all, publish, and (asserted from the stub's own records) never consult the
+        search index. The base refused this state by looking the pull request up by
+        its title; that refusal is the incident, not the control.
 
   ``live-recovery-moved-head``
         The live state this lane exists to recover: a merged release pull request
-        labelled ``autorelease: tagged``, no release and no tag, and a run commit
-        that is **not** the release pull request's merge commit. The recovery step
-        resets the label, Release Please re-creates the release bound to that merge
-        commit, and the lane must fill it - which it can only do by taking the
-        release commit from the release instead of from ``github.sha``. The
-        negative twins pin each proof that makes that safe:
+        labelled ``autorelease: tagged``, no release and no tag, and a
+        ``workflow_dispatch`` run whose commit is **not** the release pull
+        request's merge commit. The recovery step finds the pull request through
+        the REST pulls list by that label and the ``VERSION`` its merge commit
+        records, resets the label, Release Please re-creates the release bound to
+        that merge commit, and the lane must fill it - which it can only do by
+        taking the release commit from the release instead of from ``github.sha``.
 
-  ``draft-not-the-recorded-merge``        a draft whose target is not the recorded
-                                         release merge is refused by name.
-  ``draft-target-records-another-version`` a draft whose target's tree records a
-                                         different VERSION is refused by name.
+  ``recovery-reads-every-page-of-the-merged-list``
+        The same state with the only matching pull request past page 1 of the closed
+        list. The REST list is paginated and the stub answers the page the lane asks
+        for under the page size it asks for, so a lane that read one page and called
+        it the list is distinguishable here: it misses the pull request and refuses
+        by name naming an unrelated one - "no release to recover" when the release
+        was on page 2. The case also asserts, from the stub's own record of the pages
+        it was asked for, that the lane walked exactly the pages it says it walked:
+        the count is what a refusal states, and a count lost in a subshell printed
+        "across 0 page(s)" (THE-3899).
+
+  ``pulls-list-page-body-is-not-json``
+        The same page-2 state with page 2 answered by a body that is not the JSON
+        array the pulls list answers - an intermediary's HTML error page, which `gh
+        api` prints and exits 0 on. A lane that swallowed the parse failure counted 0,
+        read it as the end of the list and refused naming an unrelated pull request;
+        the lane must refuse by name saying the page could not be read, with no label
+        touched.
+
+  ``two-merged-release-pull-requests-claim-one-version``
+        Two merged release pull requests, both labelled ``autorelease: tagged``,
+        both recording the version the manifest names. Which one this release
+        belongs to is not a fact, and the label reset is what decides which merge
+        commit gets tagged, so the recovery refuses by name naming both instead of
+        resetting whichever the list answered first.
+
+The negative twins pin each fact that makes those two safe - each refused by name:
+
+  ``draft-push-target-is-not-this-runs-commit``
+                                         a draft bound to an earlier commit on the
+                                         same branch that records the same version,
+                                         on the push that created the release: the
+                                         push path's fact is equality with the
+                                         run's commit, so reachability alone is not
+                                         enough.
+  ``draft-target-not-on-the-branch``      a draft bound to a commit the
+                                         release-please branch never produced.
+  ``draft-dispatch-target-off-the-branch``
+                                         the same, on a recovery dispatch.
+  ``draft-dispatch-target-is-a-post-release-commit``
+                                         a recovery dispatch whose draft is bound
+                                         to a commit on the branch that records the
+                                         same version but that no merged release
+                                         pull request produced: reachability alone
+                                         passes it, so the recorded merge is the
+                                         fact that refuses it. A tag there would
+                                         land on a tree carrying changes merged
+                                         after the release, never approved for this
+                                         version.
+  ``draft-target-records-another-version`` a draft whose target is on the branch
+                                         but whose tree records a different
+                                         VERSION.
   ``label-reset-candidate-records-another-version``
                                          a merged release pull request whose merge
                                          commit records another version is refused
@@ -55,10 +110,17 @@ must account for the version its own manifest records. It publishes nothing.
         verify ``v7.9.0`` at its own recorded merge and publish nothing -
         naming the candidate from ``VERSION`` is the failure this case records.
 
-  ``promotion-push-missing-manifest-release-recovers``
-        The same push with the manifest's release genuinely missing: the recovery
-        resets the label, Release Please re-creates it at that merge commit, and
-        the lane fills and publishes it.
+  ``promotion-dispatch-missing-manifest-release-recovers``
+        The same state with the manifest's release genuinely missing, recovered by
+        a dispatch: the recovery resets the label, Release Please re-creates it at
+        that merge commit, and the lane fills and publishes it.
+
+  ``promotion-push-missing-manifest-release-is-refused``
+        The same state on a push. The re-created release targets a merge commit
+        that is not this push's commit, and the push path's fact is equality - so
+        the lane refuses by name and publishes nothing. The documented recovery for
+        that state is the dispatch above; a case that pretended otherwise would be
+        teaching the lane to publish a release the push did not create.
 
   ``promotion-push-draft-still-publishes``
         The same push with the manifest's release left as a draft: it is filled,
@@ -174,8 +236,16 @@ RUNNER_DEFAULT_GO = "1.26.11"
 # commit the release pull request records as its merge, and what the lane must do.
 CASES = (
     {
-        "name": "push-release-merge",
-        "what": "the push that merges a release pull request: the release's commit is this run's commit",
+        # Attempt 1 of run 49819372796, exactly: the release exists as a draft at
+        # this push's own commit, the release pull request is merged and tagged,
+        # and the search index is cold - which is what the stub answers for
+        # `gh pr list --label`, so the old lookup would find nothing while the
+        # REST pulls list holds the merged pull request. At the base this state is
+        # refused with that run's live message; here it publishes with no lookup
+        # at all.
+        "name": "release-push-search-cold",
+        "what": "the push that merges a release pull request, with the search index cold: the draft is at this "
+        "push's own commit, so the lane binds it there without looking the merged pull request up at all",
         "release_present": True,
         "draft_target": "run",
         "recorded_merge": "run",
@@ -184,18 +254,151 @@ CASES = (
         "expect": "pass",
         "expect_label_reset": False,
         "expect_release_commit_differs_from_run": False,
+        "expect_no_search": True,
     },
     {
         "name": "live-recovery-moved-head",
-        "what": "the live state: merged and tagged release PR, no release, no tag, run commit != the release PR's merge commit",
+        "what": "the live state of v7.10.0-rc: merged and tagged release PR, no release, no tag, and a recovery "
+        "dispatch standing at a branch head that moved past the release PR's merge commit - found through the "
+        "REST pulls list by label and merge-commit VERSION, and filled at that merge commit",
         "release_present": False,
         "draft_target": None,
         "recorded_merge": "recorded",
         "recorded_merge_version": "same",
         "pr_label": "autorelease: tagged",
+        "event": "workflow_dispatch",
         "expect": "pass",
         "expect_label_reset": True,
         "expect_release_commit_differs_from_run": True,
+        # One page holds this list: the lane walked page 1 and no further.
+        "expect_pulls_last_page": 1,
+    },
+    {
+        "name": "recovery-reads-every-page-of-the-merged-list",
+        "channel": "stable",
+        # The same recovery, with the pull request past the first page of the closed
+        # list: `pad_pull_requests` is the 99 unlabelled merges the REST list answered
+        # before it (newest update first), and the tagged pull request on page 1 is a
+        # previous release's, which is the unrelated one a one-page read names.
+        "what": "the live recovery state with the only matching merged release pull request past the first page of "
+        "closed pull requests against main - 99 unlabelled merges and one earlier release's tagged pull request were "
+        "updated after it - so the recovery walks every page, finds it, resets the label, and the release is "
+        "re-created and published at its merge commit",
+        "event": "workflow_dispatch",
+        "pad_pull_requests": 99,
+        "recorded_merge": "recorded",
+        "state": {
+            "releases": [],
+            "pull_requests": [
+                {
+                    "number": 1400,
+                    "title": "fix(main): release an earlier version",
+                    "state": "MERGED",
+                    "base": "main",
+                    "labels": ["autorelease: tagged"],
+                    "mergeCommit": "other-version",
+                },
+                {
+                    "number": 1417,
+                    "title": "fix(main): release this version",
+                    "state": "MERGED",
+                    "base": "main",
+                    "labels": ["autorelease: tagged"],
+                    "mergeCommit": "recorded",
+                },
+            ],
+        },
+        "expect": "pass",
+        "expect_label_reset": True,
+        "expect_release_commit_differs_from_run": True,
+        # The pages the stub was asked for, asserted from its own record: the
+        # matching pull request is on page 2, so the read that found it walked page
+        # 2 and no further, and the count the lane holds is that read's page count.
+        "expect_pulls_last_page": 2,
+    },
+    {
+        # THE-3899, second half. The list is the only thing that decides which pull
+        # request a release belongs to, and a page body that is not the JSON array
+        # `gh api` is expected to print must be refused by name: read as "no more
+        # matches", it ends the walk early and the recovery refuses naming the
+        # unrelated pull request on page 1 - a refusal about the wrong thing.
+        "name": "pulls-list-page-body-is-not-json",
+        "channel": "stable",
+        "what": "the page-2 recovery state with page 2 answered by a body that is not the JSON array the pulls "
+        "list answers (an intermediary's HTML error page, which gh api prints and exits 0 on): the lane refuses "
+        "by name that the page could not be read rather than counting it as the end of the list and naming an "
+        "unrelated pull request, and it touches no label",
+        "event": "workflow_dispatch",
+        "pad_pull_requests": 99,
+        "recorded_merge": "recorded",
+        "state": {
+            "releases": [],
+            "pull_requests": [
+                {
+                    "number": 1400,
+                    "title": "fix(main): release an earlier version",
+                    "state": "MERGED",
+                    "base": "main",
+                    "labels": ["autorelease: tagged"],
+                    "mergeCommit": "other-version",
+                },
+                {
+                    "number": 1417,
+                    "title": "fix(main): release this version",
+                    "state": "MERGED",
+                    "base": "main",
+                    "labels": ["autorelease: tagged"],
+                    "mergeCommit": "recorded",
+                },
+            ],
+        },
+        # Handed to the stub: page 2 of the closed pull request list is answered by a
+        # body an intermediary wrote, which `gh api` prints and exits 0 on.
+        "pulls_non_json_page": {"page": 2, "body": "<html><head><title>502 Bad Gateway</title></head></html>"},
+        "expect": "fail",
+        "needle": "was answered with a body that is not the JSON array GitHub's pulls list answers",
+        "expect_label_reset": False,
+        # Page 2 was asked for, so the lane read past page 1 before it refused.
+        "expect_pulls_last_page": 2,
+    },
+    {
+        "name": "two-merged-release-pull-requests-claim-one-version",
+        "channel": "stable",
+        "what": "two merged release pull requests both carry autorelease: tagged and both record the version the "
+        "manifest names: the recovery refuses by name, naming both, instead of resetting whichever the list answered "
+        "first - a release belongs to exactly one merge, and a label reset is what decides which merge is tagged",
+        "event": "workflow_dispatch",
+        "commits": {"previous-release": {}},
+        "recorded_merge": "recorded",
+        "state": {
+            "releases": [],
+            "pull_requests": [
+                {
+                    "number": 1416,
+                    "title": "fix(main): release this version, from a second pull request",
+                    "state": "MERGED",
+                    "base": "main",
+                    "labels": ["autorelease: tagged"],
+                    "mergeCommit": "previous-release",
+                },
+                {
+                    "number": 1417,
+                    "title": "fix(main): release this version",
+                    "state": "MERGED",
+                    "base": "main",
+                    "labels": ["autorelease: tagged"],
+                    "mergeCommit": "recorded",
+                },
+            ],
+        },
+        "expect": "fail",
+        "needle": "a release belongs to exactly one merge, so the lane will not reset a label",
+        "expect_label_reset": False,
+        # The refusal states the pages its read walked, and this list is one page:
+        # a refusal printing "across 0 page(s)" is one that lost the count in a
+        # subshell and hid how much list it had actually read (THE-3899).
+        "expect_pages_said": 1,
+        "expect_pulls_last_page": 1,
     },
     {
         "name": "publish-without-setup-go",
@@ -213,6 +416,11 @@ CASES = (
     },
     {
         "name": "live-draft-with-module-tags",
+        # A stable-lane state, and only that: the draft is named by the channel
+        # manifest, and the prerelease lane passes over a manifest-named release
+        # whose version is not a candidate (which is what its manifest records
+        # after a promotion) rather than filling it.
+        "channel": "stable",
         "what": "the live state run 49601923592 left: a draft at the recorded merge with no assets and both module "
         "tags already at that commit, so the run must bind to the draft, upload, verify its bytes, publish, verify "
         "the tag - and keep the tags it finds",
@@ -221,31 +429,95 @@ CASES = (
         "recorded_merge": "recorded",
         "recorded_merge_version": "same",
         "pr_label": "autorelease: tagged",
+        # A leftover draft: Release Please created nothing on this run, so the
+        # manifest names the release and the draft's target is a commit on the
+        # branch's history rather than this run's commit.
+        "tag_name": "",
         "expect": "pass",
         "expect_label_reset": False,
         "expect_release_commit_differs_from_run": True,
         "module_tags_present": True,
     },
     {
-        "name": "draft-not-the-recorded-merge",
-        "what": "a draft whose target is not the recorded release merge",
+        # The push path's fact, and the one that would pass on reachability
+        # alone: the draft's target is an earlier commit on this very branch that
+        # records the same version, but Release Please created this release on
+        # this push, so the draft's target must be this push's own commit.
+        "name": "draft-push-target-is-not-this-runs-commit",
+        "what": "the push that created the release, with the draft bound to an earlier commit on the branch whose "
+        "tree records the same version: the push path's fact is equality with this run's commit, so it is refused",
+        "release_present": True,
+        "draft_target": "recorded",
+        "recorded_merge": "recorded",
+        "recorded_merge_version": "same",
+        "pr_label": "autorelease: tagged",
+        "release_created": "true",
+        "expect": "fail",
+        "needle": "must be this push's own commit",
+        "expect_label_reset": False,
+    },
+    {
+        "name": "draft-target-not-on-the-branch",
+        # Manifest-named, so it is a stable-lane state for the reason above.
+        "channel": "stable",
+        "what": "a draft bound to a commit the release-please branch never produced, in the state where the "
+        "manifest names the release",
         "release_present": True,
         "draft_target": "foreign",
         "recorded_merge": "recorded",
         "recorded_merge_version": "same",
         "pr_label": "autorelease: tagged",
+        "tag_name": "",
         "expect": "fail",
-        "needle": "refusing to act on a commit that is not the release merge",
+        "needle": "refusing to act on a commit the release-please branch never produced",
+        "expect_label_reset": False,
+    },
+    {
+        "name": "draft-dispatch-target-off-the-branch",
+        "what": "a recovery dispatch whose draft is bound to a commit the release-please branch never produced: the "
+        "dispatch path's fact is that the target is on the branch's history, so it is refused",
+        "release_present": True,
+        "draft_target": "foreign",
+        "recorded_merge": "recorded",
+        "recorded_merge_version": "same",
+        "pr_label": "autorelease: tagged",
+        "event": "workflow_dispatch",
+        "expect": "fail",
+        "needle": "refusing to act on a commit the release-please branch never produced",
+        "expect_label_reset": False,
+    },
+    {
+        "name": "draft-dispatch-target-is-a-post-release-commit",
+        # A commit on the branch, after the release merge, whose tree records the
+        # same version. Reachability and the version both hold, so only the
+        # recorded merge can refuse it - and it must, because the tag would land on
+        # a tree carrying changes merged after the release, never approved for this
+        # version.
+        "what": "a recovery dispatch whose draft is bound to a post-release commit on the branch that records this "
+        "version but that no merged release pull request produced: the recorded merge is the fact, so it is refused",
+        "release_present": True,
+        "draft_target": "post-release",
+        "recorded_merge": "recorded",
+        "recorded_merge_version": "same",
+        "pr_label": "autorelease: tagged",
+        "event": "workflow_dispatch",
+        "commits": {"post-release": {}},
+        "expect": "fail",
+        "needle": "is not the merge commit of a merged release pull request",
         "expect_label_reset": False,
     },
     {
         "name": "draft-target-records-another-version",
-        "what": "a draft whose target's tree records a different VERSION",
+        # Manifest-named, so it is a stable-lane state for the reason above.
+        "channel": "stable",
+        "what": "a draft whose target is on the branch but whose tree records a different VERSION: the version the "
+        "tree records is the fact, so it is refused before anything is built",
         "release_present": True,
         "draft_target": "other-version",
         "recorded_merge": "recorded",
         "recorded_merge_version": "same",
         "pr_label": "autorelease: tagged",
+        "tag_name": "",
         "expect": "fail",
         "needle": "records VERSION",
         "expect_label_reset": False,
@@ -307,11 +579,11 @@ CASES = (
         "forbidden_tag": "v7.10.0-rc.1",
     },
     {
-        "name": "promotion-push-missing-manifest-release-recovers",
+        "name": "promotion-dispatch-missing-manifest-release-recovers",
         "channel": "stable",
-        "what": "the same promotion push with the manifest's release genuinely missing and its merged release "
-        "pull request tagged: the recovery resets the label, Release Please re-creates it at that merge commit, and "
-        "the lane fills and publishes it - while VERSION still records the candidate",
+        "what": "the promotion state with the manifest's release genuinely missing and its merged release pull "
+        "request tagged, recovered by a dispatch: the recovery resets the label, Release Please re-creates it at "
+        "that merge commit, and the lane fills and publishes it - while VERSION still records the candidate",
         "commits": {"previous-release": {"VERSION": "7.9.0\n"}},
         "run_tree": {
             "VERSION": "7.10.0-rc.1\n",
@@ -320,6 +592,7 @@ CASES = (
         "manifest_version": "7.9.0",
         "tag_name": "",
         "recorded_merge": "previous-release",
+        "event": "workflow_dispatch",
         "state": {
             "releases": [],
             "pull_requests": [
@@ -384,6 +657,51 @@ CASES = (
         "expect": "pass",
         "expect_release_commit_differs_from_run": True,
         "forbidden_tag": "v7.10.0-rc.1",
+    },
+    {
+        # The same recovery state on a *push*: the recovery resets the label and
+        # Release Please re-creates the release at the merged pull request's commit,
+        # which is not this push's commit - so the push path's fact refuses it, by
+        # name, before anything is built. The documented recovery for that state is
+        # a dispatch (`promotion-dispatch-missing-manifest-release-recovers`), which
+        # is why the label reset is allowed here and nothing else is.
+        "name": "promotion-push-missing-manifest-release-is-refused",
+        "channel": "stable",
+        "what": "the promotion push with the manifest's release missing: the recovery resets the label and Release "
+        "Please re-creates the release at that merge commit, which is not this push's commit, so the lane refuses "
+        "by name instead of publishing a release this push did not create",
+        "commits": {"previous-release": {"VERSION": "7.9.0\n"}},
+        "run_tree": {
+            "VERSION": "7.10.0-rc.1\n",
+            ".release-please-manifest.json": '{\n  ".": "7.9.0"\n}\n',
+        },
+        "manifest_version": "7.9.0",
+        "tag_name": "",
+        "recorded_merge": "previous-release",
+        "state": {
+            "releases": [],
+            "pull_requests": [
+                {
+                    "number": 1417,
+                    "title": "fix(main): release 7.9.0",
+                    "state": "MERGED",
+                    "base": "main",
+                    "labels": ["autorelease: tagged"],
+                    "mergeCommit": "previous-release",
+                },
+                {
+                    "number": 1439,
+                    "title": "fix(main): release 7.10.0",
+                    "state": "OPEN",
+                    "base": "main",
+                    "labels": ["autorelease: pending"],
+                    "mergeCommit": None,
+                },
+            ],
+        },
+        "expect": "fail",
+        "needle": "must be this push's own commit",
+        "expect_label_reset": True,
     },
     {
         "name": "stable-manifest-records-a-candidate",
@@ -740,9 +1058,22 @@ def build_fixture_dist(dist: pathlib.Path, python_version: str) -> list[str]:
 
 
 def make_commit(
-    repo: pathlib.Path, tree_commit: str, role: str, rewrites: dict[str, str] | None, holder: pathlib.Path
+    repo: pathlib.Path,
+    tree_commit: str,
+    role: str,
+    rewrites: dict[str, str] | None,
+    holder: pathlib.Path,
+    parent: str | None = None,
 ) -> str:
     """A commit with the release tree's content and its own identity.
+
+    ``parent`` is where the commit sits on the branch, and it is what makes
+    ancestry meaningful here: a release merge is a commit the release-please
+    branch produced, so a later run's commit descends from it, and the lane can
+    prove the release's commit is on the branch's history. The default - the tree
+    under test's own parent - is the one commit that is *not* on it, which is the
+    ``foreign`` commit: a commit from somewhere else, whose only property is that
+    this branch never produced it.
 
     A release pull request's merge commit carries the content Release Please
     versioned, and its identity is not the head any later run stands at. This
@@ -757,7 +1088,8 @@ def make_commit(
     commit, and the state run 49639519102 failed in.
     """
     tree = git(repo, "rev-parse", f"{tree_commit}^{{tree}}")
-    parent = git(repo, "rev-parse", f"{tree_commit}^")
+    if parent is None:
+        parent = git(repo, "rev-parse", f"{tree_commit}^")
     if rewrites:
         index_file = holder / f"index-{role}"
         if index_file.exists():
@@ -831,6 +1163,45 @@ def apply_release_please(state: dict, tag: str, version: str) -> bool:
     return False
 
 
+def check_pulls_pages(case: dict, final_state: dict, output_text: str) -> bool:
+    """Assert the pages the lane walked, from the stub's own record of them.
+
+    `expect_pulls_last_page` is the highest page of the closed pull request list the
+    stub was asked for: the fact that the lane followed the list rather than calling
+    one page the list. `expect_pages_said` is the page count the lane printed in its
+    refusal: the count travels out of the reader that walked the list, and a
+    refusal that printed 0 was one whose count was lost in a subshell (THE-3899).
+    """
+    wanted_last = case.get("expect_pulls_last_page")
+    if wanted_last:
+        walked = [
+            entry.get("page")
+            for entry in final_state.get("lookups", [])
+            if entry.get("op") in ("api-pulls", "api-pulls-non-json")
+        ]
+        if not walked:
+            fail(
+                f"[{case['name']}] the lane read no page of the closed pull request list; this case exists "
+                f"because the pull request it needs is past page 1 of that list"
+            )
+            return False
+        if max(walked) != wanted_last:
+            fail(
+                f"[{case['name']}] the stub was asked for pages {sorted(set(walked))} of the closed pull request "
+                f"list and this case requires the last page read to be page {wanted_last}"
+            )
+            return False
+    wanted_said = case.get("expect_pages_said")
+    if wanted_said is not None and f"across {wanted_said} page(s)" not in output_text:
+        fail(
+            f"[{case['name']}] the refusal does not state that it read across {wanted_said} page(s) of closed "
+            f"pull requests; the count is a fact about the read and a refusal that prints 0 or nothing hides "
+            f"how much list the lane walked"
+        )
+        return False
+    return True
+
+
 def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_commit: str, version: str, tag: str) -> bool:
     """Run one case end to end. Returns True when the case behaved as declared."""
     # The version this case acts at, and its tag. It is the channel manifest's
@@ -853,33 +1224,61 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
             ["git", "-C", str(definition_tree), "checkout", "--quiet", "--detach", tree_commit], check=True
         )
 
-        # The commits this case needs: the recorded release merge, a commit that is
-        # not it, and a commit whose tree records another version.
-        recorded_merge = make_commit(definition_tree, tree_commit, "recorded", None, holder)
-        foreign = make_commit(definition_tree, tree_commit, "foreign", None, holder)
-        other_version = make_commit(
+        # The commits this case needs, built the way a release train builds them:
+        # as a chain on the release-please branch. A release merge is a commit the
+        # branch produced, and a later run's commit descends from it - which is
+        # what makes "the release's commit is on the branch's history" a fact here
+        # exactly as it is in production. `foreign` is the one commit that is not
+        # on the branch: it keeps the tree under test's own parent, so no
+        # ancestor walk from the branch head can reach it.
+        #
+        # The chain, in train order: a previous release (`previous-release`), this
+        # release's merge (`recorded`), a commit whose tree records another
+        # version (`other-version`), and then the commit this run stands at. A
+        # case may rewrite any role's tree, and a promotion push rewrites the run
+        # commit - `VERSION` and the manifest are the ones the promotion carried,
+        # and everything else is this tree's.
+        case_facts = {"manifest_version": case_version}
+        declared = render(case.get("commits") or {}, case_facts)
+        on_branch: list[tuple[str, dict | None, bool]] = [
+            # (role, its default tree, whether every case needs it)
+            ("previous-release", None, False),
+            ("recorded", None, True),
+            # A commit after the release merge that carries the release tree's own
+            # content, so its `VERSION` is this release's while no merged pull
+            # request was merged there. It exists only for a case that declares it,
+            # and it is what makes "on the branch, records the version, and is not
+            # the recorded merge" expressible.
+            ("post-release", None, False),
+            ("other-version", {"VERSION": f"{version}-rehearsal-other\n"}, True),
+        ]
+        commits = {"foreign": make_commit(definition_tree, tree_commit, "foreign", None, holder)}
+        parent = tree_commit
+        for role, default_rewrites, always in on_branch:
+            if role in declared:
+                rewrites = declared[role]
+            elif not always:
+                continue
+            else:
+                rewrites = default_rewrites
+            commits[role] = make_commit(definition_tree, tree_commit, role, rewrites, holder, parent=parent)
+            parent = commits[role]
+        # A role a case declares that is not on this chain is a commit from
+        # elsewhere: `candidate` is premain's own release merge, published by the
+        # other lane, and no `main` proof may ever find it on this branch.
+        for role, rewrites in declared.items():
+            if role in commits:
+                continue
+            commits[role] = make_commit(definition_tree, tree_commit, role, rewrites, holder)
+        commits["run"] = make_commit(
             definition_tree,
             tree_commit,
-            "other-version",
-            {"VERSION": f"{version}-rehearsal-other\n"},
+            "run",
+            render(case["run_tree"], case_facts) if case.get("run_tree") else None,
             holder,
+            parent=parent,
         )
-        commits = {
-            "run": tree_commit,
-            "recorded": recorded_merge,
-            "foreign": foreign,
-            "other-version": other_version,
-        }
-        case_facts = {"manifest_version": case_version}
-        for role, rewrites in render(case.get("commits") or {}, case_facts).items():
-            commits[role] = make_commit(definition_tree, tree_commit, role, rewrites, holder)
-        # A promotion push is its own tree: `VERSION` and the manifest are the ones
-        # the promotion carried, and everything else is this tree's.
-        if case.get("run_tree"):
-            commits["run"] = make_commit(
-                definition_tree, tree_commit, "run", render(case["run_tree"], case_facts), holder
-            )
-        release_commit = commits[case["recorded_merge"] if case["recorded_merge"] != "run" else "run"]
+        release_commit = commits[case["recorded_merge"]]
 
         # This run's tree is the one the lane's first job stands on, so a case that
         # models a promotion push stands there too: the manifest the recovery step
@@ -940,6 +1339,25 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
                         "mergeCommit": {"oid": commits[merge]} if merge else None,
                     }
                 )
+            # The closed list is sorted by update time, newest first, so a pull
+            # request that lands past the first page is one that `pad_pull_requests`
+            # others were updated after. These are those others - merged pull
+            # requests on the lane's base carrying no release-please label, which is
+            # what a closed list is mostly made of - and they come first for the same
+            # reason. A case that names none is a single-page list.
+            padding = int(case.get("pad_pull_requests") or 0)
+            lane_base = "premain" if args.channel == "prerelease" else "main"
+            state["pull_requests"][:0] = [
+                {
+                    "number": 9000 + index,
+                    "title": f"fix(runtime): a change merged after the release ({index})",
+                    "state": "MERGED",
+                    "baseRefName": lane_base,
+                    "labels": [],
+                    "mergeCommit": None,
+                }
+                for index in range(padding)
+            ]
         else:
             pr_number = 1422
             label = case["pr_label"]
@@ -967,6 +1385,12 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
                     "url": f"https://example.invalid/{case_tag}",
                     "assets": {},
                 }
+        if case.get("pulls_non_json_page"):
+            # Handed to the stub: this page of the closed pull request list is
+            # answered by a body that is not the array - a 200 with an
+            # intermediary's error page, which is what `gh api` prints and exits 0
+            # on, so the exit code says nothing about the body.
+            state["pulls_non_json_page"] = case["pulls_non_json_page"]
         state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
         # A sandboxed origin. The lane's module-tag step PUSHES refs to `origin`,
@@ -978,9 +1402,12 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
         subprocess.run(["git", "init", "--quiet", "--bare", str(origin)], check=True)
         for tree in (definition_tree, release_tree):
             subprocess.run(["git", "-C", str(tree), "remote", "set-url", "origin", str(origin)], check=True)
+            # The branch head this run stands at: a case's `run` commit is a
+            # descendant of every release merge it proves, so `origin/main` (and
+            # `origin/premain`) is the commit the lane's history proofs walk from.
             for ref in ("refs/heads/main", "refs/heads/premain"):
                 subprocess.run(
-                    ["git", "-C", str(tree), "push", "--quiet", "--force", "origin", f"{tree_commit}:{ref}"],
+                    ["git", "-C", str(tree), "push", "--quiet", "--force", "origin", f"{commits['run']}:{ref}"],
                     check=False,
                 )
             subprocess.run(["git", "-C", str(tree), "fetch", "--quiet", "--tags", "origin"], check=False)
@@ -1033,18 +1460,24 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
         # the empty string GitHub hands it, which is the whole point of these
         # cases - the lane must then act on its own manifest, never on `VERSION`.
         tag_name = case.get("tag_name", case_tag)
+        # Release Please reports a created release and its tag together, so a case
+        # that hands the lane a tag is a case in which Release Please created the
+        # release - which is the fact that decides whether this push's own commit
+        # is the release's commit.
+        release_created = case.get("release_created", "true" if tag_name else "false")
+        event_name = case.get("event", "push")
         context = {
             "steps.release.outputs.tag_name": tag_name,
-            "steps.release.outputs.release_created": "false",
+            "steps.release.outputs.release_created": release_created,
             "steps.release.outputs.version": case_version,
             "needs.release-please.outputs.tag_name": tag_name,
             "needs.release-please.outputs.tag": tag_name,
-            "needs.release-please.outputs.release_created": "false",
+            "needs.release-please.outputs.release_created": release_created,
             "needs.release-please.outputs.version": case_version,
             "github.repository": "theory-cloud/AppTheory",
             "github.sha": commits["run"],
             "github.ref": f"refs/heads/{'premain' if args.channel == 'prerelease' else 'main'}",
-            "github.event_name": "push",
+            "github.event_name": event_name,
         }
 
         all_steps = parse_steps(workflow_path)
@@ -1092,7 +1525,10 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
             "GITHUB_REPOSITORY": "theory-cloud/AppTheory",
             "GITHUB_SHA": commits["run"],
             "GITHUB_REF": context["github.ref"],
-            "GITHUB_EVENT_NAME": "push",
+            # The event the runner reports. A recovery is a `workflow_dispatch`:
+            # it stands at a branch head that has moved past the release merge,
+            # and that is the state `v7.10.0-rc` was stranded in.
+            "GITHUB_EVENT_NAME": event_name,
             "GITHUB_RUN_ID": "1000",
             "GITHUB_RUN_ATTEMPT": "1",
             "RUNNER_TEMP": str(holder / "runner-temp"),
@@ -1248,6 +1684,8 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
                     f"({case['needle']!r}):\n{failure_text[-800:]}"
                 )
                 return False
+            if not check_pulls_pages(case, final_state, failure_text):
+                return False
             if bool(label_edits) != case.get("expect_label_reset", False):
                 fail(
                     f"[{case['name']}] the label was "
@@ -1258,8 +1696,13 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
             # A refused case must have published nothing. The stub only records the
             # writes it makes, so the assertion is over them: a case handed a
             # published release (the promotion push's own state) is not a case that
-            # published one.
-            if writes := [entry for entry in final_state.get("history", []) if entry.get("op") != "release-please-create"]:
+            # published one. A label reset the case asked for is not a publication -
+            # it is the recovery step doing the one thing it does before Release
+            # Please re-creates a release.
+            allowed_ops = {"release-please-create"}
+            if case.get("expect_label_reset"):
+                allowed_ops.add("pr-edit")
+            if writes := [entry for entry in final_state.get("history", []) if entry.get("op") not in allowed_ops]:
                 fail(f"[{case['name']}] a refused case wrote {writes}; it must publish nothing")
                 return False
             note(f"[{case['name']}] PASS (refused by name at {failed_step!r}, which is what this case exists to prove)")
@@ -1346,7 +1789,7 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
         if not case.get("expect_label_reset", False) and label_edits:
             fail(f"[{case['name']}] the recovery step edited a label although the release already existed")
             return False
-        if case.get("expect_release_commit_differs_from_run", False) and release_commit == tree_commit:
+        if case.get("expect_release_commit_differs_from_run", False) and release_commit == commits["run"]:
             fail(f"[{case['name']}] the release's commit is this run's commit; this case proves nothing about a moved head")
             return False
         forbidden = case.get("forbidden_tag")
@@ -1386,6 +1829,22 @@ def run_case(case: dict, args, repo_root: pathlib.Path, workflow_rel: str, tree_
                 )
                 return False
             kept_tags = ", both module tags kept at the release commit"
+
+        # The search index is the read that refused attempt 1 of run 49819372796.
+        # No passing case may consult it: the lane holds the facts it needs - the
+        # draft's own target, the version its tree records, and the pull requests
+        # the REST pulls list answers.
+        search_lookups = [entry for entry in final_state.get("lookups", []) if entry.get("op") == "pr-list"]
+        if search_lookups:
+            fail(
+                f"[{case['name']}] the lane read the pull request search index {search_lookups}; a lookup that is "
+                "eventually consistent must never decide whether a release publishes, and this rehearsal's stub "
+                "answers it the way it answered at 14:27:28Z on 2026-12-16: nothing"
+            )
+            return False
+
+        if not check_pulls_pages(case, final_state, said):
+            return False
 
         note(
             f"[{case['name']}] PASS ({case_tag} published at {release_commit} from {ran} of {len(steps)} publish step(s), "

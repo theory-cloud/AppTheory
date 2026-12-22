@@ -5,17 +5,17 @@
         "bash",
         "scripts/verify-python-build.sh"
       ],
-      "durationSeconds": 0.834,
+      "durationSeconds": 0.883,
       "executed": false,
       "exitCode": 0,
-      "finishedAt": "2026-12-16T01:51:49Z",
+      "finishedAt": "2026-12-22T13:27:43Z",
       "id": "py-build",
-      "inputsDigest": "sha256:75b9aa81d643aa3bd3c6cd4efa46378fe9ca5a1aeab41c44e9c60ab5c9de15f9",
+      "inputsDigest": "sha256:2c18f9f5daa153d80deebf3da5eddb39ce5fe78c435a9ecb0e438cd6d01bd9cc",
       "logAuthority": "host-local",
-      "logDigest": "sha256:689b6e806018901b5c38fbb87adc2dfb6d6640cc8484fd504ddb146bb3bad64a",
-      "logRef": "gov-infra/evidence/proportionate/local/py-py-build-20261216T015148Z-32468.log",
+      "logDigest": "sha256:2034a665ae848d2fe3f2a11f5abb1739d7f182468703bd70d208676b70462832",
+      "logRef": "gov-infra/evidence/proportionate/local/py-py-build-20261222T132742Z-43907.log",
       "reused": true,
-      "startedAt": "2026-12-16T01:51:48Z"
+      "startedAt": "2026-12-22T13:27:42Z"
     }
   ],
   "consumed": [],
@@ -37,18 +37,18 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-16T03:35:33Z",
+  "recordedAt": "2026-12-22T17:51:04Z",
   "releaseOnly": {
-    "digest": "sha256:10c58c10fdb08205823039ee78cf39f14da6a95d25b1283eb5256a9ee5d3ca1e",
-    "fileCount": 566,
-    "normalizedDigest": "sha256:306c9d8d7f07a072caa4ef4652d57712df79c0e1e6a1cfd7ddc5cfae09fb1d2d",
-    "version": "7.10.0"
+    "digest": "sha256:bca440b45f19a6dc883cd499aecb0068040f3fb138ef3df004b7cbece9e3360d",
+    "fileCount": 595,
+    "normalizedDigest": "sha256:39db8abe2c75934e22ca3381d9b810fbcdc59448a90ff37047cac35442d72e2f",
+    "version": "7.11.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:ec0a692a0871175acc66e560b17b0271f47201aa7c737f0ee60e05bace1f958f",
-    "fileCount": 139,
+    "digest": "sha256:4a8b18b0faec8735670e01c1122a34ed06a9d1ba5c096f45439d2c3d1a19048c",
+    "fileCount": 140,
     "paths": [
       "py/",
       "scripts/verify-python-build.sh",
@@ -57,8 +57,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:99f4c2bce16cf0339e0153616f3d9e28d50f27ef1f3caf3df88d4788dad0cb8a",
-    "fileCount": 3012
+    "digest": "sha256:7b9b9401aa2abda51c4c69848c19f1c4d22967f0312fe76b559661192451a733",
+    "fileCount": 3072
   },
   "verdict": "PASS"
 }

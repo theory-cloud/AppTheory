@@ -69,15 +69,10 @@ jobs:
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
           set -euo pipefail
 
           base_ref_args=()
-          pr_title_args=()
-          if scripts/verify-release-train-promotion.sh --help | grep -q -- "--pr-title"; then
-            pr_title_args=(--pr-title "${PR_TITLE}")
-          fi
 
           release_ref_depth_args=()
           if [[ "$(git rev-parse --is-shallow-repository)" == "true" ]]; then
@@ -100,8 +95,7 @@ jobs:
             "${base_ref_args[@]}" \
             --head-sha "${PR_HEAD_SHA}" \
             --github-repository "${GITHUB_REPOSITORY}" \
-            --github-head-repository "${PR_HEAD_REPOSITORY}" \
-            "${pr_title_args[@]}"
+            --github-head-repository "${PR_HEAD_REPOSITORY}"
 
   promotion-gates:
     name: Promotion gate evidence

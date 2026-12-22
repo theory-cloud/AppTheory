@@ -5,17 +5,17 @@
         "bash",
         "scripts/verify-go.sh"
       ],
-      "durationSeconds": 54.849,
+      "durationSeconds": 30.658,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-16T02:26:14Z",
+      "finishedAt": "2026-12-22T17:49:22Z",
       "id": "go-test-vet",
-      "inputsDigest": "sha256:1d1140513b60103c8fc1dd1025bddd735d9e3ab0afd05e73280b551454ad0333",
+      "inputsDigest": "sha256:b8f863e974d884c688a30e5b6c62443b36f1442044fe1eb438fefd6fcf5fc3cc",
       "logAuthority": "host-local",
-      "logDigest": "sha256:73b8786c0c29877517efb197a0840a03caf8f414f92de916e8241fc0bcee8bbd",
-      "logRef": "gov-infra/evidence/proportionate/local/go-go-test-vet-20261216T022519Z-35039.log",
+      "logDigest": "sha256:935bb5193fa28069a96d4a2bb3e23d2584503d05224901433d0b081892419476",
+      "logRef": "gov-infra/evidence/proportionate/local/go-go-test-vet-20261222T174851Z-36031.log",
       "reused": false,
-      "startedAt": "2026-12-16T02:25:19Z"
+      "startedAt": "2026-12-22T17:48:51Z"
     }
   ],
   "consumed": [],
@@ -37,18 +37,18 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-16T02:26:14Z",
+  "recordedAt": "2026-12-22T17:49:22Z",
   "releaseOnly": {
-    "digest": "sha256:cf9f0e4b8b2e5485357edd7325f773fd7689a2a62715bd34893f74c2a239459b",
-    "fileCount": 566,
-    "normalizedDigest": "sha256:19e346e20534332c1706ec6b36a1fd897de1eafb0289a701841a47f013b5eead",
-    "version": "7.10.0"
+    "digest": "sha256:bca440b45f19a6dc883cd499aecb0068040f3fb138ef3df004b7cbece9e3360d",
+    "fileCount": 595,
+    "normalizedDigest": "sha256:39db8abe2c75934e22ca3381d9b810fbcdc59448a90ff37047cac35442d72e2f",
+    "version": "7.11.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:90008a6bd27feb0ee124dc405da02a4a7570f78628730cc27c6a5ab0fa9ee85f",
-    "fileCount": 1765,
+    "digest": "sha256:7b4ed7fedb7f56827d079a446541a1960cf9c650bd3de5430fc9a15a10243566",
+    "fileCount": 1812,
     "paths": [
       "go.mod",
       "go.sum",
@@ -65,8 +65,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:c9632f03573f68981c2f6d42400f025081f82337f5a4df2ba9adf812a4e02f55",
-    "fileCount": 3012
+    "digest": "sha256:7b9b9401aa2abda51c4c69848c19f1c4d22967f0312fe76b559661192451a733",
+    "fileCount": 3072
   },
   "verdict": "PASS"
 }

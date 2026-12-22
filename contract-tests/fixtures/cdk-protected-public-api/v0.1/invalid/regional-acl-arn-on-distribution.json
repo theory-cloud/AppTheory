@@ -1,0 +1,28 @@
+{
+  "contract": "apptheory_cdk_protected_public_api.v0.1",
+  "fixture_id": "regional-acl-arn-on-distribution",
+  "scenario": {
+    "api_kind": "HTTP_API",
+    "origin_domain_name": "api-origin.example.com",
+    "public_domain_names": [
+      "api.example.com"
+    ],
+    "name_prefix": "example",
+    "props_override": {
+      "edge_web_acl_arn": "arn:aws:wafv2:us-east-1:111111111111:regional/webacl/example/0f4b8c2e"
+    }
+  },
+  "expected": {
+    "refused_at_synthesis": true,
+    "error_contains": [
+      "REGIONAL-scope web ACL",
+      "rule 3"
+    ]
+  },
+  "proof": {
+    "does_not_prove": [
+      "aws_behaviour_proof",
+      "deployment_proof"
+    ]
+  }
+}
