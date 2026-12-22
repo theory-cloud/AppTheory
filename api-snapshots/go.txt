@@ -1148,6 +1148,7 @@ type ProfileLogger struct {
 
 	closed        atomic.Bool
 	entriesLogged atomic.Int64
+	errorCount    atomic.Int64
 	lastError     atomic.Value
 }
 
@@ -1264,6 +1265,8 @@ func (*ProfileLogger) GetStats() LoggerStats
 func (*ProfileLogger) Info(string, ...map[string]any)
 
 func (*ProfileLogger) IsHealthy() bool
+
+func (*ProfileLogger) LogWithError(string, string, ...map[string]any) error
 
 func (*ProfileLogger) Warn(string, ...map[string]any)
 
