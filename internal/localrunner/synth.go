@@ -32,7 +32,7 @@ func Synth(ctx context.Context, options SynthOptions) error {
 	if err != nil {
 		return fmt.Errorf("resolve app directory %q: %w", options.AppDir, err)
 	}
-	if info, err := os.Stat(filepath.Join(appDir, "cdk.json")); err != nil || info.IsDir() {
+	if info, statErr := os.Stat(filepath.Join(appDir, "cdk.json")); statErr != nil || info.IsDir() {
 		return fmt.Errorf("%s is not a CDK app directory (no cdk.json)", appDir)
 	}
 	// The CDK CLI runs in the app directory, so a relative assembly path would

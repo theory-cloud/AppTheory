@@ -332,7 +332,10 @@ func (l *ProfileLogger) clone() *ProfileLogger {
 }
 
 func (l *ProfileLogger) log(level string, message string, fields ...map[string]any) {
-	_ = l.logWithError(level, message, fields...)
+	// The fire-and-forget Log path has no error to return: a failed write is
+	// counted in GetStats().ErrorCount and kept in LastError, and LogWithError is
+	// the additive API a caller uses to attribute one call's own failure.
+	_ = l.logWithError(level, message, fields...) //nolint:errcheck // see above: the failure is recorded in stats, not returned here
 }
 
 // LogWithError writes one log entry and returns the error this call's own

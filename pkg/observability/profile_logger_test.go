@@ -474,7 +474,10 @@ func TestProfileLogger_TwoIdenticalWriterFailuresCountTwice(t *testing.T) {
 		t.Fatalf("NewProfileLogger: %v", err)
 	}
 
-	scoped := logger.WithTenantID("tenant-a").(*ProfileLogger)
+	scoped, ok := logger.WithTenantID("tenant-a").(*ProfileLogger)
+	if !ok {
+		t.Fatal("WithTenantID must return a *ProfileLogger")
+	}
 	for i := 0; i < 2; i++ {
 		callErr := scoped.LogWithError("info", "failed-"+strconv.Itoa(i))
 		if callErr == nil {
@@ -565,7 +568,12 @@ func TestProfileLogger_RootAndScopedFailureCountsAgreeUnderConcurrency(t *testin
 			defer wg.Done()
 			target := logger
 			if index%2 == 0 {
-				target = logger.WithRequestID("req-" + strconv.Itoa(index)).(*ProfileLogger)
+				scoped, ok := logger.WithRequestID("req-" + strconv.Itoa(index)).(*ProfileLogger)
+				if !ok {
+					t.Errorf("WithRequestID must return a *ProfileLogger")
+					return
+				}
+				target = scoped
 			}
 			for i := 0; i < perGoroutine; i++ {
 				if err := target.LogWithError("info", "concurrent"); err != nil {
