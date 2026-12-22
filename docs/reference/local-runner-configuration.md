@@ -674,6 +674,7 @@ AWS_CONFIG_FILE=/dev/null
 AWS_SHARED_CREDENTIALS_FILE=/dev/null
 CDK_DEFAULT_ACCOUNT=123456789012
 CDK_DEFAULT_REGION=us-east-1
+CDK_OUTDIR=<scratch>/cdk.out
 CI=1
 NO_COLOR=1
 FORCE_COLOR=0
@@ -683,6 +684,13 @@ TS_NODE_TRANSPILE_ONLY=1
 
 `TS_NODE_TRANSPILE_ONLY=1` keeps local synthesis independent of a stale
 `cdk/node_modules`; `make verify-cdk-synth` owns type checking.
+
+`CDK_OUTDIR` is the same absolute directory `-o` names, so the app the CLI runs
+cannot fall back to `new App()`'s temporary assembly: aws-cdk-lib creates
+`$TMPDIR/cdk.outXXXXXX` for a synthesis that names no output directory, and
+removes it only from a process-exit handler that a killed or cancelled run never
+reaches. The directory is `<scratch>/cdk.out` - the run's own scratch - so the
+run removes it when it ends, on success and on failure.
 
 ## Derived surface
 

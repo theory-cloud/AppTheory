@@ -35,8 +35,15 @@ func Synth(ctx context.Context, options SynthOptions) error {
 	if info, err := os.Stat(filepath.Join(appDir, "cdk.json")); err != nil || info.IsDir() {
 		return fmt.Errorf("%s is not a CDK app directory (no cdk.json)", appDir)
 	}
-	if err := os.MkdirAll(options.OutputDir, 0o750); err != nil {
-		return fmt.Errorf("create synth output directory %s: %w", options.OutputDir, err)
+	// The CDK CLI runs in the app directory, so a relative assembly path would
+	// resolve against the app instead of the caller. Both the flag and the
+	// CDK_OUTDIR the app reads are the same resolved, run-owned directory.
+	outputDir, err := filepath.Abs(options.OutputDir)
+	if err != nil {
+		return fmt.Errorf("resolve synth output directory %q: %w", options.OutputDir, err)
+	}
+	if err := os.MkdirAll(outputDir, 0o750); err != nil {
+		return fmt.Errorf("create synth output directory %s: %w", outputDir, err)
 	}
 
 	cdkCLI := filepath.Join(appDir, "node_modules", ".bin", "cdk")
@@ -50,7 +57,7 @@ func Synth(ctx context.Context, options SynthOptions) error {
 	argv := []string{
 		cdkCLI, "synth",
 		"--quiet", "--no-notices", "--no-version-reporting",
-		"-o", options.OutputDir,
+		"-o", outputDir,
 	}
 	for _, key := range sortedKeys(options.Context) {
 		argv = append(argv, "-c", key+"="+options.Context[key])
@@ -58,7 +65,7 @@ func Synth(ctx context.Context, options SynthOptions) error {
 
 	command := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // argv is built from fixed flags and app-authored context values
 	command.Dir = appDir
-	command.Env = synthEnvironment()
+	command.Env = synthEnvironment(outputDir)
 	var output strings.Builder
 	command.Stdout = &output
 	if options.Stderr != nil {
@@ -69,8 +76,8 @@ func Synth(ctx context.Context, options SynthOptions) error {
 	if err := command.Run(); err != nil {
 		return fmt.Errorf("cdk synth failed in %s: %w\n%s", appDir, err, tailLines(output.String(), 40))
 	}
-	if _, err := os.Stat(filepath.Join(options.OutputDir, "manifest.json")); err != nil {
-		return fmt.Errorf("cdk synth produced no cloud assembly in %s: %w", options.OutputDir, err)
+	if _, err := os.Stat(filepath.Join(outputDir, "manifest.json")); err != nil {
+		return fmt.Errorf("cdk synth produced no cloud assembly in %s: %w", outputDir, err)
 	}
 	return nil
 }
@@ -79,7 +86,16 @@ func Synth(ctx context.Context, options SynthOptions) error {
 // TS_NODE_TRANSPILE_ONLY keeps local synthesis independent of the operator's
 // node_modules version skew (LOCAL-A0); the repository's synth gate owns type
 // checking.
-func synthEnvironment() []string {
+//
+// CDK_OUTDIR is the assembly directory this run owns. `-o` tells the CDK CLI
+// where to synthesize, and CDK_OUTDIR tells the app the CLI runs where to
+// synthesize: aws-cdk-lib's App reads it into every `new App()` that names no
+// outdir, so the app cannot fall back to the library's `$TMPDIR/cdk.outXXXXXX`
+// temporary assembly, which is removed only from a process-exit handler a
+// killed or timed-out process never runs (Factory docs/173 item 29, THE-3929).
+// The directory sits inside the run's own scratch directory, so the run removes
+// it when it ends - after a success and after a failure.
+func synthEnvironment(outputDir string) []string {
 	env := cleanEnvironment()
 	return append(env,
 		"AWS_REGION="+LocalRegion,
@@ -91,6 +107,7 @@ func synthEnvironment() []string {
 		"AWS_SHARED_CREDENTIALS_FILE="+os.DevNull,
 		"CDK_DEFAULT_ACCOUNT="+LocalAccountID,
 		"CDK_DEFAULT_REGION="+LocalRegion,
+		"CDK_OUTDIR="+outputDir,
 		"CI=1",
 		"NO_COLOR=1",
 		"FORCE_COLOR=0",

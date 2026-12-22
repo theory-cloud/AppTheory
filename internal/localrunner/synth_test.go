@@ -7,6 +7,11 @@ import (
 	"testing"
 )
 
+// fakeCDKScript is a stand-in for the CDK CLI. It fails when the synthesis names
+// no output directory, records the CDK_OUTDIR the app would read, and - like
+// aws-cdk-lib's App - drops a temporary assembly in $TMPDIR whenever that output
+// directory is unset, so a run that does not own its assembly is visible to the
+// census the tests take (Factory docs/173 item 29, THE-3929).
 const fakeCDKScript = `#!/bin/sh
 set -e
 out=""
@@ -15,6 +20,12 @@ for arg in "$@"; do
   if [ "$prev" = "-o" ]; then out="$arg"; fi
   prev="$arg"
 done
+if [ -z "${CDK_OUTDIR:-}" ]; then
+  mkdir -p "${TMPDIR:-/tmp}/cdk.out.tmp.$$"
+fi
+if [ -n "${APPTHEORY_CDK_PROBE:-}" ]; then
+  printf '%s' "${CDK_OUTDIR:-}" > "${APPTHEORY_CDK_PROBE}"
+fi
 if [ -z "$out" ]; then
   echo "missing -o" >&2
   exit 1
@@ -97,7 +108,7 @@ func TestSynthEnvironmentIsClean(t *testing.T) {
 	t.Setenv("AWS_ENDPOINT_URL", "https://dynamodb.us-east-1.amazonaws.com")
 	t.Setenv("CDK_DEFAULT_ACCOUNT", "999999999999")
 	t.Setenv("HTTPS_PROXY", "http://proxy.example:3128")
-	env := synthEnvironment()
+	env := synthEnvironment(filepath.Join(t.TempDir(), "cdk.out"))
 	joined := strings.Join(env, "\n")
 	for _, forbidden := range []string{"operator-key", "dynamodb.us-east-1.amazonaws.com", "999999999999", "proxy.example"} {
 		if strings.Contains(joined, forbidden) {
@@ -113,6 +124,56 @@ func TestSynthEnvironmentIsClean(t *testing.T) {
 		if !strings.Contains(joined, required) {
 			t.Fatalf("synth environment missing %q", required)
 		}
+	}
+}
+
+// TestSynthEnvironmentOwnsTheAssemblyDirectory proves the synthesis environment
+// names the run's own assembly directory and nothing an operator set: an
+// inherited CDK_OUTDIR is dropped by the AWS_/CDK_ strip, so only the run-owned
+// directory can reach the app (THE-3929).
+func TestSynthEnvironmentOwnsTheAssemblyDirectory(t *testing.T) {
+	t.Setenv("CDK_OUTDIR", "/tmp/operator-cdk-out")
+	output := filepath.Join(t.TempDir(), "cdk.out")
+	joined := strings.Join(synthEnvironment(output), "\n")
+	if strings.Contains(joined, "operator-cdk-out") {
+		t.Fatalf("synth environment kept the operator CDK_OUTDIR:\n%s", joined)
+	}
+	if !strings.Contains(joined, "CDK_OUTDIR="+output+"\n") {
+		t.Fatalf("synth environment does not name the owned assembly directory %q:\n%s", output, joined)
+	}
+}
+
+// TestSynthOwnsTheAssemblyAndLeaksNoTempAssembly is the census control: the
+// synthesis runs with an isolated TMPDIR, the fake CDK CLI drops a temporary
+// assembly whenever CDK_OUTDIR is unset, and the run must leave no cdk.out*
+// directory behind while the app still sees the run's own assembly directory.
+func TestSynthOwnsTheAssemblyAndLeaksNoTempAssembly(t *testing.T) {
+	base := testBase(t)
+	app := fakeCDKApp(t, base)
+	isolated := filepath.Join(base, "isolated-tmp")
+	if err := os.MkdirAll(isolated, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	probe := filepath.Join(base, "cdk-outdir-probe")
+	t.Setenv("TMPDIR", isolated)
+	t.Setenv("APPTHEORY_CDK_PROBE", probe)
+	output := filepath.Join(base, "run", "cdk.out")
+	if err := Synth(t.Context(), SynthOptions{AppDir: app, OutputDir: output}); err != nil {
+		t.Fatalf("synth: %v", err)
+	}
+	recorded, err := os.ReadFile(probe) //nolint:gosec // the probe file this test named
+	if err != nil {
+		t.Fatalf("the fake CDK CLI recorded no CDK_OUTDIR: %v", err)
+	}
+	if string(recorded) != output {
+		t.Fatalf("the app saw CDK_OUTDIR %q, want the run-owned %q", recorded, output)
+	}
+	leaked, err := filepath.Glob(filepath.Join(isolated, "cdk.out*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leaked) != 0 {
+		t.Fatalf("the synthesis leaked temporary assemblies into TMPDIR: %v", leaked)
 	}
 }
 
