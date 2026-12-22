@@ -248,6 +248,19 @@ func AllocateLane(ctx context.Context, req LaneUpRequest) (*LaneRecord, error) {
 	if _, statErr := os.Stat(filepath.Join(directory, laneRecordFileName)); statErr == nil {
 		return nil, fmt.Errorf("lane %s already exists at %s; take it down or choose another id", laneID, directory)
 	}
+	// A directory with no record in it is not a lane this runner will write into:
+	// it is a teardown that has not finished or did not finish, and the record is
+	// what a reader would look for. Allocating over it would put a new lane's
+	// record in a tree another teardown may still be emptying, so the leftover is
+	// named instead - the operator sees the path to finish removing, and the new
+	// lane takes an id whose path is its own.
+	if _, statErr := os.Lstat(directory); statErr == nil {
+		return nil, fmt.Errorf(
+			"lane %s has a directory at %s with no %s: a half-removed lane tree is left there and is not a path a new lane claims; remove that directory or choose another id",
+			laneID, directory, laneRecordFileName)
+	} else if !os.IsNotExist(statErr) {
+		return nil, fmt.Errorf("inspect the lane directory %s: %w", directory, statErr)
+	}
 	engine, err := laneEngineFor(ctx, &req)
 	if err != nil {
 		return nil, err
@@ -674,8 +687,17 @@ func removeLaneWith(ctx context.Context, root, laneID string, docker laneResourc
 	// proof runs over that directory alone: no lane's teardown reads a sibling
 	// lane's tree, so a sibling coming up or going down cannot stall this one and
 	// cannot make its proof fail mid-walk.
+	//
+	// The record goes last. `lane.json` is the only thing that says a lane
+	// exists, so a teardown that removed it first - which is what path order did,
+	// the record's name sorts before the directories beside it - reported the lane
+	// gone while `shared/` was still being deleted, and a teardown that failed
+	// left a directory no reader could find. With the record kept to the end, a
+	// reader sees a lane (mid-teardown, with its record) or a directory that is
+	// gone, and a failed teardown leaves the record behind to say the lane is
+	// still there.
 	directory := laneDirectory(root, laneID)
-	if err := removeOwnedDirectory(directory); err != nil {
+	if err := removeOwnedDirectoryKeeping(directory, laneRecordFileName); err != nil {
 		return removed, err
 	}
 	return removed, nil

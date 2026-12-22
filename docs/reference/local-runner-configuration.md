@@ -2334,6 +2334,17 @@ addresses are untouched. Its teardown proves the lane's own directory and reads 
 other: a lane directory carrying a git checkout is refused, and a sibling lane
 coming up or going down cannot fail the proof.
 
+The lane's record is removed last, after every other entry of its directory. The
+record (`lane.json`) is the only thing that says the lane exists, so a reader —
+`lane hosts`, `lane admit`, `lane publish`, the prune — sees either a lane that
+still has its record or a directory that is already gone, never a lane reported
+gone beside a tree that is still there. A teardown that stops part-way, on an
+entry it cannot empty, leaves the record behind to say the lane is still there;
+the same order applies when `prune --apply` removes a dead lane's directory. A
+directory left with no record in it is a teardown that has not finished, so
+`lane up` refuses that path by name rather than writing a new lane's record into a
+tree another teardown may still be emptying.
+
 ## The book: `prune` and `census`
 
 Everything the local runner creates is one **book**, and every item of it carries

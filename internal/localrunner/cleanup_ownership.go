@@ -298,6 +298,23 @@ func removeOwnedTree(root, target string) error {
 // itself is removed without recursion, so a failure to empty it is reported
 // rather than hidden.
 func removeOwnedDirectory(directory string) error {
+	return removeOwnedDirectoryKeeping(directory, "")
+}
+
+// removeOwnedDirectoryKeeping removes an owned directory entry by entry and then
+// the directory itself, with the one entry named by keepLast removed after every
+// other entry.
+//
+// The order matters for a lane. A lane directory holds its record (`lane.json`)
+// beside the directories it serves, and the record is the only thing that says
+// the lane exists: an id sorts before every other entry, so removing entries in
+// path order deleted the record first and left a lane that `lane hosts`, `lane
+// admit` and every other record reader reported as gone while `shared/` and
+// `roles/` were still being deleted underneath it. Keeping the record until
+// last means a reader sees either a lane with its record - however far into its
+// teardown it is - or a directory that is already gone, and a teardown that
+// fails leaves the record in place to say so.
+func removeOwnedDirectoryKeeping(directory, keepLast string) error {
 	if err := requireAbsoluteCleanupPath("target", directory); err != nil {
 		return err
 	}
@@ -329,8 +346,16 @@ func removeOwnedDirectory(directory string) error {
 		return fmt.Errorf("read the owned directory %s: %w", path, readErr)
 	}
 	for _, entry := range entries {
+		if keepLast != "" && entry.Name() == keepLast {
+			continue
+		}
 		if removeErr := os.RemoveAll(filepath.Join(path, entry.Name())); removeErr != nil {
 			return fmt.Errorf("remove %s inside the owned directory %s: %w", entry.Name(), path, removeErr)
+		}
+	}
+	if keepLast != "" {
+		if removeErr := os.RemoveAll(filepath.Join(path, keepLast)); removeErr != nil {
+			return fmt.Errorf("remove %s inside the owned directory %s: %w", keepLast, path, removeErr)
 		}
 	}
 	if removeErr := os.Remove(path); removeErr != nil {
