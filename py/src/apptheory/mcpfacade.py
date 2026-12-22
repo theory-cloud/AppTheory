@@ -4832,24 +4832,298 @@ def _validated_dcr_redirect_uris(raw: list[str] | None) -> tuple[list[str] | Non
     return validated, None
 
 
-def _valid_dcr_redirect_uri(raw: str) -> str | None:
-    """Return the trimmed form of one redirect URI when it is an absolute https
-    URL or an absolute http loopback URL, and ``None`` otherwise. RFC 6749
-    section 3.1.2 forbids a fragment component on a redirection endpoint URI, and
-    any ``#`` begins a fragment whether or not anything follows it, so the rule is
-    applied to the raw string: ``_split_path_search_hash`` reports an empty hash
-    for a bare trailing ``#``. The parsed hash check below stays as defense in
-    depth.
+# The dynamic-client-registration redirect-URI rule, in the framework's own byte
+# grammar.
+#
+# This is the framework's implementation of Factory's paired contract
+# ``contracts/dcr-redirect-rule/v0.1`` (vendored verbatim under
+# ``contract-tests/conformance/dcr-redirect-rule-v0.1``). The rule exists because
+# three implementations of the identical admission had drifted: the provider's
+# rule and the facade admission admitted the whole 127.0.0.0/8 range and
+# IPv4-mapped loopback spellings, while this runtime admitted only ``127.0.0.1``,
+# ``::1`` and ``localhost``.
+#
+# The rule is its own grammar: it does not parse the URI with ``urllib``, does
+# not trim it with an idiom, and does not case-fold it with a Unicode fold. The
+# only two operations performed on text are an ASCII fold (A-Z to a-z, every
+# other code point unchanged) and exact comparison, because the parsers disagree
+# with each other -- and with themselves across releases -- on the same bytes.
+DCR_APPLICATION_TYPE_WEB = "web"
+DCR_APPLICATION_TYPE_NATIVE = "native"
+
+# The contract's fifteen reason codes: the rule that decided a redirect-URI
+# admission and the reason it gives. Every refusal and every admission carries
+# exactly one.
+_DCR_REASON_APPLICATION_TYPE_UNKNOWN = "application_type_unknown"
+_DCR_REASON_EMPTY = "empty"
+_DCR_REASON_WHITESPACE_PRESENT = "whitespace_present"
+_DCR_REASON_FRAGMENT_PRESENT = "fragment_present"
+_DCR_REASON_CONTROL_CHARACTER = "control_character"
+_DCR_REASON_NON_ASCII = "non_ascii"
+_DCR_REASON_MALFORMED_ESCAPE = "malformed_escape"
+_DCR_REASON_NOT_ABSOLUTE = "not_absolute"
+_DCR_REASON_SCHEME_NOT_ALLOWED = "scheme_not_allowed"
+_DCR_REASON_USERINFO_PRESENT = "userinfo_present"
+_DCR_REASON_AUTHORITY_NOT_CANONICAL = "authority_not_canonical"
+_DCR_REASON_HOST_NOT_LOOPBACK = "host_not_loopback"
+_DCR_REASON_NOT_ALLOWLISTED = "not_allowlisted"
+_DCR_REASON_NATIVE_LOOPBACK = "native_loopback"
+_DCR_REASON_ALLOWLISTED_WEB = "allowlisted_web"
+
+DCR_REDIRECT_REASON_CODES = (
+    _DCR_REASON_APPLICATION_TYPE_UNKNOWN,
+    _DCR_REASON_EMPTY,
+    _DCR_REASON_WHITESPACE_PRESENT,
+    _DCR_REASON_FRAGMENT_PRESENT,
+    _DCR_REASON_CONTROL_CHARACTER,
+    _DCR_REASON_NON_ASCII,
+    _DCR_REASON_MALFORMED_ESCAPE,
+    _DCR_REASON_NOT_ABSOLUTE,
+    _DCR_REASON_SCHEME_NOT_ALLOWED,
+    _DCR_REASON_USERINFO_PRESENT,
+    _DCR_REASON_AUTHORITY_NOT_CANONICAL,
+    _DCR_REASON_HOST_NOT_LOOPBACK,
+    _DCR_REASON_NOT_ALLOWLISTED,
+    _DCR_REASON_NATIVE_LOOPBACK,
+    _DCR_REASON_ALLOWLISTED_WEB,
+)
+
+# The contract's closed loopback set: exactly three canonical spellings,
+# compared as text after an ASCII fold. Not the rest of 127.0.0.0/8; not an
+# IPv4-mapped form; not the same address in another spelling; not a name that
+# merely starts like an address.
+_DCR_REDIRECT_LOOPBACK_HOSTS = frozenset(("127.0.0.1", "::1", "localhost"))
+
+_DCR_ASCII_WHITESPACE = frozenset("\t\n\v\f\r ")
+_DCR_DIGITS = frozenset("0123456789")
+_DCR_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+_DCR_IP_LITERAL_SHAPE = frozenset("0123456789abcdefABCDEF:.")
+
+
+@dataclass(frozen=True)
+class DCRRedirectVerdict:
+    """The rule's decision for one redirect URI.
+
+    ``admitted`` says whether the URI is admitted and ``reason`` names the one
+    reason code that decided it.
     """
-    candidate = str(raw or "").strip()
-    if candidate == "" or "#" in candidate:
+
+    admitted: bool
+    reason: str
+
+
+def _dcr_redirect_refuse(reason: str) -> DCRRedirectVerdict:
+    return DCRRedirectVerdict(admitted=False, reason=reason)
+
+
+def _dcr_redirect_admit(reason: str) -> DCRRedirectVerdict:
+    return DCRRedirectVerdict(admitted=True, reason=reason)
+
+
+def _dcr_redirect_ascii_fold(text: str) -> str:
+    """The contract's only case operation: A-Z to a-z, everything else unchanged.
+
+    A Unicode fold would read ``localho\u017ft`` as ``localhost``, which is why this
+    rule does not use one.
+    """
+    return "".join(chr(ord(ch) + 32) if "A" <= ch <= "Z" else ch for ch in text)
+
+
+def _dcr_redirect_split_authority(redirect_uri: str) -> tuple[str | None, str | None, str | None]:
+    """R9: the scheme's shape, ``//`` after the colon, and the authority's extent."""
+    colon = redirect_uri.find(":")
+    if colon < 0 or not _dcr_redirect_scheme_shape(redirect_uri[:colon]):
+        return None, None, _DCR_REASON_NOT_ABSOLUTE
+    scheme = _dcr_redirect_ascii_fold(redirect_uri[:colon])
+    if scheme not in (_HTTP_SCHEME, _HTTPS_SCHEME):
+        return None, None, _DCR_REASON_SCHEME_NOT_ALLOWED
+    after = redirect_uri[colon + 1 :]
+    if not after.startswith("//"):
+        return None, None, _DCR_REASON_NOT_ABSOLUTE
+    rest = after[2:]
+    end = len(rest)
+    for index, ch in enumerate(rest):
+        if ch == "/" or ch == "?":
+            end = index
+            break
+    return scheme, rest[:end], None
+
+
+def _dcr_redirect_scheme_shape(text: str) -> bool:
+    """A scheme's shape: a letter, then letters, digits, ``+``, ``-`` or ``.``."""
+    if text == "":
+        return False
+    for index, ch in enumerate(text):
+        if ("A" <= ch <= "Z") or ("a" <= ch <= "z"):
+            continue
+        if index > 0 and (ch in _DCR_DIGITS or ch in "+-."):
+            continue
+        return False
+    return True
+
+
+def _dcr_redirect_authority_host(authority: str) -> tuple[str | None, str | None]:
+    """R10: the authority's shape, with the tail and the port judged before the host.
+
+    An ``@`` anywhere is a userinfo component, and a ``%`` or a ``\\`` anywhere is
+    not canonical -- the authority is compared as text and never decoded. A host
+    in brackets is the text between ``[`` and the first ``]``, and it must be an
+    IP literal's text (hexadecimal digits, ``:`` and ``.``, with at least one
+    ``:``), followed by nothing, by ``:`` and digits, or by ``:`` alone. Otherwise
+    a trailing ``:`` and digits -- or ``:`` alone -- is the port and the host is
+    what precedes it, carrying no ``:``, ``[`` or ``]``.
+    """
+    if authority == "":
+        return None, _DCR_REASON_NOT_ABSOLUTE
+    if "@" in authority:
+        return None, _DCR_REASON_USERINFO_PRESENT
+    if "%" in authority or "\\" in authority:
+        return None, _DCR_REASON_AUTHORITY_NOT_CANONICAL
+    if authority.startswith("["):
+        close = authority.find("]")
+        if close < 0:
+            return None, _DCR_REASON_AUTHORITY_NOT_CANONICAL
+        host = authority[1:close]
+        tail = authority[close + 1 :]
+        if tail != "" and (tail[0] != ":" or any(ch not in _DCR_DIGITS for ch in tail[1:])):
+            return None, _DCR_REASON_AUTHORITY_NOT_CANONICAL
+        if host == "":
+            return None, _DCR_REASON_NOT_ABSOLUTE
+        if ":" not in host or any(ch not in _DCR_IP_LITERAL_SHAPE for ch in host):
+            return None, _DCR_REASON_AUTHORITY_NOT_CANONICAL
+        return host, None
+    host = authority
+    colon = authority.rfind(":")
+    if colon >= 0:
+        if any(ch not in _DCR_DIGITS for ch in authority[colon + 1 :]):
+            return None, _DCR_REASON_AUTHORITY_NOT_CANONICAL
+        host = authority[:colon]
+    if ":" in host or "[" in host or "]" in host:
+        return None, _DCR_REASON_AUTHORITY_NOT_CANONICAL
+    if host == "":
+        return None, _DCR_REASON_NOT_ABSOLUTE
+    return host, None
+
+
+def _parse_dcr_redirect_uri(redirect_uri: str) -> tuple[str | None, str | None, str | None]:
+    """Rules R3 to R10 -- every rule that judges the value's own bytes.
+
+    R3 to R8 are whole-value rules in the contract's order, so the first refusal
+    names one cause and never a compound one. R9 reads the scheme's shape and
+    requires ``//``; R10 reads the authority's shape.
+    """
+    if redirect_uri == "":
+        return None, None, _DCR_REASON_EMPTY
+    if any(ch in _DCR_ASCII_WHITESPACE for ch in redirect_uri):
+        return None, None, _DCR_REASON_WHITESPACE_PRESENT
+    if "#" in redirect_uri:
+        return None, None, _DCR_REASON_FRAGMENT_PRESENT
+    for ch in redirect_uri:
+        if ord(ch) < 0x20 or ord(ch) == 0x7F:
+            return None, None, _DCR_REASON_CONTROL_CHARACTER
+    for ch in redirect_uri:
+        if ord(ch) > 0x7E:
+            return None, None, _DCR_REASON_NON_ASCII
+    for index, ch in enumerate(redirect_uri):
+        if ch == "%" and not (
+            index + 2 < len(redirect_uri)
+            and redirect_uri[index + 1] in _DCR_HEX_DIGITS
+            and redirect_uri[index + 2] in _DCR_HEX_DIGITS
+        ):
+            return None, None, _DCR_REASON_MALFORMED_ESCAPE
+    scheme, authority, problem = _dcr_redirect_split_authority(redirect_uri)
+    if problem is not None:
+        return None, None, problem
+    host, problem = _dcr_redirect_authority_host(authority or "")
+    if problem is not None:
+        return None, None, problem
+    return scheme, host, None
+
+
+def judge_dcr_redirect_uri(
+    redirect_uri: str,
+    application_type: str | None,
+    https_allowlist: list[str] | tuple[str, ...] | frozenset[str],
+) -> DCRRedirectVerdict:
+    """Apply DCR redirect rule v0.1 to one redirect URI.
+
+    ``application_type`` is the client's ``application_type`` member as sent:
+    ``None`` is the member absent (the contract's ``omitted`` branch, the union
+    of the two rules), and the literal string the client sent otherwise -- so a
+    client that sends ``" native "`` or ``"omitted"`` is refused as
+    ``application_type_unknown``, exactly as the contract requires.
+
+    ``https_allowlist`` is the deployment's closed https allowlist (contract
+    R11). It is an input to the rule, not a constant of it: the contract governs
+    how a member is matched -- exact, byte-for-byte -- and never which members a
+    deployment admits. An empty allowlist admits no web client.
+
+    The rules are applied in the contract's order and the first one that applies
+    decides: R2 the application type as sent, R3 empty, R4 whitespace anywhere,
+    R5 any ``#``, R6 the other control code points, R7 any code point above
+    U+007E, R8 a malformed percent-escape anywhere, R9 an absolute http or https
+    URI with ``//``, R10 the authority's shape, R11 the branch.
+    """
+    value = str(redirect_uri)
+    if application_type is not None and application_type not in (
+        DCR_APPLICATION_TYPE_WEB,
+        DCR_APPLICATION_TYPE_NATIVE,
+    ):
+        return _dcr_redirect_refuse(_DCR_REASON_APPLICATION_TYPE_UNKNOWN)
+
+    scheme, host, problem = _parse_dcr_redirect_uri(value)
+    if problem is not None:
+        return _dcr_redirect_refuse(problem)
+
+    loopback = scheme == _HTTP_SCHEME and _dcr_redirect_ascii_fold(host or "") in _DCR_REDIRECT_LOOPBACK_HOSTS
+    allowlisted = scheme == _HTTPS_SCHEME and value in https_allowlist
+
+    if application_type is None:
+        # The member absent: the union of the two rules, never a widening of
+        # either.
+        if allowlisted:
+            return _dcr_redirect_admit(_DCR_REASON_ALLOWLISTED_WEB)
+        if loopback:
+            return _dcr_redirect_admit(_DCR_REASON_NATIVE_LOOPBACK)
+        if scheme == _HTTP_SCHEME:
+            return _dcr_redirect_refuse(_DCR_REASON_HOST_NOT_LOOPBACK)
+        return _dcr_redirect_refuse(_DCR_REASON_NOT_ALLOWLISTED)
+    if application_type == DCR_APPLICATION_TYPE_NATIVE:
+        # The native type: the loopback rule only. Nothing else admits a native
+        # client -- not the allowlist, not an https loopback.
+        if loopback:
+            return _dcr_redirect_admit(_DCR_REASON_NATIVE_LOOPBACK)
+        if scheme == _HTTP_SCHEME:
+            return _dcr_redirect_refuse(_DCR_REASON_HOST_NOT_LOOPBACK)
+        return _dcr_redirect_refuse(_DCR_REASON_SCHEME_NOT_ALLOWED)
+    # The web type: the allowlist only, exact and byte-for-byte.
+    if allowlisted:
+        return _dcr_redirect_admit(_DCR_REASON_ALLOWLISTED_WEB)
+    return _dcr_redirect_refuse(_DCR_REASON_NOT_ALLOWLISTED)
+
+
+def _valid_dcr_redirect_uri(raw: str) -> str | None:
+    """Return one redirect URI byte-identically when it passes the facade's
+    admission shape check, and ``None`` otherwise.
+
+    The check is DCR redirect rule v0.1's grammar (``_parse_dcr_redirect_uri`` --
+    R3 to R10 of ``contracts/dcr-redirect-rule/v0.1``, vendored under
+    ``contract-tests/conformance/dcr-redirect-rule-v0.1``) rather than a language
+    parser: the value is never trimmed, never decoded, never folded by Unicode,
+    and a value with whitespace anywhere is refused instead of accepted in a
+    trimmed form. The branch is the contract's native one for http -- exactly the
+    three canonical loopback spellings, compared as text -- and the https branch
+    admits any host, which is the shape check the contract names as this
+    runtime's: the web branch's closed https allowlist (R11) is the admission's
+    rule, judged in front of this runtime.
+    """
+    candidate = str(raw)
+    scheme, host, problem = _parse_dcr_redirect_uri(candidate)
+    if problem is not None:
         return None
-    parsed = _parse_absolute_url(candidate)
-    if parsed is None or parsed.hash != "":
-        return None
-    if parsed.scheme == _HTTPS_SCHEME:
+    if scheme == _HTTPS_SCHEME:
         return candidate
-    if parsed.scheme == _HTTP_SCHEME and _front_channel_loopback_host(parsed.hostname):
+    if scheme == _HTTP_SCHEME and _dcr_redirect_ascii_fold(host or "") in _DCR_REDIRECT_LOOPBACK_HOSTS:
         return candidate
     return None
 

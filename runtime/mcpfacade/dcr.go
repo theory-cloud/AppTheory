@@ -237,8 +237,10 @@ func validateDCRRequest(request dcrClientRequest) (*dcrClientRegistration, *appt
 // entries, and every entry must be an absolute URL with no fragment that is
 // either https on any host or http on a loopback host (RFC 8252 §7.2/§7.3,
 // THREAT_MODEL T5). Any violation of the list value itself is
-// invalid_redirect_uri. Each accepted entry is returned trimmed and otherwise
-// byte-identical, so the stored value is the one the client presented.
+// invalid_redirect_uri. Each accepted entry is returned byte-identical, so the
+// stored value is the one the client presented: DCR redirect rule v0.1 refuses
+// whitespace anywhere rather than accepting a trimmed form, and nothing decodes,
+// folds or normalizes the text between the admission and the store.
 func validatedDCRRedirectURIs(raw *[]string) ([]string, *apptheory.Response) {
 	if raw == nil {
 		return nil, dcrInvalidClientMetadata()
@@ -257,33 +259,35 @@ func validatedDCRRedirectURIs(raw *[]string) ([]string, *apptheory.Response) {
 	return validated, nil
 }
 
-// validDCRRedirectURI reports whether one redirect URI is an absolute https URL
-// or an absolute http loopback URL, and returns its trimmed form. RFC 6749
-// §3.1.2 forbids a fragment component on a redirection endpoint URI, and any "#"
-// begins a fragment whether or not anything follows it, so the rule is applied
-// to the raw string: net/url.Parse drops a bare trailing "#" (Fragment and
-// RawFragment both stay empty for `https://host/cb#`). The parsed fragment
-// checks below stay as defense in depth.
+// validDCRRedirectURI reports whether one redirect URI passes the facade's
+// admission shape check, and returns it byte-identically.
+//
+// The check is DCR redirect rule v0.1's grammar (parseDCRRedirectURI — R3 to
+// R10 of contracts/dcr-redirect-rule/v0.1, vendored under
+// contract-tests/conformance/dcr-redirect-rule-v0.1) rather than a language
+// parser: the value is never trimmed, never decoded, never folded by Unicode,
+// and a value with whitespace anywhere is refused instead of accepted in a
+// trimmed form. The branch is the contract's native one for http — exactly the
+// three canonical loopback spellings, compared as text — and the https branch
+// admits any host, which is the shape check the contract names as this
+// runtime's: the web branch's closed https allowlist (R11) is the admission's
+// rule, judged in front of this runtime. A surface that reaches this check
+// without that admission is not enforcing the web rule, and the contract says
+// so plainly.
 func validDCRRedirectURI(raw string) (string, bool) {
-	candidate := strings.TrimSpace(raw)
-	if candidate == "" {
+	parts := parseDCRRedirectURI(raw)
+	if parts.reason != "" {
 		return "", false
 	}
-	if strings.Contains(candidate, "#") {
-		return "", false
+	switch parts.scheme {
+	case dcrRedirectSchemeHTTPS:
+		return raw, true
+	case dcrRedirectSchemeHTTP:
+		if dcrRedirectHostIsLoopback(parts.host) {
+			return raw, true
+		}
 	}
-	parsed, ok := parseAbsoluteURL(candidate)
-	if !ok || parsed.Fragment != "" || parsed.RawFragment != "" {
-		return "", false
-	}
-	switch {
-	case strings.EqualFold(parsed.Scheme, httpsScheme):
-		return candidate, true
-	case strings.EqualFold(parsed.Scheme, httpScheme):
-		return candidate, isLoopbackHost(parsed.Hostname())
-	default:
-		return "", false
-	}
+	return "", false
 }
 
 // validDCRTokenEndpointAuthMethod enforces the public-client-only rule: the
