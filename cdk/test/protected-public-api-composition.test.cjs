@@ -25,6 +25,32 @@ const ORIGIN_DOMAIN = "api-origin.example.com";
 const PUBLIC_DOMAIN = "api.example.com";
 const SITE_DOMAIN = "auth.example.com";
 
+// A distribution carries an alias only when one alias is exactly the domain. The
+// comparison is equality over the list rather than a substring search inside a
+// string: `api.example.com.evil.tld` and `evil.tld/?api.example.com` are not the
+// public domain, and a check that only asked whether the domain appears somewhere
+// would accept both.
+function carriesAlias(config, domain) {
+  return (config.Aliases || []).some((alias) => alias === domain);
+}
+
+test("an alias is compared exactly, never by substring", () => {
+  assert.equal(carriesAlias({ Aliases: [PUBLIC_DOMAIN] }, PUBLIC_DOMAIN), true);
+  for (const lookalike of [
+    `${PUBLIC_DOMAIN}.evil.tld`,
+    `evil-${PUBLIC_DOMAIN}`,
+    `evil.tld/?${PUBLIC_DOMAIN}`,
+    `https://evil.tld/${PUBLIC_DOMAIN}`,
+  ]) {
+    assert.equal(
+      carriesAlias({ Aliases: [lookalike] }, PUBLIC_DOMAIN),
+      false,
+      `${lookalike} is not the public domain`,
+    );
+  }
+  assert.equal(carriesAlias({}, PUBLIC_DOMAIN), false, "a distribution with no alias carries none");
+});
+
 function compose() {
   const app = new cdk.App();
   const stack = new cdk.Stack(app, "ComposedSiteStack", {
@@ -165,7 +191,7 @@ test("the site's API behavior dials the construct's origin domain", () => {
 test("both edges carry a CLOUDFRONT-scope ACL and no distribution carries a regional one", () => {
   const { json } = compose();
   const acls = resourcesOfType(json, "AWS::WAFv2::WebACL");
-  const apiFront = distributionConfigs(json).find((config) => (config.Aliases || []).includes(PUBLIC_DOMAIN));
+  const apiFront = distributionConfigs(json).find((config) => carriesAlias(config, PUBLIC_DOMAIN));
   assert.ok(apiFront, "the construct's distribution carries the public alias");
   assert.ok(apiFront.WebACLId, "the construct's distribution carries a web ACL");
   for (const config of distributionConfigs(json)) {
