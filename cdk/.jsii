@@ -15538,7 +15538,7 @@
       "initializer": {
         "locationInModule": {
           "filename": "lib/http-api.ts",
-          "line": 340
+          "line": 347
         },
         "parameters": [
           {
@@ -15564,7 +15564,7 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 334
+        "line": 341
       },
       "name": "AppTheoryHttpApi",
       "properties": [
@@ -15572,7 +15572,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 335
+            "line": 342
           },
           "name": "api",
           "type": {
@@ -15583,7 +15583,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 336
+            "line": 343
           },
           "name": "stage",
           "type": {
@@ -15594,7 +15594,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 337
+            "line": 344
           },
           "name": "accessLogGroup",
           "optional": true,
@@ -15606,7 +15606,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 338
+            "line": 345
           },
           "name": "domain",
           "optional": true,
@@ -15624,7 +15624,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 21
+        "line": 22
       },
       "name": "AppTheoryHttpApiCorsOptions",
       "properties": [
@@ -15637,7 +15637,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 58
+            "line": 59
           },
           "name": "allowCredentials",
           "optional": true,
@@ -15654,7 +15654,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 46
+            "line": 47
           },
           "name": "allowHeaders",
           "optional": true,
@@ -15677,7 +15677,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 40
+            "line": 41
           },
           "name": "allowMethods",
           "optional": true,
@@ -15699,7 +15699,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 26
+            "line": 27
           },
           "name": "allowOrigins",
           "optional": true,
@@ -15721,7 +15721,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 52
+            "line": 53
           },
           "name": "exposeHeaders",
           "optional": true,
@@ -15743,7 +15743,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 64
+            "line": 65
           },
           "name": "maxAge",
           "optional": true,
@@ -15761,7 +15761,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 67
+        "line": 68
       },
       "name": "AppTheoryHttpApiDomainOptions",
       "properties": [
@@ -15773,7 +15773,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 71
+            "line": 72
           },
           "name": "domainName",
           "type": {
@@ -15789,7 +15789,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 95
+            "line": 96
           },
           "name": "apiMappingKey",
           "optional": true,
@@ -15806,7 +15806,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 77
+            "line": 78
           },
           "name": "certificate",
           "optional": true,
@@ -15823,7 +15823,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 83
+            "line": 84
           },
           "name": "certificateArn",
           "optional": true,
@@ -15840,7 +15840,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 107
+            "line": 108
           },
           "name": "createCname",
           "optional": true,
@@ -15857,7 +15857,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 89
+            "line": 90
           },
           "name": "hostedZone",
           "optional": true,
@@ -15874,7 +15874,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 119
+            "line": 120
           },
           "name": "mutualTlsAuthentication",
           "optional": true,
@@ -15891,7 +15891,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 113
+            "line": 114
           },
           "name": "recordTtl",
           "optional": true,
@@ -15908,7 +15908,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 125
+            "line": 126
           },
           "name": "securityPolicy",
           "optional": true,
@@ -15926,7 +15926,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 101
+            "line": 102
           },
           "name": "stage",
           "optional": true,
@@ -15944,7 +15944,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 217
+        "line": 224
       },
       "name": "AppTheoryHttpApiProps",
       "properties": [
@@ -15953,7 +15953,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 218
+            "line": 225
           },
           "name": "handler",
           "type": {
@@ -15965,7 +15965,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 219
+            "line": 226
           },
           "name": "apiName",
           "optional": true,
@@ -15983,7 +15983,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 260
+            "line": 267
           },
           "name": "cors",
           "optional": true,
@@ -16010,7 +16010,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 313
+            "line": 320
           },
           "name": "domain",
           "optional": true,
@@ -16028,7 +16028,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 240
+            "line": 247
           },
           "name": "logicalName",
           "optional": true,
@@ -16046,7 +16046,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 232
+            "line": 239
           },
           "name": "namingContext",
           "optional": true,
@@ -16064,7 +16064,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 287
+            "line": 294
           },
           "name": "routes",
           "optional": true,
@@ -16087,7 +16087,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 300
+            "line": 307
           },
           "name": "routeSettings",
           "optional": true,
@@ -16110,7 +16110,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 254
+            "line": 261
           },
           "name": "scopePermissionToRoute",
           "optional": true,
@@ -16127,7 +16127,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 319
+            "line": 326
           },
           "name": "stage",
           "optional": true,
@@ -16147,7 +16147,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 331
+            "line": 338
           },
           "name": "waf",
           "optional": true,
@@ -16176,7 +16176,7 @@
       "kind": "enum",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 175
+        "line": 182
       },
       "members": [
         {
@@ -16207,7 +16207,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 192
+        "line": 199
       },
       "name": "AppTheoryHttpApiRouteOptions",
       "properties": [
@@ -16219,7 +16219,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 196
+            "line": 203
           },
           "name": "methods",
           "type": {
@@ -16240,7 +16240,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 194
+            "line": 201
           },
           "name": "path",
           "type": {
@@ -16257,7 +16257,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 206
+            "line": 213
           },
           "name": "authorizer",
           "optional": true,
@@ -16278,7 +16278,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 210
+        "line": 217
       },
       "name": "AppTheoryHttpApiRouteThrottling",
       "properties": [
@@ -16291,7 +16291,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 214
+            "line": 221
           },
           "name": "burstLimit",
           "optional": true,
@@ -16308,7 +16308,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 212
+            "line": 219
           },
           "name": "rateLimit",
           "optional": true,
@@ -16326,7 +16326,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 128
+        "line": 129
       },
       "name": "AppTheoryHttpApiStageOptions",
       "properties": [
@@ -16340,7 +16340,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 152
+            "line": 153
           },
           "name": "accessLogFormat",
           "optional": true,
@@ -16357,7 +16357,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 139
+            "line": 140
           },
           "name": "accessLogging",
           "optional": true,
@@ -16383,7 +16383,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 145
+            "line": 146
           },
           "name": "accessLogRetention",
           "optional": true,
@@ -16400,7 +16400,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 133
+            "line": 134
           },
           "name": "stageName",
           "optional": true,
@@ -16412,12 +16412,13 @@
           "abstract": true,
           "docs": {
             "default": "undefined",
-            "summary": "Throttling burst limit."
+            "remarks": "The throttle is a property of the stage the stack already has, so enabling,\nchanging or removing it updates that stage in place and never replaces it.",
+            "summary": "Throttling burst limit, applied to the stage's `DefaultRouteSettings`."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 164
+            "line": 171
           },
           "name": "throttlingBurstLimit",
           "optional": true,
@@ -16429,12 +16430,13 @@
           "abstract": true,
           "docs": {
             "default": "undefined",
-            "summary": "Throttling rate limit."
+            "remarks": "The throttle is a property of the stage the stack already has, so enabling,\nchanging or removing it updates that stage in place and never replaces it.",
+            "summary": "Throttling rate limit, applied to the stage's `DefaultRouteSettings`."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 158
+            "line": 162
           },
           "name": "throttlingRateLimit",
           "optional": true,
@@ -16459,7 +16461,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 172
+        "line": 179
       },
       "name": "AppTheoryHttpApiWafOptions",
       "symbolId": "lib/http-api:AppTheoryHttpApiWafOptions"
@@ -16475,7 +16477,7 @@
       "initializer": {
         "locationInModule": {
           "filename": "lib/http-ingestion-endpoint.ts",
-          "line": 188
+          "line": 196
         },
         "parameters": [
           {
@@ -16501,7 +16503,7 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/http-ingestion-endpoint.ts",
-        "line": 178
+        "line": 186
       },
       "name": "AppTheoryHttpIngestionEndpoint",
       "properties": [
@@ -16509,7 +16511,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 179
+            "line": 187
           },
           "name": "api",
           "type": {
@@ -16520,7 +16522,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 181
+            "line": 189
           },
           "name": "endpoint",
           "type": {
@@ -16531,7 +16533,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 180
+            "line": 188
           },
           "name": "routeAuthorizer",
           "type": {
@@ -16542,7 +16544,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 182
+            "line": 190
           },
           "name": "stage",
           "type": {
@@ -16553,7 +16555,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 183
+            "line": 191
           },
           "name": "accessLogGroup",
           "optional": true,
@@ -16565,7 +16567,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 185
+            "line": 193
           },
           "name": "apiMapping",
           "optional": true,
@@ -16577,7 +16579,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 186
+            "line": 194
           },
           "name": "cnameRecord",
           "optional": true,
@@ -16589,7 +16591,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 184
+            "line": 192
           },
           "name": "domainName",
           "optional": true,
@@ -16607,7 +16609,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/http-ingestion-endpoint.ts",
-        "line": 15
+        "line": 16
       },
       "name": "AppTheoryHttpIngestionEndpointDomainOptions",
       "properties": [
@@ -16619,7 +16621,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 19
+            "line": 20
           },
           "name": "domainName",
           "type": {
@@ -16635,7 +16637,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 44
+            "line": 45
           },
           "name": "basePath",
           "optional": true,
@@ -16652,7 +16654,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 25
+            "line": 26
           },
           "name": "certificate",
           "optional": true,
@@ -16669,7 +16671,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 31
+            "line": 32
           },
           "name": "certificateArn",
           "optional": true,
@@ -16687,7 +16689,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 38
+            "line": 39
           },
           "name": "hostedZone",
           "optional": true,
@@ -16705,7 +16707,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 55
+            "line": 56
           },
           "name": "securityPolicy",
           "optional": true,
@@ -16723,7 +16725,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/http-ingestion-endpoint.ts",
-        "line": 91
+        "line": 99
       },
       "name": "AppTheoryHttpIngestionEndpointProps",
       "properties": [
@@ -16735,7 +16737,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 115
+            "line": 123
           },
           "name": "authorizer",
           "type": {
@@ -16750,7 +16752,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 95
+            "line": 103
           },
           "name": "handler",
           "type": {
@@ -16766,7 +16768,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 121
+            "line": 129
           },
           "name": "apiName",
           "optional": true,
@@ -16784,7 +16786,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 147
+            "line": 155
           },
           "name": "authorizerCacheTtl",
           "optional": true,
@@ -16802,7 +16804,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 134
+            "line": 142
           },
           "name": "authorizerHeaderName",
           "optional": true,
@@ -16819,7 +16821,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 140
+            "line": 148
           },
           "name": "authorizerName",
           "optional": true,
@@ -16836,7 +16838,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 153
+            "line": 161
           },
           "name": "domain",
           "optional": true,
@@ -16853,7 +16855,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 127
+            "line": 135
           },
           "name": "endpointPath",
           "optional": true,
@@ -16871,7 +16873,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 169
+            "line": 177
           },
           "name": "namingContext",
           "optional": true,
@@ -16889,7 +16891,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 110
+            "line": 118
           },
           "name": "scopePermissionToRoute",
           "optional": true,
@@ -16906,7 +16908,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 159
+            "line": 167
           },
           "name": "stage",
           "optional": true,
@@ -16924,7 +16926,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/http-ingestion-endpoint.ts",
-        "line": 58
+        "line": 59
       },
       "name": "AppTheoryHttpIngestionEndpointStageOptions",
       "properties": [
@@ -16937,7 +16939,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 69
+            "line": 70
           },
           "name": "accessLogging",
           "optional": true,
@@ -16955,7 +16957,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 76
+            "line": 77
           },
           "name": "accessLogRetention",
           "optional": true,
@@ -16972,7 +16974,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 63
+            "line": 64
           },
           "name": "stageName",
           "optional": true,
@@ -16984,12 +16986,13 @@
           "abstract": true,
           "docs": {
             "default": "undefined",
-            "summary": "Throttling burst limit for the stage."
+            "remarks": "The throttle is a property of the stage the stack already has, so enabling,\nchanging or removing it updates that stage in place and never replaces it.",
+            "summary": "Throttling burst limit, applied to the stage's `DefaultRouteSettings`."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 88
+            "line": 96
           },
           "name": "throttlingBurstLimit",
           "optional": true,
@@ -17001,12 +17004,13 @@
           "abstract": true,
           "docs": {
             "default": "undefined",
-            "summary": "Throttling rate limit (requests per second) for the stage."
+            "remarks": "The throttle is a property of the stage the stack already has, so enabling,\nchanging or removing it updates that stage in place and never replaces it.",
+            "summary": "Throttling rate limit (requests per second), applied to the stage's `DefaultRouteSettings`."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-ingestion-endpoint.ts",
-            "line": 82
+            "line": 87
           },
           "name": "throttlingRateLimit",
           "optional": true,
@@ -23296,7 +23300,7 @@
       "initializer": {
         "locationInModule": {
           "filename": "lib/microvm-controller.ts",
-          "line": 384
+          "line": 392
         },
         "parameters": [
           {
@@ -23322,7 +23326,7 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/microvm-controller.ts",
-        "line": 346
+        "line": 354
       },
       "name": "AppTheoryMicrovmController",
       "properties": [
@@ -23333,7 +23337,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 350
+            "line": 358
           },
           "name": "api",
           "type": {
@@ -23347,7 +23351,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 365
+            "line": 373
           },
           "name": "controllerFunction",
           "type": {
@@ -23361,7 +23365,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 375
+            "line": 383
           },
           "name": "endpoint",
           "type": {
@@ -23375,7 +23379,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 360
+            "line": 368
           },
           "name": "routeAuthorizer",
           "type": {
@@ -23389,7 +23393,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 370
+            "line": 378
           },
           "name": "sessionTable",
           "type": {
@@ -23403,7 +23407,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 355
+            "line": 363
           },
           "name": "stage",
           "type": {
@@ -23417,7 +23421,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 380
+            "line": 388
           },
           "name": "accessLogGroup",
           "optional": true,
@@ -23442,7 +23446,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/microvm-controller.ts",
-        "line": 138
+        "line": 146
       },
       "name": "AppTheoryMicrovmControllerFunctionProps",
       "symbolId": "lib/microvm-controller:AppTheoryMicrovmControllerFunctionProps"
@@ -23457,7 +23461,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/microvm-controller.ts",
-        "line": 143
+        "line": 151
       },
       "name": "AppTheoryMicrovmControllerProps",
       "properties": [
@@ -23470,7 +23474,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 158
+            "line": 166
           },
           "name": "authorizer",
           "type": {
@@ -23486,7 +23490,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 150
+            "line": 158
           },
           "name": "controller",
           "type": {
@@ -23502,7 +23506,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 179
+            "line": 187
           },
           "name": "egressNetworkConnectors",
           "type": {
@@ -23523,7 +23527,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 172
+            "line": 180
           },
           "name": "ingressNetworkConnectors",
           "type": {
@@ -23543,7 +23547,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 163
+            "line": 171
           },
           "name": "microvmImage",
           "type": {
@@ -23559,7 +23563,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 188
+            "line": 196
           },
           "name": "shellIngressNetworkConnector",
           "type": {
@@ -23575,7 +23579,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 205
+            "line": 213
           },
           "name": "apiName",
           "optional": true,
@@ -23593,7 +23597,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 335
+            "line": 343
           },
           "name": "authorizerCacheTtl",
           "optional": true,
@@ -23610,7 +23614,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 319
+            "line": 327
           },
           "name": "authorizerHeaderName",
           "optional": true,
@@ -23627,7 +23631,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 326
+            "line": 334
           },
           "name": "authorizerName",
           "optional": true,
@@ -23644,7 +23648,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 284
+            "line": 292
           },
           "name": "enableSessionTablePointInTimeRecovery",
           "optional": true,
@@ -23662,7 +23666,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 198
+            "line": 206
           },
           "name": "executionRole",
           "optional": true,
@@ -23680,7 +23684,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 226
+            "line": 234
           },
           "name": "logicalName",
           "optional": true,
@@ -23698,7 +23702,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 218
+            "line": 226
           },
           "name": "namingContext",
           "optional": true,
@@ -23716,7 +23720,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 248
+            "line": 256
           },
           "name": "scopePermissionToRoute",
           "optional": true,
@@ -23733,7 +23737,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 262
+            "line": 270
           },
           "name": "sessionTableBillingMode",
           "optional": true,
@@ -23750,7 +23754,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 277
+            "line": 285
           },
           "name": "sessionTableDeletionProtection",
           "optional": true,
@@ -23767,7 +23771,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 291
+            "line": 299
           },
           "name": "sessionTableEncryption",
           "optional": true,
@@ -23784,7 +23788,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 298
+            "line": 306
           },
           "name": "sessionTableEncryptionKey",
           "optional": true,
@@ -23801,7 +23805,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 255
+            "line": 263
           },
           "name": "sessionTableName",
           "optional": true,
@@ -23818,7 +23822,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 305
+            "line": 313
           },
           "name": "sessionTableReadCapacity",
           "optional": true,
@@ -23835,7 +23839,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 269
+            "line": 277
           },
           "name": "sessionTableRemovalPolicy",
           "optional": true,
@@ -23852,7 +23856,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 312
+            "line": 320
           },
           "name": "sessionTableWriteCapacity",
           "optional": true,
@@ -23869,7 +23873,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 233
+            "line": 241
           },
           "name": "stage",
           "optional": true,
@@ -23890,7 +23894,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/microvm-controller.ts",
-        "line": 92
+        "line": 93
       },
       "name": "AppTheoryMicrovmControllerStageOptions",
       "properties": [
@@ -23903,7 +23907,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 105
+            "line": 106
           },
           "name": "accessLogging",
           "optional": true,
@@ -23921,7 +23925,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 113
+            "line": 114
           },
           "name": "accessLogRetention",
           "optional": true,
@@ -23938,7 +23942,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 98
+            "line": 99
           },
           "name": "stageName",
           "optional": true,
@@ -23950,12 +23954,13 @@
           "abstract": true,
           "docs": {
             "default": "undefined (no throttling)",
-            "summary": "Throttling burst limit for the stage."
+            "remarks": "The throttle is a property of the stage the stack already has, so enabling,\nchanging or removing it updates that stage in place and never replaces it.",
+            "summary": "Throttling burst limit, applied to the stage's `DefaultRouteSettings`."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 127
+            "line": 135
           },
           "name": "throttlingBurstLimit",
           "optional": true,
@@ -23967,12 +23972,13 @@
           "abstract": true,
           "docs": {
             "default": "undefined (no throttling)",
-            "summary": "Throttling rate limit (requests per second) for the stage."
+            "remarks": "The throttle is a property of the stage the stack already has, so enabling,\nchanging or removing it updates that stage in place and never replaces it.",
+            "summary": "Throttling rate limit (requests per second), applied to the stage's `DefaultRouteSettings`."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/microvm-controller.ts",
-            "line": 120
+            "line": 125
           },
           "name": "throttlingRateLimit",
           "optional": true,
@@ -37441,5 +37447,5 @@
     }
   },
   "version": "7.11.0",
-  "fingerprint": "L/Tpf2jCGFJCFR6RSptzTaQCGgkoia7uJd4cdQT0nTc="
+  "fingerprint": "fw7nFc7p9MNRlOKaD8GFE1z6l5cnWZJqDTOt7txqt7M="
 }

@@ -10,6 +10,7 @@ import { Construct } from "constructs";
 
 import { RECOMMENDED_HTTP_API_SECURITY_POLICY, secureDefaults } from "./private/secure-defaults";
 import { collapseRepeatedChar, trimRepeatedChar, trimRepeatedCharEnd } from "./private/string-utils";
+import { applyStageThrottle } from "./http-stage-throttling";
 import type { AppTheoryNamingContext } from "./naming-context";
 
 export interface AppTheoryHttpIngestionEndpointDomainOptions {
@@ -76,13 +77,20 @@ export interface AppTheoryHttpIngestionEndpointStageOptions {
   readonly accessLogRetention?: logs.RetentionDays;
 
   /**
-   * Throttling rate limit (requests per second) for the stage.
+   * Throttling rate limit (requests per second), applied to the stage's
+   * `DefaultRouteSettings`.
+   *
+   * The throttle is a property of the stage the stack already has, so enabling,
+   * changing or removing it updates that stage in place and never replaces it.
    * @default undefined
    */
   readonly throttlingRateLimit?: number;
 
   /**
-   * Throttling burst limit for the stage.
+   * Throttling burst limit, applied to the stage's `DefaultRouteSettings`.
+   *
+   * The throttle is a property of the stage the stack already has, so enabling,
+   * changing or removing it updates that stage in place and never replaces it.
    * @default undefined
    */
   readonly throttlingBurstLimit?: number;
@@ -193,10 +201,11 @@ export class AppTheoryHttpIngestionEndpoint extends Construct {
     const stageOpts = props.stage ?? {};
     const stageName = stageOpts.stageName ?? "$default";
 
-    const needsExplicitStage = stageName !== "$default"
-      || stageOpts.accessLogging
-      || stageOpts.throttlingRateLimit !== undefined
-      || stageOpts.throttlingBurstLimit !== undefined;
+    // A throttle does not need its own stage: it is written onto the stage the
+    // stack already has (applyStageThrottle), so enabling or changing it is an
+    // in-place property update rather than a replacement of the `$default`
+    // stage, which CloudFormation cannot delete (THE-3930).
+    const needsExplicitStage = stageName !== "$default" || stageOpts.accessLogging;
 
     this.api = new apigwv2.HttpApi(this, "Api", {
       apiName: props.apiName,
@@ -209,12 +218,6 @@ export class AppTheoryHttpIngestionEndpoint extends Construct {
         httpApi: this.api,
         stageName,
         autoDeploy: true,
-        throttle: (stageOpts.throttlingRateLimit !== undefined || stageOpts.throttlingBurstLimit !== undefined)
-          ? {
-              rateLimit: stageOpts.throttlingRateLimit,
-              burstLimit: stageOpts.throttlingBurstLimit,
-            }
-          : undefined,
       });
 
       if (stageOpts.accessLogging) {
@@ -247,6 +250,10 @@ export class AppTheoryHttpIngestionEndpoint extends Construct {
       throw new Error("AppTheoryHttpIngestionEndpoint: failed to create API stage");
     }
     this.stage = stage;
+    applyStageThrottle(stage, "AppTheoryHttpIngestionEndpoint", {
+      rateLimit: stageOpts.throttlingRateLimit,
+      burstLimit: stageOpts.throttlingBurstLimit,
+    });
 
     this.routeAuthorizer = new apigwv2Authorizers.HttpLambdaAuthorizer("Authorizer", props.authorizer, {
       authorizerName: props.authorizerName,

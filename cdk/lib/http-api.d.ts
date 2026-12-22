@@ -122,12 +122,18 @@ export interface AppTheoryHttpApiStageOptions {
      */
     readonly accessLogFormat?: string;
     /**
-     * Throttling rate limit.
+     * Throttling rate limit, applied to the stage's `DefaultRouteSettings`.
+     *
+     * The throttle is a property of the stage the stack already has, so enabling,
+     * changing or removing it updates that stage in place and never replaces it.
      * @default undefined
      */
     readonly throttlingRateLimit?: number;
     /**
-     * Throttling burst limit.
+     * Throttling burst limit, applied to the stage's `DefaultRouteSettings`.
+     *
+     * The throttle is a property of the stage the stack already has, so enabling,
+     * changing or removing it updates that stage in place and never replaces it.
      * @default undefined
      */
     readonly throttlingBurstLimit?: number;
