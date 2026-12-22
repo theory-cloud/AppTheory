@@ -10053,7 +10053,7 @@
   },
   "description": "AppTheory CDK constructs (TS-first jsii)",
   "homepage": "https://github.com/theory-cloud/AppTheory.git",
-  "jsiiVersion": "6.0.26 (build f23ad01)",
+  "jsiiVersion": "7.1.1 (build cbb52b7)",
   "license": "Apache-2.0",
   "metadata": {
     "jsii": {
@@ -25993,7 +25993,7 @@
         },
         {
           "docs": {
-            "remarks": "Synthesis refuses two different logical resources in one naming context that\nderive the same name in the same naming scope, and emits the derived-name\nartifact the name reservation index reserves. A construct declares every\nphysically named resource it creates; an application that names its own\nresource with `physicalName` declares it here once the resource exists, so\nthe artifact covers it too.\n\nA name AppTheory only wires for a resource another stack owns, such as\n`AppTheorySsrSite`'s ISR metadata table, takes no declaration here: that\nstack declares its own resource.\n\n A `log_group` type declares a log-source name (contract section 3): a log\ngroup takes no pin or generated entry.\n\nThe emitted derived-name artifact carries the hosted names of a hosted\ncontext verbatim, because every declaration composes through this context\n(contract section 11.4, r5). The artifact's `context.namespace` is the\ntenant namespace for a hosted deployment and `theorycloud` for a platform\napp, so the reader can tell the two apart; the wire schema is unchanged and\na platform app's artifact stays byte-identical.",
+            "remarks": "Synthesis refuses two different logical resources in one naming context that\nderive the same name in the same naming scope, and emits the derived-name\nartifact the name reservation index reserves. A construct declares every\nphysically named resource it creates; an application that names its own\nresource with `physicalName` declares it here once the resource exists, so\nthe artifact covers it too.\n\nA name AppTheory only wires for a resource another stack owns, such as\n`AppTheorySsrSite`'s ISR metadata table, takes no declaration here: that\nstack declares its own resource.\n\nA `log_group` type declares a log-source name (contract section 3): a log\ngroup takes no pin or generated entry.\n\nThe emitted derived-name artifact carries the hosted names of a hosted\ncontext verbatim, because every declaration composes through this context\n(contract section 11.4, r5). The artifact's `context.namespace` is the\ntenant namespace for a hosted deployment and `theorycloud` for a platform\napp, so the reader can tell the two apart; the wire schema is unchanged and\na platform app's artifact stays byte-identical.",
             "summary": "Declare the CloudFormation resource that carries one composed name (contract section 11.4)."
           },
           "locationInModule": {
@@ -30056,7 +30056,7 @@
       "base": "constructs.Construct",
       "docs": {
         "remarks": "This construct is designed for MCP Streamable HTTP (2025-06-18).",
-        "summary": "A Claude-first Remote MCP server construct that provisions: - API Gateway REST API v1 - Streaming-enabled Lambda proxy integrations for `/mcp` (POST/GET) using   Lambda response streaming (`/response-streaming-invocations`) - Optional DynamoDB tables for sessions, streams, and task runtime state."
+        "summary": "A Claude-first Remote MCP server construct that provisions: - API Gateway REST API v1 - Streaming-enabled Lambda proxy integrations for `/mcp` (POST/GET) using Lambda response streaming (`/response-streaming-invocations`) - Optional DynamoDB tables for sessions, streams, and task runtime state."
       },
       "fqn": "@theory-cloud/apptheory-cdk.AppTheoryRemoteMcpServer",
       "initializer": {
@@ -37448,5 +37448,5 @@
     }
   },
   "version": "7.11.0",
-  "fingerprint": "u4Q6mPK7K2zjU6fcdOKKf5K8osLXwNNcMwht+/B340s="
+  "fingerprint": "XspNf5hrJRjvTJL/gkABzaY/hh6ZtC4FuOtHx+zHzlc="
 }
