@@ -90,9 +90,14 @@ export interface AppTheoryProtectedPublicApiProps {
      * The `us-east-1` certificate the distribution presents to viewers, covering
      * `props.publicDomainNames`.
      *
-     * @default the construct creates one when the stack synthesizes for
-     * `us-east-1`; a stack in any other region must supply it, because a
-     * CloudFront viewer certificate lives in `us-east-1`
+     * A CloudFront viewer certificate lives in `us-east-1`, and this construct
+     * synthesizes for `us-east-1` only: a stack in any other region is refused at
+     * synthesis whether or not this prop is supplied, because the CLOUDFRONT-scope
+     * web ACL the distribution takes lives in `us-east-1` too. Supplying a
+     * certificate chooses the certificate; it does not make another region viable.
+     *
+     * @default the construct creates one and validates it by DNS in
+     * `props.publicHostedZone`, in the stack's own `us-east-1` region
      */
     readonly viewerCertificate?: acm.ICertificate;
     /**
@@ -105,18 +110,24 @@ export interface AppTheoryProtectedPublicApiProps {
      *
      * For `HTTP_API` any truthy value is refused at synthesis: an API Gateway v2
      * HTTP API stage is not a supported regional WAFv2 association target, so no
-     * code path of this construct can produce that association.
+     * code path of this construct can produce that association. Leaving it unset
+     * authors no regional ACL at all; the distribution's CLOUDFRONT-scope ACL is
+     * authored either way.
      *
-     * @default true
+     * @default - `REST_API` always authors the REGIONAL-scope ACL and its stage
+     * association, so `false` is refused; `HTTP_API` authors no regional ACL when
+     * the prop is unset, and any truthy value is refused
      */
     readonly regionalWaf?: boolean;
     /**
      * An existing CLOUDFRONT-scope web ACL ARN to attach to the distribution.
      *
-     * A REGIONAL-scope ARN is refused at synthesis: a CloudFront distribution
-     * takes a CLOUDFRONT-scope ACL. A consumer that supplies an ARN takes
-     * responsibility for its rule set, which is why supplying one is the
-     * consumer's explicit choice and not a default.
+     * The ARN must be a WAFv2 web ACL ARN of the CLOUDFRONT scope —
+     * `arn:<partition>:wafv2:us-east-1:<account>:global/webacl/<name>/<id>` — and
+     * every other value is refused at synthesis, a REGIONAL-scope ARN included: a
+     * CloudFront distribution takes a CLOUDFRONT-scope ACL. A consumer that
+     * supplies an ARN takes responsibility for its rule set, which is why
+     * supplying one is the consumer's explicit choice and not a default.
      *
      * @default the construct creates the CLOUDFRONT-scope ACL from the shipped
      * baseline

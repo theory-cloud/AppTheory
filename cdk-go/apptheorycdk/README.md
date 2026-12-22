@@ -165,8 +165,14 @@ new AppTheoryHttpApi(stack, "Api", { handler: fn, apiName: "my-api" });
   or remove a baseline rule, nor tighten the per-IP cap below the
   legitimate-journey budget (`APP_THEORY_PROTECTED_API_JOURNEY_BUDGET`: 2000
   requests per IP per five-minute window, the M2 edge ACL as built and observed).
-  A CloudFront viewer certificate lives in `us-east-1`, so a stack in any other
-  region must supply `viewerCertificate`.
+  A CloudFront distribution's CLOUDFRONT-scope web ACL and its viewer certificate
+  both live in `us-east-1`, so the construct is `us-east-1` only and refuses a
+  stack that synthesizes for any other region whether or not the consumer
+  supplied `viewerCertificate` or `edgeWebAclArn`. `props.edgeWebAclArn` is
+  parsed as a WAFv2 web ACL ARN — partition, service, region, account, scope and
+  resource — so a value that merely contains a scope word is refused with every
+  other non-ARN. The complete refusal enumeration is in
+  [`docs/README.md`](docs/README.md).
 * `AppTheoryObservability` alarms query the runtime EMF schema with CloudWatch
   Metrics Insights over dimensions `service`, `method`, `path`, `status`,
   `tenant_id`, and `error_code`; dashboards retain SEARCH widgets for

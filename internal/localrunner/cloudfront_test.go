@@ -451,3 +451,45 @@ func TestStartServersServesDistributionWithWebACL(t *testing.T) {
 		t.Fatalf("the evidence must state that every request passes: %+v", acl)
 	}
 }
+
+// A CDK construct writes the distribution's WebACLId as an intrinsic (Fn::GetAtt
+// on the ACL it created), so the templates a consumer actually synthesizes never
+// carry the ARN as a string. The evidence says the ARN was not resolved at
+// synthesis time rather than leaving a reader to assume it was, and it still
+// states the one disposition that holds whatever the ACL turns out to be: no WAF
+// rule is evaluated locally. ADV-1454-R0-F3 asked for that disposition to be
+// explicit, so it is a control.
+func TestSecurityReportStatesAnUnresolvedWebACLARN(t *testing.T) {
+	distribution := &localcloudfront.Distribution{
+		LogicalID:      "ProtectedDistribution",
+		WebACLAttached: true,
+		DefaultBehavior: &localcloudfront.Behavior{
+			PathPattern: "*",
+			EdgeLambdas: map[string]*localcloudfront.EdgeFunction{
+				"viewer-request": {EventType: "viewer-request", Version: "V", Function: "F"},
+			},
+		},
+	}
+	security := distributionSecurityReport(distribution)
+	acl, ok := security["webAcl"].(map[string]any)
+	if !ok {
+		t.Fatalf("the evidence carries no webAcl statement: %+v", security)
+	}
+	if acl["emulated"] != false {
+		t.Fatalf("the evidence must state that WAF is not emulated: %+v", acl)
+	}
+	if acl["arnResolved"] != false {
+		t.Fatalf("an intrinsic web ACL ARN must be reported unresolved: %+v", acl)
+	}
+	if _, named := acl["arn"]; named {
+		t.Fatalf("an unresolved ARN must not be reported as a name: %+v", acl)
+	}
+	effect, hasEffect := acl["effect"].(string)
+	if !hasEffect || !strings.Contains(effect, "every request passes") {
+		t.Fatalf("the evidence must state that every request passes: %+v", acl)
+	}
+	note, hasNote := acl["note"].(string)
+	if !hasNote || !strings.Contains(note, "intrinsic") || !strings.Contains(note, "no WAF rule is evaluated locally") {
+		t.Fatalf("the evidence must say why the ARN is unresolved and that no rule is evaluated: %+v", acl)
+	}
+}

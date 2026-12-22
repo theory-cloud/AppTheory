@@ -2066,7 +2066,11 @@ gateway emulates no rule, so every request passes. The distribution is served
 at its own `http://127.0.0.1:<port>` URL, the plan prints the classification
 beside it — `not emulated: distribution: WebACLId (WAF is not emulated: … every
 request passes the local gateway)` — and `session describe` reports the ACL
-under the distribution's `security.webAcl` with `emulated: false`. A passing
+under the distribution's `security.webAcl` with `emulated: false`. When the
+template writes `WebACLId` as an intrinsic — the shape a CDK construct
+synthesizes, since it writes `Fn::GetAtt` on the ACL it created — no ARN is
+known at synthesis time, and the evidence says so with `arnResolved: false` and
+a `note` naming that reason rather than passing over it. A passing
 request in a lane is therefore not evidence that a WAF rule allowed it, and a
 distribution whose origin path is protected by a construct like
 `AppTheoryProtectedPublicApi` is exercised end to end. Distributions that use a

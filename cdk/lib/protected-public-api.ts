@@ -125,9 +125,14 @@ export interface AppTheoryProtectedPublicApiProps {
    * The `us-east-1` certificate the distribution presents to viewers, covering
    * `props.publicDomainNames`.
    *
-   * @default the construct creates one when the stack synthesizes for
-   * `us-east-1`; a stack in any other region must supply it, because a
-   * CloudFront viewer certificate lives in `us-east-1`
+   * A CloudFront viewer certificate lives in `us-east-1`, and this construct
+   * synthesizes for `us-east-1` only: a stack in any other region is refused at
+   * synthesis whether or not this prop is supplied, because the CLOUDFRONT-scope
+   * web ACL the distribution takes lives in `us-east-1` too. Supplying a
+   * certificate chooses the certificate; it does not make another region viable.
+   *
+   * @default the construct creates one and validates it by DNS in
+   * `props.publicHostedZone`, in the stack's own `us-east-1` region
    */
   readonly viewerCertificate?: acm.ICertificate;
 
@@ -141,19 +146,25 @@ export interface AppTheoryProtectedPublicApiProps {
    *
    * For `HTTP_API` any truthy value is refused at synthesis: an API Gateway v2
    * HTTP API stage is not a supported regional WAFv2 association target, so no
-   * code path of this construct can produce that association.
+   * code path of this construct can produce that association. Leaving it unset
+   * authors no regional ACL at all; the distribution's CLOUDFRONT-scope ACL is
+   * authored either way.
    *
-   * @default true
+   * @default - `REST_API` always authors the REGIONAL-scope ACL and its stage
+   * association, so `false` is refused; `HTTP_API` authors no regional ACL when
+   * the prop is unset, and any truthy value is refused
    */
   readonly regionalWaf?: boolean;
 
   /**
    * An existing CLOUDFRONT-scope web ACL ARN to attach to the distribution.
    *
-   * A REGIONAL-scope ARN is refused at synthesis: a CloudFront distribution
-   * takes a CLOUDFRONT-scope ACL. A consumer that supplies an ARN takes
-   * responsibility for its rule set, which is why supplying one is the
-   * consumer's explicit choice and not a default.
+   * The ARN must be a WAFv2 web ACL ARN of the CLOUDFRONT scope —
+   * `arn:<partition>:wafv2:us-east-1:<account>:global/webacl/<name>/<id>` — and
+   * every other value is refused at synthesis, a REGIONAL-scope ARN included: a
+   * CloudFront distribution takes a CLOUDFRONT-scope ACL. A consumer that
+   * supplies an ARN takes responsibility for its rule set, which is why
+   * supplying one is the consumer's explicit choice and not a default.
    *
    * @default the construct creates the CLOUDFRONT-scope ACL from the shipped
    * baseline
@@ -321,6 +332,12 @@ export class AppTheoryProtectedPublicApi extends Construct {
       refuseRegionalEdgeWebAclArn(props.edgeWebAclArn, originDomainName);
     }
 
+    // The construct is us-east-1 only, and says so before it authors anything:
+    // the refusal is the same whether or not the consumer supplied a viewer
+    // certificate or an edge ARN, which is what makes the message true in every
+    // configuration.
+    requireUsEastOne(this, originDomainName);
+
     const namePrefix = String(props.namePrefix ?? "apptheory-protected-public-api").trim() || "apptheory-protected-public-api";
     const metricPrefix = sanitizeWafMetricName(namePrefix);
 
@@ -432,8 +449,6 @@ export class AppTheoryProtectedPublicApi extends Construct {
       });
     }
 
-    requireCloudFrontScopeRegion(this, "the edge web ACL");
-
     const distribution = new cloudfront.Distribution(this, "Distribution", {
       comment: props.comment ?? `AppTheory protected public API ${publicDomainNames[0]}`,
       defaultBehavior: {
@@ -535,6 +550,14 @@ function requirePublicDomainNames(input: string[], originDomainName: string): st
   return names;
 }
 
+// The shape of a WAFv2 web ACL ARN, group by group: the partition, the service,
+// the region, the account and the resource — whose first segment is the ACL's
+// scope. Anchored at both ends and matched as a whole, so a value that merely
+// contains a scope word somewhere in its name, path or account cannot pass for an
+// ARN of that scope.
+const WAFV2_WEB_ACL_ARN =
+  /^arn:(aws|aws-cn|aws-us-gov):wafv2:([a-z0-9-]+):(\d{12}):(global|regional)\/webacl\/([A-Za-z0-9_-]+)\/([0-9A-Za-z-]+)$/;
+
 function refuseRegionalEdgeWebAclArn(arn: string, originDomainName: string): void {
   const value = String(arn ?? "").trim();
   if (!value) {
@@ -542,29 +565,34 @@ function refuseRegionalEdgeWebAclArn(arn: string, originDomainName: string): voi
       `AppTheoryProtectedPublicApi refuses an empty props.edgeWebAclArn (${originDomainName}): omit the prop to have the construct create the CLOUDFRONT-scope ACL`,
     );
   }
-  if (/:regional\/webacl\//i.test(value) || /\/regional\//.test(value)) {
+  const parsed = WAFV2_WEB_ACL_ARN.exec(value);
+  if (parsed === null) {
+    throw new Error(
+      `AppTheoryProtectedPublicApi refuses props.edgeWebAclArn = '${value}' (${originDomainName}): it is not a WAFv2 web ACL ARN, and a CloudFront distribution's web ACL is one — arn:<partition>:wafv2:us-east-1:<account>:global/webacl/<name>/<id> (rule 3)`,
+    );
+  }
+  const region = parsed[2];
+  const scope = parsed[4];
+  if (scope !== "global") {
     throw new Error(
       `AppTheoryProtectedPublicApi refuses props.edgeWebAclArn = '${value}' (${originDomainName}): it is a REGIONAL-scope web ACL, and a CloudFront distribution takes a CLOUDFRONT-scope one (rule 3)`,
     );
   }
-  if (!/:global\/webacl\//i.test(value)) {
+  if (region !== "us-east-1") {
     throw new Error(
-      `AppTheoryProtectedPublicApi refuses props.edgeWebAclArn = '${value}' (${originDomainName}): a CloudFront distribution's web ACL ARN carries the CLOUDFRONT-scope '/global/webacl/' segment (rule 3)`,
+      `AppTheoryProtectedPublicApi refuses props.edgeWebAclArn = '${value}' (${originDomainName}): a CLOUDFRONT-scope web ACL ARN names the us-east-1 region the ACL lives in, and this ARN names ${region} (rule 3)`,
     );
   }
 }
 
+// The region is settled before this runs: requireUsEastOne refuses any stack that
+// synthesizes for a region other than us-east-1, so a certificate authored here
+// is always one the distribution can present.
 function createViewerCertificate(
   scope: Construct,
   publicDomainNames: string[],
   zone: route53.IHostedZone,
 ): acm.ICertificate {
-  const region = Stack.of(scope).region;
-  if (!Token.isUnresolved(region) && String(region) !== "us-east-1") {
-    throw new Error(
-      `AppTheoryProtectedPublicApi requires props.viewerCertificate: this stack synthesizes for ${String(region)}, and a CloudFront viewer certificate lives in us-east-1`,
-    );
-  }
   return new AppTheoryCertificate(scope, "ViewerCertificate", {
     domainName: publicDomainNames[0],
     subjectAlternativeNames: publicDomainNames.length > 1 ? publicDomainNames.slice(1) : undefined,
@@ -572,12 +600,19 @@ function createViewerCertificate(
   }).certificate;
 }
 
-function requireCloudFrontScopeRegion(scope: Construct, label: string): void {
+// A CloudFront distribution's CLOUDFRONT-scope web ACL and its viewer certificate
+// both live in us-east-1, and this construct authors the distribution, so the
+// whole construct is us-east-1 only. The refusal is stated once, with the reason
+// and the region, and it holds whatever the consumer supplied: an earlier message
+// claimed the construct "requires props.viewerCertificate" for a stack the
+// construct refuses anyway, and another named the edge ACL as the thing that had
+// to be authored in us-east-1 when the consumer had supplied an ARN instead.
+function requireUsEastOne(scope: Construct, originDomainName: string): void {
   const region = Stack.of(scope).region;
   if (Token.isUnresolved(region)) return;
   if (String(region) !== "us-east-1") {
     throw new Error(
-      `AppTheoryProtectedPublicApi requires ${label} to be authored in us-east-1: a CLOUDFRONT-scope web ACL lives in us-east-1, and this stack synthesizes for ${String(region)}`,
+      `AppTheoryProtectedPublicApi refuses a stack that synthesizes for ${String(region)} (${originDomainName}): the construct is us-east-1 only, because a CloudFront distribution's CLOUDFRONT-scope web ACL and its viewer certificate both live in us-east-1. Supplying props.viewerCertificate or props.edgeWebAclArn does not change that — deploy the stack in us-east-1`,
     );
   }
 }

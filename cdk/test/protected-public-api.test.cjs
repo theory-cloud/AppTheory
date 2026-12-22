@@ -470,9 +470,66 @@ test("creates a regional origin certificate and a us-east-1 viewer certificate w
   assert.deepEqual(names, [PUBLIC_DOMAIN, ORIGIN_DOMAIN].sort());
 });
 
-test("requires a viewer certificate outside us-east-1", () => {
-  assert.throws(
-    () => synthHttp({ viewerCertificate: undefined }, { env: { account: "111111111111", region: "eu-west-1" } }),
-    /a CloudFront viewer certificate lives in us-east-1/,
+// The construct is us-east-1 only, and says so. Supplying a viewer certificate
+// (or an edge web ACL ARN) does not make another region viable, so the refusal is
+// the same in all three configurations, and the message says exactly that instead
+// of claiming the missing certificate is what blocks the stack.
+test("refuses a stack outside us-east-1, whether or not a viewer certificate is supplied", () => {
+  const euWest = { env: { account: "111111111111", region: "eu-west-1" } };
+  const cases = [
+    { label: "no viewer certificate", props: { viewerCertificate: undefined } },
+    { label: "with a viewer certificate", props: {} },
+    {
+      label: "with a viewer certificate and an edge web ACL ARN",
+      props: {
+        edgeWebAclArn:
+          "arn:aws:wafv2:us-east-1:111111111111:global/webacl/existing/11111111-2222-3333-4444-555555555555",
+      },
+    },
+  ];
+  for (const { label, props } of cases) {
+    assert.throws(
+      () => synthHttp(props, euWest),
+      (error) => {
+        assert.match(error.message, /refuses a stack that synthesizes for eu-west-1 \(api-origin\.example\.com\)/, label);
+        assert.match(error.message, /the construct is us-east-1 only/, label);
+        assert.match(error.message, /Supplying props\.viewerCertificate or props\.edgeWebAclArn does not change that/, label);
+        assert.doesNotMatch(error.message, /requires props\.viewerCertificate/, label);
+        return true;
+      },
+    );
+  }
+});
+
+// The edge web ACL ARN is parsed, not substring-matched: a value that carries a
+// scope word in its name, path or account segment is refused like any other
+// non-ARN, and only a real CLOUDFRONT-scope web ACL ARN in us-east-1 is accepted.
+test("refuses edge web ACL values that only look like a CLOUDFRONT-scope ARN", () => {
+  const lookalikes = [
+    ["a scope word in the name, not an ARN", "global/webacl/global/example"],
+    ["an ARN that merely embeds the scope path", "evil:global/webacl/example/0123456789abcdef"],
+    ["an ARN with the scope segment in the account", "arn:aws:wafv2:us-east-1:global/webacl:0123456789abcdef"],
+    ["a REGIONAL-scope ARN", "arn:aws:wafv2:us-east-1:111111111111:regional/webacl/example/0123456789abcdef"],
+    ["a CLOUDFRONT-scope ARN outside us-east-1", "arn:aws:wafv2:eu-west-1:111111111111:global/webacl/example/0123456789abcdef"],
+    ["a non-wafv2 service ARN", "arn:aws:cloudfront:us-east-1:111111111111:global/webacl/example/0123456789abcdef"],
+    ["a trailing segment after the id", "arn:aws:wafv2:us-east-1:111111111111:global/webacl/example/0123456789abcdef/extra"],
+  ];
+  for (const [label, arn] of lookalikes) {
+    assert.throws(
+      () => synthHttp({ edgeWebAclArn: arn }),
+      (error) => {
+        assert.match(error.message, /refuses props\.edgeWebAclArn/, label);
+        return true;
+      },
+      label,
+    );
+  }
+  // And the real shape is accepted: the distribution carries the supplied ARN.
+  const { json } = synthHttp({
+    edgeWebAclArn: "arn:aws:wafv2:us-east-1:111111111111:global/webacl/existing/11111111-2222-3333-4444-555555555555",
+  });
+  assert.equal(
+    distributionConfig(json).WebACLId,
+    "arn:aws:wafv2:us-east-1:111111111111:global/webacl/existing/11111111-2222-3333-4444-555555555555",
   );
 });
