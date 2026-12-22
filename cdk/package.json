@@ -31,10 +31,10 @@
     "@types/node": "26.6.12",
     "aws-cdk-lib": "2.279.0",
     "constructs": "10.8.1",
-    "jsii": "6.0.26",
-    "jsii-pacmak": "1.143.0",
-    "jsii-rosetta": "6.0.29",
-    "typescript": "7.0.2"
+    "jsii": "7.1.1",
+    "jsii-pacmak": "1.144.0",
+    "jsii-rosetta": "7.1.1",
+    "typescript": "7.1.2"
   },
   "overrides": {
     "ajv": "8.18.0",
