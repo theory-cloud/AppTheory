@@ -17,6 +17,28 @@ or deprecation posture must add or update a section here before the release is p
 
 ### Unreleased
 
+- **The CORS preflight answer is the declared method set, never an echo — and it fails
+  closed when the stage names no method.** `CORSConfig` gains `AllowMethods`
+  (`allowMethods` / `allow_methods`) in all three runtimes. A preflight (`OPTIONS` with
+  `Access-Control-Request-Method`) is answered `204` with `Access-Control-Allow-Methods`
+  set to exactly the declared methods; the runtime no longer reads
+  `Access-Control-Request-Method` to build the answer, so an undeclared method is not
+  admitted.
+
+  - **Action for every consumer that relies on preflight handling:** declare `AllowMethods`
+    / `allowMethods` / `allow_methods` with the methods you serve.
+  - **What changed:** at v7.11.0 an unconfigured method set echoed whatever the caller asked
+    for, so a preflight for `DELETE` answered `Access-Control-Allow-Methods: DELETE` on a
+    service that serves only `GET`. An omitted and an explicit empty set now behave
+    identically: the preflight answers `204` with **no** `Access-Control-Allow-Methods`
+    header, which allows no method at all. There is no "allow whatever the browser asks" mode.
+  - **Cache safety:** the answer no longer depends on `Access-Control-Request-Method`, so
+    `Vary: Origin` alone is sufficient and that header is not added to `Vary`.
+  - **Deployment half:** `AppTheoryHttpApi` and `AppTheoryRestApiRouter` already take an
+    exact `cors.allowMethods` set with a documented default; both now refuse an explicitly
+    empty set at synthesis time, so the gateway cannot be deployed with a method set that
+    admits nothing. Declare the same set in both halves.
+
 - **The examples harness sizes its worker pool from admission, and every row's stack
   declares what it reserves.** Nothing published changes: this is the local runner
   and the local examples harness, no runtime API, import path or deployed resource

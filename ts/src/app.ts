@@ -144,6 +144,18 @@ export interface CORSConfig {
   allowedOrigins?: string[];
   allowCredentials?: boolean;
   allowHeaders?: string[];
+  /**
+   * The exact set of HTTP methods the preflight answer declares in
+   * Access-Control-Allow-Methods.
+   *
+   * The runtime never echoes Access-Control-Request-Method: the preflight
+   * answer is the declared set, so a method the stage did not name is not
+   * admitted. It fails closed when no method is declared — an omitted and an
+   * explicit empty set behave identically and answer no method at all (no
+   * Access-Control-Allow-Methods header), rather than falling back to an echo
+   * of whatever the caller asked for.
+   */
+  allowMethods?: string[];
 }
 
 /** Per-route registration options. */
@@ -287,6 +299,7 @@ type NormalizedCORSConfig = {
   allowedOrigins: string[] | null;
   allowCredentials: boolean;
   allowHeaders: string[] | null;
+  allowMethods: string[] | null;
 };
 
 type WebSocketRoute = { routeKey: string; handler: Handler };
@@ -1297,13 +1310,16 @@ export class App {
     };
 
     if (isCorsPreflight(method, preHeaders)) {
-      const allow = firstHeaderValue(
-        preHeaders,
-        "access-control-request-method",
-      );
+      // The preflight answer is the stage's declared method set. It is
+      // cache-safe — independent of Access-Control-Request-Method — so
+      // `vary: origin` alone is sufficient and the requested method is never
+      // echoed. A stage that declares no method answers no method.
+      const allowMethods = corsAllowMethodsValue(this._cors);
       const resp = normalizeResponse({
         status: 204,
-        headers: { "access-control-allow-methods": [allow] },
+        headers: allowMethods
+          ? { "access-control-allow-methods": [allowMethods] }
+          : {},
         cookies: [],
         body: Buffer.alloc(0),
         isBase64: false,
@@ -2893,7 +2909,26 @@ function normalizeCorsConfig(
     }
   }
 
-  return { allowedOrigins, allowCredentials, allowHeaders };
+  let allowMethods: string[] | null = null;
+  if (cors && typeof cors === "object" && "allowMethods" in cors) {
+    const raw = (cors as { allowMethods?: unknown }).allowMethods;
+    if (Array.isArray(raw)) {
+      const normalized: string[] = [];
+      const seen = new Set<string>();
+      for (const method of raw) {
+        const normalizedMethod = String(method ?? "")
+          .trim()
+          .toUpperCase();
+        if (!normalizedMethod) continue;
+        if (seen.has(normalizedMethod)) continue;
+        seen.add(normalizedMethod);
+        normalized.push(normalizedMethod);
+      }
+      allowMethods = normalized;
+    }
+  }
+
+  return { allowedOrigins, allowCredentials, allowHeaders, allowMethods };
 }
 
 function corsOriginAllowed(
@@ -2911,6 +2946,17 @@ function corsOriginAllowed(
     return false;
   }
   return allowed.some((entry) => entry === "*" || entry === originValue);
+}
+
+/**
+ * Returns the exact declared method set for the preflight answer, or "" when the
+ * stage declared no method. It never consults the requested method: an
+ * undeclared method is not admitted.
+ */
+function corsAllowMethodsValue(cors: NormalizedCORSConfig): string {
+  const methods = Array.isArray(cors.allowMethods) ? cors.allowMethods : [];
+  if (methods.length === 0) return "";
+  return methods.join(", ");
 }
 
 function corsAllowHeadersValue(cors: NormalizedCORSConfig): string {

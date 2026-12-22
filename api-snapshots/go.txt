@@ -2173,6 +2173,8 @@ type CORSConfig struct {
 	AllowedOrigins   []string
 	AllowCredentials bool
 	AllowHeaders     []string
+
+	AllowMethods []string
 }
 
 type Clock interface {

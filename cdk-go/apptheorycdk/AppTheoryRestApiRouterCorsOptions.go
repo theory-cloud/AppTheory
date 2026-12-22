@@ -14,7 +14,13 @@ type AppTheoryRestApiRouterCorsOptions struct {
 	// Default: ['Content-Type', 'Authorization', 'X-Amz-Date', 'X-Api-Key', 'X-Amz-Security-Token'].
 	//
 	AllowHeaders *[]*string `field:"optional" json:"allowHeaders" yaml:"allowHeaders"`
-	// Allowed HTTP methods.
+	// Allowed HTTP methods: the exact set the router's CORS preflight answer declares in `Access-Control-Allow-Methods`.
+	//
+	// The set is exact, never a reflection of what the browser asked for, and it
+	// mirrors the runtime's own `CORSConfig.AllowMethods` rule — declare the same
+	// set in both halves. Methods are upper-cased and de-duplicated; omitting the
+	// prop uses the documented default, and an explicitly empty set (or one that
+	// normalizes to nothing) fails synthesis instead of deploying.
 	// Default: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH', 'HEAD'].
 	//
 	AllowMethods *[]*string `field:"optional" json:"allowMethods" yaml:"allowMethods"`

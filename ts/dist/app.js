@@ -728,10 +728,16 @@ export class App {
             return out;
         };
         if (isCorsPreflight(method, preHeaders)) {
-            const allow = firstHeaderValue(preHeaders, "access-control-request-method");
+            // The preflight answer is the stage's declared method set. It is
+            // cache-safe — independent of Access-Control-Request-Method — so
+            // `vary: origin` alone is sufficient and the requested method is never
+            // echoed. A stage that declares no method answers no method.
+            const allowMethods = corsAllowMethodsValue(this._cors);
             const resp = normalizeResponse({
                 status: 204,
-                headers: { "access-control-allow-methods": [allow] },
+                headers: allowMethods
+                    ? { "access-control-allow-methods": [allowMethods] }
+                    : {},
                 cookies: [],
                 body: Buffer.alloc(0),
                 isBase64: false,
@@ -1829,7 +1835,27 @@ function normalizeCorsConfig(cors) {
             allowHeaders = normalized;
         }
     }
-    return { allowedOrigins, allowCredentials, allowHeaders };
+    let allowMethods = null;
+    if (cors && typeof cors === "object" && "allowMethods" in cors) {
+        const raw = cors.allowMethods;
+        if (Array.isArray(raw)) {
+            const normalized = [];
+            const seen = new Set();
+            for (const method of raw) {
+                const normalizedMethod = String(method ?? "")
+                    .trim()
+                    .toUpperCase();
+                if (!normalizedMethod)
+                    continue;
+                if (seen.has(normalizedMethod))
+                    continue;
+                seen.add(normalizedMethod);
+                normalized.push(normalizedMethod);
+            }
+            allowMethods = normalized;
+        }
+    }
+    return { allowedOrigins, allowCredentials, allowHeaders, allowMethods };
 }
 function corsOriginAllowed(origin, cors) {
     const originValue = String(origin ?? "").trim();
@@ -1843,6 +1869,17 @@ function corsOriginAllowed(origin, cors) {
         return false;
     }
     return allowed.some((entry) => entry === "*" || entry === originValue);
+}
+/**
+ * Returns the exact declared method set for the preflight answer, or "" when the
+ * stage declared no method. It never consults the requested method: an
+ * undeclared method is not admitted.
+ */
+function corsAllowMethodsValue(cors) {
+    const methods = Array.isArray(cors.allowMethods) ? cors.allowMethods : [];
+    if (methods.length === 0)
+        return "";
+    return methods.join(", ");
 }
 function corsAllowHeadersValue(cors) {
     const headers = Array.isArray(cors.allowHeaders) ? cors.allowHeaders : [];

@@ -15538,7 +15538,7 @@
       "initializer": {
         "locationInModule": {
           "filename": "lib/http-api.ts",
-          "line": 332
+          "line": 340
         },
         "parameters": [
           {
@@ -15564,7 +15564,7 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 326
+        "line": 334
       },
       "name": "AppTheoryHttpApi",
       "properties": [
@@ -15572,7 +15572,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 327
+            "line": 335
           },
           "name": "api",
           "type": {
@@ -15583,7 +15583,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 328
+            "line": 336
           },
           "name": "stage",
           "type": {
@@ -15594,7 +15594,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 329
+            "line": 337
           },
           "name": "accessLogGroup",
           "optional": true,
@@ -15606,7 +15606,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 330
+            "line": 338
           },
           "name": "domain",
           "optional": true,
@@ -15637,7 +15637,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 50
+            "line": 58
           },
           "name": "allowCredentials",
           "optional": true,
@@ -15654,7 +15654,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 38
+            "line": 46
           },
           "name": "allowHeaders",
           "optional": true,
@@ -15671,12 +15671,13 @@
           "abstract": true,
           "docs": {
             "default": "[\"GET\", \"POST\", \"PUT\", \"DELETE\", \"PATCH\", \"HEAD\", \"OPTIONS\"]",
-            "summary": "Allowed HTTP methods."
+            "remarks": "The set is exact, never a reflection of what the browser asked for, and it\nmirrors the runtime's own `CORSConfig.AllowMethods` rule — declare the same\nset in both halves. Omitting the prop uses the documented default; an\nexplicitly empty set (or one that normalizes to nothing) fails synthesis\ninstead of deploying, because a method set that admits nothing is a\ndeployment error, not a posture.",
+            "summary": "Allowed HTTP methods: the exact set the gateway's CORS preflight answer declares in `Access-Control-Allow-Methods`."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 32
+            "line": 40
           },
           "name": "allowMethods",
           "optional": true,
@@ -15720,7 +15721,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 44
+            "line": 52
           },
           "name": "exposeHeaders",
           "optional": true,
@@ -15742,7 +15743,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 56
+            "line": 64
           },
           "name": "maxAge",
           "optional": true,
@@ -15760,7 +15761,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 59
+        "line": 67
       },
       "name": "AppTheoryHttpApiDomainOptions",
       "properties": [
@@ -15772,7 +15773,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 63
+            "line": 71
           },
           "name": "domainName",
           "type": {
@@ -15788,7 +15789,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 87
+            "line": 95
           },
           "name": "apiMappingKey",
           "optional": true,
@@ -15805,7 +15806,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 69
+            "line": 77
           },
           "name": "certificate",
           "optional": true,
@@ -15822,7 +15823,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 75
+            "line": 83
           },
           "name": "certificateArn",
           "optional": true,
@@ -15839,7 +15840,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 99
+            "line": 107
           },
           "name": "createCname",
           "optional": true,
@@ -15856,7 +15857,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 81
+            "line": 89
           },
           "name": "hostedZone",
           "optional": true,
@@ -15873,7 +15874,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 111
+            "line": 119
           },
           "name": "mutualTlsAuthentication",
           "optional": true,
@@ -15890,7 +15891,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 105
+            "line": 113
           },
           "name": "recordTtl",
           "optional": true,
@@ -15907,7 +15908,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 117
+            "line": 125
           },
           "name": "securityPolicy",
           "optional": true,
@@ -15925,7 +15926,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 93
+            "line": 101
           },
           "name": "stage",
           "optional": true,
@@ -15943,7 +15944,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 209
+        "line": 217
       },
       "name": "AppTheoryHttpApiProps",
       "properties": [
@@ -15952,7 +15953,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 210
+            "line": 218
           },
           "name": "handler",
           "type": {
@@ -15964,7 +15965,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 211
+            "line": 219
           },
           "name": "apiName",
           "optional": true,
@@ -15982,7 +15983,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 252
+            "line": 260
           },
           "name": "cors",
           "optional": true,
@@ -16009,7 +16010,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 305
+            "line": 313
           },
           "name": "domain",
           "optional": true,
@@ -16027,7 +16028,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 232
+            "line": 240
           },
           "name": "logicalName",
           "optional": true,
@@ -16045,7 +16046,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 224
+            "line": 232
           },
           "name": "namingContext",
           "optional": true,
@@ -16063,7 +16064,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 279
+            "line": 287
           },
           "name": "routes",
           "optional": true,
@@ -16086,7 +16087,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 292
+            "line": 300
           },
           "name": "routeSettings",
           "optional": true,
@@ -16109,7 +16110,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 246
+            "line": 254
           },
           "name": "scopePermissionToRoute",
           "optional": true,
@@ -16126,7 +16127,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 311
+            "line": 319
           },
           "name": "stage",
           "optional": true,
@@ -16146,7 +16147,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 323
+            "line": 331
           },
           "name": "waf",
           "optional": true,
@@ -16175,7 +16176,7 @@
       "kind": "enum",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 167
+        "line": 175
       },
       "members": [
         {
@@ -16206,7 +16207,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 184
+        "line": 192
       },
       "name": "AppTheoryHttpApiRouteOptions",
       "properties": [
@@ -16218,7 +16219,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 188
+            "line": 196
           },
           "name": "methods",
           "type": {
@@ -16239,7 +16240,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 186
+            "line": 194
           },
           "name": "path",
           "type": {
@@ -16256,7 +16257,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 198
+            "line": 206
           },
           "name": "authorizer",
           "optional": true,
@@ -16277,7 +16278,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 202
+        "line": 210
       },
       "name": "AppTheoryHttpApiRouteThrottling",
       "properties": [
@@ -16290,7 +16291,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 206
+            "line": 214
           },
           "name": "burstLimit",
           "optional": true,
@@ -16307,7 +16308,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 204
+            "line": 212
           },
           "name": "rateLimit",
           "optional": true,
@@ -16325,7 +16326,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 120
+        "line": 128
       },
       "name": "AppTheoryHttpApiStageOptions",
       "properties": [
@@ -16339,7 +16340,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 144
+            "line": 152
           },
           "name": "accessLogFormat",
           "optional": true,
@@ -16356,7 +16357,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 131
+            "line": 139
           },
           "name": "accessLogging",
           "optional": true,
@@ -16382,7 +16383,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 137
+            "line": 145
           },
           "name": "accessLogRetention",
           "optional": true,
@@ -16399,7 +16400,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 125
+            "line": 133
           },
           "name": "stageName",
           "optional": true,
@@ -16416,7 +16417,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 156
+            "line": 164
           },
           "name": "throttlingBurstLimit",
           "optional": true,
@@ -16433,7 +16434,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 150
+            "line": 158
           },
           "name": "throttlingRateLimit",
           "optional": true,
@@ -16458,7 +16459,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 164
+        "line": 172
       },
       "name": "AppTheoryHttpApiWafOptions",
       "symbolId": "lib/http-api:AppTheoryHttpApiWafOptions"
@@ -31595,7 +31596,7 @@
       "initializer": {
         "locationInModule": {
           "filename": "lib/rest-api-router.ts",
-          "line": 438
+          "line": 454
         },
         "parameters": [
           {
@@ -31622,7 +31623,7 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/rest-api-router.ts",
-        "line": 383
+        "line": 399
       },
       "methods": [
         {
@@ -31631,7 +31632,7 @@
           },
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 515
+            "line": 531
           },
           "name": "addLambdaIntegration",
           "parameters": [
@@ -31689,7 +31690,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 387
+            "line": 403
           },
           "name": "api",
           "type": {
@@ -31703,7 +31704,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 392
+            "line": 408
           },
           "name": "stage",
           "type": {
@@ -31717,7 +31718,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 422
+            "line": 438
           },
           "name": "aaaaRecord",
           "optional": true,
@@ -31732,7 +31733,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 427
+            "line": 443
           },
           "name": "accessLogGroup",
           "optional": true,
@@ -31747,7 +31748,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 417
+            "line": 433
           },
           "name": "aRecord",
           "optional": true,
@@ -31762,7 +31763,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 402
+            "line": 418
           },
           "name": "basePathMapping",
           "optional": true,
@@ -31777,7 +31778,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 397
+            "line": 413
           },
           "name": "domainName",
           "optional": true,
@@ -31792,7 +31793,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 412
+            "line": 428
           },
           "name": "wafAssociation",
           "optional": true,
@@ -31807,7 +31808,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 407
+            "line": 423
           },
           "name": "webAcl",
           "optional": true,
@@ -31828,7 +31829,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/rest-api-router.ts",
-        "line": 29
+        "line": 38
       },
       "name": "AppTheoryRestApiRouterCorsOptions",
       "properties": [
@@ -31841,7 +31842,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 52
+            "line": 68
           },
           "name": "allowCredentials",
           "optional": true,
@@ -31858,7 +31859,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 46
+            "line": 62
           },
           "name": "allowHeaders",
           "optional": true,
@@ -31875,12 +31876,13 @@
           "abstract": true,
           "docs": {
             "default": "['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH', 'HEAD']",
-            "summary": "Allowed HTTP methods."
+            "remarks": "The set is exact, never a reflection of what the browser asked for, and it\nmirrors the runtime's own `CORSConfig.AllowMethods` rule — declare the same\nset in both halves. Methods are upper-cased and de-duplicated; omitting the\nprop uses the documented default, and an explicitly empty set (or one that\nnormalizes to nothing) fails synthesis instead of deploying.",
+            "summary": "Allowed HTTP methods: the exact set the router's CORS preflight answer declares in `Access-Control-Allow-Methods`."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 40
+            "line": 56
           },
           "name": "allowMethods",
           "optional": true,
@@ -31902,7 +31904,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 34
+            "line": 43
           },
           "name": "allowOrigins",
           "optional": true,
@@ -31924,7 +31926,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 58
+            "line": 74
           },
           "name": "maxAge",
           "optional": true,
@@ -31945,7 +31947,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/rest-api-router.ts",
-        "line": 114
+        "line": 130
       },
       "name": "AppTheoryRestApiRouterDomainOptions",
       "properties": [
@@ -31957,7 +31959,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 118
+            "line": 134
           },
           "name": "domainName",
           "type": {
@@ -31973,7 +31975,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 149
+            "line": 165
           },
           "name": "basePath",
           "optional": true,
@@ -31990,7 +31992,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 124
+            "line": 140
           },
           "name": "certificate",
           "optional": true,
@@ -32007,7 +32009,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 129
+            "line": 145
           },
           "name": "certificateArn",
           "optional": true,
@@ -32025,7 +32027,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 143
+            "line": 159
           },
           "name": "createAAAARecord",
           "optional": true,
@@ -32043,7 +32045,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 185
+            "line": 201
           },
           "name": "endpointAccessMode",
           "optional": true,
@@ -32060,7 +32062,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 155
+            "line": 171
           },
           "name": "endpointType",
           "optional": true,
@@ -32078,7 +32080,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 136
+            "line": 152
           },
           "name": "hostedZone",
           "optional": true,
@@ -32096,7 +32098,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 174
+            "line": 190
           },
           "name": "securityPolicy",
           "optional": true,
@@ -32117,7 +32119,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/rest-api-router.ts",
-        "line": 191
+        "line": 207
       },
       "name": "AppTheoryRestApiRouterIntegrationOptions",
       "properties": [
@@ -32130,7 +32132,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 219
+            "line": 235
           },
           "name": "passthroughBehavior",
           "optional": true,
@@ -32147,7 +32149,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 213
+            "line": 229
           },
           "name": "requestTemplates",
           "optional": true,
@@ -32170,7 +32172,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 200
+            "line": 216
           },
           "name": "streaming",
           "optional": true,
@@ -32187,7 +32189,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 207
+            "line": 223
           },
           "name": "timeout",
           "optional": true,
@@ -32208,7 +32210,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/rest-api-router.ts",
-        "line": 225
+        "line": 241
       },
       "name": "AppTheoryRestApiRouterProps",
       "properties": [
@@ -32222,7 +32224,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 329
+            "line": 345
           },
           "name": "allowTestInvoke",
           "optional": true,
@@ -32239,7 +32241,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 318
+            "line": 334
           },
           "name": "apiKeySourceType",
           "optional": true,
@@ -32255,7 +32257,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 229
+            "line": 245
           },
           "name": "apiName",
           "optional": true,
@@ -32273,7 +32275,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 360
+            "line": 376
           },
           "name": "authorizationType",
           "optional": true,
@@ -32291,7 +32293,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 350
+            "line": 366
           },
           "name": "authorizer",
           "optional": true,
@@ -32309,7 +32311,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 294
+            "line": 310
           },
           "name": "binaryMediaTypes",
           "optional": true,
@@ -32332,7 +32334,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 267
+            "line": 283
           },
           "name": "cors",
           "optional": true,
@@ -32358,7 +32360,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 306
+            "line": 322
           },
           "name": "deploy",
           "optional": true,
@@ -32374,7 +32376,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 255
+            "line": 271
           },
           "name": "description",
           "optional": true,
@@ -32391,7 +32393,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 273
+            "line": 289
           },
           "name": "domain",
           "optional": true,
@@ -32408,7 +32410,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 287
+            "line": 303
           },
           "name": "endpointTypes",
           "optional": true,
@@ -32431,7 +32433,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 250
+            "line": 266
           },
           "name": "logicalName",
           "optional": true,
@@ -32448,7 +32450,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 300
+            "line": 316
           },
           "name": "minimumCompressionSize",
           "optional": true,
@@ -32466,7 +32468,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 242
+            "line": 258
           },
           "name": "namingContext",
           "optional": true,
@@ -32483,7 +32485,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 312
+            "line": 328
           },
           "name": "retainDeployments",
           "optional": true,
@@ -32501,7 +32503,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 340
+            "line": 356
           },
           "name": "scopePermissionToMethod",
           "optional": true,
@@ -32517,7 +32519,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 260
+            "line": 276
           },
           "name": "stage",
           "optional": true,
@@ -32535,7 +32537,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 281
+            "line": 297
           },
           "name": "waf",
           "optional": true,
@@ -32565,7 +32567,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/rest-api-router.ts",
-        "line": 64
+        "line": 80
       },
       "name": "AppTheoryRestApiRouterStageOptions",
       "properties": [
@@ -32578,7 +32580,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 90
+            "line": 106
           },
           "name": "accessLogFormat",
           "optional": true,
@@ -32596,7 +32598,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 77
+            "line": 93
           },
           "name": "accessLogging",
           "optional": true,
@@ -32623,7 +32625,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 84
+            "line": 100
           },
           "name": "accessLogRetention",
           "optional": true,
@@ -32640,7 +32642,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 96
+            "line": 112
           },
           "name": "detailedMetrics",
           "optional": true,
@@ -32657,7 +32659,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 69
+            "line": 85
           },
           "name": "stageName",
           "optional": true,
@@ -32674,7 +32676,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 108
+            "line": 124
           },
           "name": "throttlingBurstLimit",
           "optional": true,
@@ -32691,7 +32693,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/rest-api-router.ts",
-            "line": 102
+            "line": 118
           },
           "name": "throttlingRateLimit",
           "optional": true,
@@ -37439,5 +37441,5 @@
     }
   },
   "version": "7.11.0",
-  "fingerprint": "Mo7zu0POfbcX8FM8k/wNx8hkKYsZ576p3NEtTIBZWzM="
+  "fingerprint": "L/Tpf2jCGFJCFR6RSptzTaQCGgkoia7uJd4cdQT0nTc="
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -150,7 +151,11 @@ func TestServePortable_AddsRequestIDAuthAndCORS(t *testing.T) {
 }
 
 func TestServePortable_Preflight(t *testing.T) {
-	app := New(WithTier(TierP1), WithIDGenerator(fixedIDGenerator("req_1")))
+	app := New(
+		WithTier(TierP1),
+		WithIDGenerator(fixedIDGenerator("req_1")),
+		WithCORS(CORSConfig{AllowMethods: []string{"get", " POST ", "GET"}}),
+	)
 
 	resp := app.Serve(context.Background(), Request{
 		Method: "OPTIONS",
@@ -163,8 +168,71 @@ func TestServePortable_Preflight(t *testing.T) {
 	if resp.Status != 204 {
 		t.Fatalf("expected 204, got %d", resp.Status)
 	}
-	if got := resp.Headers["access-control-allow-methods"]; len(got) != 1 || got[0] != "GET" {
+	// The preflight answers exactly the declared set, never the requested method.
+	if got := resp.Headers["access-control-allow-methods"]; len(got) != 1 || got[0] != "GET, POST" {
 		t.Fatalf("unexpected allow-methods: %v", got)
+	}
+	if got := resp.Headers["vary"]; len(got) != 1 || got[0] != "origin" {
+		t.Fatalf("expected vary: origin, got %v", got)
+	}
+	for key := range resp.Headers {
+		if strings.Contains(strings.ToLower(key), "request-method") {
+			t.Fatalf("preflight must never echo the requested method: %v", resp.Headers)
+		}
+	}
+}
+
+func TestServePortable_PreflightRefusesUndeclaredMethod(t *testing.T) {
+	app := New(
+		WithTier(TierP1),
+		WithIDGenerator(fixedIDGenerator("req_1")),
+		WithCORS(CORSConfig{AllowMethods: []string{"GET"}}),
+	)
+
+	resp := app.Serve(context.Background(), Request{
+		Method: "OPTIONS",
+		Path:   "/whatever",
+		Headers: map[string][]string{
+			"Origin":                        {"https://a.example"},
+			"Access-Control-Request-Method": {"DELETE"},
+		},
+	})
+	if resp.Status != 204 {
+		t.Fatalf("expected 204, got %d", resp.Status)
+	}
+	got := resp.Headers["access-control-allow-methods"]
+	if len(got) != 1 || got[0] != "GET" {
+		t.Fatalf("undeclared method must not be admitted: %v", got)
+	}
+	for _, value := range got {
+		if strings.Contains(value, "DELETE") {
+			t.Fatalf("undeclared DELETE leaked into allow-methods: %v", got)
+		}
+	}
+}
+
+func TestServePortable_PreflightFailsClosedWithoutDeclaredMethods(t *testing.T) {
+	for name, cors := range map[string]CORSConfig{
+		"nil":   {},
+		"empty": {AllowMethods: []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := New(WithTier(TierP1), WithIDGenerator(fixedIDGenerator("req_1")), WithCORS(cors))
+			resp := app.Serve(context.Background(), Request{
+				Method: "OPTIONS",
+				Path:   "/whatever",
+				Headers: map[string][]string{
+					"Origin":                        {"https://a.example"},
+					"Access-Control-Request-Method": {"GET"},
+				},
+			})
+			if resp.Status != 204 {
+				t.Fatalf("expected 204, got %d", resp.Status)
+			}
+			if got, ok := resp.Headers["access-control-allow-methods"]; ok {
+				t.Fatalf("expected no allow-methods header when no method is declared, got %v", got)
+			}
+		})
 	}
 }
 
