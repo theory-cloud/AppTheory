@@ -256,6 +256,20 @@ func distributionSecurityReport(distribution *localcloudfront.Distribution) map[
 	if distribution.GeoRestriction != nil {
 		report["geoRestriction"] = distribution.GeoRestriction
 	}
+	if distribution.WebACLAttached {
+		// The distribution is served with its ACL recorded. WAF decides which
+		// requests AWS serves and the runner evaluates no rule, so the evidence
+		// says so beside the ACL it names: a passing request in this lane is
+		// not a WAF decision.
+		acl := map[string]any{
+			"emulated": false,
+			"effect":   "every request passes: the local gateway evaluates no WAF rule",
+		}
+		if distribution.WebACLID != "" {
+			acl["arn"] = distribution.WebACLID
+		}
+		report["webAcl"] = acl
+	}
 	behaviors := append([]*localcloudfront.Behavior{distribution.DefaultBehavior}, distribution.CacheBehaviors...)
 	edge := []map[string]any{}
 	signed := []map[string]any{}

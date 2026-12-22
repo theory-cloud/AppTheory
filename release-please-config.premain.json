@@ -111,6 +111,16 @@
         },
         {
           "type": "json",
+          "path": "examples/cdk/protected-public-api-http/package-lock.json",
+          "jsonpath": "$.packages['../../../cdk'].version"
+        },
+        {
+          "type": "json",
+          "path": "examples/cdk/protected-public-api-rest/package-lock.json",
+          "jsonpath": "$.packages['../../../cdk'].version"
+        },
+        {
+          "type": "json",
           "path": "examples/cdk/restv1-router/package-lock.json",
           "jsonpath": "$.packages['../../../cdk'].version"
         },

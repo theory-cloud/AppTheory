@@ -100,6 +100,144 @@ operator-facing deployment guidance. Keep these human-authored groups current wh
   names an `entryPoint`; `python3.15` (upstream public preview) serves an ASGI or WSGI application named
   by `AppTheoryPythonAppProps`, whose `AppTheoryPythonInterface` is `ASGI` or `WSGI` — the construct
   writes `AWS_LAMBDA_PYTHON_ENTRYPOINT` itself, so no environment variable decides how Python starts.
+- Protected public API front: `AppTheoryProtectedPublicApi`, composed through
+  `AppTheoryProtectedPublicApiProps`, fronts one API Gateway API (v2 HTTP or v1 REST) with CloudFront,
+  its custom domain and the web ACLs AWS accepts. The consumer names the `AppTheoryProtectedApiKind`,
+  the origin domain and its hosted zone and the public domain names, and adds only
+  `AppTheoryProtectedApiRuleAddition` entries — strictly after the shipped `AppTheoryProtectedApiBaselineRule`
+  set, sized to the `AppTheoryProtectedApiLegitimateJourneyBudget`, each rule taking an
+  `AppTheoryProtectedApiRuleAction`.
+
+## Protected public API reference
+
+The package-local reference for the protected public API construct. The canonical operator guide is
+[Protected Public API](../../docs/cdk/protected-public-api.md); the entries below say what each symbol is
+for, which side sets it, and what the construct refuses at synthesis.
+
+### `AppTheoryProtectedPublicApi`
+
+The construct fronting one API Gateway API behind CloudFront. It authors the API's custom domain and its
+record, the distribution that dials that custom domain, and the web ACLs the deployment accepts, and it
+encodes the three AWS rules the 2026-12-17 M2 lab deploy found applications re-deriving. Each is a control,
+refused at synthesis by name rather than at deploy time:
+
+1. AWS WAFv2 has no regional association target for an API Gateway v2 HTTP API stage. A `REST_API` gets a
+   `REGIONAL`-scope web ACL and its stage association; a `HTTP_API` gets neither, and no code path of the
+   construct can produce one.
+2. A public API with its default endpoint off answers only its API Gateway custom domain, so the CloudFront
+   origin is `props.originDomainName`; a raw `execute-api` host (or any AWS-owned hostname) is refused. The
+   construct sets `DisableExecuteApiEndpoint: true` on the API as a property override — the API is already
+   constructed when the construct runs — and proves the emitted template carries it, through the same
+   posture reader `AppTheoryMcpServer`'s attach-mode `originReachability: DISABLED` proof reads, so the two
+   compose with nothing set by the consumer.
+3. A CloudFront distribution takes a `CLOUDFRONT`-scope web ACL: a REGIONAL-scope ARN supplied as
+   `props.edgeWebAclArn` is refused.
+
+`props.regionalWaf` is refused when truthy on `HTTP_API` and refused when `false` on `REST_API` — the two
+kinds take the shapes rule 1 names. Outputs: `distribution`, `originDomainName`, `httpApiDomain` (HTTP),
+`restApiDomain` (REST), `edgeWebAclArn`, and `edgeWebAcl` — absent when the consumer supplied the ARN, and
+the consumer then owns that ACL's rule set. For `REST_API` the construct also publishes `regionalWebAcl` and
+`regionalWafAssociation`, both absent for `HTTP_API`.
+
+Two statics publish the shipped specification, read-only, as fresh copies: `baselineRules()` and
+`journeyBudget()`. A consumer that sizes its own cap or picks its own rule addition reads the figures from
+them rather than restating them.
+
+### `AppTheoryProtectedPublicApiProps`
+
+| Prop | Type | Default | Description |
+| --- | --- | --- | --- |
+| `apiKind` | `AppTheoryProtectedApiKind` | required | Which API this construct protects. Required: the two kinds take different AWS shapes, so an unstated kind cannot be inferred safely. |
+| `httpApi` | `aws_apigatewayv2.IHttpApi` | required when `apiKind` is `HTTP_API` | The HTTP API to protect. The construct turns its `execute-api` default endpoint off and proves the emitted template carries the property. |
+| `httpStage` | `aws_apigatewayv2.IStage` | the HTTP API's default stage | The HTTP API stage the custom-domain mapping targets. |
+| `restApi` | `aws_apigateway.RestApi` | required when `apiKind` is `REST_API` | The REST API to protect; its `DisableExecuteApiEndpoint` property is set and proved the same way. |
+| `restStage` | `aws_apigateway.Stage` | the REST API's deployment stage | The REST API stage the base-path mapping targets. |
+| `originDomainName` | `string` | required | The API Gateway custom domain name — and the CloudFront origin host. Must be a domain the consumer controls; a raw `execute-api` host is refused. |
+| `originHostedZone` | `aws_route53.IHostedZone` | required | The hosted zone that holds the origin domain's record onto API Gateway. |
+| `publicDomainNames` | `string[]` | required | The public domain names viewers use — the distribution's aliases. |
+| `publicHostedZone` | `aws_route53.IHostedZone` | `props.originHostedZone` | The hosted zone that holds the public aliases. |
+| `originCertificate` | `aws_certificatemanager.ICertificate` | the construct creates one and validates it by DNS in `props.originHostedZone` | The regional certificate the API custom domain presents, covering `originDomainName`. |
+| `viewerCertificate` | `aws_certificatemanager.ICertificate` | the construct creates one when the stack synthesizes for `us-east-1`; a stack in any other region must supply it | The `us-east-1` certificate the distribution presents to viewers, covering `props.publicDomainNames`. |
+| `regionalWaf` | `boolean` | `true` | Whether the construct associates a REGIONAL-scope web ACL with the API Gateway stage. Any truthy value on `HTTP_API` is refused; `false` on `REST_API` is refused. |
+| `edgeWebAclArn` | `string` | the construct creates the CLOUDFRONT-scope web ACL from the shipped baseline | An existing CLOUDFRONT-scope web ACL ARN to attach to the distribution. A REGIONAL-scope ARN is refused. Supplying one is the consumer's explicit choice, and the consumer takes responsibility for that ACL's rule set. |
+| `ruleAdditions` | `AppTheoryProtectedApiRuleAddition[]` | none | Application-specific rules added on top of the shipped baseline. Strictly additive: nothing renames, re-prioritises, replaces or removes a baseline rule. |
+| `namePrefix` | `string` | `"apptheory-protected-public-api"` | Prefix for the web ACL names and the metric names the construct authors. |
+| `comment` | `string` | `"AppTheory protected public API <first public domain>"` | Comment for the CloudFront distribution. |
+
+### `AppTheoryProtectedApiKind`
+
+`HTTP_API` (an API Gateway v2 HTTP API) or `REST_API` (an API Gateway v1 REST API). The consumer sets it as
+`props.apiKind`; it has no default, because the two kinds take different AWS shapes, and any other value is
+refused at synthesis.
+
+### `AppTheoryProtectedApiBaselineRule`
+
+One rule of the shipped baseline as the construct publishes it. Nobody sets it: the construct ships it,
+`AppTheoryProtectedPublicApi.baselineRules()` returns fresh copies of it in evaluation order, and no prop
+renames, re-prioritises, replaces or removes a rule.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `name` | `string` | Rule name inside the web ACL. |
+| `priority` | `number` | Evaluation priority, ascending from zero. The baseline occupies 0 to 4, so an addition must sort after it. |
+| `managedRuleGroupName` | `string` | AWS managed rule group name, when the baseline rule is a managed group. |
+| `rateLimitPerIp` | `number` | Per-IP cap in requests per five-minute window, when the rule is rate-based. |
+| `countedRules` | `string[]` | Managed rule group rules overridden to count instead of taking the group's own action. |
+| `sourceRecord` | `string` | The M2 record the rule comes from. Every baseline rule carries one and a control asserts it: a rule with no record is a rule someone invented, not one the evidence requires. |
+
+The five rules, in evaluation order: `RateLimitPerIp` (priority 0, capped at the legitimate-journey budget
+below), `AWSManagedRulesAmazonIpReputationList` (1), `AWSManagedRulesCommonRuleSet` (2, counting
+`NoUserAgent_HEADER`), `AWSManagedRulesKnownBadInputsRuleSet` (3) and `AWSManagedRulesBotControlRuleSet` (4,
+counting the eight Bot Control categories — `CategoryHttpLibrary`, `CategoryMiscellaneous`,
+`CategoryMonitoring`, `CategoryScrapingFramework`, `CategoryAI`, `SignalAutomatedBrowser`,
+`SignalKnownBotDataCenter`, `SignalNonBrowserUserAgent` — that the 2026-12-17 lab receipt names).
+
+### `AppTheoryProtectedApiLegitimateJourneyBudget`
+
+The legitimate-journey budget the baseline is sized to. Nobody sets it either:
+`AppTheoryProtectedPublicApi.journeyBudget()` publishes it, and it is the floor an addition's
+`rateLimitPerIp` is checked against. It is deliberately generous — a cap tight enough to shape a session
+refuses the application's own users and drivers, the self-DoS the M2 evidence records.
+
+| Field | Type | Shipped value | Description |
+| --- | --- | --- | --- |
+| `windowSeconds` | `number` | `300` | The evaluation window of a WAFv2 rate-based statement. The construct states it as the statement's `EvaluationWindowSec` on every rate-based rule it authors, so a reader of the template sees the window the cap was sized to. |
+| `requestsPerWindowPerIp` | `number` | `2000` | Requests one IP may send inside one window before the baseline rate rule blocks it. |
+| `stageThrottlingRatePerSecond` | `number` | `300` | The API stage's own request-rate bound from the same M2 record, in requests per second. The stage belongs to the application, so the construct records this rather than imposing it. |
+| `stageThrottlingBurst` | `number` | `600` | The stage's burst bound beside `stageThrottlingRatePerSecond`. |
+| `sourceRecord` | `string` | — | The record the budget comes from. |
+
+### `AppTheoryProtectedApiRuleAction`
+
+The action a rule takes when its statement matches. The consumer sets it per addition as
+`props.ruleAdditions[].action`; the default — and the action of every baseline rule — is `BLOCK`.
+
+- `BLOCK` — refuse the request at the edge.
+- `COUNT` — count the request and let it through, so its decision is observable in the web ACL's sampled
+  requests and its metric before anything blocks. On a managed rule group the rule's override action becomes
+  `count` instead of `none`; on a rate-based rule the rule's own action becomes count.
+
+### `AppTheoryProtectedApiRuleAddition`
+
+One application-specific rule the consumer adds on top of the shipped baseline, as one entry of
+`props.ruleAdditions`. An addition is strictly additive: it cannot rename, re-prioritise, replace or remove
+a baseline rule, and it cannot tighten the baseline's per-IP cap below the legitimate-journey budget.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name` | `string` | required | Rule name, unique within the web ACL and distinct from every baseline rule. |
+| `priority` | `number` | required | Rule priority. Must be an integer greater than the highest baseline priority (5 and above), and not already used in the web ACL, so no addition is evaluated ahead of the shipped baseline. |
+| `action` | `AppTheoryProtectedApiRuleAction` | `BLOCK` | Action taken when this rule matches. |
+| `managedRuleGroupName` | `string` | none | AWS managed rule group name (vendor `AWS`) to evaluate. Exactly one of this and `rateLimitPerIp` is required. |
+| `rateLimitPerIp` | `number` | none | Per-IP cap in requests per evaluation window — `journeyBudget().windowSeconds`. Must be a positive integer and must not be tighter than the baseline's cap: a cap below the legitimate-journey budget refuses the application's own clients. Exactly one of this and `managedRuleGroupName` is required. |
+| `countedRules` | `string[]` | none | Managed rule group rules that count instead of taking the group's own action, so the group observes a client this application legitimately serves before it refuses one. |
+
+An addition is refused at synthesis — naming the addition and the rule or budget it breaks — when:
+`props.name` is missing; the name collides with a shipped baseline rule; `props.priority` is not an integer,
+is not greater than the baseline's highest priority, or is already used in the web ACL; neither or both of
+`managedRuleGroupName` and `rateLimitPerIp` are set; `managedRuleGroupName` is empty; or `rateLimitPerIp` is
+not a positive integer, or is below the legitimate-journey budget. A consumer that needs a different
+baseline grows the contract instead of reaching past it.
 
 <!-- apptheory-api-docs:cdk:start -->
 ## CDK snapshot coverage index
@@ -107,7 +245,7 @@ operator-facing deployment guidance. Keep these human-authored groups current wh
 This index is maintained with `scripts/verify-api-docs.sh` so handwritten docs cannot drift from `cdk/.jsii`.
 
 <details>
-<summary>199 exported top-level symbols</summary>
+<summary>206 exported top-level symbols</summary>
 
 ```text
 ApiBypassConfig, AppTheoryApiDomain, AppTheoryApiDomainProps, AppTheoryApp, AppTheoryAppProps,
@@ -170,7 +308,14 @@ AppTheoryVisibilityPreview,
 AppTheoryVisibilityRules,
 AppTheoryWebFunction,
 AppTheoryWebFunctionEndpointProps,
-AppTheoryWebFunctionProps
+AppTheoryWebFunctionProps,
+AppTheoryProtectedApiBaselineRule,
+AppTheoryProtectedApiKind,
+AppTheoryProtectedApiLegitimateJourneyBudget,
+AppTheoryProtectedApiRuleAction,
+AppTheoryProtectedApiRuleAddition,
+AppTheoryProtectedPublicApi,
+AppTheoryProtectedPublicApiProps
 ```
 
 </details>

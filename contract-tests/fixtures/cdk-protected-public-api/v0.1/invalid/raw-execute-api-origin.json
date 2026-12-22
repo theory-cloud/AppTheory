@@ -1,0 +1,25 @@
+{
+  "contract": "apptheory_cdk_protected_public_api.v0.1",
+  "fixture_id": "raw-execute-api-origin",
+  "scenario": {
+    "api_kind": "HTTP_API",
+    "origin_domain_name": "abc123.execute-api.us-east-1.amazonaws.com",
+    "public_domain_names": [
+      "api.example.com"
+    ],
+    "name_prefix": "example"
+  },
+  "expected": {
+    "refused_at_synthesis": true,
+    "error_contains": [
+      "raw execute-api",
+      "rule 2"
+    ]
+  },
+  "proof": {
+    "does_not_prove": [
+      "aws_behaviour_proof",
+      "deployment_proof"
+    ]
+  }
+}

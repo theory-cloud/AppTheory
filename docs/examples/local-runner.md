@@ -2060,9 +2060,18 @@ The `ssr-site`, `ssr-only-provided-assets-site`, `path-routed-frontend` and
 media distribution requires a signed URL or signed cookie, which the row proves
 against real keys generated at run time.
 
-Distributions that use a WAF web ACL, a gRPC config or a legacy
-`ForwardedValues` cache policy are refused with a named reason; they are listed
-under `skipped` and no listener is started. Lambda@Edge, key value stores,
+**A WAF web ACL is reported, not refused.** A distribution that carries a
+`WebACLId` is served: WAF decides which requests AWS serves and the local
+gateway emulates no rule, so every request passes. The distribution is served
+at its own `http://127.0.0.1:<port>` URL, the plan prints the classification
+beside it — `not emulated: distribution: WebACLId (WAF is not emulated: … every
+request passes the local gateway)` — and `session describe` reports the ACL
+under the distribution's `security.webAcl` with `emulated: false`. A passing
+request in a lane is therefore not evidence that a WAF rule allowed it, and a
+distribution whose origin path is protected by a construct like
+`AppTheoryProtectedPublicApi` is exercised end to end. Distributions that use a
+gRPC config or a legacy `ForwardedValues` cache policy are refused with a named
+reason; they are listed under `skipped` and no listener is started. Lambda@Edge, key value stores,
 trusted key groups, signed URLs and cookies, field-level encryption and geo
 restriction are served (see [Lambda@Edge, key value stores, signed access, geo
 restriction and field-level

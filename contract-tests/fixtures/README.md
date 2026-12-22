@@ -29,8 +29,9 @@ File layout is organized by behavior domain. The historical tier/milestone label
 - `contract-tests/fixtures/oauth/` — SP12 OAuth protected-resource metadata, bearer validation, dynamic client registration, and PKCE contracts
 - `contract-tests/fixtures/objectstore/` — SP13 bounded object-store Put, capped Get, Delete, deterministic fake behavior, and forbidden operation errors
 - `contract-tests/fixtures/vectorstore/` — SP14 semantic vector-store, Bedrock Titan embedding, metadata filter, and deterministic fake behavior
+- `contract-tests/fixtures/cdk-protected-public-api/v0.1/` — the `AppTheoryProtectedPublicApi` CDK construct: the HTTP and REST shapes its three AWS rules require, the M2 rule baseline it ships, the Go-to-TypeScript parity fixture, and the three shapes it refuses by name (read by `cdk/test/protected-public-api-contract.test.cjs`, `cdk-go/apptheorycdk/protected_public_api_contract_test.go`, and `cdk/test-python/protected_public_api_bindings_test.py` — see that directory's README for the fact definitions)
 
-The current corpus contains 462 machine-readable contract vectors plus the internal schema file. <!-- apptheory-fixture-count: 462 -->
+The current corpus contains 469 machine-readable contract vectors plus the internal schema file. <!-- apptheory-fixture-count: 469 -->
 Of those, 328 are single-envelope behavior fixtures executed by the Go, TypeScript, and Python runners, and 116 are
 `resource-naming/v0.1/` conformance fixtures executed by the per-language resource-naming runners. The sixteen
 nested tables under `routing/` — `limiter/multi-window-cancellation.v1.json`, `mcp-route-algebra/expectations.json`, `mcp-route-algebra/facade-route-inventory.json`,

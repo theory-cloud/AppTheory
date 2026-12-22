@@ -95,11 +95,6 @@ func TestDistributionParserErrorBranches(t *testing.T) {
 			distributionConfigOf(t, props)["Staging"] = true
 			return props
 		}(), "Staging is true", false},
-		{"web acl", func() map[string]any {
-			props := distributionConfig(nil, nil)
-			distributionConfigOf(t, props)["WebACLId"] = "arn:acl"
-			return props
-		}(), "WebACLId", false},
 		{"continuous deployment", func() map[string]any {
 			props := distributionConfig(nil, nil)
 			distributionConfigOf(t, props)["ContinuousDeploymentPolicyId"] = "p"

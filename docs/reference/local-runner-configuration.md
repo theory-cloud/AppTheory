@@ -1109,7 +1109,7 @@ refuses the distribution instead of being ignored.
 
 | Property group | Implemented | Reported (not emulated) | Refused |
 | --- | --- | --- | --- |
-| `DistributionConfig` | `DefaultCacheBehavior`, `CacheBehaviors`, `Origins`, `OriginGroups`, `DefaultRootObject`, `Enabled`, `CustomErrorResponses`, `Restrictions.GeoRestriction` | `Aliases`, `Comment`, `HttpVersion`, `IPV6Enabled`, `Logging`, `PriceClass`, `Staging` (false), `ViewerCertificate` | `ContinuousDeploymentPolicyId`, `Restrictions` members other than `GeoRestriction`, `WebACLId`, `Staging` (true), `Enabled` (false), unknown |
+| `DistributionConfig` | `DefaultCacheBehavior`, `CacheBehaviors`, `Origins`, `OriginGroups`, `DefaultRootObject`, `Enabled`, `CustomErrorResponses`, `Restrictions.GeoRestriction` | `Aliases`, `Comment`, `HttpVersion`, `IPV6Enabled`, `Logging`, `PriceClass`, `Staging` (false), `ViewerCertificate`, `WebACLId` (served; every request passes) | `ContinuousDeploymentPolicyId`, `Restrictions` members other than `GeoRestriction`, `Staging` (true), `Enabled` (false), unknown |
 | Cache behavior | `PathPattern`, `TargetOriginId`, `AllowedMethods`, `CachedMethods` (OPTIONS failover), `CachePolicyId`, `OriginRequestPolicyId`, `ResponseHeadersPolicyId`, `FunctionAssociations`, `LambdaFunctionAssociations`, `TrustedKeyGroups`, `FieldLevelEncryptionId` | `Compress`, `DefaultTTL`, `MinTTL`, `MaxTTL`, `RealtimeLogConfigArn`, `SmoothStreaming` (false), `ViewerProtocolPolicy` | `ForwardedValues`, `GrpcConfig`, `TrustedSigners`, `SmoothStreaming` (true), unknown |
 | Origin | `Id`, `DomainName` (literal, S3 bucket, Function URL), `OriginPath`, `CustomOriginConfig`, `S3OriginConfig`, `OriginAccessControlId`, `OriginCustomHeaders` | `ConnectionAttempts`, `ConnectionTimeout`, `OriginShield`, the custom origin protocol/SSL/ports/timeouts, `OriginAccessIdentity`, S3 OAC/OAI signing (the access model is applied, not the signature) | unresolved `DomainName`, missing or both origin configs, `OriginPath` without a leading slash, unknown |
 | CloudFront Function | `FunctionCode`, `FunctionConfig.Runtime`, `FunctionConfig.KeyValueStoreAssociations` (runtime 2.0 only) | `AutoPublish`, `Name`, `FunctionConfig.Comment` | unsupported runtime, empty code, unknown |
@@ -1438,8 +1438,13 @@ IAM/bucket policies and Lambda IAM policy evaluation are not emulated. A viewer
 `If-Range` is not carried to the S3 origin (CloudFront forwards it by default),
 so a conditional range is served as an unconditional range. Lambda@Edge, key
 value stores, signed URLs and cookies, geo restriction and field-level
-encryption are applied; a WAF web ACL is refused because managed rule content is
-a docs/125 true limit.
+encryption are applied. A WAF web ACL is reported rather than refused: managed
+rule content is a docs/125 true limit, and a distribution that carries one is
+served so its origin path can be exercised. The plan prints
+`not emulated: distribution: WebACLId (WAF is not emulated: every request
+passes the local gateway)` beside the distribution and `session describe`
+reports the ACL as `security.webAcl` with `emulated: false` and that effect, so
+no passing request is read as a WAF decision.
 
 ### Lambda@Edge, key value stores, signed access, geo restriction and field-level encryption
 

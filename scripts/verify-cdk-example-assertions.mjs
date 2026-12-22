@@ -438,6 +438,101 @@ const assertions = {
     assert.deepEqual([...geoConfig.Restrictions.GeoRestriction.Locations].sort(), ["DE", "US"]);
   },
 
+  AppTheoryProtectedPublicApiHttpExample() {
+    // The example exists to show the protected public API shape an HTTP API can have, so the
+    // template must still show: the default endpoint off, the API custom domain as the CloudFront
+    // origin, a CLOUDFRONT-scope web ACL on the distribution, and no regional association
+    // anywhere (an API Gateway v2 HTTP API stage is not a supported regional WAFv2 target).
+    const apis = byType("AWS::ApiGatewayV2::Api");
+    assert.equal(apis.length, 1, "expected one HTTP API");
+    assert.equal(
+      apis[0][1].Properties.DisableExecuteApiEndpoint,
+      true,
+      "the HTTP API default endpoint must be off",
+    );
+
+    const domains = byType("AWS::ApiGatewayV2::DomainName");
+    assert.equal(domains.length, 1, "expected one API custom domain");
+    assert.equal(domains[0][1].Properties.DomainName, "api-origin.example.com");
+
+    const mappings = byType("AWS::ApiGatewayV2::ApiMapping");
+    assert.equal(mappings.length, 1, "expected one API mapping");
+    assert.equal(mappings[0][1].Properties.Stage, "$default");
+
+    const distributions = byType("AWS::CloudFront::Distribution");
+    assert.equal(distributions.length, 1, "expected one distribution");
+    const config = distributions[0][1].Properties.DistributionConfig;
+    assert.deepEqual(
+      config.Origins.map((origin) => origin.DomainName),
+      ["api-origin.example.com"],
+      "the CloudFront origin must be the API custom domain, never a raw execute-api host",
+    );
+    assert.ok(config.WebACLId, "the distribution must carry a web ACL");
+    assert.deepEqual(config.Aliases, ["api.example.com"]);
+
+    const edgeAcls = byType("AWS::WAFv2::WebACL").filter(
+      ([, acl]) => acl.Properties.Scope === "CLOUDFRONT",
+    );
+    assert.equal(edgeAcls.length, 1, "expected one CLOUDFRONT-scope web ACL");
+    assert.ok(
+      edgeAcls[0][1].Properties.Rules.length > 0,
+      "the CLOUDFRONT-scope web ACL must carry the shipped baseline",
+    );
+    assert.equal(
+      byType("AWS::WAFv2::WebACLAssociation").length,
+      0,
+      "an HTTP API stage takes no regional WAFv2 association",
+    );
+    assert.equal(
+      byType("AWS::WAFv2::WebACL").filter(([, acl]) => acl.Properties.Scope === "REGIONAL").length,
+      0,
+      "an HTTP API gets no REGIONAL-scope web ACL",
+    );
+  },
+
+  AppTheoryProtectedPublicApiRestExample() {
+    // The REST example shows the other half of rule 1: the same distribution shape plus the
+    // REGIONAL-scope ACL and its stage association, which a REST API stage does support.
+    const apis = byType("AWS::ApiGateway::RestApi");
+    assert.equal(apis.length, 1, "expected one REST API");
+    assert.equal(
+      apis[0][1].Properties.DisableExecuteApiEndpoint,
+      true,
+      "the REST API default endpoint must be off",
+    );
+
+    const domains = byType("AWS::ApiGateway::DomainName");
+    assert.equal(domains.length, 1, "expected one API custom domain");
+    assert.equal(domains[0][1].Properties.DomainName, "api-origin.example.com");
+
+    const distributions = byType("AWS::CloudFront::Distribution");
+    assert.equal(distributions.length, 1, "expected one distribution");
+    const config = distributions[0][1].Properties.DistributionConfig;
+    assert.deepEqual(
+      config.Origins.map((origin) => origin.DomainName),
+      ["api-origin.example.com"],
+      "the CloudFront origin must be the API custom domain, never a raw execute-api host",
+    );
+    assert.ok(config.WebACLId, "the distribution must carry a web ACL");
+
+    const edgeAcls = byType("AWS::WAFv2::WebACL").filter(
+      ([, acl]) => acl.Properties.Scope === "CLOUDFRONT",
+    );
+    assert.equal(edgeAcls.length, 1, "expected one CLOUDFRONT-scope web ACL");
+    const regionalAcls = byType("AWS::WAFv2::WebACL").filter(
+      ([, acl]) => acl.Properties.Scope === "REGIONAL",
+    );
+    assert.equal(regionalAcls.length, 1, "expected one REGIONAL-scope web ACL");
+
+    const associations = byType("AWS::WAFv2::WebACLAssociation");
+    assert.equal(associations.length, 1, "expected one regional WAFv2 association");
+    const resourceArn = flat(associations[0][1].Properties.ResourceArn);
+    assert.ok(
+      resourceArn.includes("/restapis/") && resourceArn.includes("/stages/"),
+      `the association must name a REST API stage, got ${resourceArn}`,
+    );
+  },
+
   MediaCdnExample() {
     const distributions = byType("AWS::CloudFront::Distribution");
     assert.equal(distributions.length, 2, "expected public and private distributions");
