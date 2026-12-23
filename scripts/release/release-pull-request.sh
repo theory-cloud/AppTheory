@@ -247,19 +247,39 @@ ASSEMBLE
 release_merged_pull_requests_with_label() { # <base-branch> <label>
   local base="${1:?missing base branch}"
   local label="${2:?missing label}"
-  local numbers number merge recorded listing=""
+  local numbers number merge recorded listing="" listing_file="" rc=0
 
   RELEASE_PULLS_LABELED_LISTING=""
   release_merged_pull_requests "${base}" || return 1
   [[ -n "${RELEASE_PULLS_LISTING}" ]] || return 0
 
-  numbers="$(
-    PULLS="${RELEASE_PULLS_LISTING}" LABEL="${label}" python3 -I - <<'LABEL'
-import json
-import os
+  # The assembled listing is named by path, never carried in the environment. It is
+  # every closed pull request on the branch - megabytes once a branch has a few
+  # hundred of them - and a payload that size cannot travel in an environment
+  # variable: the kernel caps one string (128 KiB on Linux) and the whole block
+  # (1 MiB on macOS). Handing it over that way failed run 51191266686 on `premain`
+  # with `/usr/bin/python3: Argument list too long` in the very step whose job is to
+  # recover a merged release pull request, at the one moment it was needed - a
+  # release had been merged and no release existed yet. `release_pull_page_count`
+  # already reads one page by path; the label filter reads the listing the same way.
+  listing_file="$(mktemp "${TMPDIR:-/tmp}/apptheory-release-pulls.XXXXXX")" || {
+    echo "release-pull-request: FAIL (the closed pull requests against ${base} could not be given a file to be read from; a list this lane cannot filter is never read as no matches)" >&2
+    return 1
+  }
+  if ! printf '%s' "${RELEASE_PULLS_LISTING}" >"${listing_file}"; then
+    rm -f -- "${listing_file}"
+    echo "release-pull-request: FAIL (the closed pull requests against ${base} could not be written to a file the label filter reads; a list this lane cannot filter is never read as no matches)" >&2
+    return 1
+  fi
 
-pulls = json.loads(os.environ["PULLS"] or "[]")
-label = os.environ["LABEL"]
+  numbers="$(
+    python3 -I - "${listing_file}" "${label}" <<'LABEL'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    pulls = json.loads(handle.read() or "[]")
+label = sys.argv[2]
 for pull in pulls:
     if not isinstance(pull, dict) or not pull.get("merged_at"):
         continue
@@ -268,7 +288,17 @@ for pull in pulls:
         continue
     print(f"{pull.get('number')}\t{pull.get('merge_commit_sha') or ''}")
 LABEL
-  )" || return 1
+  )" || rc=$?
+  # The temp file is removed on both paths, and the failure is returned rather
+  # than left to `set -e`: a caller's shell that aborted here would leak the file,
+  # and a filter this lane cannot run is never read as "no pull request carries
+  # the label".
+  if (( rc != 0 )); then
+    rm -f -- "${listing_file}"
+    echo "release-pull-request: FAIL (the closed pull requests against ${base} that were read could not be filtered for a release-please label; a list this lane cannot filter is never read as no matches)" >&2
+    return 1
+  fi
+  rm -f -- "${listing_file}"
 
   while IFS=$'\t' read -r number merge; do
     [[ -n "${number}" && -n "${merge}" ]] || continue

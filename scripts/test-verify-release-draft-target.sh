@@ -413,5 +413,282 @@ else
   pass "a run with no GH_TOKEN is refused by name"
 fi
 
+# --- 15. the label filter reads its listing by path, never through the env ----
+#
+# `release_merged_pull_requests_with_label` used to hand the assembled listing -
+# every closed pull request on the branch - to python in an environment variable.
+# That listing is megabytes once a branch has a few hundred closed pull requests
+# (`premain` held 349 across four pages, ~7.5 MB), and the kernel caps one
+# environment string at 128 KiB (Linux) and the whole argv+env block at 1 MiB
+# (macOS), so the read this step exists to make failed with
+# `/usr/bin/python3: Argument list too long` - run 51191266686, on the merge of RC
+# PR #1460, at the one moment a merged release pull request had to be recovered
+# (the RC carried `autorelease: pending` and no release existed).
+#
+# This case builds a listing larger than either cap and asserts the reader still
+# answers the same facts, still walks every page, still leaves the listing in the
+# caller's shell, and leaves no temp file behind - on the success path and on the
+# path where the filter itself fails.
+mkdir -p "${work}/e2big/pages" "${work}/e2big/tmp"
+
+E2BIG_PAGES_DIR="${work}/e2big/pages" \
+  E2BIG_RELEASE_MERGE="${release_merge}" \
+  E2BIG_MOVED_HEAD="${moved_head}" \
+  E2BIG_OTHER_VERSION="${other_version}" \
+  E2BIG_FOREIGN="${foreign}" \
+  python3 - <<'PY'
+import json
+import os
+
+pages_dir = os.environ["E2BIG_PAGES_DIR"]
+body = "a pull request body " * 1000  # ~21 KB, the size a real pull request body reaches
+
+
+def pull(number, labels, merge_sha=None, merged=True):
+    return {
+        "number": number,
+        "title": f"a pull request on premain ({number})",
+        "state": "closed",
+        "merged_at": "2026-12-16T14:25:32Z" if merged else None,
+        "body": body,
+        "labels": [{"name": name} for name in labels],
+        "merge_commit_sha": merge_sha,
+        "base": {"ref": "premain"},
+    }
+
+
+# 260 closed pull requests over three pages of 100: the last page is short, which
+# is where the lane's walk stops. Six of them are the facts this case reads:
+#
+#   1470  autorelease: tagged   the release merge    -> version 7.10.0-rc
+#   1471  autorelease: tagged   another version      -> version 7.10.0-rc-control-other
+#   1474  autorelease: tagged   a second merge recording 7.10.0-rc (the caller refuses
+#                               this ambiguity; the reader must still report both)
+#   1473  autorelease: tagged   not merged           -> never a match
+#   1472  autorelease: pending  the moved head       -> version 7.10.0-rc
+#   1475  autorelease: other    not one of the two labels read -> never a match
+pulls = [pull(number, []) for number in range(1000, 1260)]
+pulls[3] = pull(1470, ["autorelease: tagged"], os.environ["E2BIG_RELEASE_MERGE"])
+pulls[120] = pull(1472, ["autorelease: pending"], os.environ["E2BIG_MOVED_HEAD"])
+pulls[150] = pull(1471, ["autorelease: tagged"], os.environ["E2BIG_OTHER_VERSION"])
+pulls[210] = pull(1473, ["autorelease: tagged"], os.environ["E2BIG_MOVED_HEAD"], merged=False)
+pulls[230] = pull(1474, ["autorelease: tagged"], os.environ["E2BIG_FOREIGN"])
+pulls[240] = pull(1475, ["autorelease: other"], os.environ["E2BIG_FOREIGN"])
+
+for page in range(3):
+    window = pulls[page * 100 : (page + 1) * 100]
+    with open(os.path.join(pages_dir, f"{page + 1}.json"), "w", encoding="utf-8") as handle:
+        json.dump(window, handle)
+PY
+
+# The stub answers the REST pulls list page by page. A page past the last is a
+# refusal, not an empty array: the lane stops at a short page, and a stub that
+# kept answering would hide a lane that walked past the end of the list.
+cat >"${work}/e2big/gh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+page="$(printf '%s' "${2:-}" | sed -n 's/.*[?&]page=\([0-9][0-9]*\).*/\1/p')"
+[[ -n "${page}" ]] || page=1
+file="${STUB_PULLS_PAGES_DIR:?}/${page}.json"
+if [[ ! -f "${file}" ]]; then
+  echo "stub-gh: there is no page ${page} of the closed pull requests" >&2
+  exit 2
+fi
+cat -- "${file}"
+STUB
+chmod +x "${work}/e2big/gh"
+
+# shellcheck source=scripts/release/release-pull-request.sh
+source "${repo_root}/scripts/release/release-pull-request.sh"
+
+e2big_scratch="${work}/e2big/tmp"
+saved_tmpdir="${TMPDIR:-}"
+saved_path="${PATH}"
+
+# The reader's own temp file goes in a directory this control owns, so "it left no
+# temp file behind" is a fact about that directory and nothing else.
+export TMPDIR="${e2big_scratch}"
+export STUB_PULLS_PAGES_DIR="${work}/e2big/pages"
+export GH_BIN="${work}/e2big/gh"
+
+e2big_leaks() { # <name>
+  local name="$1" leaked=""
+  leaked="$(find "${e2big_scratch}" -mindepth 1 -maxdepth 1 -print 2>/dev/null | head -n 5 || true)"
+  if [[ -n "${leaked}" ]]; then
+    fail "${name}: the reader left a temp file behind: ${leaked}"
+  else
+    pass "${name}: no temp file was left behind in its scratch directory"
+  fi
+}
+
+# --- 15a. the labeled read over a listing larger than any environment string ---
+set +e
+release_merged_pull_requests_with_label "${base}" "autorelease: tagged" 2>"${work}/e2big/tagged.err"
+tagged_status=$?
+set -e
+if [[ "${tagged_status}" != "0" ]]; then
+  fail "the labeled read over a multi-megabyte listing failed (exit ${tagged_status}): $(cat "${work}/e2big/tagged.err")"
+else
+  pass "the tagged read over a multi-megabyte listing answers instead of failing on the argument list"
+fi
+
+# The size is asserted, not assumed: this control is only a control of the defect
+# if the payload it reads is over both caps (128 KiB Linux per string, 1 MiB macOS
+# for the whole block).
+if (( ${#RELEASE_PULLS_LISTING} > 2097152 )); then
+  pass "the assembled listing is ${#RELEASE_PULLS_LISTING} bytes, over the 2097152-byte floor this case exists to read"
+else
+  fail "the assembled listing is only ${#RELEASE_PULLS_LISTING} bytes; the case would not exercise the defect"
+fi
+
+if (( RELEASE_PULLS_PAGES == 3 )); then
+  pass "the reader walked all 3 pages of the listing (RELEASE_PULLS_PAGES=3)"
+else
+  fail "the reader walked ${RELEASE_PULLS_PAGES} page(s); the listing has 3"
+fi
+
+expected_tagged="1470"$'\t'"${release_merge}"$'\t'"${version}"$'\n'"1471"$'\t'"${other_version}"$'\t'"${version}-control-other"$'\n'"1474"$'\t'"${foreign}"$'\t'"${version}"$'\n'
+if [[ "${RELEASE_PULLS_LABELED_LISTING}" == "${expected_tagged}" ]]; then
+  pass "the tagged read names exactly the three merged pull requests carrying the label, with their merge commits and the version each tree records"
+else
+  fail "the tagged read answered [${RELEASE_PULLS_LABELED_LISTING}] instead of [${expected_tagged}]"
+fi
+if [[ "$(printf '%s' "${RELEASE_PULLS_LABELED_LISTING}" | wc -l | tr -d ' ')" == "3" ]]; then
+  pass "the tagged read answers one row per matching pull request (3)"
+else
+  fail "the tagged read answered $(printf '%s' "${RELEASE_PULLS_LABELED_LISTING}" | wc -l | tr -d ' ') row(s), not 3"
+fi
+e2big_leaks "the tagged read"
+
+# --- 15b. the pending read over the same listing ------------------------------
+set +e
+release_merged_pull_requests_with_label "${base}" "autorelease: pending" 2>"${work}/e2big/pending.err"
+pending_status=$?
+set -e
+if [[ "${pending_status}" != "0" ]]; then
+  fail "the pending read over the multi-megabyte listing failed (exit ${pending_status}): $(cat "${work}/e2big/pending.err")"
+else
+  pass "the pending read over the same listing answers"
+fi
+expected_pending="1472"$'\t'"${moved_head}"$'\t'"${version}"$'\n'
+if [[ "${RELEASE_PULLS_LABELED_LISTING}" == "${expected_pending}" ]]; then
+  pass "the pending read names exactly the one merged pull request carrying the label (1472 at the moved head, version ${version})"
+else
+  fail "the pending read answered [${RELEASE_PULLS_LABELED_LISTING}] instead of [${expected_pending}]"
+fi
+# The listing and the page count are the caller's, not a subshell's: the caller
+# reads all three after the call (THE-3899).
+if [[ -n "${RELEASE_PULLS_LISTING}" ]] && (( ${#RELEASE_PULLS_LISTING} > 2097152 )) && (( RELEASE_PULLS_PAGES == 3 )); then
+  pass "the listing and the page count are still set in the caller's shell after the call"
+else
+  fail "the call did not leave RELEASE_PULLS_LISTING (${#RELEASE_PULLS_LISTING} bytes) and RELEASE_PULLS_PAGES (${RELEASE_PULLS_PAGES:-<unset>}) set in the caller's shell"
+fi
+e2big_leaks "the pending read"
+
+# --- 15c. the same read under a caller's own `set -euo pipefail` --------------
+# The lane's recovery step is a `set -euo pipefail` shell, so the read has to
+# answer there too. This control's own shell suspends errexit around the calls
+# above to capture their status; a child shell that never suspends it is the
+# honest form of the caller the lane actually is.
+e2big_strict_out="${work}/e2big/strict.out"
+e2big_strict_err="${work}/e2big/strict.err"
+set +e
+bash -euo pipefail -c '
+  source "$1"
+  release_merged_pull_requests_with_label "$2" "autorelease: tagged"
+  printf "%s\n" "${RELEASE_PULLS_PAGES}" >&2
+  printf "%s" "${RELEASE_PULLS_LABELED_LISTING}"
+' e2big-strict "${repo_root}/scripts/release/release-pull-request.sh" "${base}" \
+  >"${e2big_strict_out}" 2>"${e2big_strict_err}"
+strict_status=$?
+set -e
+e2big_strict_got="$(cat "${e2big_strict_out}")"
+e2big_strict_expected="${expected_tagged%$'\n'}"
+if [[ "${strict_status}" != "0" ]]; then
+  fail "the labeled read did not survive a caller under bash -euo pipefail (exit ${strict_status}): $(cat "${e2big_strict_err}")"
+elif [[ "${e2big_strict_got}" != "${e2big_strict_expected}" ]]; then
+  fail "the labeled read under bash -euo pipefail answered [${e2big_strict_got}] instead of [${e2big_strict_expected}]"
+elif [[ "$(sed -n '1p' "${e2big_strict_err}")" != "3" ]]; then
+  fail "the labeled read under bash -euo pipefail walked $(sed -n '1p' "${e2big_strict_err}") page(s), not 3"
+else
+  pass "the labeled read answers the same three rows and the same 3 pages inside a caller under bash -euo pipefail"
+fi
+e2big_leaks "the tagged read under a caller's bash -euo pipefail"
+
+# --- 15d. the filter fails: the refusal is returned, and nothing is leaked -----
+# A path stub fails exactly the label filter - `python3 -I - <listing> <label>` is
+# the only call in this reader with two arguments after `-` - and delegates the
+# page counter (one path) and the assembler (no path) to the real interpreter.
+mkdir -p "${work}/e2big/failing-bin"
+real_python3="$(command -v python3)"
+cat >"${work}/e2big/failing-bin/python3" <<'STUB'
+#!/usr/bin/env bash
+if [[ $# -eq 4 ]]; then
+  echo "python3-stub: the label filter failed" >&2
+  exit 3
+fi
+exec "${REAL_PYTHON3:?}" "$@"
+STUB
+chmod +x "${work}/e2big/failing-bin/python3"
+
+# Under `set -e`: a caller's shell must not abort leaving the temp file on disk, so
+# the refusal is returned and the cleanup has already happened. A child `bash -e`
+# is the honest form of that - this control's own shell has errexit off around it.
+set +e
+PATH="${work}/e2big/failing-bin:${PATH}" REAL_PYTHON3="${real_python3}" \
+  bash -euo pipefail -c 'source "'"${repo_root}"'/scripts/release/release-pull-request.sh"; release_merged_pull_requests_with_label '"${base}"' "autorelease: tagged"' \
+  >"${work}/e2big/failing-e.out" 2>"${work}/e2big/failing-e.err"
+strict_status=$?
+set -e
+if [[ "${strict_status}" != "0" ]]; then
+  pass "a failing label filter is a refusal under bash -e (exit ${strict_status}), not a silent empty answer"
+else
+  fail "a failing label filter was reported as success under bash -e"
+fi
+if grep -qF "could not be filtered" "${work}/e2big/failing-e.err"; then
+  pass "the refusal names the fault: $(grep -F 'release-pull-request: FAIL' "${work}/e2big/failing-e.err" | sed -n '1p')"
+else
+  fail "the refusal did not name the fault: $(cat "${work}/e2big/failing-e.err")"
+fi
+e2big_leaks "the failing filter under bash -e"
+
+# And in an `if` context, where errexit does not apply: the function must return
+# non-zero rather than be read as "no pull request carries the label".
+if PATH="${work}/e2big/failing-bin:${PATH}" REAL_PYTHON3="${real_python3}" \
+  release_merged_pull_requests_with_label "${base}" "autorelease: tagged" \
+  2>"${work}/e2big/failing-if.err"; then
+  fail "a failing label filter returned success in an if context"
+else
+  pass "a failing label filter returns non-zero in an if context"
+fi
+e2big_leaks "the failing filter in an if context"
+
+# And through `||`, which is how a caller that wants the status rather than the
+# abort reads a refusal: the status is non-zero, and the temp file is already
+# gone by the time the `||` branch runs.
+e2big_or_status=""
+PATH="${work}/e2big/failing-bin:${PATH}" REAL_PYTHON3="${real_python3}" \
+  release_merged_pull_requests_with_label "${base}" "autorelease: pending" \
+  2>"${work}/e2big/failing-or.err" || e2big_or_status=$?
+if [[ -n "${e2big_or_status}" && "${e2big_or_status}" != "0" ]]; then
+  pass "a failing label filter answers a non-zero status to a caller that captures it with '||' (exit ${e2big_or_status})"
+else
+  fail "a failing label filter answered status '${e2big_or_status:-<none>}' to a caller that captures it with '||'"
+fi
+e2big_leaks "the failing filter captured with '||'"
+
+# The prefix assignments above reach a shell function's own shell, so PATH is put
+# back before anything else runs: the failing interpreter is a control, not the
+# interpreter this control's remaining commands read.
+PATH="${saved_path}"
+unset REAL_PYTHON3
+unset STUB_PULLS_PAGES_DIR
+export GH_BIN="${fixtures}/stub-gh"
+if [[ -n "${saved_tmpdir}" ]]; then
+  export TMPDIR="${saved_tmpdir}"
+else
+  unset TMPDIR
+fi
+
 echo "release-draft-target-control: ${passed} passed, ${failed} failed (${passed} of $(( passed + failed )) checks)"
 (( failed == 0 ))
