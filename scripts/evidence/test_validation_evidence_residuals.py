@@ -48,6 +48,17 @@ keeps a positive control beside its negative one so a passing suite cannot mean
   the normalized projection still verifies, and both verification entry points
   must reach the same decision.
 
+* REL-VERSION-BOUNDARY -- a version literal is a version, not a substring. PR
+  #1469, the 7.12.0 stable release pull request, was refused by the promotion
+  gate because the release projection rewrote the third-party ``globals:
+  ^17.12.0`` inside ``ts/package-lock.json`` to ``^1@@…@@`` on the stable tree
+  only: the recorded ``7.12.0-rc`` literal never matched those bytes. The repro
+  is that fence of trees; the controls keep the boundary honest in both
+  directions -- AppTheory's own version slots (and a packed artifact's file name)
+  still project, a third-party version that merely contains the literal stays
+  bound, and a ``globals`` change beside the same release bump is still refused
+  by the gate scope and by the dependency decision alike.
+
 Every case drives the real modules; nothing is stubbed except the docker probe
 in the scripts/local suite. Run with ``python3`` (no third-party imports).
 """
@@ -1627,17 +1638,24 @@ class DependencyScanReleaseTransformTests(unittest.TestCase):
 
 # --- DEP-COLLISION: a release transformation may not hide a dependency change -
 #
-# ``normalize_release_bytes`` replaces every occurrence of the tracked version
-# literal, so a third-party spec that happens to *spell* the old version moves
-# through the same projection as AppTheory's own version fields: ``"left-pad":
-# "7.7.0"`` and ``"left-pad": "7.8.0-rc"`` both project onto the version token,
-# and so do ``17.7.0``, ``~7.7.0`` and ``github:org/repo#v7.7.0``. A record that
-# binds two trees that way would accept a real dependency change as a release,
-# in the new format (which carries ``dependency.normalizedDigest``) and in the
-# v1 format (which does not, and falls back to the release-only projection).
-# The dependency projection is therefore structural and position-aware: only
-# AppTheory's own version slots may move, and a file it cannot project fails
-# closed instead of being wildcard-replaced.
+# ``normalize_release_bytes`` rewrites the tracked version literal, so a
+# third-party spec that happens to *spell* the old version could move through
+# the same projection as AppTheory's own version fields: ``"left-pad": "7.7.0"``
+# and ``"left-pad": "7.8.0-rc"`` both project onto the version token, and so do
+# ``~7.7.0`` and ``github:org/repo#v7.7.0``. A record that binds two trees that
+# way would accept a real dependency change as a release, in the new format
+# (which carries ``dependency.normalizedDigest``) and in the v1 format (which
+# does not, and falls back to the release-only projection). The dependency
+# projection is therefore structural and position-aware: only AppTheory's own
+# version slots may move, and a file it cannot project fails closed instead of
+# being wildcard-replaced.
+#
+# The bare literal is additionally normalized only where it *is* a version of
+# its own (digit and dot boundaries, see REL-VERSION-BOUNDARY below), so
+# ``17.7.0`` is a different third-party version and no part of it is rewritten.
+# The row that used to reach the dependency decision through that partial match
+# is now refused one step earlier, by the gate-scope digest, which is the
+# stricter of the two refusals: the same edit still fails closed.
 
 COLLISION_SCAN_VERSION = "7.7.0"
 COLLISION_RELEASE_VERSION = "7.8.0-rc"
@@ -1857,7 +1875,11 @@ class DependencyReleaseVersionLiteralCollisionTests(unittest.TestCase):
         return outcomes
 
     def assert_collision_refused(
-        self, label: str, scanned_party: dict[str, str], released_party: dict[str, str]
+        self,
+        label: str,
+        scanned_party: dict[str, str],
+        released_party: dict[str, str],
+        reason: str = "dependency-inputs-changed",
     ) -> None:
         for shape, code, output in self.run_scenario(scanned_party, released_party):
             # Each record shape is its own subtest so a failure in one format is
@@ -1869,10 +1891,11 @@ class DependencyReleaseVersionLiteralCollisionTests(unittest.TestCase):
                     0,
                     f"{label} ({shape}) must fail closed; the release transformation accepted it:\n{output}",
                 )
-                # The refusal has to be the dependency decision, not an accident
-                # of some other check: a change dressed as the release version is
-                # an input change.
-                self.assertIn("dependency-inputs-changed", output, f"{label} ({shape}):\n{output}")
+                # The refusal has to name the decision that caught the change, not
+                # an accident of some other check: a change dressed as the release
+                # version is an input change, and a third-party version the release
+                # normalization no longer touches is a scope change.
+                self.assertIn(reason, output, f"{label} ({shape}):\n{output}")
 
     # -- row 1: the exact reported reproduction -------------------------------
 
@@ -1888,17 +1911,30 @@ class DependencyReleaseVersionLiteralCollisionTests(unittest.TestCase):
     # -- row 2: the same collision in substring form --------------------------
 
     def test_a_third_party_spec_that_contains_the_scanned_version_is_refused(self) -> None:
-        for scanned_spec, released_spec in (
-            ("~" + COLLISION_SCAN_VERSION, "~" + COLLISION_RELEASE_VERSION),
-            ("1" + COLLISION_SCAN_VERSION, "1" + COLLISION_RELEASE_VERSION),
-            ("github:org/repo#v" + COLLISION_SCAN_VERSION, "github:org/repo#v" + COLLISION_RELEASE_VERSION),
+        for scanned_spec, released_spec, reason in (
+            # A range and a VCS pin still normalize, so the partial match used to
+            # carry them to the dependency decision.
+            ("~" + COLLISION_SCAN_VERSION, "~" + COLLISION_RELEASE_VERSION, "dependency-inputs-changed"),
+            # ``17.7.0`` is a third-party version in its own right: the release
+            # normalization no longer rewrites the ``7.7.0`` inside it, so the
+            # released tree's scope digest moves and refuses the record before
+            # the dependency decision is reached.
+            ("1" + COLLISION_SCAN_VERSION, "1" + COLLISION_RELEASE_VERSION, "gate-scope-inputs-changed"),
+            (
+                "github:org/repo#v" + COLLISION_SCAN_VERSION,
+                "github:org/repo#v" + COLLISION_RELEASE_VERSION,
+                "dependency-inputs-changed",
+            ),
         ):
             for target in ("manifest", "lock"):
                 with self.subTest(spec=scanned_spec, target=target):
                     scanned = dict(COLLISION_QUIET_PARTY, **{target: scanned_spec})
                     released = dict(COLLISION_QUIET_PARTY, **{target: released_spec})
                     self.assert_collision_refused(
-                        f"a {target} spec containing the scanned version ({scanned_spec})", scanned, released
+                        f"a {target} spec containing the scanned version ({scanned_spec})",
+                        scanned,
+                        released,
+                        reason,
                     )
 
     # -- row 3: a Python pin, where the version slot is a TOML table ----------
@@ -1951,6 +1987,294 @@ class DependencyReleaseVersionLiteralCollisionTests(unittest.TestCase):
         self.assertEqual(scan_state, (True, ""))
 
 
+# --- REL-VERSION-BOUNDARY: a version literal is a version, not a substring ---
+#
+# The live failure (AppTheory #1469, the 7.12.0 stable release pull request):
+# the rubric record committed on the 7.12.0-rc tree was refused on the 7.12.0
+# tree with ``gate-scope-inputs-changed``, and the only release-only file whose
+# normalized bytes differed was ``ts/package-lock.json``. The release lane moved
+# AppTheory's own two ``version`` slots and nothing else, but the tracked literal
+# ``7.12.0`` also occurs inside the third-party dev dependency ``globals:
+# ^17.12.0``, which the naive substring replacement rewrote to ``^1@@…@@`` --
+# on the stable tree only, because ``7.12.0-rc`` never matched those bytes. The
+# same release had passed on every earlier version by not colliding with any
+# dependency, which is luck, not a contract.
+#
+# The fix is the boundary: a bare literal is normalized only where it is a
+# version of its own (no digit or digit-and-dot before it, no digit or
+# dot-and-digit after it), while AppTheory's own fields, ``~``/``v``-prefixed
+# references and the version in a packed artifact's file name still project.
+# The rows below pin both directions: the RC-to-stable version bump alone must
+# keep the scope digest, and a third-party ``globals`` change beside that same
+# bump must still be refused.
+
+RELEASE_BOUNDARY_SCAN_VERSION = "7.12.0-rc"
+RELEASE_BOUNDARY_STABLE_VERSION = "7.12.0"
+RELEASE_BOUNDARY_GLOBALS_VERSION = "17.12.0"
+
+
+class ReleaseVersionLiteralBoundaryTests(unittest.TestCase):
+    """AppTheory's own version moves through the projection; ``17.12.0`` does not."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="evidence-version-boundary."))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)], check=False)
+        self.root = self.tmp / "repo"
+        init_repo(self.root)
+        (self.root / "evidence").mkdir(parents=True, exist_ok=True)
+        write(self.root, "evidence/.gitkeep")
+        # A dependency input with no release projection: its bytes are its
+        # identity, exactly as in the real registry's go.mod.
+        write(self.root, "go.mod", "module example.invalid/fixture\n\ngo 1.24.0\n")
+        self.own_version = RELEASE_BOUNDARY_SCAN_VERSION
+        self.globals_version = RELEASE_BOUNDARY_GLOBALS_VERSION
+        self.write_tree()
+        self.registry = self.build_registry()
+        commit_all(self.root, "fix: seed the release-version boundary fixture")
+
+    # -- fixtures shaped like the real release-only inputs --------------------
+
+    def write_tree(self) -> None:
+        write(self.root, "VERSION", self.own_version + "\n")
+        write(self.root, "ts/package.json", self.manifest(self.own_version, self.globals_spec()))
+        write(self.root, "ts/package-lock.json", self.lockfile(self.own_version, self.globals_version))
+
+    def globals_spec(self) -> str:
+        return "^" + self.globals_version
+
+    @staticmethod
+    def manifest(version: str, globals_spec: str) -> str:
+        document = {
+            "name": "@theory-cloud/apptheory",
+            "version": version,
+            "devDependencies": {"globals": globals_spec},
+        }
+        return json.dumps(document, indent=2) + "\n"
+
+    @staticmethod
+    def lockfile(version: str, globals_version: str) -> str:
+        """The shape the real ``ts/package-lock.json`` carries for ``globals``.
+
+        Three occurrences of the third-party version sit beside AppTheory's two
+        own ``version`` slots: the spec ``^17.12.0``, the installed
+        ``node_modules/globals`` entry and its ``resolved`` tarball URL. Every
+        one of them is preceded by a digit, so none of them is AppTheory's.
+        """
+        document = {
+            "name": "@theory-cloud/apptheory",
+            "version": version,
+            "lockfileVersion": 3,
+            "packages": {
+                "": {
+                    "name": "@theory-cloud/apptheory",
+                    "version": version,
+                    "devDependencies": {"globals": "^" + globals_version},
+                },
+                "node_modules/globals": {
+                    "version": globals_version,
+                    "resolved": f"https://registry.npmjs.org/globals/-/globals-{globals_version}.tgz",
+                    "dev": True,
+                },
+            },
+        }
+        return json.dumps(document, indent=2) + "\n"
+
+    def build_registry(self) -> Path:
+        registry = base_registry()
+        registry["nonProductPaths"] = ["docs/"]
+        registry["releaseOnly"] = {
+            "exact": ["VERSION", "ts/package.json", "ts/package-lock.json"],
+            "prefixes": [],
+            "patterns": [],
+        }
+        registry["securityInputs"] = {
+            "exact": ["go.mod", "ts/package.json", "ts/package-lock.json"],
+            "patterns": [],
+        }
+        registry["proofProfiles"] = {"default": {"environment": live_profile_environment()}}
+        registry["gates"] = {
+            "scan": {
+                "kind": "dependency-scan",
+                "environment": "toolchain",
+                "resource": "network",
+                "maxAgeSeconds": 86400,
+                "paths": ["go.mod", "ts/package.json", "ts/package-lock.json"],
+                "commands": [{"id": "scan", "argv": ["true"]}],
+            }
+        }
+        return write_registry(self.tmp / "registry.json", registry)
+
+    # -- driving the real entry points ---------------------------------------
+
+    @property
+    def record_path(self) -> Path:
+        return self.root / "evidence" / "scan" / "default.json"
+
+    def read_record(self) -> dict[str, Any]:
+        return json.loads(self.record_path.read_text(encoding="utf-8"))
+
+    def collect_record(self) -> dict[str, Any]:
+        collected = run_evidence(self.registry, "collect", "--gate", "scan", root=self.root)
+        self.assertEqual(collected.returncode, 0, combined(collected))
+        record = self.read_record()
+        self.assertIn(
+            "normalizedDigest",
+            record["dependency"],
+            "a newly collected record must carry the dependency projection",
+        )
+        return record
+
+    def verify(self) -> subprocess.CompletedProcess:
+        return run_evidence(self.registry, "verify", "--gate", "scan", "--profile", "default", root=self.root)
+
+    def commit_tree(self, message: str) -> None:
+        """Commit this scenario's tree, tolerating a tree that is already clean."""
+        status = subprocess.run(
+            ["git", "status", "--porcelain=v1", "--untracked-files=all"],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout
+        pending = [line for line in status.splitlines() if not line[3:].startswith("evidence/")]
+        if pending:
+            commit_all(self.root, message)
+
+    def reset_to_scan_tree(self) -> None:
+        self.own_version = RELEASE_BOUNDARY_SCAN_VERSION
+        self.globals_version = RELEASE_BOUNDARY_GLOBALS_VERSION
+        self.write_tree()
+
+    def release_transformation(self) -> None:
+        """Exactly what the release lane does: AppTheory's own version, nothing else."""
+        self.own_version = RELEASE_BOUNDARY_STABLE_VERSION
+        self.write_tree()
+
+    def scope(self) -> str:
+        registry = evidence.load_registry(self.registry)
+        snapshot = evidence.load_snapshot(self.root, registry)
+        gate = registry.gates["scan"]
+        scope, _ = evidence.scope_digest(snapshot, [str(item) for item in gate["paths"]])
+        return scope
+
+    def dependency_binding(self, record: dict[str, Any]) -> Any:
+        registry = evidence.load_registry(self.registry)
+        snapshot = evidence.load_snapshot(self.root, registry)
+        gate = registry.gates["scan"]
+        return evidence.dependency_binding_state(record, gate, snapshot, self.scope(), registry)
+
+    # -- the fix, as a pure function ----------------------------------------
+
+    def test_the_own_version_slot_is_normalized_and_a_third_party_one_is_not(self) -> None:
+        for text, version, replaced in (
+            # AppTheory's own version, however the file spells it.
+            ('"version": "7.12.0"', "7.12.0", True),
+            ("//go:embed theory-cloud-apptheory-cdk-7.12.0.tgz", "7.12.0", True),
+            ("~7.12.0", "7.12.0", True),
+            ("github:org/repo#v7.12.0", "7.12.0", True),
+            ("https://example.invalid/releases/v7.12.0", "7.12.0", True),
+            # A different version that merely contains the literal.
+            ("^17.12.0", "7.12.0", False),
+            ('"version": "17.12.0"', "7.12.0", False),
+            ("globals-17.12.0.tgz", "7.12.0", False),
+            ("7.12.0.1", "7.12.0", False),
+            ("1.7.12.0", "7.12.0", False),
+            ("17.7.0", "7.7.0", False),
+        ):
+            with self.subTest(text=text, version=version):
+                normalized = evidence.normalize_release_bytes(text.encode("utf-8"), version)
+                self.assertEqual(
+                    evidence.VERSION_TOKEN in normalized,
+                    replaced,
+                    f"{text!r} at version {version} normalized to {normalized!r}",
+                )
+                if not replaced:
+                    self.assertEqual(normalized, text.encode("utf-8"))
+
+    # -- row 1: the lockfile the live failure named ---------------------------
+
+    def test_the_rc_and_stable_own_version_slots_normalize_to_the_same_bytes(self) -> None:
+        """#1469's only real diff was AppTheory's own ``version``, twice per file."""
+        lockfile = "ts/package-lock.json"
+        rc = evidence.normalize_release_only_bytes(
+            lockfile,
+            self.lockfile(RELEASE_BOUNDARY_SCAN_VERSION, RELEASE_BOUNDARY_GLOBALS_VERSION).encode("utf-8"),
+            RELEASE_BOUNDARY_SCAN_VERSION,
+        )
+        stable = evidence.normalize_release_only_bytes(
+            lockfile,
+            self.lockfile(RELEASE_BOUNDARY_STABLE_VERSION, RELEASE_BOUNDARY_GLOBALS_VERSION).encode("utf-8"),
+            RELEASE_BOUNDARY_STABLE_VERSION,
+        )
+        self.assertEqual(
+            rc,
+            stable,
+            "a release that moves only AppTheory's own version must not move the lockfile projection",
+        )
+        # The positive control: AppTheory's own two slots did move.
+        self.assertEqual(rc.count(evidence.VERSION_TOKEN), 2)
+        # The negative control: every ``globals`` byte is intact -- the spec, the
+        # installed version and the tarball URL of a different package.
+        self.assertIn(b'"globals":"^17.12.0"', stable)
+        self.assertIn(b'"node_modules/globals"', stable)
+        self.assertIn(b'"version":"17.12.0"', stable)
+        self.assertIn(b"globals-17.12.0.tgz", stable)
+        for corrupted in (b"^1@@", b"globals-1@@", b'"version":"1@@'):
+            self.assertNotIn(corrupted, stable)
+
+    def test_a_stable_release_bump_keeps_the_scan_record_applicable(self) -> None:
+        """The live scenario: record on 7.12.0-rc, verify on 7.12.0."""
+        record = self.collect_record()
+        self.assertEqual(self.verify().returncode, 0, "the record must verify on its own tree")
+        scanned_scope = record["scope"]["digest"]
+
+        self.release_transformation()
+        self.assertEqual(
+            self.scope(),
+            scanned_scope,
+            "the release bump moved the gate scope, so every record on this gate would stale",
+        )
+        self.commit_tree("fix: the release lane bumps AppTheory to 7.12.0")
+        verified = self.verify()
+        self.assertEqual(verified.returncode, 0, combined(verified))
+        self.assertIn(
+            "mode=dependency-scan-release-transformation-verified",
+            combined(verified),
+            "a stable release that collides with a third-party dependency version must not stale the scan",
+        )
+
+    # -- row 2: the third-party change that must still be refused -------------
+
+    def test_a_globals_change_beside_the_stable_version_bump_is_refused(self) -> None:
+        for released_globals in ("17.12.1", "17.13.0"):
+            with self.subTest(released_globals=released_globals):
+                self.reset_to_scan_tree()
+                self.commit_tree("fix: seed the globals scenario")
+                record = self.collect_record()
+                self.release_transformation()
+                self.globals_version = released_globals
+                self.write_tree()
+                self.commit_tree(f"fix: a third-party globals move to {released_globals}")
+
+                refused = self.verify()
+                self.assertNotEqual(
+                    refused.returncode,
+                    0,
+                    f"a globals move to {released_globals} beside the release bump must fail closed:\n"
+                    f"{combined(refused)}",
+                )
+                # Both decisions refuse it: the gate scope no longer matches,
+                # and the structural dependency projection agrees, so no entry
+                # point can accept the third-party change.
+                self.assertIn("gate-scope-inputs-changed", combined(refused))
+                binding = self.dependency_binding(record)
+                self.assertFalse(binding.ok)
+                self.assertTrue(
+                    binding.inputs_changed,
+                    f"the dependency decision must catch the globals move: {binding.reason}",
+                )
+
+
 def main() -> int:
     loader = unittest.TestLoader()
     suite = unittest.TestSuite()
@@ -1964,6 +2288,7 @@ def main() -> int:
         LogDigestAuthorityTests,
         DependencyScanReleaseTransformTests,
         DependencyReleaseVersionLiteralCollisionTests,
+        ReleaseVersionLiteralBoundaryTests,
     ):
         suite.addTests(loader.loadTestsFromTestCase(case))
     result = unittest.TextTestRunner(verbosity=2).run(suite)
