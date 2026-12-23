@@ -1,45 +1,37 @@
 #!/usr/bin/env bash
-# Purpose: prove a release's draft is the release's own - that its target is the
-#          commit this release is bound to, whose tree records the draft's version
-#          - and name the commit the lane must build and publish at.
+# Purpose: prove a release's draft is the release's own - that its target is a
+#          commit this release is bound to, on its release-please branch's history,
+#          whose tree records the draft's version - and name the commit the lane
+#          must build and publish at.
 #
-# The three proofs, in this order, before anything is built or uploaded:
+# ONE rule, for every event this lane runs on (a push, a dispatch, a re-run):
 #
-#   (a) the draft's target is a commit this checkout has, and it is bound to this
-#       lane by an event fact - never by looking a pull request up by its title:
+#   (a) the draft's target is a commit this checkout has;
+#   (b) the commit is on the release-please branch's history;
+#   (c) the tree at that commit records the version the tag names;
+#   (d) the tag the release carries is the tag this lane asked about.
 #
-#         the push that created this release   Release Please created the draft on
-#         (`GITHUB_SHA`, this run's commit)    this push, so its `sha` is this run's
-#                                              commit: the draft's target must BE
-#                                              `GITHUB_SHA`. On that push the run
-#                                              already holds the fact it used to go
-#                                              looking for, and attempt 1 of run
-#                                              49819372796 was refused by the lookup
-#                                              that went looking for it anyway;
+# There is no second rule for the push that created the release, and there is no
+# lookup of the pull request that produced it. Both were wrong:
 #
-#         every other state                    a draft the lane did not create on
-#         (a recovery dispatch, a leftover     this run: the pushed state's own
-#         draft on a push, a published         release merge is a commit on the
-#         release)                             branch head's history, so the target
-#                                              must BE that merge commit - the merge
-#                                              of the merged release pull request
-#                                              whose tree records the draft's
-#                                              version, found through the REST pulls
-#                                              list by label and `VERSION`. A commit
-#                                              merged after the release also sits on
-#                                              the branch and also records the
-#                                              version, and a tag there would land on
-#                                              a tree this release never versioned.
+#   * the push rule said the draft's target must BE this run's own commit. Run
+#     51210004417 created draft `v7.12.0-rc` on the merge commit of release
+#     request #1460 (`3287caec`) while the run stood at a later `premain` head
+#     (`0beb0bf1`), because Release Please's `buildRelease` binds a release to the
+#     commit it versioned and not to the push that triggered the run. The lane
+#     refused a draft that was correct, and that refusal is what this script no
+#     longer has;
+#   * the other rule asked GitHub for every closed pull request on the branch and
+#     matched them by release-please's own label, so it needed a token, a REST
+#     walk of megabytes of pull request JSON, and it could refuse a release for
+#     reasons that had nothing to do with the release. Operator ruling,
+#     2026-12-23: "this process has too many checks that are making everything
+#     brittle and unreliable". A label is bookkeeping; the release object's own
+#     target is the fact.
 #
-#   (b) the target's tree records the draft's version in `VERSION`;
-#   (c) the tag the draft carries is `v<version>`.
-#
-# It does not compare the draft's target with this run's `GITHUB_SHA` on a
-# recovery dispatch, and that is the correction of the defect that stranded
-# `v7.10.0-rc`: Release Please's `buildRelease` sets the release's `sha` to the
-# **merge commit of the merged release pull request** (`v7.9.0-rc` sits on the
-# merge of #1415, `v7.9.0` on the merge of #1417), and a dispatch stands at the
-# head of the branch it was dispatched at, which moves.
+# The release object is the authority on which commit a release belongs to, and
+# the repository this lane has checked out is the authority on what that commit
+# says. Nothing here reads a pull request, a label, a title, or the search index.
 #
 # Exit codes, so the caller can name the state instead of guessing:
 #   0   a draft, proven - the caller publishes at the commit printed below
@@ -50,10 +42,6 @@
 #
 # Usage: verify-release-draft-target.sh <tag> <base-branch>
 # Env:   GH_TOKEN (or GITHUB_TOKEN) for gh; GH_BIN to override gh;
-#        GITHUB_EVENT_NAME (push|workflow_dispatch) and GITHUB_SHA, which decide
-#        which binding is the fact this run holds; RELEASE_CREATED (Release
-#        Please's own output) - `true` means Release Please created this release
-#        on this push, so this push's commit is the release's commit;
 #        GITHUB_OUTPUT (set by a workflow step) receives release_commit=<sha>.
 set -euo pipefail
 
@@ -62,9 +50,9 @@ base="${2:-}"
 gh_bin="${GH_BIN:-gh}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
-# shellcheck source=scripts/lib/gh-retry.sh
+# shellcheck source=scripts/release/gh-retry.sh
 source "${script_dir}/release/gh-retry.sh"
-# shellcheck source=scripts/lib/release-pull-request.sh
+# shellcheck source=scripts/release/release-pull-request.sh
 source "${script_dir}/release/release-pull-request.sh"
 
 fail() {
@@ -101,7 +89,7 @@ gh_retry_run answer "the release for ${tag}" \
 
 if (( status != 0 )); then
   if grep -qi 'release not found\|not found' <<<"${answer}"; then
-    echo "release-draft-target: MISSING (no release for ${tag}; Release Please creates one for the manifest's current version, and a missing release is recovered by running the lane again - the recovery step resets the merged release pull request so Release Please creates it, and one is never created here)"
+    echo "release-draft-target: MISSING (there is no release for ${tag}; this lane fills or verifies a release that exists, and it never creates one)"
     exit 10
   fi
   printf '%s\n' "${answer}" >&2
@@ -144,34 +132,8 @@ if [[ -z "${release_commit}" ]]; then
   fail "${tag} draft target ${target_commitish} is not a commit this checkout has; fetch the branch and tags the target names (the lane's checkout is fetch-depth: 0 for exactly this reason)"
 fi
 
-# --- the facts, and which of them this run holds -----------------------------
-#
-# `RELEASE_CREATED` is Release Please's own output for this run, so it is the fact
-# that says whether the draft was created *here*. It is only ever trusted
-# together with a push event: a dispatch re-creates the release at the merged
-# release pull request's merge commit, which is not the commit a dispatch stands
-# at, and that is the state `v7.10.0-rc` was stranded in.
-event="${GITHUB_EVENT_NAME:-push}"
-release_created="${RELEASE_CREATED:-false}"
-
-if [[ "${event}" == "push" && "${release_created}" == "true" ]]; then
-  run_commit="$(printf '%s' "${GITHUB_SHA:-}" | tr 'A-Z' 'a-z')"
-  if [[ -z "${run_commit}" ]]; then
-    fail "${tag} draft was created by this push, but GITHUB_SHA is not set; the draft's target is proven to be this push's own commit, and a run that does not know its commit cannot prove it"
-  fi
-  if [[ "${release_commit}" != "${run_commit}" ]]; then
-    fail "${tag} draft targets ${release_commit} but this push's commit is ${run_commit}; Release Please created this release on this push, so the draft's target must be this push's own commit - a release is the merge of its release pull request"
-  fi
-  recorded="$(release_version_at "${release_commit}")" || exit 1
-  if [[ "${recorded}" != "${tag#v}" ]]; then
-    fail "${tag} names version ${tag#v} but the tree at ${release_commit} records VERSION ${recorded}; a release is bound to the commit whose tree Release Please versioned"
-  fi
-  proof="${release_commit} is this push's commit and its tree records ${recorded}"
-else
-  proof="$(release_require_version_on_branch release-draft-target "${tag}" "${base}" "${release_commit}")" || exit 1
-  merge_proof="$(release_require_recorded_merge release-draft-target "${tag}" "${base}" "${release_commit}")" || exit 1
-  proof="${proof}; ${merge_proof}"
-fi
+# --- the one proof: on the branch, and the version its tree records ----------
+proof="$(release_require_version_on_branch release-draft-target "${tag}" "${base}" "${release_commit}")" || exit 1
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   printf 'release_commit=%s\n' "${release_commit}" >>"${GITHUB_OUTPUT}"

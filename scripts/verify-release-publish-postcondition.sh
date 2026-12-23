@@ -17,7 +17,7 @@
 # already published, so it passes: that is a generation push, not a failed
 # publication. A merge that did change the manifest, where Release Please then
 # created nothing and no release exists, fails here - before any asset job - and
-# names the recovery.
+# names the tag that is missing.
 #
 # It deliberately does not distinguish a draft from a published release: both are
 # "the release exists", and the lane's publish job decides between filling a draft
@@ -86,4 +86,4 @@ if "${gh_bin}" release view "${expected_tag}" >/dev/null 2>&1; then
   exit 0
 fi
 
-fail "${expected_tag} does not exist and Release Please created nothing for the version ${manifest} records; run this workflow again (workflow_dispatch at the branch) so Release Please re-creates it"
+fail "${expected_tag} does not exist and Release Please created nothing for the version ${manifest} records; the manifest names a release this push neither created nor can fill"
