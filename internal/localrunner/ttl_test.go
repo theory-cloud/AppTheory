@@ -247,6 +247,9 @@ func TestTTLNumericSpellingsFollowDynamoDBNumberSemantics(t *testing.T) {
 		{"integer future", "1001", false, false},
 		{"non-numeric string", "abc", false, false},
 		{"NaN refused", "NaN", false, false},
+		{"Go hex float refused", "0x1p2", false, false},
+		{"Go underscore literal refused", "1_000", false, false},
+		{"exponent positive sign accepted", "1E+3", true, false},
 		{"positive infinity refused", "+Inf", false, false},
 		{"empty string refused", "", false, false},
 	}

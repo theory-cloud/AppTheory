@@ -78,8 +78,9 @@ type StructuredLogger interface {
 //     ring reports a growing EntriesDropped on each successful write and the
 //     writer still received every line — so alerting on it for a healthy
 //     service is a false alarm. Under failed-write interleaving it is not an
-//     exact eviction count: a failed write appends to the ring before its write
-//     fails without incrementing EntriesLogged, which can evict older history
+//     exact eviction count: a marshal or writer failure appends to the ring
+//     before its write fails without incrementing EntriesLogged (encode
+//     failures return before the ring and evict nothing), which can evict older
 //     entries while EntriesDropped stays unchanged (clamped at 0). Never read
 //     EntriesDropped as proof that no history was evicted during failures.
 //   - ErrorCount counts failed writes — an encode/marshal error or a writer

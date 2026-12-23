@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -279,12 +280,18 @@ func ttlIsZero(value types.AttributeValue) bool {
 	}
 }
 
+// ttlNumberPattern matches DynamoDB's decimal/exponent number grammar for N
+// attributes (digits with optional fraction and optional exponent), rejecting
+// Go-specific hex floats, underscores, NaN and infinities.
+var ttlNumberPattern = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
+
 // parseTTLEpochSeconds parses a DynamoDB TTL N attribute as DynamoDB reads its
 // numbers: decimal or exponent epoch seconds ("0.0", "0e0", "1700000000.5") all
-// mean their numeric value. NaN, infinities and non-numbers are refused.
+// mean their numeric value. Only decimal/exponent spellings are accepted — hex
+// floats, underscores, NaN and infinities are refused.
 func parseTTLEpochSeconds(value string) (float64, bool) {
 	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
+	if !ttlNumberPattern.MatchString(trimmed) {
 		return 0, false
 	}
 	epoch, err := strconv.ParseFloat(trimmed, 64)

@@ -227,7 +227,7 @@ different things on purpose:
 | `LoggerStats` field | What it counts |
 | --- | --- |
 | `EntriesLogged` | Entries that were encoded and written successfully. |
-| `EntriesDropped` | Derived as `max(0, EntriesLogged - retained history entries)` — how many successful writes are no longer in the bounded 1,024-entry ring, **not** a direct eviction counter. Under failed-write interleaving a failed write also appends to the ring without raising `EntriesLogged`, so it can evict history while `EntriesDropped` stays unchanged (clamped at 0). The writer still received every successful line. |
+| `EntriesDropped` | Derived as `max(0, EntriesLogged - retained history entries)` — how many successful writes are no longer in the bounded 1,024-entry ring, **not** a direct eviction counter. Under failed-write interleaving a marshal or writer failure also appends to the ring before the write fails without raising `EntriesLogged` (an encode failure returns before the ring and evicts nothing), so it can evict history while `EntriesDropped` stays unchanged (clamped at 0). The writer still received every successful line. |
 | `ErrorCount` | Failed writes — an encode/marshal error or a writer error — once per failed attempt. Monotonic and shared by the root logger and every scoped child. |
 | `LastError` | The text of the most recent failure. It cannot distinguish repeated identical failures; `ErrorCount` can. |
 
