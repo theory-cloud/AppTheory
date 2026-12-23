@@ -13,6 +13,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
 // TestTTLSweeperMarksBeforeDelete proves the ordering invariant: the marker is
@@ -224,5 +225,106 @@ func TestTTLUntouchedRowsAreNotDiagnosed(t *testing.T) {
 
 	if log := out.String(); log != "" {
 		t.Fatalf("neither an absent nor a future TTL writes a line, got:\n%s", log)
+	}
+}
+
+func TestTTLNumericSpellingsFollowDynamoDBNumberSemantics(t *testing.T) {
+	now := time.Unix(1000, 0).UTC()
+	cases := []struct {
+		name    string
+		value   string
+		wantDue bool
+		wantZer bool
+	}{
+		{"integer zero", "0", true, true},
+		{"decimal zero", "0.0", true, true},
+		{"exponent zero", "0e0", true, true},
+		{"fractional decimal zero", "0.000", true, true},
+		{"negative zero", "-0", true, true},
+		{"fractional positive due", "0.5", true, false},
+		{"exact current second", "1000.0", true, false},
+		{"fraction above current second", "1000.5", false, false},
+		{"integer future", "1001", false, false},
+		{"non-numeric string", "abc", false, false},
+		{"NaN refused", "NaN", false, false},
+		{"positive infinity refused", "+Inf", false, false},
+		{"empty string refused", "", false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			attr := &types.AttributeValueMemberN{Value: tc.value}
+			if got := ttlDue(attr, now); got != tc.wantDue {
+				t.Errorf("ttlDue(N=%q, now=%v) = %v, want %v", tc.value, now.Unix(), got, tc.wantDue)
+			}
+			if got := ttlIsZero(attr); got != tc.wantZer {
+				t.Errorf("ttlIsZero(N=%q) = %v, want %v", tc.value, got, tc.wantZer)
+			}
+		})
+	}
+}
+
+func TestTTLSweeperExpiresAndDiagnosesFloatZeroTTL(t *testing.T) {
+	start := time.Unix(1000, 0).UTC()
+	var out bytes.Buffer
+	runner := &Runner{
+		clock:   NewTestClock(start),
+		ttl:     newTTLTracker(),
+		options: Options{Stdout: &out},
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.Header.Get("X-Amz-Target") {
+		case "DynamoDB_20120810.Scan":
+			writeTestJSON(t, writer, `{"Items":[`+
+				`{"pk":{"S":"zero-dec"},"expiresAt":{"N":"0.0"},"secret":{"S":"float-zero-secret"}},`+
+				`{"pk":{"S":"zero-exp"},"expiresAt":{"N":"0e0"}},`+
+				`{"pk":{"S":"zero-frac"},"expiresAt":{"N":"0.000"}},`+
+				`{"pk":{"S":"future"},"expiresAt":{"N":"1000.5"}}`+
+				`],"Count":4}`)
+		case "DynamoDB_20120810.DeleteItem":
+			writeTestJSON(t, writer, `{}`)
+		default:
+			t.Errorf("unexpected target %s", request.Header.Get("X-Amz-Target"))
+		}
+	}))
+	defer server.Close()
+
+	client := dynamodb.New(dynamodb.Options{
+		Region:       LocalRegion,
+		Credentials:  localCredentials(),
+		BaseEndpoint: aws.String(server.URL),
+	})
+	table := ttlTable{
+		Name:      "probe",
+		Attribute: "expiresAt",
+		KeySchema: []keySchemaAttribute{{Name: "pk", Type: "S"}},
+	}
+	runner.sweepTTL(context.Background(), client, table)
+	runner.sweepTTL(context.Background(), client, table)
+
+	log := out.String()
+	if got := strings.Count(log, "TTL diagnostic:"); got != 3 {
+		t.Fatalf("expected one zero-TTL diagnostic per float-zero row (3 total), got %d in:\n%s", got, log)
+	}
+	for _, key := range []string{`{"pk":{"S":"zero-dec"}}`, `{"pk":{"S":"zero-exp"}}`, `{"pk":{"S":"zero-frac"}}`} {
+		diag := `TTL diagnostic: zero TTL attribute expiresAt on table probe key ` + key
+		if strings.Count(log, diag) != 1 {
+			t.Errorf("expected diagnostic once for %s, got:\n%s", key, log)
+			continue
+		}
+		expired := strings.Index(log, `TTL expired item `+key+` in probe`)
+		if expired < 0 {
+			t.Errorf("expected float-zero row %s to expire as due, got:\n%s", key, log)
+			continue
+		}
+		if strings.Index(log, diag) > expired {
+			t.Errorf("diagnostic for %s must precede expiry line:\n%s", key, log)
+		}
+	}
+	if strings.Contains(log, `TTL expired item {"pk":{"S":"future"}}`) {
+		t.Fatalf("row with future fractional TTL 1000.5 must not expire at now=1000:\n%s", log)
+	}
+	if strings.Contains(log, "float-zero-secret") {
+		t.Fatalf("diagnostic leaked non-key attribute:\n%s", log)
 	}
 }
