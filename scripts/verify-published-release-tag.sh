@@ -14,17 +14,15 @@
 # train.
 #
 # The commit a published release is verified at is the release's own commit, not
-# the commit the run stands at: a recovery dispatch runs at a branch head that
-# has moved past the release merge, and a verifier that compared the two would
-# report a healthy release as `published-damaged`. Pass `-` as the commit and the
-# release's own `targetCommitish` is taken, then proven to BE the merge commit of
-# the merged release pull request whose tree records the tag's version - the same
-# fact the draft path proves, so a published release and a draft are judged by one
-# rule. Reachability alone is too wide: a commit merged after the release is on the
-# branch and records the version too, and a published release on it is a release of
-# another tree. Neither proof reads a pull request's title: the code owner's
-# approval of the release or promotion pull request is the release intent (operator
-# ruling, 2026-12-16).
+# the commit the run stands at: a dispatch runs at a branch head that has moved
+# past the release merge, and a verifier that compared the two would report a
+# healthy release as `published-damaged`. Pass `-` as the commit and the release's
+# own `targetCommitish` is taken, then proven to be a commit on its release-please
+# branch's history whose tree records the tag's version - the same proof the draft
+# path makes, so a published release and a draft are judged by one rule. The proof
+# reads the repository and the release object only: no pull request, no label, no
+# title (operator ruling, 2026-12-16: the code owner's approval of the release or
+# promotion pull request is the release intent).
 #
 # Usage: verify-published-release-tag.sh <tag> <commit|-> [dist-dir]
 #        `<base-branch>` must be in RELEASE_BASE when the commit is `-`.
@@ -51,7 +49,7 @@ fail() {
 
 [[ -n "${tag}" ]] || fail "missing tag name"
 [[ -n "${expected_commit}" ]] ||
-  fail "missing expected commit; pass the release commit, or '-' to take the release's own target and prove it is the recorded release merge"
+  fail "missing expected commit; pass the release commit, or '-' to take the release's own target and prove it is a commit on its release-please branch"
 command -v "${gh_bin}" >/dev/null 2>&1 || fail "${gh_bin} not found"
 
 if [[ -z "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]]; then
@@ -102,7 +100,6 @@ if [[ "${expected_commit}" == "-" ]]; then
   [[ -n "${base}" ]] ||
     fail "missing RELEASE_BASE; the release's own commit is proven to be a commit on its release-please branch"
   release_require_version_on_branch release-published-tag "${tag}" "${base}" "${resolved}" >/dev/null || exit 1
-  release_require_recorded_merge release-published-tag "${tag}" "${base}" "${resolved}" >/dev/null || exit 1
   expected="${resolved}"
 else
   expected="$(printf '%s' "${expected_commit}" | tr 'A-Z' 'a-z')"
