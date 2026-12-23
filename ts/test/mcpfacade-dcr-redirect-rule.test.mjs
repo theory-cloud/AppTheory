@@ -87,6 +87,43 @@ test("the table covers all fifteen reason codes and nothing else", () => {
   assert.equal(seen.size, REASON_CODES.length, "the table decides an unknown reason code");
 });
 
+// AppTheory's own supplemental parity table (THE-4113). It lives outside the
+// vendored contract directory on purpose: the accepted contract table is pinned
+// by digest and is never edited here, while these rows probe edges the contract's
+// 99 vectors do not already decide. Every expectation in the file was computed by
+// Factory's reference implementation (contracts/dcr-redirect-rule/v0.1/validate.py,
+// decide) and never by this runtime — see contract-tests/supplemental/README.md.
+const SUPPLEMENTAL = join(HERE, "..", "..", "contract-tests", "supplemental", "dcr-redirect-rule-edges.json");
+
+function loadSupplementalVectors() {
+  const vectors = JSON.parse(readFileSync(SUPPLEMENTAL, "utf8"));
+  assert.ok(Array.isArray(vectors), "the supplemental table is a list of vectors");
+  assert.ok(vectors.length > 0, "the supplemental table carries vectors");
+  return vectors;
+}
+
+test("the supplemental edge table decides every vector in this runtime", () => {
+  loadVectors(); // the pinned table's digest assertion runs first
+  const admitting = new Set(["native_loopback", "allowlisted_web"]);
+  for (const vector of loadSupplementalVectors()) {
+    assert.ok(REASON_CODES.includes(vector.expect.reason), `${vector.id} expect.reason`);
+    assert.equal(
+      admitting.has(vector.expect.reason),
+      vector.expect.admitted,
+      `${vector.id} expect: an admitting reason with admitted=false or the reverse`,
+    );
+    const applicationType = vector.application_type === OMITTED ? null : vector.application_type;
+    const allowlist = vector.web_allowlist ?? DEFAULT_ALLOWLIST;
+    const verdict = judgeDCRRedirectURI(vector.redirect_uri, applicationType, allowlist);
+    assert.equal(
+      verdict.admitted,
+      vector.expect.admitted,
+      `${vector.id} admitted (${vector.why})`,
+    );
+    assert.equal(verdict.reason, vector.expect.reason, `${vector.id} reason (${vector.why})`);
+  }
+});
+
 test("the vendored contract is whole", () => {
   const files = [];
   const walk = (dir, prefix) => {

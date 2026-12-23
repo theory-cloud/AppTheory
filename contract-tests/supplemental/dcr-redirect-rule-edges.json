@@ -1,0 +1,132 @@
+[
+  {
+    "id": "SUPP-01",
+    "application_type": "native",
+    "redirect_uri": "http://127.0.0.1/cb/🚀",
+    "expect": {
+      "admitted": false,
+      "reason": "non_ascii"
+    },
+    "why": "An astral-plane emoji sits in the path of an otherwise canonical loopback callback."
+  },
+  {
+    "id": "SUPP-02",
+    "application_type": "web",
+    "redirect_uri": "https://cl.au/de/🚀",
+    "web_allowlist": [
+      "https://cl.au/de/🚀"
+    ],
+    "expect": {
+      "admitted": false,
+      "reason": "non_ascii"
+    },
+    "why": "A deployment allowlist names this exact emoji-bearing value as a member."
+  },
+  {
+    "id": "SUPP-03",
+    "application_type": "web",
+    "redirect_uri": "https://exa\\mple.com/cb",
+    "expect": {
+      "admitted": false,
+      "reason": "authority_not_canonical"
+    },
+    "why": "A single backslash sits in the authority and the value carries no at sign."
+  },
+  {
+    "id": "SUPP-04",
+    "application_type": "native",
+    "redirect_uri": "http://exa\\mple.com@127.0.0.1/cb",
+    "expect": {
+      "admitted": false,
+      "reason": "userinfo_present"
+    },
+    "why": "The authority carries both a backslash and an at sign."
+  },
+  {
+    "id": "SUPP-05",
+    "application_type": "web",
+    "redirect_uri": "https://[v7.abc]/cb",
+    "web_allowlist": [
+      "https://[v7.abc]/cb"
+    ],
+    "expect": {
+      "admitted": false,
+      "reason": "authority_not_canonical"
+    },
+    "why": "A bracketed IPvFuture-style host sits in the authority of an allowlisted value."
+  },
+  {
+    "id": "SUPP-06",
+    "application_type": "native",
+    "redirect_uri": "http://[v1.fe]/cb",
+    "expect": {
+      "admitted": false,
+      "reason": "authority_not_canonical"
+    },
+    "why": "A bracketed IPvFuture-style host sits where the loopback address would be."
+  },
+  {
+    "id": "SUPP-07",
+    "application_type": "native",
+    "redirect_uri": "http:///cb",
+    "expect": {
+      "admitted": false,
+      "reason": "not_absolute"
+    },
+    "why": "Three slashes leave the authority empty in a native registration."
+  },
+  {
+    "id": "SUPP-08",
+    "application_type": "omitted",
+    "redirect_uri": "http:///cb",
+    "expect": {
+      "admitted": false,
+      "reason": "not_absolute"
+    },
+    "why": "Three slashes leave the authority empty with the application type absent."
+  },
+  {
+    "id": "SUPP-09",
+    "application_type": "native",
+    "redirect_uri": "http://127.0.0.1/cb%20",
+    "expect": {
+      "admitted": true,
+      "reason": "native_loopback"
+    },
+    "why": "A well-formed percent-escape spelling a space sits in the path of a loopback callback."
+  },
+  {
+    "id": "SUPP-10",
+    "application_type": "native",
+    "redirect_uri": "http://127.0.0.1/cb%09%1F",
+    "expect": {
+      "admitted": true,
+      "reason": "native_loopback"
+    },
+    "why": "Two well-formed escapes spelling whitespace and a control ride in the path."
+  },
+  {
+    "id": "SUPP-11",
+    "application_type": "web",
+    "redirect_uri": "https://claude.ai/api/mcp/auth_callback%20",
+    "expect": {
+      "admitted": false,
+      "reason": "not_allowlisted"
+    },
+    "why": "The first-party callback value carries a trailing percent-escape."
+  },
+  {
+    "id": "SUPP-12",
+    "application_type": "web",
+    "redirect_uri": "https://client.example/cb%20",
+    "web_allowlist": [
+      "https://claude.ai/api/mcp/auth_callback",
+      "https://client.example/cb%20"
+    ],
+    "expect": {
+      "admitted": true,
+      "reason": "allowlisted_web"
+    },
+    "why": "A deployment allowlist names this exact escape-bearing value as a member."
+  }
+]
