@@ -38,6 +38,13 @@ or deprecation posture must add or update a section here before the release is p
     exact `cors.allowMethods` set with a documented default; both now refuse an explicitly
     empty set at synthesis time, so the gateway cannot be deployed with a method set that
     admits nothing. Declare the same set in both halves.
+  - **Gateway default to match:** when a gateway omits `cors.allowMethods`,
+    `AppTheoryHttpApi` declares `DEFAULT_CORS_ALLOW_METHODS` (`cdk/lib/cors.ts`:
+    `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS` — seven methods) and
+    `AppTheoryRestApiRouter` declares the matching seven-method
+    `DEFAULT_CORS_ALLOW_METHODS_REST` set. Omitting the runtime `AllowMethods` instead
+    fails closed (`204` with no `Access-Control-Allow-Methods`), so two omitted
+    configurations do not agree — declare the same explicit set in both halves.
 
 - **The examples harness sizes its worker pool from admission, and every row's stack
   declares what it reserves.** Nothing published changes: this is the local runner
@@ -573,12 +580,17 @@ or deprecation posture must add or update a section here before the release is p
     Every digest was checked against the published `tabletheory-SHA256SUMS.txt` on a fresh download
     (`shasum -a 256 -c`, all 7 entries `OK`) before it was pinned. There is no registry publish and no alternate
     install path: these are the immutable GitHub Release assets.
-  - **What TableTheory `7.2.3` and `7.2.4` actually carry:** dependency consolidation only — Dependabot rounds for
-    TableTheory's TypeScript, example and contract-test-runner dependencies, the evidence records re-collected for
-    those bumps, and the staging → premain promotion and back-merge commits that publish each patch. No `.go` file
-    differs between the `v7.2.2` and `v7.2.4` module trees, the published TypeScript tarball differs only in
-    `package.json` (version string and its devDependency floors), and the published Python wheel differs only in
-    `tabletheory_py/version.json` and its `dist-info` directory.
+  - **What TableTheory `7.2.3` and `7.2.4` actually carry:** dependency consolidation only — Dependabot Go AWS SDK
+    floor consolidation in `go.mod`/`go.sum` (commit `8610adbe`, Dependabot PRs `#976`–`#981`, lifting
+    `aws-sdk-go-v2` core `v1.49.1` → `v1.51.1`, `dynamodb` `v1.75.1` → `v1.76.2` and `dynamodbstreams` `v1.49.1` →
+    `v1.50.2` along with related SDK modules), Dependabot rounds for TableTheory's TypeScript, example and
+    contract-test-runner dependencies, the evidence records re-collected for those bumps, and the staging → premain
+    promotion and back-merge commits that publish each patch. `go.mod` and `go.sum` therefore **do** move (consumer
+    minimal version selection lifts the `dynamodbstreams` module floor to `v1.50.2` even where unimported; that
+    moves module-graph floor entries in `go.sum`, with no code change from an unimported module), while no `.go`
+    source file differs between the `v7.2.2` and `v7.2.4` module trees, the published TypeScript tarball differs
+    only in `package.json` (version string and its devDependency floors), and the published Python wheel differs
+    only in `tabletheory_py/version.json` and its `dist-info` directory.
   - **What that means for AppTheory:** no runtime behavior, exported API, error envelope, middleware order, schema
     rule or contract fixture moves with the pin; the contract fixtures pass unchanged in all three runtimes and no
     AppTheory API snapshot moves. The four pinned example templates that embed the Go module graph in

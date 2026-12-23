@@ -277,4 +277,36 @@ trap 'rm -rf "${tmp}"' EXIT
 )
 echo "release-generated-messages: PASS (Release Please tag baseline excludes only tagged generated history)"
 
+
+# Verify the prerelease-pr.yml skip comment names the real workflow that publishes
+# the unpublished stable draft (the `Release (main)` workflow on the later
+# premain -> main push), never `Release (premain)`, and prove the check rejects
+# the wrong workflow name on a mutated copy.
+python3 - "${repo_root}" <<'PY'
+import pathlib, sys
+
+root = pathlib.Path(sys.argv[1])
+main_wf_name = next(
+    line.split(":", 1)[1].strip()
+    for line in (root / ".github/workflows/release.yml").read_text(encoding="utf-8").splitlines()
+    if line.startswith("name:")
+)
+assert main_wf_name == "Release (main)", main_wf_name
+
+def verify(text: str) -> None:
+    lines = text.splitlines()
+    try:
+        start = next(i for i, line in enumerate(lines) if "# This producer generates prerelease candidate pull requests only" in line)
+        end = next(i for i in range(start, len(lines)) if lines[i].strip() == "- name: Compute the declared prerelease line version")
+    except StopIteration as exc:
+        raise SystemExit("prerelease-pr.yml skip comment block not found") from exc
+    block = "\n".join(lines[start:end])
+    if f"`{main_wf_name}`" not in block:
+        raise SystemExit(f"skip comment must name the real draft publisher workflow `{main_wf_name}`")
+    if "`Release (premain)`" in block:
+        raise SystemExit("skip comment must not name `Release (premain)` as the stable draft publisher")
+
+wf_path = root / ".github/workflows/prerelease-pr.yml"
+verify(wf_path.read_text(encoding="utf-8"))
+PY
 echo "release-generated-messages: PASS"

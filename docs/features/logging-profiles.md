@@ -227,12 +227,13 @@ different things on purpose:
 | `LoggerStats` field | What it counts |
 | --- | --- |
 | `EntriesLogged` | Entries that were encoded and written successfully. |
-| `EntriesDropped` | Successful writes whose in-memory **history** entry was evicted by the bounded 1,024-entry ring. The writer still received every line. |
+| `EntriesDropped` | Derived as `max(0, EntriesLogged - retained history entries)` — how many successful writes are no longer in the bounded 1,024-entry ring, **not** a direct eviction counter. Under failed-write interleaving a failed write also appends to the ring without raising `EntriesLogged`, so it can evict history while `EntriesDropped` stays unchanged (clamped at 0). The writer still received every successful line. |
 | `ErrorCount` | Failed writes — an encode/marshal error or a writer error — once per failed attempt. Monotonic and shared by the root logger and every scoped child. |
 | `LastError` | The text of the most recent failure. It cannot distinguish repeated identical failures; `ErrorCount` can. |
 
-So a healthy service whose history is full reports a growing `EntriesDropped` on every
-successful write: **alert on `ErrorCount`, never on `EntriesDropped`.** Two identical writer
+When writes all succeed, a healthy service whose history is full reports a growing
+`EntriesDropped` on every successful write — and under write failures `EntriesDropped`
+can under-report ring evictions: **alert on `ErrorCount`, never on `EntriesDropped`.** Two identical writer
 failures raise `ErrorCount` by two and keep one `LastError`; a later success leaves
 `ErrorCount` where it is.
 
@@ -250,6 +251,20 @@ if err := logger.LogWithError("error", "request failed", map[string]any{"safe_co
 nil logger, which attempts nothing — while `Debug`, `Info`, `Warn`, and `Error` keep their
 one-way `StructuredLogger` shape. The shared `ErrorCount` and `LastError` are updated for
 every failure either way.
+
+`LogWithError` is deliberately a method on concrete `*ProfileLogger`, not on the
+`StructuredLogger` interface, so adding it never breaks external interface
+implementers. `WithTenantID` and the other scoped builders return `StructuredLogger`,
+and their result holds a `*ProfileLogger`. A caller holding a `StructuredLogger`
+reaches `LogWithError` with a type assertion:
+
+```go
+if pl, ok := logger.WithTenantID("tenant-a").(*ProfileLogger); ok {
+	if err := pl.LogWithError("info", "scoped write"); err != nil {
+		// This scoped call's own write failed.
+	}
+}
+```
 ## Migration guidance
 
 When migrating a service to logging profiles:
