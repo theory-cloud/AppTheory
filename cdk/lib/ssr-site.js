@@ -302,7 +302,7 @@ function generateSsrViewerResponseFunctionCode() {
 	`.trim();
 }
 class AppTheorySsrSite extends constructs_1.Construct {
-    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheorySsrSite", version: "7.12.0" };
+    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheorySsrSite", version: "7.12.1-rc" };
     assetsBucket;
     assetsKeyPrefix;
     assetsManifestKey;

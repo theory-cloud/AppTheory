@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import inspect
 import io
 import json
 import os
@@ -22,6 +23,11 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+RELEASE_PROCESS_DOC = "docs/release-process.md"
+# The docs/release-process.md heading the staging → premain refusal sends the
+# operator to. It is spelled exactly as the heading is spelled there, so the
+# reference is greppable in the doc; self_test_doc_quote() holds the pair.
+RELEASE_PROCESS_SECOND_RC_HEADING = "Cut a second release candidate in one cycle"
 RELEASE_BRANCHES = {"staging", "premain", "main"}
 PREMAIN_RELEASE_PLEASE_BRANCH = "release-please--branches--premain"
 MAIN_RELEASE_PLEASE_BRANCH = "release-please--branches--main"
@@ -52,6 +58,29 @@ def run(cmd: list[str], *, check: bool = True) -> subprocess.CompletedProcess[st
 def fail(message: str) -> None:
     print(f"release-train-promotion: FAIL ({message})")
     raise SystemExit(1)
+
+
+def ancestor_refusal_message(ancestor: str, descendant: str) -> str:
+    """The refusal a release-train PR gets when its base branch is missing commits."""
+    return (
+        f"{ancestor} is not an ancestor of {descendant}; "
+        "recreate the release-train PR from the current branch heads and do not merge around "
+        "staging → premain → main → staging"
+    )
+
+
+def premain_missing_commits_guidance() -> str:
+    """The documented path out of a refused staging → premain promotion.
+
+    docs/release-process.md §2b quotes this refusal verbatim, so the message and
+    the quote share one source of truth; self_test_doc_quote() asserts they match.
+    """
+    return (
+        "; premain carries commits staging does not have (a generated "
+        "release-candidate release commit is the usual one), so open the premain → staging "
+        "release-candidate back-merge PR first and then promote staging → premain "
+        f"({RELEASE_PROCESS_DOC}, '{RELEASE_PROCESS_SECOND_RC_HEADING}')"
+    )
 
 
 def normalize_sha(value: str, label: str) -> str:
@@ -323,8 +352,8 @@ def classify(base: str, head: str) -> PromotionPlan:
                 # merge-around-the-train paths.
                 return PromotionPlan(True, VALID_PROMOTIONS[(head, base)], ancestor_branch="premain", descendant_branch=head)
             if head == "premain":
-                # The mid-cycle release-candidate back-merge (docs/release-process.md,
-                # "Cutting a second release candidate in one cycle"). Once the first
+                # The mid-cycle release-candidate back-merge (docs/release-process.md §2b,
+                # "Cut a second release candidate in one cycle"). Once the first
                 # RC of a cycle is published, premain carries the generated
                 # release-please commits that staging does not, so the next
                 # staging → premain promotion is refused until those commits reach
@@ -423,11 +452,7 @@ def validate(
                     "staging PR branch does not contain the current main baseline; "
                     "merge origin/main into the PR branch before targeting staging"
                 )
-            fail(
-                f"{plan.ancestor_branch} is not an ancestor of {plan.descendant_branch}; "
-                "recreate the release-train PR from the current branch heads and do not merge around "
-                "staging → premain → main → staging"
-            )
+            fail(ancestor_refusal_message(plan.ancestor_branch, plan.descendant_branch))
 
         print(f"release-train-promotion: PASS ({plan.message}; {head} → {base})")
         return
@@ -492,17 +517,8 @@ def validate(
             return
         guidance = ""
         if base == "premain" and head == "staging":
-            guidance = (
-                "; premain carries commits staging does not have (a generated "
-                "release-candidate release commit is the usual one), so open the premain → staging "
-                "release-candidate back-merge PR first and then promote staging → premain "
-                "(docs/release-process.md, 'Cutting a second release candidate in one cycle')"
-            )
-        fail(
-            f"{plan.ancestor_branch} is not an ancestor of {plan.descendant_branch}; "
-            "recreate the release-train PR from the current branch heads and do not merge around "
-            "staging → premain → main → staging" + guidance
-        )
+            guidance = premain_missing_commits_guidance()
+        fail(ancestor_refusal_message(plan.ancestor_branch, plan.descendant_branch) + guidance)
 
     print(f"release-train-promotion: PASS ({plan.message}; {head} → {base})")
 
@@ -1058,6 +1074,50 @@ def self_test_mid_cycle_release_candidate() -> None:
             )
 
 
+def self_test_doc_quote() -> None:
+    """docs/release-process.md §2b must quote the refusal this gate actually prints.
+
+    §2b is the operator-facing half of the mid-cycle release-candidate path: it
+    shows the refusal an operator will see and names the back-merge that clears
+    it. If the quote and the emitted message drift apart, an operator greps the
+    doc for text the gate never prints. This pins the quoted block, the heading
+    the message cites and the classification the doc gives the back-merge.
+    """
+    doc = Path(RELEASE_PROCESS_DOC).read_text(encoding="utf-8")
+    refusal = " ".join(
+        (
+            "release-train-promotion: FAIL ("
+            + ancestor_refusal_message("premain", "staging")
+            + premain_missing_commits_guidance()
+            + ")"
+        ).split()
+    )
+    quoted = {" ".join(block.split()) for block in re.findall(r"```text\n(.*?)```", doc, re.DOTALL)}
+    if refusal not in quoted:
+        raise AssertionError(
+            f"{RELEASE_PROCESS_DOC} does not quote the staging → premain refusal verbatim: {refusal}"
+        )
+
+    headings = {line.lstrip("#").strip() for line in doc.splitlines() if line.startswith("#")}
+    if not any(heading.endswith(RELEASE_PROCESS_SECOND_RC_HEADING) for heading in headings):
+        raise AssertionError(
+            f"{RELEASE_PROCESS_DOC} has no heading spelling {RELEASE_PROCESS_SECOND_RC_HEADING!r}, "
+            "which the refusal cites"
+        )
+
+    if VALID_PROMOTIONS[("premain", "staging")] not in doc:
+        raise AssertionError(
+            f"{RELEASE_PROCESS_DOC} does not name the premain → staging back-merge the way the "
+            f"gate classifies it: {VALID_PROMOTIONS[('premain', 'staging')]!r}"
+        )
+
+    # The gate decides from the branch pair, never from the pull request title;
+    # §2b must not imply otherwise.
+    if set(inspect.signature(classify).parameters) != {"base", "head"}:
+        raise AssertionError("classify() must decide a release-train PR from its branch pair")
+    print(f"release-train-promotion: {RELEASE_PROCESS_DOC} §2b quotes the emitted refusal")
+
+
 def self_test() -> None:
     assert_plan("premain", "staging", True, "premain", "staging")
     assert_plan("main", "premain", True, "main", "premain")
@@ -1093,6 +1153,7 @@ def self_test() -> None:
     ):
         raise AssertionError("GitHub compare ancestry must reject branches missing the baseline")
 
+    self_test_doc_quote()
     self_test_git_topology()
     self_test_mid_cycle_release_candidate()
 

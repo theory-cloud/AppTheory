@@ -33,6 +33,19 @@ type LogEntry struct {
 //
 // It intentionally mirrors the Lift logger API shape (message + map fields) while allowing
 // implementations to provide stronger guarantees (sanitization, health, lifecycle).
+//
+// Per-call error return via LogWithError is an additive method on the concrete
+// *ProfileLogger rather than a member of this interface, so external
+// implementations of StructuredLogger are never broken by it. Callers holding a
+// StructuredLogger — including the scoped value returned by WithTenantID or
+// WithRequestID, which carries a *ProfileLogger underneath — reach it by type
+// assertion, either to *ProfileLogger or to an anonymous interface:
+//
+//	type callErrorLogger interface {
+//		LogWithError(level, message string, fields ...map[string]any) error
+//	}
+//
+//	err := logger.(callErrorLogger).LogWithError("info", "request failed")
 type StructuredLogger interface {
 	Debug(message string, fields ...map[string]any)
 	Info(message string, fields ...map[string]any)
@@ -59,12 +72,17 @@ type StructuredLogger interface {
 //
 // Two counters are easy to confuse, so they mean different things on purpose:
 //
-//   - EntriesDropped counts successful writes whose in-memory history entry was
-//     evicted by the bounded history ring. It measures retention, not failure:
-//     the ProfileLogger retains the newest 1,024 entries and every write beyond
-//     that evicts the oldest one, while the writer still receives every line.
-//     A logger with a full history therefore reports a growing EntriesDropped
-//     on every successful write, and alerting on it is a false alarm.
+//   - EntriesDropped is derived at GetStats as max(0, EntriesLogged minus the
+//     number of entries currently retained in the 1,024-entry history ring); it
+//     is not an independent eviction counter. When every write succeeds, a full
+//     ring reports a growing EntriesDropped on each successful write and the
+//     writer still received every line — so alerting on it for a healthy
+//     service is a false alarm. Under failed-write interleaving it is not an
+//     exact eviction count: a marshal or writer failure appends to the ring
+//     before its write fails without incrementing EntriesLogged (encode
+//     failures return before the ring and evict nothing), which can evict older
+//     entries while EntriesDropped stays unchanged (clamped at 0). Never read
+//     EntriesDropped as proof that no history was evicted during failures.
 //   - ErrorCount counts failed writes — an encode/marshal error or a writer
 //     error — once per failed attempt. It is monotonic and shared by a logger's
 //     root and its scoped children, so two identical failures are two failures

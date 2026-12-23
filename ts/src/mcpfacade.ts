@@ -6402,9 +6402,11 @@ function validateDCRRequest(request: DCRClientRequest): {
  * one and at most {@link DCR_MAX_REDIRECT_URIS} entries, and every entry must be
  * an absolute URL with no fragment that is either https on any host or http on a
  * loopback host (RFC 8252 §7.2/§7.3, THREAT_MODEL T5). Any violation of the list
- * value itself is invalid_redirect_uri. Each accepted entry is returned trimmed
- * and otherwise byte-identical, so the stored value is the one the client
- * presented.
+ * value itself is invalid_redirect_uri. Each accepted entry is returned
+ * byte-identical, so the stored value is the one the client presented: DCR
+ * redirect rule v0.1 refuses whitespace anywhere rather than accepting a trimmed
+ * form, and nothing decodes, folds or normalizes the text between the admission
+ * and the store.
  */
 function validatedDCRRedirectURIs(raw: string[] | null): {
   value: string[];
@@ -6857,7 +6859,10 @@ function dcrRedirectHostIsLoopback(host: string): boolean {
  * three canonical loopback spellings, compared as text — and the https branch
  * admits any host, which is the shape check the contract names as this runtime's:
  * the web branch's closed https allowlist (R11) is the admission's rule, judged
- * in front of this runtime.
+ * in front of this runtime. The classic RFC 7591 validator in the `oauth` surface
+ * (`validateDynamicClientRegistrationRequest`, which trims each value and matches
+ * a policy allowlist) answers a different question and is not this admission's
+ * rule.
  */
 function validDCRRedirectURI(raw: string): string | null {
   const candidate = String(raw ?? "");

@@ -202,7 +202,8 @@ export declare class AppTheoryProtectedPublicApi extends Construct {
      */
     readonly edgeWebAcl?: wafv2.CfnWebACL;
     /**
-     * The ARN of the CLOUDFRONT-scope web ACL the distribution carries.
+     * The ARN of the CLOUDFRONT-scope web ACL the distribution carries. A consumer
+     * supplied `props.edgeWebAclArn` is emitted trimmed of surrounding whitespace.
      */
     readonly edgeWebAclArn: string;
     /**

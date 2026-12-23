@@ -28037,7 +28037,7 @@
       "initializer": {
         "locationInModule": {
           "filename": "lib/protected-public-api.ts",
-          "line": 297
+          "line": 298
         },
         "parameters": [
           {
@@ -28073,7 +28073,7 @@
           },
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 267
+            "line": 268
           },
           "name": "baselineRules",
           "returns": {
@@ -28094,7 +28094,7 @@
           },
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 286
+            "line": 287
           },
           "name": "journeyBudget",
           "returns": {
@@ -28123,12 +28123,13 @@
         },
         {
           "docs": {
+            "remarks": "A consumer\nsupplied `props.edgeWebAclArn` is emitted trimmed of surrounding whitespace.",
             "summary": "The ARN of the CLOUDFRONT-scope web ACL the distribution carries."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 248
+            "line": 249
           },
           "name": "edgeWebAclArn",
           "type": {
@@ -28188,7 +28189,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 257
+            "line": 258
           },
           "name": "regionalWafAssociation",
           "optional": true,
@@ -28204,7 +28205,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/protected-public-api.ts",
-            "line": 253
+            "line": 254
           },
           "name": "regionalWebAcl",
           "optional": true,
@@ -37447,6 +37448,6 @@
       "symbolId": "lib/path-routed-frontend:SpaOriginConfig"
     }
   },
-  "version": "7.12.0",
-  "fingerprint": "zX0/4veTGKShG5uPDJqwyykvsrdpryqAU/+g1/DH7PE="
+  "version": "7.12.1-rc",
+  "fingerprint": "9/nlwZQ8aMF68DMoTidV0HmUn8lAiMRlRzyPhh+316E="
 }

@@ -725,21 +725,25 @@ commit). `premain` is therefore no longer an ancestor of `staging`, and the unch
 next `staging` → `premain` promotion with:
 
 ```text
-release-train-promotion: FAIL (premain is not an ancestor of staging; recreate the release-train PR from the
-current branch heads and do not merge around staging → premain → main → staging; premain carries commits staging
-does not have (a generated release-candidate release commit is the usual one): open the premain → staging
-release-candidate back-merge PR first and then promote staging → premain (docs/release-process.md, 'Cutting a
-second release candidate in one cycle'))
+release-train-promotion: FAIL (premain is not an ancestor of staging; recreate the release-train
+PR from the current branch heads and do not merge around staging → premain → main → staging;
+premain carries commits staging does not have (a generated release-candidate release commit is
+the usual one), so open the premain → staging release-candidate back-merge PR first and then
+promote staging → premain (docs/release-process.md, 'Cut a second release candidate in one
+cycle'))
 ```
 
 That refusal is the gate working, not a deadlock. The path for a second RC in the same cycle is the
 **release-candidate back-merge**:
 
 1. Open a pull request **from `premain` into `staging`**, titled
-   `fix(release): back-merge the <version> release candidate into staging`. The release-train gate classifies it
-   as `premain → staging release-candidate back-merge` and requires only that `premain` still contains the current
-   `main` baseline. `premain` may not be merged into `staging` any other way, and `staging` accepts no other
-   release-branch head.
+   `fix(release): back-merge the <version> release candidate into staging`. The release-train gate classifies a
+   pull request by its branch pair alone, never by its title, so the `premain` → `staging` pair is admitted as
+   `premain → staging release-candidate back-merge` whatever the pull request is called; the title above is the
+   convention that makes the pull request recognizable. The gate then requires only that `premain` still
+   contains the current `main` baseline, which a `premain` missing `main` is refused for with its own message
+   naming this back-merge. `premain` may not be merged into `staging` any other way, and `staging` accepts no
+   other release-branch head.
 2. Merge it. `premain` is an ancestor of `staging` again, so the topology is back to `staging → premain → main →
    staging`. Nothing is released by this merge: no manifest changes, so Release Please creates no release.
 3. Open the ordinary `staging` → `premain` promotion PR. The gate passes again, and

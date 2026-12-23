@@ -44,6 +44,9 @@ type AppTheoryProtectedPublicApi interface {
 	// consumer supplied `edgeWebAclArn`.
 	EdgeWebAcl() awswafv2.CfnWebACL
 	// The ARN of the CLOUDFRONT-scope web ACL the distribution carries.
+	//
+	// A consumer
+	// supplied `props.edgeWebAclArn` is emitted trimmed of surrounding whitespace.
 	EdgeWebAclArn() *string
 	// The API custom domain, a construct of the API's own kind: an `AppTheoryApiDomain` for an HTTP API, or the REST API's `IPublicApiDomain`.
 	HttpApiDomain() awsapigatewayv2.DomainName
