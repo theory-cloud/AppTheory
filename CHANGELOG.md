@@ -1,5 +1,28 @@
 # Changelog
 
+## [7.12.1](https://github.com/theory-cloud/AppTheory/compare/v7.12.0...v7.12.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **cdk:** emit the trimmed edgeWebAclArn into WebACLId ([7130281](https://github.com/theory-cloud/AppTheory/commit/71302813b23b2e8c05873299445d73e423b8efc0))
+* **premain:** release 7.12.1-rc ([b3b9988](https://github.com/theory-cloud/AppTheory/commit/b3b9988c7194fa786183a42ceb8589d515eff32d))
+* **premain:** release 7.12.1-rc ([1260d3d](https://github.com/theory-cloud/AppTheory/commit/1260d3d21c9473f4d3e0f422eb921086618c6de5))
+* **release:** back-merge AppTheory 7.12.0 into staging ([eac5d73](https://github.com/theory-cloud/AppTheory/commit/eac5d7335610fbd406938d95d01d74de8bc1af4d))
+* **release:** carry boundary normalizer and main 7.12.0 baseline through train ([99d8c01](https://github.com/theory-cloud/AppTheory/commit/99d8c01a23c97f7b8c2e2070a93bcf093159519e))
+* **release:** merge main baseline with lane normalizer fix to carry to main ([620b984](https://github.com/theory-cloud/AppTheory/commit/620b98439b50f5393b52cc6389663855648076ac))
+* **release:** narrow prerelease PR skip to unpublished tag with pending draft ([b7cfa3a](https://github.com/theory-cloud/AppTheory/commit/b7cfa3a2194e90f98b781e32b1299f51c738c4b4))
+* **release:** promote 7.12.1-rc to main for stable release ([1ab3119](https://github.com/theory-cloud/AppTheory/commit/1ab3119349ecb332d941bfabc3bacbf894296450))
+* **release:** promote clean release-PR skip to premain for clean promotion checks ([edb1f07](https://github.com/theory-cloud/AppTheory/commit/edb1f07e6f1994f35b6e26f8d92614899f5becf1))
+* **release:** promote completed AppTheory framework items to premain for 7.12.1 ([2d10523](https://github.com/theory-cloud/AppTheory/commit/2d10523291f606ccfd17e47b2ed2d715de2102d0))
+* **release:** promote lane normalizer fix and main baseline to premain ([6671925](https://github.com/theory-cloud/AppTheory/commit/667192583da98e9024a825f832ff885b2e84547c))
+* **release:** promote lane normalizer fix to main to publish 7.12.0 ([9c8a162](https://github.com/theory-cloud/AppTheory/commit/9c8a162e9e2b551cdc5f6130160267cccff51c16))
+* **release:** skip release-PR generation cleanly when no release PR is to be made ([1055817](https://github.com/theory-cloud/AppTheory/commit/1055817cbadfae9d69c42e3f02aec5eb4a728178))
+* **release:** skip release-PR lanes cleanly when no PR is to be generated ([3a1e2af](https://github.com/theory-cloud/AppTheory/commit/3a1e2af57810ef905736c8b8129846ce7408d135))
+* **release:** sync generated release artifacts ([8589dfe](https://github.com/theory-cloud/AppTheory/commit/8589dfeaeafc421afa406b36dace008862a0a3bc))
+* **runtime:** accept only decimal TTL numbers and refine EntriesDropped wording ([837a6f4](https://github.com/theory-cloud/AppTheory/commit/837a6f45492d68ea3f98342017012c83686aa60f))
+* **runtime:** read DynamoDB TTL numbers in decimal and exponent spellings ([cc42cd8](https://github.com/theory-cloud/AppTheory/commit/cc42cd80468282138732bcd6b772b8051bceaed1))
+
 ## [7.12.1-rc](https://github.com/theory-cloud/AppTheory/compare/v7.12.0...v7.12.1-rc) (2026-12-23)
 
 
