@@ -88,9 +88,12 @@ jobs:
           # publishes it on this same push) or a genuinely missing release that
           # the next Release PR must recover. A pending draft is not a failure
           # and not a pull request: there is nothing to generate, so the lane
-          # reports the state and stops cleanly.
-          is_draft="$(gh release view "${tag}" --json isDraft --jq '.isDraft' 2>/dev/null || true)"
-          if [[ "${is_draft}" == "true" ]]; then
+          # reports the state and stops cleanly. The read itself has to succeed
+          # and return the literal `true`: a release lookup that failed says
+          # nothing about a pending draft, so it falls through to the warning
+          # below instead of being swallowed into a skip.
+          if draft_json="$(gh release view "${tag}" --json isDraft --jq '.isDraft' 2>/dev/null)" &&
+            [[ "${draft_json}" == "true" ]]; then
             echo "blocked=true" >> "${GITHUB_OUTPUT}"
             echo "stable-release: SKIP (${tag} draft release already exists and is published by Release (main); no stable release PR to generate)"
             {

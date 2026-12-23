@@ -65,14 +65,20 @@ jobs:
       # declaration in .github/release-lane.json instead. release-please still
       # renders the pull request, its notes and every version file from it.
       #
-      # This producer generates prerelease candidate pull requests only. When
-      # the premain manifest records a stable (non-`-rc`) version there is no
-      # candidate to generate: a promotion in flight already published that
-      # version, and asking the declared line for a candidate would fail the
-      # lane closed on a state that needs no pull request at all. The lane
-      # reports that state and stops cleanly, with no release-please write.
+      # This producer generates prerelease candidate pull requests only, and it
+      # skips only the one state that has nothing to generate: the manifest
+      # records a version that is not an `-rc` candidate, GitHub holds no tag
+      # for it, and its release object already exists as an unpublished draft
+      # that `Release (premain)` publishes on this same push. Every other state
+      # runs the declared line: an `-rc` declaration, a stable baseline whose
+      # tag exists (the normal cycle start, where the first RC of the next line
+      # is generated here and nowhere else), a missing tag with no draft, and a
+      # manifest that names no released version at all. Those last two fail
+      # closed in the version computer instead of skipping green.
       - name: Compute the declared prerelease line version
         id: line_version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
 
@@ -88,19 +94,35 @@ jobs:
           PY
           )"
 
-          case "${premain_version}" in
-            *-rc*)
-              version="$(scripts/compute-release-line-version.sh --channel premain)"
-              echo "skip=false" >> "${GITHUB_OUTPUT}"
-              echo "version=${version}" >> "${GITHUB_OUTPUT}"
-              echo "prerelease-line: ${version}" >> "${GITHUB_STEP_SUMMARY}"
-              ;;
-            *)
-              echo "skip=true" >> "${GITHUB_OUTPUT}"
-              echo "prerelease-line: SKIP (${premain_version} is not an -rc candidate)" >> "${GITHUB_STEP_SUMMARY}"
-              echo "prerelease-pr: SKIP (premain manifest records stable version ${premain_version}, not an -rc candidate; no prerelease release PR to generate)"
-              ;;
-          esac
+          # The skip gate is three conditions, all required, read from remote
+          # truth: a non-`-rc` declaration, no tag for that version on GitHub,
+          # and a draft release object whose own read succeeded and reported
+          # `true`. A manifest that names no released version (a corrupted
+          # non-semver value, say) fails the tag lookup, and a declaration that
+          # is an `-rc` candidate never enters the gate, so neither can reach
+          # the skip branch and be reported green.
+          do_skip=false
+          if [[ "${premain_version}" != *-rc* ]]; then
+            tag="v${premain_version}"
+            if ! gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" >/dev/null 2>&1; then
+              if draft_json="$(gh release view "${tag}" --json isDraft --jq '.isDraft' 2>/dev/null)" &&
+                [[ "${draft_json}" == "true" ]]; then
+                do_skip=true
+              fi
+            fi
+          fi
+
+          if [[ "${do_skip}" == "true" ]]; then
+            echo "skip=true" >> "${GITHUB_OUTPUT}"
+            echo "prerelease-line: SKIP (${premain_version} is recorded with no ${tag} tag and a draft release pending publication)" >> "${GITHUB_STEP_SUMMARY}"
+            echo "prerelease-pr: SKIP (premain manifest records ${premain_version} with no ${tag} tag but an existing draft release; release is pending publication, no prerelease PR to generate)"
+            exit 0
+          fi
+
+          echo "skip=false" >> "${GITHUB_OUTPUT}"
+          version="$(scripts/compute-release-line-version.sh --channel premain)"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "prerelease-line: ${version}" >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Release Please (PR only)
         if: steps.line_version.outputs.skip != 'true'
