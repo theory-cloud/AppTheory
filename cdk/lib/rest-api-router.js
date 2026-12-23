@@ -78,7 +78,7 @@ const DEFAULT_CORS_ALLOW_METHODS_REST = ["GET", "POST", "PUT", "DELETE", "OPTION
  * router.addLambdaIntegration('/{proxy+}', ['ANY'], apiFn);
  */
 class AppTheoryRestApiRouter extends constructs_1.Construct {
-    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryRestApiRouter", version: "7.12.0" };
+    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryRestApiRouter", version: "7.12.1" };
     /**
      * The underlying API Gateway REST API.
      */
