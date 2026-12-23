@@ -90,7 +90,7 @@ var AppTheoryProtectedApiKind;
  * Outputs: the distribution, the API custom domain, and the web ACL(s).
  */
 class AppTheoryProtectedPublicApi extends constructs_1.Construct {
-    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryProtectedPublicApi", version: "7.12.0-rc" };
+    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryProtectedPublicApi", version: "7.12.0" };
     /**
      * The CloudFront distribution viewers reach.
      */
