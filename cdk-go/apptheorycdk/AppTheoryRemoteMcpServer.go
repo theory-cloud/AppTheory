@@ -10,7 +10,7 @@ import (
 	"github.com/theory-cloud/apptheory/cdk-go/apptheorycdk/v7/internal"
 )
 
-// A Claude-first Remote MCP server construct that provisions: - API Gateway REST API v1 - Streaming-enabled Lambda proxy integrations for `/mcp` (POST/GET) using   Lambda response streaming (`/response-streaming-invocations`) - Optional DynamoDB tables for sessions, streams, and task runtime state.
+// A Claude-first Remote MCP server construct that provisions: - API Gateway REST API v1 - Streaming-enabled Lambda proxy integrations for `/mcp` (POST/GET) using Lambda response streaming (`/response-streaming-invocations`) - Optional DynamoDB tables for sessions, streams, and task runtime state.
 //
 // This construct is designed for MCP Streamable HTTP (2025-06-18).
 type AppTheoryRemoteMcpServer interface {

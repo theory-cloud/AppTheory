@@ -1,39 +1,37 @@
 #!/usr/bin/env bash
-# Purpose: prove a release's draft is the release's own - that its target is the
-#          recorded release merge, whose tree records the draft's version - and
-#          name the commit the lane must build and publish at.
+# Purpose: prove a release's draft is the release's own - that its target is a
+#          commit this release is bound to, on its release-please branch's history,
+#          whose tree records the draft's version - and name the commit the lane
+#          must build and publish at.
 #
-# This is the one check that replaces the retired phase/state classifiers, and it
-# is the check a recovery dispatch depends on. It does **not** compare the
-# draft's target with this run's `GITHUB_SHA`, and that is the correction of the
-# defect that stranded `v7.10.0-rc`:
+# ONE rule, for every event this lane runs on (a push, a dispatch, a re-run):
 #
-#   Release Please's `buildRelease` sets the release's `sha` to the **merge
-#   commit of the merged release pull request**, and `createRelease` posts it as
-#   `target_commitish`. This repository's own tags prove it - `v7.9.0-rc` sits on
-#   the merge of #1415, `v7.9.0` on the merge of #1417. A `workflow_dispatch` run
-#   stands at the head of the branch it was dispatched at, and that head moves.
-#   So a draft re-created by a recovery targets a commit no future run can ever
-#   be at, and a lane that insisted `GITHUB_SHA` *was* the release's commit could
-#   never fill it: the recovery would fail closed forever, which is exactly the
-#   state `v7.10.0-rc` was left in.
+#   (a) the draft's target is a commit this checkout has;
+#   (b) the commit is on the release-please branch's history;
+#   (c) the tree at that commit records the version the tag names;
+#   (d) the tag the release carries is the tag this lane asked about.
 #
-# The property that actually matters is not "the release's commit is this run's
-# commit" - it is "the release's commit is the release merge, and it records the
-# version the release names". Those are facts about the release, so they are
-# read from the release and from git, and the commit they name is what the lane
-# checks out, builds at and publishes.
+# There is no second rule for the push that created the release, and there is no
+# lookup of the pull request that produced it. Both were wrong:
 #
-# The three proofs, in this order, before anything is built or uploaded:
+#   * the push rule said the draft's target must BE this run's own commit. Run
+#     51210004417 created draft `v7.12.0-rc` on the merge commit of release
+#     request #1460 (`3287caec`) while the run stood at a later `premain` head
+#     (`0beb0bf1`), because Release Please's `buildRelease` binds a release to the
+#     commit it versioned and not to the push that triggered the run. The lane
+#     refused a draft that was correct, and that refusal is what this script no
+#     longer has;
+#   * the other rule asked GitHub for every closed pull request on the branch and
+#     matched them by release-please's own label, so it needed a token, a REST
+#     walk of megabytes of pull request JSON, and it could refuse a release for
+#     reasons that had nothing to do with the release. Operator ruling,
+#     2026-12-23: "this process has too many checks that are making everything
+#     brittle and unreliable". A label is bookkeeping; the release object's own
+#     target is the fact.
 #
-#   (a) the draft's target is the `mergeCommit` of the merged release pull
-#       request on the release-please branch (found by the config's title
-#       pattern, by base branch and by release-please label);
-#   (b) that commit's tree records the draft's version in `VERSION`;
-#   (c) the tag the draft carries is `v<that version>`.
-#
-# On the push that merges a release pull request nothing changes: the draft's
-# target *is* the run's commit, and every proof still runs.
+# The release object is the authority on which commit a release belongs to, and
+# the repository this lane has checked out is the authority on what that commit
+# says. Nothing here reads a pull request, a label, a title, or the search index.
 #
 # Exit codes, so the caller can name the state instead of guessing:
 #   0   a draft, proven - the caller publishes at the commit printed below
@@ -52,9 +50,9 @@ base="${2:-}"
 gh_bin="${GH_BIN:-gh}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
-# shellcheck source=scripts/lib/gh-retry.sh
+# shellcheck source=scripts/release/gh-retry.sh
 source "${script_dir}/release/gh-retry.sh"
-# shellcheck source=scripts/lib/release-pull-request.sh
+# shellcheck source=scripts/release/release-pull-request.sh
 source "${script_dir}/release/release-pull-request.sh"
 
 fail() {
@@ -66,7 +64,7 @@ if [[ -z "${tag}" ]]; then
   fail "missing tag name"
 fi
 if [[ -z "${base}" ]]; then
-  fail "missing base branch; the release merge is a merge on a named release-please branch, and which branch is a fact the caller knows"
+  fail "missing base branch; a release is bound to a commit on a named release-please branch, and which branch is a fact the caller knows"
 fi
 if ! command -v "${gh_bin}" >/dev/null 2>&1; then
   fail "${gh_bin} not found"
@@ -91,7 +89,7 @@ gh_retry_run answer "the release for ${tag}" \
 
 if (( status != 0 )); then
   if grep -qi 'release not found\|not found' <<<"${answer}"; then
-    echo "release-draft-target: MISSING (no release for ${tag}; Release Please creates one for the manifest's current version, and a missing release is recovered by running the lane again - the recovery step resets the merged release pull request so Release Please creates it, and one is never created here)"
+    echo "release-draft-target: MISSING (there is no release for ${tag}; this lane fills or verifies a release that exists, and it never creates one)"
     exit 10
   fi
   printf '%s\n' "${answer}" >&2
@@ -128,14 +126,14 @@ if [[ -z "${target_commitish}" ]]; then
   fail "${tag} draft has no targetCommitish; refusing to fill a draft that does not name the commit it belongs to"
 fi
 
-# --- the release commit is the draft's target, not this run's commit ---------
+# --- the release commit is the draft's target -------------------------------
 release_commit="$(release_target_commit "${target_commitish}")"
 if [[ -z "${release_commit}" ]]; then
   fail "${tag} draft target ${target_commitish} is not a commit this checkout has; fetch the branch and tags the target names (the lane's checkout is fetch-depth: 0 for exactly this reason)"
 fi
 
-# --- the three proofs -------------------------------------------------------
-proof="$(release_require_recorded_merge release-draft-target "${tag}" "${base}" "${release_commit}")" || exit 1
+# --- the one proof: on the branch, and the version its tree records ----------
+proof="$(release_require_version_on_branch release-draft-target "${tag}" "${base}" "${release_commit}")" || exit 1
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   printf 'release_commit=%s\n' "${release_commit}" >>"${GITHUB_OUTPUT}"

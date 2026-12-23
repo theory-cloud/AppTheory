@@ -190,11 +190,22 @@ class Limits:
 
 @dataclass(slots=True)
 class CORSConfig:
-    """CORS policy applied by P1 and P2 HTTP response finalization."""
+    """CORS policy applied by P1 and P2 HTTP response finalization.
+
+    ``allow_methods`` is the exact set of HTTP methods the preflight answer
+    declares in ``Access-Control-Allow-Methods``. The runtime never echoes
+    ``Access-Control-Request-Method``: the preflight answer is the declared set,
+    so a method the stage did not name is not admitted. It fails closed when no
+    method is declared -- an omitted (``None``) and an explicit empty set behave
+    identically and answer no method at all (no ``Access-Control-Allow-Methods``
+    header), rather than falling back to an echo of whatever the caller asked
+    for.
+    """
 
     allowed_origins: list[str] | None = None
     allow_credentials: bool = False
     allow_headers: list[str] | None = None
+    allow_methods: list[str] | None = None
 
 
 @dataclass(slots=True)
@@ -1066,10 +1077,14 @@ class App:
             return out
 
         if _is_cors_preflight(request.method, pre_headers):
-            allow = _first_header_value(pre_headers, "access-control-request-method")
+            # The preflight answer is the stage's declared method set. It is
+            # cache-safe -- independent of Access-Control-Request-Method -- so
+            # vary: origin alone is sufficient and the requested method is never
+            # echoed. A stage that declares no method answers no method.
+            allow_methods = _cors_allow_methods_value(self._cors)
             resp = Response(
                 status=204,
-                headers={"access-control-allow-methods": [allow]},
+                headers=({"access-control-allow-methods": [allow_methods]} if allow_methods else {}),
                 cookies=[],
                 body=b"",
                 is_base64=False,
@@ -2700,10 +2715,26 @@ def _normalize_cors_config(cors: CORSConfig | None) -> CORSConfig:
                 continue
             allow_headers.append(trimmed)
 
+    allow_methods: list[str] | None
+    if cors.allow_methods is None:
+        allow_methods = None
+    else:
+        allow_methods = []
+        seen_methods: set[str] = set()
+        for method in cors.allow_methods:
+            normalized_method = str(method or "").strip().upper()
+            if not normalized_method:
+                continue
+            if normalized_method in seen_methods:
+                continue
+            seen_methods.add(normalized_method)
+            allow_methods.append(normalized_method)
+
     return CORSConfig(
         allowed_origins=allowed_origins,
         allow_credentials=bool(cors.allow_credentials),
         allow_headers=allow_headers,
+        allow_methods=allow_methods,
     )
 
 
@@ -2718,6 +2749,19 @@ def _cors_origin_allowed(origin: str, cors: CORSConfig) -> bool:
         return False
 
     return any(allowed == "*" or allowed == origin_value for allowed in cors.allowed_origins)
+
+
+def _cors_allow_methods_value(cors: CORSConfig) -> str:
+    """Return the exact declared method set, or "" when none is declared.
+
+    It never consults the requested method: an undeclared method is not
+    admitted.
+    """
+
+    methods = cors.allow_methods or []
+    if not methods:
+        return ""
+    return ", ".join([str(m) for m in methods if str(m).strip()])
 
 
 def _cors_allow_headers_value(cors: CORSConfig) -> str:

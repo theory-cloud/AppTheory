@@ -12,28 +12,33 @@ name: Prerelease (premain)
 #
 # A release has exactly three states, and each has exactly one action:
 #
-#   nothing at the manifest's version -> Release Please creates it. If the release
-#                                        is still missing, run this workflow again
-#                                        (`gh workflow run prerelease.yml --ref
-#                                        premain`): the recovery step below resets
-#                                        the merged release PR from `autorelease:
-#                                        tagged` to `autorelease: pending`, which is
-#                                        what makes Release Please create it.
+#   nothing at the manifest's version -> Release Please creates it. This lane does
+#                                        not reconstruct release state to make that
+#                                        happen: it reads no pull request, walks no
+#                                        closed pull request list, and edits nothing
+#                                        outside the release object itself. When no
+#                                        release exists for the version the manifest
+#                                        records, the lane fails closed and names the
+#                                        missing tag.
 #   a draft                           -> the publish job fills it, proves its bytes
 #                                        while it is still a draft, then publishes.
 #   published                         -> the lane verifies and changes nothing.
 #
-# The commit a release belongs to is the *release's* commit, and on a dispatch it
-# is not the run's commit. Release Please binds a release to the merge commit of
-# the merged release pull request (`buildRelease` sets the release's `sha` to that
-# merge commit; `createRelease` posts it as `target_commitish`), this repository's
-# own tags prove it (`v7.9.0-rc` on the merge of #1415, `v7.9.0` on the merge of
-# #1417), and a `workflow_dispatch` run stands at the head of a branch that has
-# moved past it. So the lane takes the release commit *from the release*: it
-# proves the draft's target is the recorded release merge whose tree records the
-# release's version, checks that commit out, builds there and publishes there.
-# On the push that merges a release pull request the two commits are the same one
-# and every proof still runs.
+# The commit a release belongs to is the *release's* own commit, and it is not
+# necessarily the commit the run stands at. Release Please binds a release to the
+# commit it versioned (`buildRelease` sets the release's `sha` to the merge commit
+# of the merged release pull request; `createRelease` posts it as
+# `target_commitish`), and no run can assume that is its own commit: run
+# 51210004417 created draft `v7.12.0-rc` on the merge commit of #1460 while the
+# run stood at a later head of the branch, and a dispatch stands at a branch head
+# that has moved on by construction. So the lane takes the release commit *from
+# the release* and proves one thing about it, on every event: it is a commit on
+# this branch's history whose tree records the release's version. It checks that
+# commit out, builds there and publishes there. Nothing in this lane reads a pull
+# request, a label or a title: the code owner's approval of the release pull
+# request is the release intent (operator ruling, 2026-12-16), and a pull request
+# label is bookkeeping rather than a fact about the release (operator ruling,
+# 2026-12-23).
 #
 # A publication therefore runs on two trees when the release commit is not the
 # run's commit, and on one tree - the same commit twice - when it is:
@@ -81,10 +86,11 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       action: ${{ steps.name_release.outputs.action }}
       tag: ${{ steps.name_release.outputs.tag }}
-      # The commit the release is bound to, read from the release itself. On the
-      # push that merges a release pull request it is this run's commit; on a
-      # recovery dispatch it is the recorded release merge, which this run's
-      # commit is not - and that is the case the lane has to be able to publish.
+      # The commit the release is bound to, read from the release object itself:
+      # its own `targetCommitish`, proven to be a commit on this branch's history
+      # whose tree records the release's version. It is not this run's commit in
+      # general - a draft can be bound to a merge commit the branch has moved past
+      # - and the build and publish jobs act on this commit, never on `github.sha`.
       release_commit: ${{ steps.name_release.outputs.release_commit }}
 
     steps:
@@ -93,80 +99,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
-
-      # A recovery, not a classifier. If the release for the version the
-      # prerelease manifest records is missing, the merged release PR is put back
-      # to `autorelease: pending` so Release Please creates the release again on
-      # this run. If the release already exists - published or a draft - there is
-      # nothing to recover and this step says so and changes nothing.
-      #
-      # The candidate is proven before the label is touched: its merge commit must
-      # record this version, because Release Please will bind the release it
-      # creates to that commit and the tag will land there. A same-titled merged
-      # pull request from another round would otherwise be relabelled, and its
-      # merge commit tagged with this version.
-      - name: Recover missing current prerelease Release Please state
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          # shellcheck source=scripts/release/release-pull-request.sh
-          source scripts/release/release-pull-request.sh
-
-          version="$(
-            python3 -I - <<'PY'
-          import json
-          from pathlib import Path
-
-          data = json.loads(Path(".release-please-manifest.premain.json").read_text(encoding="utf-8"))
-          version = str(data.get(".", "")).strip()
-          if not version:
-              raise SystemExit("missing prerelease release-please manifest version")
-          print(version)
-          PY
-          )"
-          tag="v${version}"
-
-          if gh release view "${tag}" >/dev/null 2>&1; then
-            echo "release-recovery: ${tag} release already exists; nothing to recover"
-            exit 0
-          fi
-
-          if git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1; then
-            echo "release-recovery: ${tag} tag already exists; nothing to recover"
-            exit 0
-          fi
-
-          pending_number="$(release_pull_request_number_with_label premain "${version}" "autorelease: pending")"
-          if [[ -n "${pending_number}" ]]; then
-            echo "release-recovery: ${tag} already pending on PR #${pending_number}"
-            exit 0
-          fi
-
-          tagged_number="$(release_pull_request_number_with_label premain "${version}" "autorelease: tagged")"
-          if [[ -z "${tagged_number}" ]]; then
-            echo "release-recovery: FAIL (${tag} is missing and no merged '$(release_expected_pull_request_title premain "${version}")' PR is pending or tagged; there is no release to recover - promotion from staging has not merged a release pull request for this version)" >&2
-            exit 1
-          fi
-
-          merge_commit="$(release_pull_request_merge_commit "${tagged_number}")"
-          if [[ -z "${merge_commit}" ]]; then
-            echo "release-recovery: FAIL (PR #${tagged_number} records no merge commit, so the release Release Please would create has no commit to bind to)" >&2
-            exit 1
-          fi
-          recorded_version="$(release_version_at "${merge_commit}")" || {
-            echo "release-recovery: FAIL (PR #${tagged_number} merge commit ${merge_commit} is not a commit this checkout has, so the version it records cannot be read)" >&2
-            exit 1
-          }
-          if [[ "${recorded_version}" != "${version}" ]]; then
-            echo "release-recovery: FAIL (PR #${tagged_number} merge commit ${merge_commit} records VERSION ${recorded_version}, not ${version}; refusing to reset the label of a PR whose merge commit would be tagged ${tag})" >&2
-            exit 1
-          fi
-
-          echo "release-recovery: resetting PR #${tagged_number} (merge commit ${merge_commit}, records ${recorded_version}) from tagged to pending for ${tag}"
-          gh pr edit "${tagged_number}" \
-            --remove-label "autorelease: tagged" \
-            --add-label "autorelease: pending"
 
       - name: Verify branch version sync
         env:
@@ -197,7 +129,7 @@ jobs:
 
       - name: Release Please (Prerelease)
         id: release
-        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           target-branch: premain
@@ -281,6 +213,14 @@ jobs:
             echo "release-publish: Release Please created no release on this push; the release this push accounts for is ${tag}, the version ${RELEASE_MANIFEST} records. VERSION is not consulted here: on a promotion push it carries the candidate the other lane publishes."
           fi
 
+          # The release this lane acts on is its own channel manifest's version,
+          # whichever source named the tag. A tag naming another version is a
+          # release this lane may not fill or verify, so it refuses by name.
+          if [[ "${tag}" != "v${manifest_version}" ]]; then
+            echo "release-publish: FAIL (${tag} is not the version ${RELEASE_MANIFEST} records (${manifest_version}); this lane fills or verifies the release its own manifest names)" >&2
+            exit 1
+          fi
+
           # A candidate (`vX.Y.Z-rc.N`) belongs to `premain` and a version
           # (`vX.Y.Z`) to `main`: that is the release contract, and it is a fact
           # about the version rather than about GitHub, so it is decided here
@@ -315,6 +255,10 @@ jobs:
             esac
           fi
 
+          # One proof, on every event this lane runs on: the release's own target
+          # is a draft on this branch whose tree records this tag's version. The
+          # proof reads the release object and this checkout - never this run's
+          # commit, its event name, or a pull request's label.
           set +e
           answer="$(scripts/verify-release-draft-target.sh "${tag}" "${RELEASE_BASE}" 2>&1)"
           status=$?
@@ -332,14 +276,17 @@ jobs:
                 exit 1
               fi
               ;;
-            10 | 11)
-              # No release, or one that is already published: verify the published
-              # release at its own commit. Nothing is built or published here.
-              scripts/verify-published-release-tag.sh "${tag}" - ||
-                {
-                  echo "release-publish: FAIL (${tag} is neither a draft to fill nor a published release bound to the recorded release merge for ${RELEASE_BASE}; if no release exists, run this workflow again so Release Please creates it)" >&2
-                  exit 1
-                }
+            11)
+              # Already published: nothing is built or published here. The lane
+              # verifies it at its own commit and changes nothing.
+              scripts/verify-published-release-tag.sh "${tag}" - || {
+                echo "release-publish: FAIL (${tag} is published but is not this release: the reason is above, and a published release is immutable)" >&2
+                exit 1
+              }
+              ;;
+            10)
+              echo "release-publish: FAIL (there is no release for ${tag}, the version ${RELEASE_MANIFEST} records; this lane fills or verifies a release that exists and never creates one)" >&2
+              exit 1
               ;;
             *)
               echo "release-publish: FAIL (${tag} exists but was refused; the reason is above, and this lane publishes nothing it cannot prove is this release's)" >&2
@@ -540,10 +487,11 @@ jobs:
 
       # Before anything is uploaded, and before the Go module tags exist: the
       # release is bound to the commit this job stands on, and it is still a
-      # draft. The three proofs - the release merge, the version that merge's tree
-      # records, and the tag that names it - are the same three the release
-      # decision made, re-made here against the tree about to be published.
-      - name: Verify the draft targets the recorded release merge
+      # draft. The proof - the draft's target is a commit on this branch whose
+      # tree records the tag's version - is the same proof the release decision
+      # made, re-made here against the tree about to be published, and it reads
+      # the same two facts: the release object and this checkout.
+      - name: Verify the draft targets the release commit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ needs.release-please.outputs.tag }}
@@ -564,7 +512,7 @@ jobs:
             echo "release-publish: FAIL (${TAG_NAME} is bound to ${proven} but this lane decided to publish ${RELEASE_COMMIT}; the release changed underneath the decision)" >&2
             exit 1
           fi
-          echo "release-publish: ${TAG_NAME} is a draft at ${proven}, proven to be the recorded release merge"
+          echo "release-publish: ${TAG_NAME} is a draft at ${proven}, proven to be a commit on ${RELEASE_BASE} whose tree records ${TAG_NAME}"
 
       # The released tree's reviewed records, verified on the released tree by this
       # run's verifier (THE-3780 rows 04 and 68): a publisher must not create a tag

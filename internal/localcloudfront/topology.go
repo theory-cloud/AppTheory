@@ -47,8 +47,17 @@ type Distribution struct {
 	CustomErrorResponses []CustomErrorResponse `json:"customErrorResponses,omitempty"`
 	// GeoRestriction is DistributionConfig Restrictions.GeoRestriction.
 	GeoRestriction *GeoRestriction `json:"geoRestriction,omitempty"`
-	Reported       []string        `json:"reported,omitempty"`
-	Refusals       []string        `json:"refusals,omitempty"`
+	// WebACLID is DistributionConfig.WebACLId when the template fixes it to a
+	// string. An intrinsic (a Ref, or the Fn::GetAtt a CDK construct writes for
+	// the ACL it created) leaves it empty and sets WebACLAttached instead.
+	WebACLID string `json:"webAclId,omitempty"`
+	// WebACLAttached records that the distribution carries a web ACL, however
+	// its ARN is expressed. WAF is not emulated: the runner serves the
+	// distribution and every request passes. The plan and the run's evidence
+	// state it, so no lane ever reads a passing request as a WAF decision.
+	WebACLAttached bool     `json:"webAclAttached,omitempty"`
+	Reported       []string `json:"reported,omitempty"`
+	Refusals       []string `json:"refusals,omitempty"`
 }
 
 // CustomErrorResponse is one DistributionConfig CustomErrorResponses entry.
@@ -593,10 +602,21 @@ func parseDistribution(
 		case "WebACLId":
 			seen[key] = true
 			if !isEmptyValue(raw) {
-				distribution.Refusals = append(distribution.Refusals, refuseProperty("distribution", key))
-			} else {
-				distribution.Reported = append(distribution.Reported, reportProperty("distribution", key))
+				// The distribution is served and the ACL is reported, never
+				// silently applied: WAF is not emulated locally and every
+				// request passes. The refusal this replaces left every
+				// protected distribution unserved, which proved nothing about
+				// the shape the construct builds.
+				distribution.WebACLAttached = true
+				var acl any
+				if err := json.Unmarshal(raw, &acl); err != nil {
+					return nil, fmt.Errorf("%s: WebACLId: %w", distribution.LogicalID, err)
+				}
+				if arn, ok := acl.(string); ok {
+					distribution.WebACLID = arn
+				}
 			}
+			distribution.Reported = append(distribution.Reported, reportProperty("distribution", key))
 		case "CustomErrorResponses":
 			seen[key] = true
 			responses, err := parseCustomErrorResponses(raw, distribution.LogicalID)

@@ -219,6 +219,37 @@ Guidelines:
    error messages or stack frames.
 5. Do not bypass the profile logger with direct `fmt.Println`, `console.log`, or `print` calls for production events.
 
+## Logger statistics: retention is not failure
+
+The Go `ProfileLogger` keeps two counters that are easy to confuse, and they mean
+different things on purpose:
+
+| `LoggerStats` field | What it counts |
+| --- | --- |
+| `EntriesLogged` | Entries that were encoded and written successfully. |
+| `EntriesDropped` | Successful writes whose in-memory **history** entry was evicted by the bounded 1,024-entry ring. The writer still received every line. |
+| `ErrorCount` | Failed writes — an encode/marshal error or a writer error — once per failed attempt. Monotonic and shared by the root logger and every scoped child. |
+| `LastError` | The text of the most recent failure. It cannot distinguish repeated identical failures; `ErrorCount` can. |
+
+So a healthy service whose history is full reports a growing `EntriesDropped` on every
+successful write: **alert on `ErrorCount`, never on `EntriesDropped`.** Two identical writer
+failures raise `ErrorCount` by two and keep one `LastError`; a later success leaves
+`ErrorCount` where it is.
+
+When a caller needs to attribute a failure to its own write — shared stats read before and
+after a call cannot do that under concurrency — call `LogWithError`:
+
+```go
+if err := logger.LogWithError("error", "request failed", map[string]any{"safe_component": "api"}); err != nil {
+	// This caller's own encode, marshal, or writer step failed. ErrorCount was already
+	// incremented for it; the error is this call's, not a bystander goroutine's.
+}
+```
+
+`LogWithError` returns `nil` for a caller whose own write succeeded — and for a closed or
+nil logger, which attempts nothing — while `Debug`, `Info`, `Warn`, and `Error` keep their
+one-way `StructuredLogger` shape. The shared `ErrorCount` and `LastError` are updated for
+every failure either way.
 ## Migration guidance
 
 When migrating a service to logging profiles:

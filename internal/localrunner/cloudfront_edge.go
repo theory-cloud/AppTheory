@@ -256,6 +256,29 @@ func distributionSecurityReport(distribution *localcloudfront.Distribution) map[
 	if distribution.GeoRestriction != nil {
 		report["geoRestriction"] = distribution.GeoRestriction
 	}
+	if distribution.WebACLAttached {
+		// The distribution is served with its ACL recorded. WAF decides which
+		// requests AWS serves and the runner evaluates no rule, so the evidence
+		// says so beside the ACL it names: a passing request in this lane is
+		// not a WAF decision.
+		acl := map[string]any{
+			"emulated": false,
+			"effect":   "every request passes: the local gateway evaluates no WAF rule",
+		}
+		if distribution.WebACLID != "" {
+			acl["arn"] = distribution.WebACLID
+		} else {
+			// The template writes WebACLId as an intrinsic (a CDK construct
+			// writes Fn::GetAtt on the ACL it created), so no ARN is known at
+			// synthesis time. The evidence says that outright instead of
+			// leaving a reader to assume the ACL was resolved, and it says the
+			// one thing that does not depend on which ACL it is: whatever the
+			// ACL turns out to be, no rule of it is evaluated here.
+			acl["arnResolved"] = false
+			acl["note"] = "the template writes WebACLId as an intrinsic, so the web ACL's ARN is only known at deploy time; no WAF rule is evaluated locally whatever the ACL is"
+		}
+		report["webAcl"] = acl
+	}
 	behaviors := append([]*localcloudfront.Behavior{distribution.DefaultBehavior}, distribution.CacheBehaviors...)
 	edge := []map[string]any{}
 	signed := []map[string]any{}

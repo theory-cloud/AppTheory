@@ -1,0 +1,54 @@
+{
+  "contract": "apptheory_cdk_protected_public_api.v0.1",
+  "fixture_id": "http-api-shape",
+  "scenario": {
+    "api_kind": "HTTP_API",
+    "origin_domain_name": "api-origin.example.com",
+    "public_domain_names": [
+      "api.example.com"
+    ],
+    "name_prefix": "example",
+    "rule_additions": []
+  },
+  "expected": {
+    "api_default_endpoint_disabled": true,
+    "api_custom_domain_name": "api-origin.example.com",
+    "cloudfront_origin_domain_names": [
+      "api-origin.example.com"
+    ],
+    "distribution_aliases": [
+      "api.example.com"
+    ],
+    "distribution_carries_web_acl": true,
+    "web_acl_counts_by_scope": {
+      "CLOUDFRONT": 1,
+      "REGIONAL": 0
+    },
+    "waf_association_count": 0,
+    "waf_association_resource_arn_contains": [],
+    "edge_managed_rule_group_names": [
+      "AWSManagedRulesAmazonIpReputationList",
+      "AWSManagedRulesCommonRuleSet",
+      "AWSManagedRulesKnownBadInputsRuleSet",
+      "AWSManagedRulesBotControlRuleSet"
+    ],
+    "rule_count_by_scope": {
+      "CLOUDFRONT": 5,
+      "REGIONAL": 0
+    },
+    "rate_evaluation_window_sec_by_scope": {
+      "CLOUDFRONT": [
+        300
+      ],
+      "REGIONAL": []
+    }
+  },
+  "proof": {
+    "does_not_prove": [
+      "aws_behaviour_proof",
+      "deployment_proof",
+      "waf_evaluation_proof",
+      "cloudfront_edge_proof"
+    ]
+  }
+}

@@ -1,3 +1,3 @@
-ruff==0.17.6
+ruff==0.17.7
 pyright==1.1.414
-tabletheory-py @ https://github.com/theory-cloud/TableTheory/releases/download/v7.2.2/tabletheory_py-7.2.2-py3-none-any.whl#sha256=ff0ae0bc1b27093b47dc7c28fa8d85bdd2d51a9bc24cdcc861597cbaeb03c83a
+tabletheory-py @ https://github.com/theory-cloud/TableTheory/releases/download/v7.2.4/tabletheory_py-7.2.4-py3-none-any.whl#sha256=a4c9e0b38ba24f84a012b8359ff4cb500de4a807ac4971cc7f5eaa753def616f

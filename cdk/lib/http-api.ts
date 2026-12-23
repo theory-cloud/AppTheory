@@ -15,6 +15,7 @@ import type { AppTheoryNamingContext } from "./naming-context";
 
 import { AppTheoryApiDomain } from "./api-domain";
 import { buildCorsPreflight } from "./cors";
+import { applyStageThrottle } from "./http-stage-throttling";
 import type { AppTheoryRegionalWafOptions } from "./regional-waf";
 import { semanticRouteConstructId } from "./route-ids";
 
@@ -26,7 +27,15 @@ export interface AppTheoryHttpApiCorsOptions {
   readonly allowOrigins?: string[];
 
   /**
-   * Allowed HTTP methods.
+   * Allowed HTTP methods: the exact set the gateway's CORS preflight answer
+   * declares in `Access-Control-Allow-Methods`.
+   *
+   * The set is exact, never a reflection of what the browser asked for, and it
+   * mirrors the runtime's own `CORSConfig.AllowMethods` rule — declare the same
+   * set in both halves. Omitting the prop uses the documented default; an
+   * explicitly empty set (or one that normalizes to nothing) fails synthesis
+   * instead of deploying, because a method set that admits nothing is a
+   * deployment error, not a posture.
    * @default ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]
    */
   readonly allowMethods?: string[];
@@ -144,13 +153,19 @@ export interface AppTheoryHttpApiStageOptions {
   readonly accessLogFormat?: string;
 
   /**
-   * Throttling rate limit.
+   * Throttling rate limit, applied to the stage's `DefaultRouteSettings`.
+   *
+   * The throttle is a property of the stage the stack already has, so enabling,
+   * changing or removing it updates that stage in place and never replaces it.
    * @default undefined
    */
   readonly throttlingRateLimit?: number;
 
   /**
-   * Throttling burst limit.
+   * Throttling burst limit, applied to the stage's `DefaultRouteSettings`.
+   *
+   * The throttle is a property of the stage the stack already has, so enabling,
+   * changing or removing it updates that stage in place and never replaces it.
    * @default undefined
    */
   readonly throttlingBurstLimit?: number;
@@ -348,10 +363,11 @@ export class AppTheoryHttpApi extends Construct {
     const logical = props.logicalName ?? (namingContext ? defaultLogicalName(this) : undefined);
     refuseExplicitName(namingContext, "AppTheoryHttpApi", "apiName", "api_http", logical, props.apiName !== undefined);
     const derivedApiName = namingContext && logical ? namingContext.physicalName("api_http", logical) : undefined;
-    const needsExplicitStage = stageName !== "$default"
-      || stageOpts.accessLogging
-      || stageOpts.throttlingRateLimit !== undefined
-      || stageOpts.throttlingBurstLimit !== undefined;
+    // A throttle does not need its own stage: it is written onto the stage the
+    // stack already has (applyStageThrottle), so enabling or changing it is an
+    // in-place property update rather than a replacement of the `$default`
+    // stage, which CloudFormation cannot delete (THE-3930).
+    const needsExplicitStage = stageName !== "$default" || stageOpts.accessLogging;
 
     this.api = new apigwv2.HttpApi(this, "Api", {
       apiName: derivedApiName && !derivedApiName.generated ? derivedApiName.name : props.apiName,
@@ -369,18 +385,16 @@ export class AppTheoryHttpApi extends Construct {
           httpApi: this.api,
           stageName,
           autoDeploy: true,
-          throttle: (stageOpts.throttlingRateLimit !== undefined || stageOpts.throttlingBurstLimit !== undefined)
-            ? {
-                rateLimit: stageOpts.throttlingRateLimit,
-                burstLimit: stageOpts.throttlingBurstLimit,
-              }
-            : undefined,
         })
       : this.api.defaultStage;
     if (!stage) {
       throw new Error("AppTheoryHttpApi: failed to create API stage");
     }
     this.stage = stage;
+    applyStageThrottle(stage, "AppTheoryHttpApi", {
+      rateLimit: stageOpts.throttlingRateLimit,
+      burstLimit: stageOpts.throttlingBurstLimit,
+    });
     this.configureAccessLogging(stageOpts, stage, namingContext, logical);
 
     // Every route key this construct emits, in API Gateway `METHOD path` form.

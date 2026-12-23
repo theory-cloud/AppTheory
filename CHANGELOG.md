@@ -1,5 +1,61 @@
 # Changelog
 
+## [7.12.0-rc](https://github.com/theory-cloud/AppTheory/compare/v7.11.0...v7.12.0-rc) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **runtime:** answer CORS preflight with the declared AllowMethods set, never an echo
+
+### Features
+
+* **cdk:** add the protected public API construct (HTTP and REST) ([078a6de](https://github.com/theory-cloud/AppTheory/commit/078a6de8c604707286586d8d3f48c0797841c2b5))
+* **cdk:** the M2 rule baseline and the three AWS rules as controls the construct ships ([9e7232e](https://github.com/theory-cloud/AppTheory/commit/9e7232e4f68c5b26eb7fdd363923528b800cdd13))
+* **cdk:** the protected public API construct, Go surface and its three AWS-rule controls ([267c94e](https://github.com/theory-cloud/AppTheory/commit/267c94e34d8cf94a42fead02d3d87ceeba4fb8fd))
+* **cdk:** the protected public API examples, HTTP and REST, in TypeScript and Go ([01c8ae2](https://github.com/theory-cloud/AppTheory/commit/01c8ae2ffd31826fe0e6d7a10d12b2e7f15d108b))
+* **cdk:** throttle the HTTP API stage in place, never replacing it ([7c60af2](https://github.com/theory-cloud/AppTheory/commit/7c60af2f7e61217e56c6e481cf72477641ec4763))
+* **runtime:** answer CORS preflight with the declared AllowMethods set, never an echo ([a1babc4](https://github.com/theory-cloud/AppTheory/commit/a1babc4d4359e13d542c5f5ec47b0d74bd5fe3b1))
+
+
+### Bug Fixes
+
+* **cdk-go:** carry the CDK contract fixtures into the synthetic next-major tree ([b928f64](https://github.com/theory-cloud/AppTheory/commit/b928f64bd30501e1f4f1744e7ae923c020349d62))
+* **cdk:** close the four open CodeQL alerts at source ([b70963b](https://github.com/theory-cloud/AppTheory/commit/b70963b80312ce0ca0e64a2a0d8fb9c3da27baa0))
+* **cdk:** keep the composition control in the Go binding's generator ([661682d](https://github.com/theory-cloud/AppTheory/commit/661682dbc3d201b22d36d5a2f651177d5343b95d))
+* **cdk:** prove the API default endpoint from the emitted template property ([b490308](https://github.com/theory-cloud/AppTheory/commit/b49030852ff568ebac45046e349148f2daeee988))
+* **cdk:** state the evaluation window on every rate-based rule the construct authors ([0067c83](https://github.com/theory-cloud/AppTheory/commit/0067c8362b96d266431c7acbf9cca42c7f1f93a7))
+* **cdk:** state the protected public API's refusals accurately and parse its ACL ARN ([5916cf1](https://github.com/theory-cloud/AppTheory/commit/5916cf1679323bcd5136d4573addd88561f5f73d))
+* **deps:** consolidate AppTheory Dependabot [#1455](https://github.com/theory-cloud/AppTheory/issues/1455) and [#1456](https://github.com/theory-cloud/AppTheory/issues/1456) (THE-4111) ([d5233c3](https://github.com/theory-cloud/AppTheory/commit/d5233c32bbe5c11ab1874dc6c908540d23c998ea))
+* **deps:** pin TableTheory v7.2.4 release assets (THE-4120) ([0f79194](https://github.com/theory-cloud/AppTheory/commit/0f791949888330febcfb88a491bcb47371538c55))
+* **deps:** take Dependabot [#1455](https://github.com/theory-cloud/AppTheory/issues/1455)'s ts-runtime group in ts ([44094ef](https://github.com/theory-cloud/AppTheory/commit/44094ef3cc1439c7027cb4ebfa7fe9afc6b64d49))
+* **deps:** take Dependabot [#1456](https://github.com/theory-cloud/AppTheory/issues/1456)'s cdk-constructs group and regenerate jsii output ([fe5e04a](https://github.com/theory-cloud/AppTheory/commit/fe5e04a0573af3ac26cbf6508fc868c840de6a96))
+* **deps:** take TableTheory v7.2.4 in every pin that states it ([5399fec](https://github.com/theory-cloud/AppTheory/commit/5399fec11f9aa6860b7bd0144ea21cbb8b940f14))
+* **deps:** take the parse5 8.1.1 fix for GHSA-wp8c-jm64-5g84 ([b46ae6a](https://github.com/theory-cloud/AppTheory/commit/b46ae6aaec062a4e423b7cd8112218bc62264f50))
+* **examples:** hash import-pipeline asset over the module it builds ([df7348a](https://github.com/theory-cloud/AppTheory/commit/df7348a1a1f4280fc21fe32f4fbd6359eb5f0fe4))
+* **examples:** name the protected public API Go example modules off the root path ([44635c7](https://github.com/theory-cloud/AppTheory/commit/44635c7c512a9f7a2107da2c744e006f0f516eae))
+* **examples:** re-pin the four synth templates whose Go asset moved ([8441ea7](https://github.com/theory-cloud/AppTheory/commit/8441ea7e9e4b420f51fb76d19b6088c2ff87d687))
+* **examples:** record the protected public API apps in the harness fidelity table ([63592f6](https://github.com/theory-cloud/AppTheory/commit/63592f677a48e86b4e4a7954b54daa7496aa0479))
+* **localrunner:** name a zero-TTL row once instead of dropping it in silence ([b2e5bff](https://github.com/theory-cloud/AppTheory/commit/b2e5bff8aa4d38610e3660c7b32da3463dcda17a))
+* **localrunner:** own every CDK assembly directory instead of leaking $TMPDIR/cdk.out* ([6f06b68](https://github.com/theory-cloud/AppTheory/commit/6f06b68d78d9a32f37608727adea27f1ee368e7b))
+* **localrunner:** remove a lane's record last, never before its tree ([44e118f](https://github.com/theory-cloud/AppTheory/commit/44e118fc6554172a1df32c50a99bfe9425045bd1))
+* **observability:** count ProfileLogger write failures instead of conflating them with history eviction ([fae718e](https://github.com/theory-cloud/AppTheory/commit/fae718e73f1f89c62e02474d9adbad132cffb159))
+* **release:** back-merge AppTheory 7.11.0 into staging ([9d11623](https://github.com/theory-cloud/AppTheory/commit/9d1162387eef9d682f518b15dd5d3be50d07d2f0))
+* **release:** bind a dispatch recovery and a published tag to the recorded release merge ([ce07c12](https://github.com/theory-cloud/AppTheory/commit/ce07c12ae4c8d75d91190eb9bd1029108cd29bfc))
+* **release:** bind a release draft to its own commit, and drop the title rules ([ebc7d54](https://github.com/theory-cloud/AppTheory/commit/ebc7d546901973659519847b48df4f157a2eaf56))
+* **release:** bind a release draft to its own commit, not to a title ([c4b191a](https://github.com/theory-cloud/AppTheory/commit/c4b191add6ece1def250223e7d0362bfa32bffe9))
+* **release:** carry the pull-list page count and refuse non-JSON pages ([9ed008a](https://github.com/theory-cloud/AppTheory/commit/9ed008a4634da0525292acf83b77b3ca8eb28dcc))
+* **release:** document and gate the mid-cycle release-candidate back-merge ([6dd3c0c](https://github.com/theory-cloud/AppTheory/commit/6dd3c0ca37995676b27ea13f409c1c5605f2e00a))
+* **release:** drop the title and version-shape rules from the gates ([0a7874a](https://github.com/theory-cloud/AppTheory/commit/0a7874a03d751c01c9aefa608d9bf457d7d2fda1))
+* **release:** follow every page of the merged release pull request list ([fd204a5](https://github.com/theory-cloud/AppTheory/commit/fd204a53d206b746a0003687a0cfffe315f86dcd))
+* **release:** promote AppTheory P2-1 protected public API and P2-2 gaps to premain ([2bca3db](https://github.com/theory-cloud/AppTheory/commit/2bca3db9e72f2bf259a09a458c79ba6e7bf255b8))
+* **release:** promote TableTheory v7.2.4 pin to premain for the 7.12.0 release candidate ([713257f](https://github.com/theory-cloud/AppTheory/commit/713257f0a70bbcfb2daed5e33768b95927e6b999))
+* **release:** register the protected public API example lockfiles with release-please ([262a2e2](https://github.com/theory-cloud/AppTheory/commit/262a2e20fe425873abccf4ca1f029d1785bd1584))
+* **runner:** assert the WAF evidence without a blank type assertion ([a997e1a](https://github.com/theory-cloud/AppTheory/commit/a997e1ac5a664b981e85109e6886ff1e25ed339d))
+* **runner:** serve a distribution that carries a web ACL ([759c89d](https://github.com/theory-cloud/AppTheory/commit/759c89dad02d6bbc30b3c97154ffd8188c276872))
+* **runtime:** judge DCR redirect URIs with the contract's own byte grammar ([28fdf91](https://github.com/theory-cloud/AppTheory/commit/28fdf9146c51c47f902a4d77ae9473dfb4f10502))
+* **security:** retarget the reviewed ts lint-graph anchor to the new toolchain ([a0adaa8](https://github.com/theory-cloud/AppTheory/commit/a0adaa812f00c5e43e84149d0108a818407e207f))
+* **security:** scan the two protected public API example lockfiles ([6097052](https://github.com/theory-cloud/AppTheory/commit/60970527cd773140b564c769c59183a17ed82ca5))
+
 ## [7.11.0](https://github.com/theory-cloud/AppTheory/compare/v7.10.0...v7.11.0) (2026-12-16)
 
 

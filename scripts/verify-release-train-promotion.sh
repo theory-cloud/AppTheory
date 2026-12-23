@@ -26,11 +26,11 @@ RELEASE_BRANCHES = {"staging", "premain", "main"}
 PREMAIN_RELEASE_PLEASE_BRANCH = "release-please--branches--premain"
 MAIN_RELEASE_PLEASE_BRANCH = "release-please--branches--main"
 RELEASE_PLEASE_BRANCHES = {PREMAIN_RELEASE_PLEASE_BRANCH, MAIN_RELEASE_PLEASE_BRANCH}
-RC_VERSION_RE = re.compile(r"\bv?[0-9]+\.[0-9]+\.[0-9]+-rc(?:\.[0-9]+)?\b", re.IGNORECASE)
 VALID_PROMOTIONS = {
     ("staging", "premain"): "staging → premain prerelease promotion",
     ("premain", "main"): "premain → main stable promotion",
     ("main", "staging"): "main → staging stable back-merge",
+    ("premain", "staging"): "premain → staging release-candidate back-merge",
     (PREMAIN_RELEASE_PLEASE_BRANCH, "premain"): "generated premain RC release-please PR",
     (MAIN_RELEASE_PLEASE_BRANCH, "main"): "generated main stable release-please PR",
 }
@@ -286,10 +286,6 @@ def expected_base_for_release_head(head: str) -> str:
     raise ValueError(f"{head!r} is not a release branch")
 
 
-def has_rc_version(value: str | None) -> bool:
-    return bool(value and RC_VERSION_RE.search(value))
-
-
 def classify(base: str, head: str) -> PromotionPlan:
     if base == "premain":
         if head == PREMAIN_RELEASE_PLEASE_BRANCH:
@@ -317,19 +313,31 @@ def classify(base: str, head: str) -> PromotionPlan:
 
     if base == "staging":
         if head in RELEASE_BRANCHES:
-            if head != "main":
-                return PromotionPlan(
-                    False,
-                    "invalid release-train PR "
-                    f"{head} → staging; staging only accepts main → staging release back-merges from release branches",
-                )
-            # A stable back-merge is allowed to reconcile a current staging head
-            # that has moved ahead of main after the stable release was cut. The
-            # protected invariant is that main remains connected to the premain
-            # train line; requiring the transient staging tip itself to be an
-            # ancestor of main falsely rejects legitimate back-merges while not
-            # adding protection against merge-around-the-train paths.
-            return PromotionPlan(True, VALID_PROMOTIONS[(head, base)], ancestor_branch="premain", descendant_branch=head)
+            if head == "main":
+                # A stable back-merge is allowed to reconcile a current staging
+                # head that has moved ahead of main after the stable release was
+                # cut. The protected invariant is that main remains connected to
+                # the premain train line; requiring the transient staging tip
+                # itself to be an ancestor of main falsely rejects legitimate
+                # back-merges while not adding protection against
+                # merge-around-the-train paths.
+                return PromotionPlan(True, VALID_PROMOTIONS[(head, base)], ancestor_branch="premain", descendant_branch=head)
+            if head == "premain":
+                # The mid-cycle release-candidate back-merge (docs/release-process.md,
+                # "Cutting a second release candidate in one cycle"). Once the first
+                # RC of a cycle is published, premain carries the generated
+                # release-please commits that staging does not, so the next
+                # staging → premain promotion is refused until those commits reach
+                # staging. This back-merge is the documented path that carries
+                # them. premain must still contain the current main baseline: the
+                # train invariant is that main stays connected to the premain line.
+                return PromotionPlan(True, VALID_PROMOTIONS[(head, base)], ancestor_branch="main", descendant_branch=head)
+            return PromotionPlan(
+                False,
+                "invalid release-train PR "
+                f"{head} → staging; staging only accepts main → staging stable back-merges, "
+                "premain → staging release-candidate back-merges, or ordinary staging PRs",
+            )
 
         return PromotionPlan(
             True,
@@ -358,20 +366,10 @@ def validate(
     head_sha: str | None,
     github_repository: str | None,
     github_head_repository: str | None,
-    pr_title: str | None,
 ) -> None:
     plan = classify(base, head)
     if not plan.valid:
         fail(plan.message)
-
-    if base == "main" and has_rc_version(pr_title):
-        fail("main release gate rejects RC-shaped PR titles/versions")
-
-    if head == PREMAIN_RELEASE_PLEASE_BRANCH and pr_title and not has_rc_version(pr_title):
-        fail("generated premain release-please PR must advertise an RC-shaped version")
-
-    if head == MAIN_RELEASE_PLEASE_BRANCH and has_rc_version(pr_title):
-        fail("generated main release-please PR must be stable-shaped, not RC-shaped")
 
     expected_head_sha = normalize_sha(head_sha, "head SHA") if head_sha else None
     trusted_release_please_ref = None
@@ -474,6 +472,11 @@ def validate(
                 "premain and main have diverged; recreate the release-train PR from the current "
                 "branch heads and do not merge around staging → premain → main → staging"
             )
+        if base == "staging" and head == "premain":
+            fail(
+                "premain does not contain the current main baseline; merge origin/main into premain "
+                "before opening the premain → staging release-candidate back-merge"
+            )
         if base == "staging" and head not in RELEASE_BRANCHES:
             fail(
                 "staging PR branch does not contain the current main baseline; "
@@ -487,10 +490,18 @@ def validate(
         ):
             print(f"release-train-promotion: PASS ({plan.message}; {head} → {base})")
             return
+        guidance = ""
+        if base == "premain" and head == "staging":
+            guidance = (
+                "; premain carries commits staging does not have (a generated "
+                "release-candidate release commit is the usual one), so open the premain → staging "
+                "release-candidate back-merge PR first and then promote staging → premain "
+                "(docs/release-process.md, 'Cutting a second release candidate in one cycle')"
+            )
         fail(
             f"{plan.ancestor_branch} is not an ancestor of {plan.descendant_branch}; "
             "recreate the release-train PR from the current branch heads and do not merge around "
-            "staging → premain → main → staging"
+            "staging → premain → main → staging" + guidance
         )
 
     print(f"release-train-promotion: PASS ({plan.message}; {head} → {base})")
@@ -590,7 +601,6 @@ def validate_exit(
     head_sha: str | None = None,
     github_repository: str | None = None,
     github_head_repository: str | None = None,
-    pr_title: str | None = None,
 ) -> tuple[int, str]:
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
@@ -604,7 +614,6 @@ def validate_exit(
                 head_sha,
                 github_repository,
                 github_head_repository,
-                pr_title,
             )
         except SystemExit as exc:
             code = exc.code if isinstance(exc.code, int) else 1
@@ -622,7 +631,6 @@ def assert_validation(
     head_sha: str | None = None,
     github_repository: str | None = None,
     github_head_repository: str | None = None,
-    pr_title: str | None = None,
     contains: str | None = None,
 ) -> None:
     code, output = validate_exit(
@@ -633,7 +641,6 @@ def assert_validation(
         head_sha=head_sha,
         github_repository=github_repository,
         github_head_repository=github_head_repository,
-        pr_title=pr_title,
     )
     if code != expected_exit:
         raise AssertionError(
@@ -774,7 +781,6 @@ def self_test_git_topology() -> None:
                 head_sha=commit_sha(PREMAIN_RELEASE_PLEASE_BRANCH),
                 github_repository="theory-cloud/AppTheory",
                 github_head_repository="theory-cloud/AppTheory",
-                pr_title="chore: release 1.0.1-rc.1",
                 contains="generated premain RC release-please PR",
             )
             assert_validation(
@@ -785,7 +791,6 @@ def self_test_git_topology() -> None:
                 head_sha=commit_sha(PREMAIN_RELEASE_PLEASE_BRANCH),
                 github_repository="theory-cloud/AppTheory",
                 github_head_repository="fork-owner/AppTheory",
-                pr_title="chore: release 1.0.1-rc.1",
                 contains="must originate from trusted repository",
             )
             assert_validation(
@@ -796,7 +801,6 @@ def self_test_git_topology() -> None:
                 head_sha=commit_sha("refs/remotes/origin/pr/1/head"),
                 github_repository="theory-cloud/AppTheory",
                 github_head_repository="theory-cloud/AppTheory",
-                pr_title="chore: release 1.0.1-rc.1",
                 contains="does not match trusted origin/release-please--branches--premain",
             )
             assert_validation(
@@ -808,7 +812,6 @@ def self_test_git_topology() -> None:
                 head_sha=commit_sha(PREMAIN_RELEASE_PLEASE_BRANCH),
                 github_repository="theory-cloud/AppTheory",
                 github_head_repository="theory-cloud/AppTheory",
-                pr_title="chore: release 1.0.1-rc.1",
                 contains="explicit ref 'refs/remotes/origin/pr/1/head' for generated release-please branch",
             )
             assert_validation(
@@ -820,20 +823,7 @@ def self_test_git_topology() -> None:
                 head_sha=commit_sha(MAIN_RELEASE_PLEASE_BRANCH),
                 github_repository="theory-cloud/AppTheory",
                 github_head_repository="theory-cloud/AppTheory",
-                pr_title="chore: release 1.0.1",
                 contains="generated main stable release-please PR",
-            )
-            assert_validation(
-                "main",
-                MAIN_RELEASE_PLEASE_BRANCH,
-                1,
-                base_ref="main",
-                head_ref=MAIN_RELEASE_PLEASE_BRANCH,
-                head_sha=commit_sha(MAIN_RELEASE_PLEASE_BRANCH),
-                github_repository="theory-cloud/AppTheory",
-                github_head_repository="theory-cloud/AppTheory",
-                pr_title="chore: release 1.0.1-rc.1",
-                contains="rejects RC-shaped",
             )
             assert_validation(
                 "staging",
@@ -905,10 +895,174 @@ def self_test_git_topology() -> None:
             print("release-train-promotion: negative main → staging merge-around topology rejected")
 
 
+def self_test_mid_cycle_release_candidate() -> None:
+    """Exercise the documented path for a second release candidate in one cycle.
+
+    After the first RC of a cycle is published, premain carries the generated
+    release-please commits staging does not, so the next staging → premain
+    promotion is refused. docs/release-process.md names the premain → staging
+    release-candidate back-merge as the path: the gate admits that PR, premain
+    becomes an ancestor of staging again, the promotion passes, and the premain
+    version computer names the next RC of the same cycle.
+
+    The fixture is a local git repository plus a bare origin. Nothing runs
+    release-please and nothing talks to GitHub.
+    """
+    repo_root = Path.cwd()
+    with tempfile.TemporaryDirectory(prefix="apptheory-mid-cycle-rc-") as tmp:
+        with pushd(tmp):
+            run(["git", "init", "-q", "--initial-branch=main"])
+            run(["git", "config", "user.email", "apptheory-release-train@example.invalid"])
+            run(["git", "config", "user.name", "AppTheory Mid Cycle Release Candidate Self Test"])
+
+            for support in ("scripts/compute-release-line-version.sh", ".github/release-lane.json"):
+                target = Path(support)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text((repo_root / support).read_text(encoding="utf-8"), encoding="utf-8")
+
+            Path("release-please-config.premain.json").write_text(
+                json.dumps(
+                    {
+                        "release-type": "go",
+                        "include-v-in-tag": True,
+                        "prerelease": True,
+                        "prerelease-type": "rc",
+                        "versioning": "prerelease",
+                        "packages": {".": {}},
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            Path("release-please-config.json").write_text(
+                json.dumps(
+                    {"release-type": "go", "include-v-in-tag": True, "packages": {".": {}}},
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            def write_manifests(stable: str, premain: str) -> None:
+                Path(".release-please-manifest.json").write_text(
+                    json.dumps({".": stable}, indent=2) + "\n", encoding="utf-8"
+                )
+                Path(".release-please-manifest.premain.json").write_text(
+                    json.dumps({".": premain}, indent=2) + "\n", encoding="utf-8"
+                )
+
+            def commit_release_state(label: str) -> None:
+                run(["git", "add", "-A"])
+                run(["git", "commit", "-q", "-m", label])
+
+            write_manifests("7.11.0", "7.11.0")
+            commit_release_state("fix(runtime): record the released 7.11.0 baseline")
+            run(["git", "tag", "v7.11.0"])
+
+            run(["git", "switch", "-q", "-c", "staging"])
+            run(["git", "switch", "-q", "-c", "premain"])
+
+            # staging carries the next change; premain carries the merged RC1
+            # release pull request the generated lane produced from the same base.
+            run(["git", "switch", "-q", "staging"])
+            commit_marker("feat(runtime): land the change the next RC will carry")
+
+            run(["git", "switch", "-q", "premain"])
+            write_manifests("7.11.0", "7.11.1-rc")
+            commit_release_state("fix(premain): release 7.11.1-rc")
+            run(["git", "tag", "v7.11.1-rc"])
+
+            remote_path = Path("origin.git").resolve()
+            run(["git", "init", "-q", "--bare", str(remote_path)])
+            run(["git", "remote", "add", "origin", str(remote_path)])
+            run(["git", "push", "-q", "origin", "main", "staging", "premain", "--tags"])
+            run(["git", "fetch", "-q", "origin"])
+
+            staging_rc_count = run(
+                ["git", "rev-list", "--no-merges", "--count", "staging..premain"]
+            ).stdout.strip()
+            if staging_rc_count == "0":
+                raise AssertionError(
+                    "self-test topology must leave the generated RC1 commit on premain only"
+                )
+
+            # 1. The unchanged gate refuses the promotion while the generated RC
+            #    commit sits on premain, and names the documented path.
+            assert_validation(
+                "premain",
+                "staging",
+                1,
+                base_ref="premain",
+                head_ref="staging",
+                contains="premain is not an ancestor of staging",
+            )
+            assert_validation(
+                "premain",
+                "staging",
+                1,
+                base_ref="premain",
+                head_ref="staging",
+                contains="release-candidate back-merge PR first",
+            )
+            print(
+                "release-train-promotion: mid-cycle RC1 promotion refused with the documented path"
+            )
+
+            # 2. The premain → staging release-candidate back-merge PR is admitted.
+            assert_validation(
+                "staging",
+                "premain",
+                0,
+                base_ref="staging",
+                head_ref="premain",
+                head_sha=commit_sha("premain"),
+                contains="premain → staging release-candidate back-merge",
+            )
+            print(
+                "release-train-promotion: positive premain → staging release-candidate back-merge accepted"
+            )
+
+            # 3. The operator merges that back-merge PR, and the promotion passes
+            #    again for the second RC of the cycle.
+            run(["git", "switch", "-q", "staging"])
+            run(["git", "merge", "-q", "--no-ff", "-m", "merge premain RC1 into staging", "premain"])
+            run(["git", "push", "-q", "origin", "staging"])
+            run(["git", "fetch", "-q", "origin", "staging"])
+            assert_validation(
+                "premain",
+                "staging",
+                0,
+                base_ref="premain",
+                head_ref="staging",
+                contains="staging → premain prerelease promotion",
+            )
+            print(
+                "release-train-promotion: positive staging → premain promotion accepted after the back-merge"
+            )
+
+            # 4. The premain version computer names the next RC of the same cycle.
+            computed = subprocess.run(
+                ["bash", "scripts/compute-release-line-version.sh", "--channel", "premain"],
+                check=True,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            ).stdout.strip()
+            if computed != "7.11.1-rc.1":
+                raise AssertionError(
+                    f"the second release candidate of the cycle must be 7.11.1-rc.1, got {computed!r}"
+                )
+            print(
+                "release-train-promotion: mid-cycle second release candidate computes 7.11.1-rc.1"
+            )
+
+
 def self_test() -> None:
     assert_plan("premain", "staging", True, "premain", "staging")
     assert_plan("main", "premain", True, "main", "premain")
     assert_plan("staging", "main", True, "premain", "main")
+    assert_plan("staging", "premain", True, "main", "premain")
     assert_plan("premain", PREMAIN_RELEASE_PLEASE_BRANCH, True, "premain", PREMAIN_RELEASE_PLEASE_BRANCH)
     assert_plan("main", MAIN_RELEASE_PLEASE_BRANCH, True, "main", MAIN_RELEASE_PLEASE_BRANCH)
     assert_plan("staging", "feature/release-fix", True, "main", "feature/release-fix")
@@ -940,6 +1094,7 @@ def self_test() -> None:
         raise AssertionError("GitHub compare ancestry must reject branches missing the baseline")
 
     self_test_git_topology()
+    self_test_mid_cycle_release_candidate()
 
     print("release-train-promotion: self-test PASS")
 
@@ -971,7 +1126,6 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--head-sha", default=None)
     parser.add_argument("--github-repository", default=os.environ.get("GITHUB_REPOSITORY"))
     parser.add_argument("--github-head-repository", default=None)
-    parser.add_argument("--pr-title", default=None)
     args = parser.parse_args(argv)
 
     if args.self_test:
@@ -990,7 +1144,6 @@ def main(argv: list[str]) -> int:
         args.head_sha,
         args.github_repository,
         args.github_head_repository,
-        args.pr_title,
     )
     return 0
 

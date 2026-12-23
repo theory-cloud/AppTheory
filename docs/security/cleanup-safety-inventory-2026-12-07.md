@@ -111,6 +111,8 @@ know.
 | D10 | `internal/localrunner/data_dir.go` | `--data-dir` was `MkdirAll`+`Chmod 0755` on any value, including `$HOME`, `/` or the checkout | refuses a relative, symlinked, root, home, working-directory, checkout or containing path before creating or widening anything | `TestNormalizeDataDirRefusesAPathTheRunDoesNotOwn` |
 
 | D11 | `scripts/lib/cleanup-safety.sh`, `scripts/local/cleanup_safety.py`, `scripts/lib/cleanup-safety.mjs`, `internal/localrunner/cleanup_ownership.go` | the root was compared to the protected locations by **equality only** (and, in Go, to `/`, `$HOME`, the working directory and the checkout), so an owned root that was an ancestor of `$HOME` or a foreign checkout was accepted and its descendants deleted (Factory finding `AT1384-CLN-ROOT-CLAIM`) | all four surfaces refuse a root that *is* a protected location or an *ancestor* of one, and a root that is a git checkout or carries one anywhere beneath it; the target-side rules are unchanged and the root is proved first | `scripts/test-cleanup-safety.sh` root-admission section (shell, Python, Node) and `TestOwnedRootRefusesAncestorsAndCheckouts` (Go, `--data-dir` included) |
+| D12 | `scripts/lib/cdk-owned-assembly.sh` | a new owned assembly directory for the CDK CLI: the run's `-o`/`CDK_OUTDIR` target (THE-3929) | created under the run's own `$HOME/.cache/apptheory-cdk-assembly` root through `cleanup_safety_scratch`, and removed through `cleanup_safety_rm_rf`; a target that is not a strict descendant of that root is refused, and the helper runs the CLI only when it holds an owned directory | `scripts/test-cdk-owned-assembly.sh` (success, failure, refusal and CDK-test census cases) |
+
 
 ## Failing-first and old-source proof
 

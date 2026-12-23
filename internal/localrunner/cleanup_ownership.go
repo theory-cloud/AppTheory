@@ -298,39 +298,79 @@ func removeOwnedTree(root, target string) error {
 // itself is removed without recursion, so a failure to empty it is reported
 // rather than hidden.
 func removeOwnedDirectory(directory string) error {
+	return removeOwnedDirectoryKeeping(directory, "")
+}
+
+// resolveOwnedDirectoryTarget proves the cleanup target is one this runner may
+// remove - absolute, a real directory rather than a symlink, and neither a
+// protected path nor an unowned root - and returns the path to empty. An empty
+// path and a nil error mean there is nothing there to remove.
+func resolveOwnedDirectoryTarget(directory string) (string, error) {
 	if err := requireAbsoluteCleanupPath("target", directory); err != nil {
-		return err
+		return "", err
 	}
 	info, statErr := os.Lstat(directory)
 	if statErr != nil {
 		if os.IsNotExist(statErr) {
-			return nil
+			return "", nil
 		}
-		return fmt.Errorf("inspect the cleanup target %s: %w", directory, statErr)
+		return "", fmt.Errorf("inspect the cleanup target %s: %w", directory, statErr)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("the cleanup target %s is a symlink; a link is never followed or deleted", directory)
+		return "", fmt.Errorf("the cleanup target %s is a symlink; a link is never followed or deleted", directory)
 	}
 	if !info.IsDir() {
-		return fmt.Errorf("the cleanup target %s is not a directory; a recursive delete needs a directory target", directory)
+		return "", fmt.Errorf("the cleanup target %s is not a directory; a recursive delete needs a directory target", directory)
 	}
 	path, err := resolveAllowingMissing(directory)
 	if err != nil {
-		return fmt.Errorf("resolve the cleanup target %q: %w", directory, err)
+		return "", fmt.Errorf("resolve the cleanup target %q: %w", directory, err)
 	}
 	if protectedErr := refuseProtectedTarget(path); protectedErr != nil {
-		return protectedErr
+		return "", protectedErr
 	}
 	if rootErr := refuseUnownedRoot(path); rootErr != nil {
-		return rootErr
+		return "", rootErr
+	}
+	return path, nil
+}
+
+// removeOwnedDirectoryKeeping removes an owned directory entry by entry and then
+// the directory itself, with the one entry named by keepLast removed after every
+// other entry.
+//
+// The order matters for a lane. A lane directory holds its record (`lane.json`)
+// beside the directories it serves, and the record is the only thing that says
+// the lane exists: an id sorts before every other entry, so removing entries in
+// path order deleted the record first and left a lane that `lane hosts`, `lane
+// admit` and every other record reader reported as gone while `shared/` and
+// `roles/` were still being deleted underneath it. Keeping the record until
+// last means a reader sees either a lane with its record - however far into its
+// teardown it is - or a directory that is already gone, and a teardown that
+// fails leaves the record in place to say so.
+func removeOwnedDirectoryKeeping(directory, keepLast string) error {
+	path, resolveErr := resolveOwnedDirectoryTarget(directory)
+	if resolveErr != nil {
+		return resolveErr
+	}
+	if path == "" {
+		return nil
 	}
 	entries, readErr := os.ReadDir(path)
 	if readErr != nil {
 		return fmt.Errorf("read the owned directory %s: %w", path, readErr)
 	}
 	for _, entry := range entries {
+		if keepLast != "" && entry.Name() == keepLast {
+			continue
+		}
 		if removeErr := os.RemoveAll(filepath.Join(path, entry.Name())); removeErr != nil {
 			return fmt.Errorf("remove %s inside the owned directory %s: %w", entry.Name(), path, removeErr)
+		}
+	}
+	if keepLast != "" {
+		if removeErr := os.RemoveAll(filepath.Join(path, keepLast)); removeErr != nil {
+			return fmt.Errorf("remove %s inside the owned directory %s: %w", keepLast, path, removeErr)
 		}
 	}
 	if removeErr := os.Remove(path); removeErr != nil {

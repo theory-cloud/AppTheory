@@ -537,6 +537,60 @@ export interface RouteRefreshEvent {
  */
 export type RouteRefreshEventHook = (event: RouteRefreshEvent) => void;
 /**
+ * The dynamic-client-registration redirect-URI rule, in the framework's own
+ * byte grammar.
+ *
+ * This is the framework's implementation of Factory's paired contract
+ * `contracts/dcr-redirect-rule/v0.1` (vendored verbatim under
+ * `contract-tests/conformance/dcr-redirect-rule-v0.1`). The rule exists because
+ * three implementations of the identical admission had drifted: the provider's
+ * rule and the facade admission admitted the whole 127.0.0.0/8 range and
+ * IPv4-mapped loopback spellings, while this runtime admitted only `127.0.0.1`,
+ * `::1` and `localhost`, so the effective rule was the narrowest of three and
+ * nobody had written down which one was true.
+ *
+ * The rule is its own grammar: it does not parse the URI with the language's
+ * parser, does not trim it with an idiom, and does not case-fold it with a
+ * Unicode fold. The only two operations performed on text are an ASCII fold
+ * (A-Z to a-z, every other code point unchanged) and exact comparison, because
+ * the parsers disagree with each other — and with themselves across releases —
+ * on the same bytes.
+ */
+export declare const DCR_APPLICATION_TYPE_WEB: "web";
+export declare const DCR_APPLICATION_TYPE_NATIVE: "native";
+/**
+ * The contract's fifteen reason codes: the rule that decided a redirect-URI
+ * admission and the reason it gives. Every refusal and every admission carries
+ * exactly one.
+ */
+export type DCRRedirectReason = "application_type_unknown" | "empty" | "whitespace_present" | "fragment_present" | "control_character" | "non_ascii" | "malformed_escape" | "not_absolute" | "scheme_not_allowed" | "userinfo_present" | "authority_not_canonical" | "host_not_loopback" | "not_allowlisted" | "native_loopback" | "allowlisted_web";
+/** The rule's decision for one redirect URI: whether it is admitted, and why. */
+export interface DCRRedirectVerdict {
+    admitted: boolean;
+    reason: DCRRedirectReason;
+}
+/**
+ * Applies DCR redirect rule v0.1 to one redirect URI.
+ *
+ * `applicationType` is the client's `application_type` member as sent: `null`
+ * is the member absent (the contract's `omitted` branch, the union of the two
+ * rules), and the literal string the client sent otherwise — so a client that
+ * sends `" native "` or `"omitted"` is refused as `application_type_unknown`,
+ * exactly as the contract requires.
+ *
+ * `httpsAllowlist` is the deployment's closed https allowlist (contract R11). It
+ * is an input to the rule, not a constant of it: the contract governs how a
+ * member is matched — exact, byte-for-byte — and never which members a
+ * deployment admits. An empty allowlist admits no web client.
+ *
+ * The rules are applied in the contract's order and the first one that applies
+ * decides: R2 the application type as sent, R3 empty, R4 whitespace anywhere,
+ * R5 any `#`, R6 the other control code points, R7 any code point above
+ * U+007E, R8 a malformed percent-escape anywhere, R9 an absolute http or https
+ * URI with `//`, R10 the authority's shape, R11 the branch.
+ */
+export declare function judgeDCRRedirectURI(redirectURI: string, applicationType: string | null, httpsAllowlist: readonly string[]): DCRRedirectVerdict;
+/**
  * Rotates the live head of one refresh family out of band, so a scheduled
  * trigger (a worker function, a cron entry, a batch invocation) keeps
  * credentials fresh without reimplementing the facade's rotation. It is the

@@ -41,10 +41,45 @@ const (
 type ttlTracker struct {
 	mu      sync.Mutex
 	deleted map[string]time.Time
+	// zeroTTL remembers the rows whose TTL attribute is the numeric value zero
+	// so the diagnostic that names one is written on first sight only.
+	zeroTTL map[string]time.Time
 }
 
 func newTTLTracker() *ttlTracker {
-	return &ttlTracker{deleted: map[string]time.Time{}}
+	return &ttlTracker{deleted: map[string]time.Time{}, zeroTTL: map[string]time.Time{}}
+}
+
+// firstSight reports whether this sweep is the first to observe a zero-TTL row.
+// The row is usually gone one sweep later, but a delete that fails leaves it in
+// place, and a diagnostic repeated every second would bury the run log; an
+// observation older than a marker's lifetime is forgotten and named again, so a
+// row re-created under the same key is still reported.
+func (t *ttlTracker) firstSight(table string, keys map[string]any, now time.Time) bool {
+	if t == nil {
+		// Nothing remembers the row without a tracker, so every sweep is a
+		// first sight: the diagnostic still reaches the run log.
+		return true
+	}
+	key := ttlKeySignature(table, keys)
+	if key == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.zeroTTL == nil {
+		t.zeroTTL = map[string]time.Time{}
+	}
+	for signature, at := range t.zeroTTL {
+		if now.Sub(at) > ttlMarkerLifetime {
+			delete(t.zeroTTL, signature)
+		}
+	}
+	if _, seen := t.zeroTTL[key]; seen {
+		return false
+	}
+	t.zeroTTL[key] = now
+	return true
 }
 
 // mark records one TTL delete.
@@ -166,6 +201,20 @@ func (r *Runner) sweepTTL(ctx context.Context, client *dynamodb.Client, table tt
 			continue
 		}
 		keysJSON := attributeMapJSON(key)
+		// A TTL attribute of zero is a real instant — the Unix epoch — so
+		// DynamoDB expires the row immediately. That is faithful, and it is also
+		// the one due value an author almost never meant: writing 0 to mean "no
+		// expiry" loses the row on the next sweep. Name the row once, with its
+		// table and key only, so the run log says why it vanished without
+		// repeating itself or copying the item's other attributes into a log.
+		if ttlIsZero(value) && r.ttl.firstSight(table.Name, keysJSON, now) {
+			r.logf(
+				"TTL diagnostic: zero TTL attribute %s on table %s key %s: expiring as due (zero TTL means expired)",
+				table.Attribute,
+				table.Name,
+				tableKeyString(key),
+			)
+		}
 		// Record the marker before the delete: the stream reader can observe the
 		// REMOVE as soon as DeleteItem returns, and it attaches the service
 		// userIdentity only while the marker exists. Marking first is the
@@ -203,6 +252,23 @@ func ttlDue(value types.AttributeValue, now time.Time) bool {
 			return false
 		}
 		return !parsed.After(now)
+	default:
+		return false
+	}
+}
+
+// ttlIsZero reports whether an item's TTL attribute is the numeric value zero,
+// the epoch: DynamoDB reads it as already expired, whatever the run clock says.
+// An RFC3339 string TTL of "1970-01-01T00:00:00Z" is the same instant written
+// the long way round, and is diagnosed too so the two spellings agree.
+func ttlIsZero(value types.AttributeValue) bool {
+	switch typed := value.(type) {
+	case *types.AttributeValueMemberN:
+		seconds, err := parseIntJSON(json.RawMessage(typed.Value))
+		return err == nil && seconds == 0
+	case *types.AttributeValueMemberS:
+		parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(typed.Value))
+		return err == nil && parsed.Unix() == 0
 	default:
 		return false
 	}

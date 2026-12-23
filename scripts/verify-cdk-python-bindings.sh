@@ -133,5 +133,6 @@ if ! "${tmp_dir}/venv/bin/pip" install --quiet --disable-pip-version-check \
 fi
 
 "${tmp_dir}/venv/bin/python" cdk/test-python/naming_bindings_test.py
+"${tmp_dir}/venv/bin/python" cdk/test-python/protected_public_api_bindings_test.py
 
-echo "cdk-python-bindings: PASS (jsii python binding synthesizes the refusal and the artifact)"
+echo "cdk-python-bindings: PASS (jsii python binding synthesizes the refusal and the artifact, and the protected public API shape and its three AWS-rule refusals)"

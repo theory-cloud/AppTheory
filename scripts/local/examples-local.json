@@ -925,6 +925,16 @@
    "gap": "CloudFront edge network (docs/125 true limit: real network properties).",
    "description": "Path-routed frontend: the generated SPA function rewrites /l and /auth to index.html, files are served unchanged, the external API origin is refused by name, POST is refused by AllowedMethods and a missing object is 403 under OAC. The example ships no SPA build output, so probe objects are written through the runner to the provisioned buckets. The external API origin is mapped with --origin to a loopback listener the row starts; the gateway sent the documented origin-request shape (origin path /prod, origin Host, method) and the CACHING_DISABLED behavior reported x-cache miss."
   },
+  "examples/cdk/protected-public-api-http/bin/protected-public-api-http.ts": {
+   "coveredBy": "examples/cdk/hello-world/bin/apptheory-hello-world.ts",
+   "class": "I",
+   "description": "CDK app for the protected public HTTP API example: an HTTP API behind CloudFront with the default endpoint off, the API custom domain as the distribution origin and a CLOUDFRONT-scope web ACL, synthesized by the synth row and checked for that shape."
+  },
+  "examples/cdk/protected-public-api-rest/bin/protected-public-api-rest.ts": {
+   "coveredBy": "examples/cdk/hello-world/bin/apptheory-hello-world.ts",
+   "class": "I",
+   "description": "CDK app for the protected public REST API example: the same distribution shape plus the REGIONAL-scope web ACL and its REST stage association, synthesized by the synth row and checked for that shape."
+  },
   "examples/cdk/restv1-router/bin/app.ts": {
    "coveredBy": "examples/cdk/hello-world/bin/apptheory-hello-world.ts",
    "class": "I",

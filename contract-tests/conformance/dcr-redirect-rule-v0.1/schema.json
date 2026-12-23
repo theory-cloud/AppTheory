@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "theorycloud://contracts/dcr-redirect-rule/v0.1",
+  "title": "DCR redirect rule v0.1",
+  "description": "One admission rule for a dynamic client registration's redirect URI: which redirect URIs a web client, a native client, or a client that omits the application type may register. Three implementations consume it (Autheory's provider rule, TheoryMCP's facade admission, the AppTheory runtime's facade check); this record is the one statement they are held to.",
+  "$defs": {
+    "reason": {
+      "title": "Why the URI was admitted or refused",
+      "description": "Admitting reasons: allowlisted_web, native_loopback. Refusing reasons, in the order the rule checks them (the enum is in this order, and validate.py refuses any other): application_type_unknown (R2: the type is judged first), empty (R3), whitespace_present (R4: any of the six ASCII whitespace code points, anywhere), fragment_present (R5), control_character (R6: a C0 control or DEL that is not whitespace), non_ascii (R7), malformed_escape (R8: a percent sign not followed by two hexadecimal digits), then the URI's shape — not_absolute (R9: no scheme, or no // after it), scheme_not_allowed (R9: a scheme other than http and https), userinfo_present and authority_not_canonical (R10) — and last by branch (R11): for the loopback judgement host_not_loopback (the host is not one of the three canonical loopback spellings); for the allowlist judgement not_allowlisted (anything that is not an exact member of the allowlist). One reason per decision: the first that applies.",
+      "enum": [
+        "allowlisted_web",
+        "native_loopback",
+        "application_type_unknown",
+        "empty",
+        "whitespace_present",
+        "fragment_present",
+        "control_character",
+        "non_ascii",
+        "malformed_escape",
+        "not_absolute",
+        "scheme_not_allowed",
+        "userinfo_present",
+        "authority_not_canonical",
+        "host_not_loopback",
+        "not_allowlisted"
+      ]
+    },
+    "admission_decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "admitted",
+        "reason"
+      ],
+      "properties": {
+        "admitted": {
+          "type": "boolean"
+        },
+        "reason": {
+          "$ref": "#/$defs/reason"
+        }
+      }
+    },
+    "admission_case": {
+      "title": "One vector of the decision table",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "application_type",
+        "redirect_uri",
+        "expect",
+        "why"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^DRR-[VX][0-9]{2}$",
+          "description": "V for a vector the rule admits, X for one it refuses."
+        },
+        "application_type": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "As the client sent it. The sentinel \"omitted\" is the table's notation for an absent member (the provider maps an absent member to the omitted branch); a known value (web, native); or — so the rule's refusal can be pinned — any other string, which must expect application_type_unknown and only such a vector may. The sentinel is notation, not a wire value: a client that sends the literal string \"omitted\" has sent an unknown type, and R2 refuses it like any other."
+        },
+        "redirect_uri": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "The redirect URI exactly as the client sent it — not trimmed, not normalized, not parsed. The rule judges the code points."
+        },
+        "web_allowlist": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^https://[^#%@\\\\\\s]+$",
+            "description": "A member of the deployment's closed https allowlist. The pattern is a shape check, deliberately narrower than the rule (https; no fragment marker, no userinfo, no escape, no backslash, no whitespace); a member must also be canonical under the rule — admitted as a web redirect against itself — which validate.py enforces, since a member the rule would refuse can never match."
+          },
+          "description": "The allowlist in effect for this vector. Absent means the fixture's default allowlist applies: https://claude.ai/api/mcp/auth_callback and https://claude.com/api/mcp/auth_callback (the first-party callbacks the provider admits today)."
+        },
+        "expect": {
+          "$ref": "#/$defs/admission_decision"
+        },
+        "why": {
+          "type": "string",
+          "minLength": 8,
+          "description": "The sentence a reader needs to understand the vector: an observation of its inputs and its decision. Never a rule statement — the rules live in README.md, and validate.py refuses a `why` that carries one of a closed set of rule-statement phrases — a floor, not a proof of prose."
+        }
+      }
+    },
+    "vector_table": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/admission_case"
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/admission_case"
+    },
+    {
+      "$ref": "#/$defs/admission_decision"
+    },
+    {
+      "$ref": "#/$defs/vector_table"
+    }
+  ]
+}

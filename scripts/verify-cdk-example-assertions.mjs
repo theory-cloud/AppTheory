@@ -5,8 +5,11 @@
 // each of these stacks is checked for the resources and properties its README
 // promises. Templates are read from the synthesis output, never from a mock.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const [stackName, templatePath] = process.argv.slice(2);
 if (!stackName || !templatePath) {
@@ -438,6 +441,101 @@ const assertions = {
     assert.deepEqual([...geoConfig.Restrictions.GeoRestriction.Locations].sort(), ["DE", "US"]);
   },
 
+  AppTheoryProtectedPublicApiHttpExample() {
+    // The example exists to show the protected public API shape an HTTP API can have, so the
+    // template must still show: the default endpoint off, the API custom domain as the CloudFront
+    // origin, a CLOUDFRONT-scope web ACL on the distribution, and no regional association
+    // anywhere (an API Gateway v2 HTTP API stage is not a supported regional WAFv2 target).
+    const apis = byType("AWS::ApiGatewayV2::Api");
+    assert.equal(apis.length, 1, "expected one HTTP API");
+    assert.equal(
+      apis[0][1].Properties.DisableExecuteApiEndpoint,
+      true,
+      "the HTTP API default endpoint must be off",
+    );
+
+    const domains = byType("AWS::ApiGatewayV2::DomainName");
+    assert.equal(domains.length, 1, "expected one API custom domain");
+    assert.equal(domains[0][1].Properties.DomainName, "api-origin.example.com");
+
+    const mappings = byType("AWS::ApiGatewayV2::ApiMapping");
+    assert.equal(mappings.length, 1, "expected one API mapping");
+    assert.equal(mappings[0][1].Properties.Stage, "$default");
+
+    const distributions = byType("AWS::CloudFront::Distribution");
+    assert.equal(distributions.length, 1, "expected one distribution");
+    const config = distributions[0][1].Properties.DistributionConfig;
+    assert.deepEqual(
+      config.Origins.map((origin) => origin.DomainName),
+      ["api-origin.example.com"],
+      "the CloudFront origin must be the API custom domain, never a raw execute-api host",
+    );
+    assert.ok(config.WebACLId, "the distribution must carry a web ACL");
+    assert.deepEqual(config.Aliases, ["api.example.com"]);
+
+    const edgeAcls = byType("AWS::WAFv2::WebACL").filter(
+      ([, acl]) => acl.Properties.Scope === "CLOUDFRONT",
+    );
+    assert.equal(edgeAcls.length, 1, "expected one CLOUDFRONT-scope web ACL");
+    assert.ok(
+      edgeAcls[0][1].Properties.Rules.length > 0,
+      "the CLOUDFRONT-scope web ACL must carry the shipped baseline",
+    );
+    assert.equal(
+      byType("AWS::WAFv2::WebACLAssociation").length,
+      0,
+      "an HTTP API stage takes no regional WAFv2 association",
+    );
+    assert.equal(
+      byType("AWS::WAFv2::WebACL").filter(([, acl]) => acl.Properties.Scope === "REGIONAL").length,
+      0,
+      "an HTTP API gets no REGIONAL-scope web ACL",
+    );
+  },
+
+  AppTheoryProtectedPublicApiRestExample() {
+    // The REST example shows the other half of rule 1: the same distribution shape plus the
+    // REGIONAL-scope ACL and its stage association, which a REST API stage does support.
+    const apis = byType("AWS::ApiGateway::RestApi");
+    assert.equal(apis.length, 1, "expected one REST API");
+    assert.equal(
+      apis[0][1].Properties.DisableExecuteApiEndpoint,
+      true,
+      "the REST API default endpoint must be off",
+    );
+
+    const domains = byType("AWS::ApiGateway::DomainName");
+    assert.equal(domains.length, 1, "expected one API custom domain");
+    assert.equal(domains[0][1].Properties.DomainName, "api-origin.example.com");
+
+    const distributions = byType("AWS::CloudFront::Distribution");
+    assert.equal(distributions.length, 1, "expected one distribution");
+    const config = distributions[0][1].Properties.DistributionConfig;
+    assert.deepEqual(
+      config.Origins.map((origin) => origin.DomainName),
+      ["api-origin.example.com"],
+      "the CloudFront origin must be the API custom domain, never a raw execute-api host",
+    );
+    assert.ok(config.WebACLId, "the distribution must carry a web ACL");
+
+    const edgeAcls = byType("AWS::WAFv2::WebACL").filter(
+      ([, acl]) => acl.Properties.Scope === "CLOUDFRONT",
+    );
+    assert.equal(edgeAcls.length, 1, "expected one CLOUDFRONT-scope web ACL");
+    const regionalAcls = byType("AWS::WAFv2::WebACL").filter(
+      ([, acl]) => acl.Properties.Scope === "REGIONAL",
+    );
+    assert.equal(regionalAcls.length, 1, "expected one REGIONAL-scope web ACL");
+
+    const associations = byType("AWS::WAFv2::WebACLAssociation");
+    assert.equal(associations.length, 1, "expected one regional WAFv2 association");
+    const resourceArn = flat(associations[0][1].Properties.ResourceArn);
+    assert.ok(
+      resourceArn.includes("/restapis/") && resourceArn.includes("/stages/"),
+      `the association must name a REST API stage, got ${resourceArn}`,
+    );
+  },
+
   MediaCdnExample() {
     const distributions = byType("AWS::CloudFront::Distribution");
     assert.equal(distributions.length, 2, "expected public and private distributions");
@@ -697,7 +795,149 @@ const assertions = {
         );
       });
   },
+  AppTheoryImportPipelineDemo() {
+    // The example's Lambda code is a Go binary compiled from the handler directory, but
+    // what that binary contains is decided one level up: the handler imports `pkg/jobs`
+    // (which imports `pkg/sanitization`) through the repository module, so a dependency
+    // bump in `go.mod`/`go.sum` changes the binary. Hashing the handler directory alone
+    // (AssetHashType.SOURCE, what the example used to do) leaves the asset key — and so
+    // the deployed code — untouched by exactly that change. The asset hash must therefore
+    // be CUSTOM over the handler plus every module input the build reads.
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+    const stackSource = readFileSync(
+      path.join(repoRoot, "examples/cdk/import-pipeline/lib/import-pipeline-stack.ts"),
+      "utf8",
+    );
+    assert.match(
+      stackSource,
+      /assetHashType:\s*cdk\.AssetHashType\.CUSTOM/,
+      "the import-pipeline Lambda code must be hashed with AssetHashType.CUSTOM",
+    );
+
+    const moduleInputSegments = [["pkg", "jobs"], ["pkg", "sanitization"], ["go.mod"], ["go.sum"]];
+    const moduleInputs = moduleInputSegments.map((segments) => path.join(repoRoot, ...segments));
+    for (const segments of moduleInputSegments) {
+      const literal = `path.join(repoRoot, ${segments.map((segment) => `"${segment}"`).join(", ")})`;
+      assert.ok(
+        stackSource.includes(literal),
+        `the import-pipeline asset hash must include ${segments.join("/")} (${literal})`,
+      );
+    }
+
+    const handlerDirs = ["ingest", "worker"].map((name) =>
+      path.join(repoRoot, "examples/cdk/import-pipeline/handlers", name),
+    );
+    const goSumPath = path.join(repoRoot, "go.sum");
+    // One added byte is the smallest possible dependency bump: a new module line in
+    // go.sum changes which sums the build trusts, and so what `go build` links.
+    const bumpedGoSum = new Map([
+      [goSumPath, Buffer.concat([readFileSync(goSumPath), Buffer.from("\n")])],
+    ]);
+    const empty = new Map();
+
+    for (const handlerDir of handlerDirs) {
+      const shipped = assetHashFor([handlerDir, ...moduleInputs], empty);
+      const shippedAfterBump = assetHashFor([handlerDir, ...moduleInputs], bumpedGoSum);
+      assert.notEqual(
+        shipped,
+        shippedAfterBump,
+        `a go.sum change must move the shipped asset hash of ${path.basename(handlerDir)}`,
+      );
+
+      // The control that fails first: the handler directory alone is blind to the bump,
+      // which is why SOURCE hashing could not see a dependency-driven binary drift.
+      const handlerOnly = assetHashFor([handlerDir], empty);
+      const handlerOnlyAfterBump = assetHashFor([handlerDir], bumpedGoSum);
+      assert.equal(
+        handlerOnly,
+        handlerOnlyAfterBump,
+        "hashing the handler directory alone is blind to go.sum, the drift this fixes",
+      );
+      assert.notEqual(
+        shipped,
+        handlerOnly,
+        `the shipped asset hash of ${path.basename(handlerDir)} must not be its handler-only hash`,
+      );
+    }
+
+    // The two handlers are different programs, so a template that reused one asset key
+    // for both would deploy the wrong binary to one of them.
+    const bootstrapped = byType("AWS::Lambda::Function").filter(
+      ([, resource]) => resource.Properties.Handler === "bootstrap",
+    );
+    assert.equal(bootstrapped.length, 2, "expected two bootstrapped Go Lambda functions");
+    for (const [id, resource] of bootstrapped) {
+      assert.equal(resource.Properties.Runtime, "provided.al2023", `${id} runtime`);
+      const s3Key = flat(resource.Properties.Code?.S3Key);
+      assert.match(
+        s3Key,
+        /^[0-9a-f]{64}\.zip$/,
+        `${id} must be addressed by a hashed asset key, got ${s3Key}`,
+      );
+    }
+    const assetKeys = bootstrapped.map(([, resource]) => flat(resource.Properties.Code?.S3Key));
+    assert.equal(new Set(assetKeys).size, 2, "each handler must ship under its own asset key");
+
+    // The pipeline the example documents: the queue consumer reports batch item
+    // failures so a partial batch is retried only for the records that failed, and the
+    // S3 Object Created rule lands on the ingest handler.
+    const mappings = byType("AWS::Lambda::EventSourceMapping");
+    assert.equal(mappings.length, 1, "expected one queue consumer mapping");
+    assert.deepEqual(
+      mappings[0][1].Properties.FunctionResponseTypes,
+      ["ReportBatchItemFailures"],
+      "the worker must report batch item failures",
+    );
+    const s3Rule = byType("AWS::Events::Rule").find(
+      ([, rule]) => flat(rule.Properties?.EventPattern?.source) === "aws.s3",
+    );
+    assert.ok(s3Rule, "expected the S3 Object Created rule");
+    const targetArn = s3Rule[1].Properties.Targets[0].Arn;
+    assert.ok(
+      Array.isArray(targetArn?.["Fn::GetAtt"]) &&
+        targetArn["Fn::GetAtt"][0].startsWith("IngestHandlerFunction"),
+      "the ingest rule must target the ingest handler",
+    );
+  },
 };
+
+// The example stacks hash their bundled Lambda assets with AssetHashType.CUSTOM over
+// the paths their build reads. This mirrors that digest so a control can prove the
+// hash moves with a module dependency and the handler-only hash does not.
+function assetHashFor(inputPaths, overrides) {
+  const hash = createHash("sha256");
+  for (const inputPath of [...inputPaths].sort()) {
+    hashPath(hash, inputPath, inputPath, overrides);
+  }
+  return hash.digest("hex");
+}
+
+function hashPath(hash, root, current, overrides) {
+  const name = path.basename(current);
+  if (
+    name === "__pycache__" ||
+    name.endsWith("_test.go") ||
+    name.endsWith(".pyc") ||
+    name.endsWith(".pyo") ||
+    name.endsWith(".egg-info")
+  ) {
+    return;
+  }
+  hash.update(path.relative(path.dirname(root), current).replaceAll(path.sep, "/"));
+  let children;
+  try {
+    children = readdirSync(current, { withFileTypes: true });
+  } catch (error) {
+    if (error.code !== "ENOTDIR") {
+      throw error;
+    }
+    hash.update(overrides.get(current) ?? readFileSync(current));
+    return;
+  }
+  for (const child of children.sort((left, right) => (left.name < right.name ? -1 : 1))) {
+    hashPath(hash, root, path.join(current, child.name), overrides);
+  }
+}
 
 const assertion = assertions[stackName];
 if (!assertion) {

@@ -29,6 +29,11 @@ rsync -a \
   cdk/ \
   "${fixture_root}/cdk/"
 rsync -a cdk-go/ "${fixture_root}/cdk-go/"
+# The generated Go module's contract tests read the CDK fixture family from the
+# repository tree, so the fixture root carries it at the same relative path.
+mkdir -p "${fixture_root}/contract-tests/fixtures"
+rsync -a contract-tests/fixtures/cdk-protected-public-api/ \
+  "${fixture_root}/contract-tests/fixtures/cdk-protected-public-api/"
 cp VERSION go.mod "${fixture_root}/"
 cp \
   scripts/render-release-artifact-sync-plan.py \

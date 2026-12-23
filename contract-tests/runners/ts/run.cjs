@@ -5529,6 +5529,7 @@ async function runFixtureM12(fixture) {
           allowedOrigins: corsSetup.allowed_origins,
           allowCredentials: Boolean(corsSetup.allow_credentials),
           allowHeaders: corsSetup.allow_headers,
+          allowMethods: corsSetup.allow_methods,
         }
       : undefined;
   const app = runtime.createApp({
@@ -5620,6 +5621,7 @@ async function runFixtureM14(fixture) {
           allowedOrigins: corsSetup.allowed_origins,
           allowCredentials: Boolean(corsSetup.allow_credentials),
           allowHeaders: corsSetup.allow_headers,
+          allowMethods: corsSetup.allow_methods,
         }
       : undefined;
   const app = runtime.createApp({
@@ -6103,6 +6105,7 @@ async function runFixtureP1(fixture) {
           allowedOrigins: corsSetup.allowed_origins,
           allowCredentials: Boolean(corsSetup.allow_credentials),
           allowHeaders: corsSetup.allow_headers,
+          allowMethods: corsSetup.allow_methods,
         }
       : undefined;
   const app = runtime.createApp({
@@ -6224,6 +6227,7 @@ async function runFixtureP2(fixture) {
           allowedOrigins: corsSetup.allowed_origins,
           allowCredentials: Boolean(corsSetup.allow_credentials),
           allowHeaders: corsSetup.allow_headers,
+          allowMethods: corsSetup.allow_methods,
         }
       : undefined;
   const app = runtime.createApp({
@@ -6413,6 +6417,7 @@ async function runFixtureP2Output(fixture) {
           allowedOrigins: corsSetup.allowed_origins,
           allowCredentials: Boolean(corsSetup.allow_credentials),
           allowHeaders: corsSetup.allow_headers,
+          allowMethods: corsSetup.allow_methods,
         }
       : undefined;
   const app = runtime.createApp({

@@ -90,6 +90,10 @@ Context	class
 CountingTransportHandler	interface
 CreateIdempotencyRecordInput	type
 CreateJobInput	type
+DCRRedirectReason	type
+DCRRedirectVerdict	interface
+DCR_APPLICATION_TYPE_NATIVE	const
+DCR_APPLICATION_TYPE_WEB	const
 DEFAULT_CALLBACK_PATH	const
 DEFAULT_FRONT_DOOR_SECRET_TTL_SECONDS	const
 DEFAULT_REFRESH_BUDGET_SECONDS	const
@@ -865,6 +869,7 @@ jobRecordSortKey	function
 jobRequestSortKey	function
 jobsTableName	function
 json	function
+judgeDCRRedirectURI	function
 keeperDecision	function
 kinesisCloudWatchLogsSubscriptionRecord	function
 logGroupName	function

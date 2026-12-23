@@ -527,8 +527,16 @@ belong to the framework rather than the application.
   client metadata, mints a server-assigned opaque `client_id` (≥128 bits), and stores the record through the
   `ClientStore`, hash-keyed and bound to the advertising route. Only **public clients** are accepted
   (`token_endpoint_auth_method` absent or `none`); `grant_types` (if present) must include `authorization_code` and
-  `response_types` (if present) must include `code`; every `redirect_uri` must be an absolute URL with no fragment that
-  is either `https` or loopback `http`; unknown JSON members are ignored. Both the raw body and the metadata are
+  `response_types` (if present) must include `code`; every `redirect_uri` must pass **DCR redirect rule v0.1**
+  (`contracts/dcr-redirect-rule/v0.1`, vendored verbatim under
+  `contract-tests/conformance/dcr-redirect-rule-v0.1` and run by every runtime's own control): the rule is its own
+  byte grammar — the value is never trimmed, never decoded and never Unicode-folded, so whitespace anywhere, any `#`,
+  a control code point, a code point above U+007E and a malformed percent-escape each refuse the value, and the host
+  is judged as text. The facade's shape check admits an absolute `https` URI on any host (the contract names this as
+  this runtime's branch: the closed https allowlist is the admission's rule, judged in front of the runtime) and an
+  `http` URI whose host, ASCII-folded, is exactly `127.0.0.1`, `::1` or `localhost` — not the rest of 127.0.0.0/8,
+  not an IPv4-mapped form, not another spelling of the same address. Unknown JSON members are ignored. Both the raw
+  body and the metadata are
   bounded, and the route is **per-route rate limited** through the `RateLimitStore`, keyed by the advertising route
   kind plus the provider-derived source identity (a shared per-route bucket when no source identity is available, so it
   fails closed to the stricter bucket), with a store or bucket error failing closed too. A refusal is `400` with a

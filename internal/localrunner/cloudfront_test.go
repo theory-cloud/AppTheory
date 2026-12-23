@@ -120,7 +120,12 @@ func TestDeriveCloudFrontDistributionIsASurface(t *testing.T) {
 	}
 }
 
-func TestDeriveCloudFrontRefusalIsReported(t *testing.T) {
+// A distribution that carries a web ACL is served. WAF is not emulated locally
+// and every request passes, so refusing the distribution proved nothing about
+// the protected front — it only kept the runner from serving it at all. What
+// the plan and the run's evidence owe a lane instead is the statement of that
+// limit, which these assertions read from the derived spec and the route table.
+func TestDeriveCloudFrontWithWebACLIsServedAndStated(t *testing.T) {
 	resources := cloudFrontDistributionResources()
 	config := distributionConfig(t, resources)
 	config["WebACLId"] = "arn:aws:wafv2:us-east-1:123456789012:global/webacl/test"
@@ -144,12 +149,74 @@ func TestDeriveCloudFrontRefusalIsReported(t *testing.T) {
 	if err != nil {
 		t.Fatalf("derive with a Function URL surface: %v", err)
 	}
-	if spec.CloudFront[0].Servable() {
-		t.Fatal("a distribution with a WAF web ACL must be refused")
+	if !spec.CloudFront[0].Servable() {
+		t.Fatalf("a distribution with a WAF web ACL must be served: %v", spec.CloudFront[0].Refusals)
+	}
+	if !spec.CloudFront[0].WebACLAttached {
+		t.Fatal("the derived distribution does not record that it carries a web ACL")
+	}
+	for _, skipped := range spec.Skipped {
+		if skipped.Kind == "cloudfront distribution" {
+			t.Fatalf("a served distribution must not be listed as skipped: %+v", skipped)
+		}
+	}
+	table := strings.Join(RouteTable(spec), "\n")
+	for _, needle := range []string{"cloudfront ", "servable", "not emulated: distribution: WebACLId", "WAF is not emulated", "every request passes"} {
+		if !strings.Contains(table, needle) {
+			t.Fatalf("the route table does not state %q:\n%s", needle, table)
+		}
+	}
+	security := distributionSecurityReport(spec.CloudFront[0])
+	if security == nil {
+		t.Fatal("the evidence carries no security report for a distribution with a web ACL")
+	}
+	acl, ok := security["webAcl"].(map[string]any)
+	if !ok {
+		t.Fatalf("the evidence security report carries no webAcl statement: %+v", security)
+	}
+	if acl["emulated"] != false {
+		t.Fatalf("the evidence must state that WAF is not emulated: %+v", acl)
+	}
+	effect, hasEffect := acl["effect"].(string)
+	if !hasEffect || !strings.Contains(effect, "every request passes") {
+		t.Fatalf("the evidence must state that every request passes: %+v", acl)
+	}
+}
+
+// The negative control: a distribution refused for another reason is still
+// refused and still listed as skipped, so serving a distribution that carries a
+// web ACL narrowed one classification and nothing else.
+func TestDeriveCloudFrontRefusalIsStillReported(t *testing.T) {
+	resources := cloudFrontDistributionResources()
+	config := distributionConfig(t, resources)
+	config["WebACLId"] = "arn:aws:wafv2:us-east-1:123456789012:global/webacl/test"
+	config["ContinuousDeploymentPolicyId"] = "policy"
+	resources["FunctionURL"] = map[string]any{
+		"Type": typeFunctionURL,
+		"Properties": map[string]any{
+			"AuthType":          "NONE",
+			"TargetFunctionArn": map[string]any{"Fn::GetAtt": []any{"Fn", "Arn"}},
+		},
+	}
+	resources["Fn"] = map[string]any{
+		"Type": typeLambdaFunction,
+		"Properties": map[string]any{
+			"Runtime": "nodejs24.x",
+			"Handler": "index.handler",
+			"Code":    map[string]any{"ZipFile": "exports.handler = async () => ({statusCode: 200});"},
+		},
+	}
+	dir := writeAssembly(t, resources)
+	spec, err := deriveSpec(dir, mustLoadAssembly(t, dir))
+	if err != nil {
+		t.Fatalf("derive: %v", err)
+	}
+	if len(spec.CloudFront) != 1 || spec.CloudFront[0].Servable() {
+		t.Fatalf("a distribution with a continuous deployment policy must still be refused: %+v", spec.CloudFront)
 	}
 	found := false
 	for _, skipped := range spec.Skipped {
-		if skipped.Kind == "cloudfront distribution" && strings.Contains(skipped.Reason, "WebACLId") {
+		if skipped.Kind == "cloudfront distribution" && strings.Contains(skipped.Reason, "ContinuousDeploymentPolicyId") {
 			found = true
 		}
 	}
@@ -303,4 +370,126 @@ func distributionConfig(t *testing.T, resources map[string]any) map[string]any {
 		t.Fatal("fixture distribution has no DistributionConfig")
 	}
 	return config
+}
+
+// A distribution that carries a web ACL is served: the runner starts its
+// listener and answers at the distribution's own URL, and the evidence says
+// that WAF is not emulated. This is the in-process half of the decision the
+// lane proves end to end; the classification itself is pinned in
+// internal/localcloudfront/web_acl_test.go.
+func TestStartServersServesDistributionWithWebACL(t *testing.T) {
+	base := testBase(t)
+	runner := newTestRunner(t, base)
+	distribution := &localcloudfront.Distribution{
+		LogicalID:      "ProtectedDistribution",
+		Stack:          "TestStack",
+		Enabled:        true,
+		WebACLAttached: true,
+		WebACLID:       "arn:aws:wafv2:us-east-1:123456789012:global/webacl/edge/abc",
+		DefaultBehavior: &localcloudfront.Behavior{
+			PathPattern:    "*",
+			TargetOriginID: "Origin1",
+			AllowedMethods: []string{"GET", "HEAD"},
+			CachePolicy:    &localcloudfront.Policy{Kind: localcloudfront.PolicyCache, Cache: &localcloudfront.CachePolicy{}},
+		},
+		Origins: []*localcloudfront.DistributionOrigin{{
+			ID: "Origin1", DomainName: "origin.example", Kind: localcloudfront.OriginCustom, Custom: &localcloudfront.CustomOrigin{},
+		}},
+	}
+	spec := &Spec{
+		CloudFront:         []*localcloudfront.Distribution{distribution},
+		cloudFrontTopology: &localcloudfront.Topology{},
+	}
+	if err := runner.startServers(context.Background(), spec); err != nil {
+		t.Fatalf("a distribution carrying a web ACL must be served: %v", err)
+	}
+	t.Cleanup(func() {
+		for _, listener := range runner.listeners {
+			if err := listener.Close(); err != nil {
+				t.Logf("close listener: %v", err)
+			}
+		}
+		for _, server := range runner.servers {
+			if err := server.Close(); err != nil {
+				t.Logf("close server: %v", err)
+			}
+		}
+	})
+	url := runner.apiURLs["ProtectedDistribution"]
+	if url == "" {
+		t.Fatal("a distribution carrying a web ACL has no local URL")
+	}
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url+"/", nil)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	defer func() {
+		if closeErr := response.Body.Close(); closeErr != nil {
+			t.Logf("close response body: %v", closeErr)
+		}
+	}()
+	// The gateway answered: the request reached the distribution's origin path
+	// and the unreachable origin is what produced the status, not a refusal to
+	// serve the distribution.
+	if response.StatusCode == 0 {
+		t.Fatal("the distribution answered no status")
+	}
+	security := distributionSecurityReport(distribution)
+	acl, ok := security["webAcl"].(map[string]any)
+	if !ok {
+		t.Fatalf("the evidence carries no webAcl statement: %+v", security)
+	}
+	if acl["emulated"] != false || acl["arn"] != distribution.WebACLID {
+		t.Fatalf("the evidence must name the ACL and state that WAF is not emulated: %+v", acl)
+	}
+	effect, hasEffect := acl["effect"].(string)
+	if !hasEffect || !strings.Contains(effect, "every request passes") {
+		t.Fatalf("the evidence must state that every request passes: %+v", acl)
+	}
+}
+
+// A CDK construct writes the distribution's WebACLId as an intrinsic (Fn::GetAtt
+// on the ACL it created), so the templates a consumer actually synthesizes never
+// carry the ARN as a string. The evidence says the ARN was not resolved at
+// synthesis time rather than leaving a reader to assume it was, and it still
+// states the one disposition that holds whatever the ACL turns out to be: no WAF
+// rule is evaluated locally. ADV-1454-R0-F3 asked for that disposition to be
+// explicit, so it is a control.
+func TestSecurityReportStatesAnUnresolvedWebACLARN(t *testing.T) {
+	distribution := &localcloudfront.Distribution{
+		LogicalID:      "ProtectedDistribution",
+		WebACLAttached: true,
+		DefaultBehavior: &localcloudfront.Behavior{
+			PathPattern: "*",
+			EdgeLambdas: map[string]*localcloudfront.EdgeFunction{
+				"viewer-request": {EventType: "viewer-request", Version: "V", Function: "F"},
+			},
+		},
+	}
+	security := distributionSecurityReport(distribution)
+	acl, ok := security["webAcl"].(map[string]any)
+	if !ok {
+		t.Fatalf("the evidence carries no webAcl statement: %+v", security)
+	}
+	if acl["emulated"] != false {
+		t.Fatalf("the evidence must state that WAF is not emulated: %+v", acl)
+	}
+	if acl["arnResolved"] != false {
+		t.Fatalf("an intrinsic web ACL ARN must be reported unresolved: %+v", acl)
+	}
+	if _, named := acl["arn"]; named {
+		t.Fatalf("an unresolved ARN must not be reported as a name: %+v", acl)
+	}
+	effect, hasEffect := acl["effect"].(string)
+	if !hasEffect || !strings.Contains(effect, "every request passes") {
+		t.Fatalf("the evidence must state that every request passes: %+v", acl)
+	}
+	note, hasNote := acl["note"].(string)
+	if !hasNote || !strings.Contains(note, "intrinsic") || !strings.Contains(note, "no WAF rule is evaluated locally") {
+		t.Fatalf("the evidence must say why the ARN is unresolved and that no rule is evaluated: %+v", acl)
+	}
 }

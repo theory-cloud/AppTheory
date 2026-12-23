@@ -81,7 +81,7 @@ type AppTheoryNamingContext interface {
 	// `AppTheorySsrSite`'s ISR metadata table, takes no declaration here: that
 	// stack declares its own resource.
 	//
-	//  A `log_group` type declares a log-source name (contract section 3): a log
+	// A `log_group` type declares a log-source name (contract section 3): a log
 	// group takes no pin or generated entry.
 	//
 	// The emitted derived-name artifact carries the hosted names of a hosted

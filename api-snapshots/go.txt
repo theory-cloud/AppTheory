@@ -1148,6 +1148,7 @@ type ProfileLogger struct {
 
 	closed        atomic.Bool
 	entriesLogged atomic.Int64
+	errorCount    atomic.Int64
 	lastError     atomic.Value
 }
 
@@ -1264,6 +1265,8 @@ func (*ProfileLogger) GetStats() LoggerStats
 func (*ProfileLogger) Info(string, ...map[string]any)
 
 func (*ProfileLogger) IsHealthy() bool
+
+func (*ProfileLogger) LogWithError(string, string, ...map[string]any) error
 
 func (*ProfileLogger) Warn(string, ...map[string]any)
 
@@ -2173,6 +2176,8 @@ type CORSConfig struct {
 	AllowedOrigins   []string
 	AllowCredentials bool
 	AllowHeaders     []string
+
+	AllowMethods []string
 }
 
 type Clock interface {
@@ -4020,6 +4025,40 @@ func (sessionRecord) TableName() string
 
 ## github.com/theory-cloud/apptheory/v7/runtime/mcpfacade
 
+const DCRApplicationTypeNative = "native"
+
+const DCRApplicationTypeWeb = "web"
+
+const DCRRedirectReasonAllowlistedWeb DCRRedirectReason = "allowlisted_web"
+
+const DCRRedirectReasonApplicationTypeUnknown DCRRedirectReason = "application_type_unknown"
+
+const DCRRedirectReasonAuthorityNotCanonical DCRRedirectReason = "authority_not_canonical"
+
+const DCRRedirectReasonControlCharacter DCRRedirectReason = "control_character"
+
+const DCRRedirectReasonEmpty DCRRedirectReason = "empty"
+
+const DCRRedirectReasonFragmentPresent DCRRedirectReason = "fragment_present"
+
+const DCRRedirectReasonHostNotLoopback DCRRedirectReason = "host_not_loopback"
+
+const DCRRedirectReasonMalformedEscape DCRRedirectReason = "malformed_escape"
+
+const DCRRedirectReasonNativeLoopback DCRRedirectReason = "native_loopback"
+
+const DCRRedirectReasonNonASCII DCRRedirectReason = "non_ascii"
+
+const DCRRedirectReasonNotAbsolute DCRRedirectReason = "not_absolute"
+
+const DCRRedirectReasonNotAllowlisted DCRRedirectReason = "not_allowlisted"
+
+const DCRRedirectReasonSchemeNotAllowed DCRRedirectReason = "scheme_not_allowed"
+
+const DCRRedirectReasonUserinfoPresent DCRRedirectReason = "userinfo_present"
+
+const DCRRedirectReasonWhitespacePresent DCRRedirectReason = "whitespace_present"
+
 const DefaultFrontDoorSecretTTL = 5 * time.Minute
 
 const DefaultRefreshBudget = 10 * time.Second
@@ -4157,6 +4196,13 @@ type Capabilities struct {
 	GrantTypes               []string
 	TokenEndpointAuthMethods []string
 	CodeChallengeMethods     []string
+}
+
+type DCRRedirectReason string
+
+type DCRRedirectVerdict struct {
+	Admitted bool
+	Reason   DCRRedirectReason
 }
 
 type FacadeConfig struct {
@@ -4358,6 +4404,12 @@ type TransportPosture string
 type URLMode string
 
 func DefaultCapabilities() Capabilities
+
+func JudgeDCRRedirectURI(
+	string,
+	*string,
+	[]string,
+) DCRRedirectVerdict
 
 func NewRefreshSweeper(RefreshSweepConfig) (*RefreshSweeper, error)
 

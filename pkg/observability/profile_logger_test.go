@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -388,4 +391,233 @@ func mustProfile(t *testing.T, profile string) LoggingProfileConfig {
 		t.Fatalf("DefaultLoggingProfile(%s): %v", profile, err)
 	}
 	return cfg
+}
+
+// failingProfileWriter fails every write with the same error text and records
+// how many writes it was asked to perform, so a failure count can be told apart
+// from a writer that simply stopped being called.
+type failingProfileWriter struct {
+	mu       sync.Mutex
+	failures int
+	writes   int
+	err      error
+}
+
+func (w *failingProfileWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.writes++
+	if w.failures > 0 {
+		w.failures--
+		return 0, w.err
+	}
+	return len(p), nil
+}
+
+// TestProfileLogger_SuccessfulWritesNeverCountAsFailures pins the distinction
+// GH #1447 asked for: 2,000 successful writes reach the writer, history keeps
+// the newest 1,024 entries, and the failure counter stays at zero while
+// EntriesDropped reports history eviction.
+func TestProfileLogger_SuccessfulWritesNeverCountAsFailures(t *testing.T) {
+	cfg := mustProfile(t, LoggingProfileCloudWatchJSON)
+	cfg.RequiredFields = []string{"timestamp", "level", "message"}
+
+	var buf bytes.Buffer
+	logger, err := NewProfileLogger(
+		cfg,
+		WithProfileWriter(&buf),
+		WithProfileClock(func() time.Time { return time.Unix(0, 0).UTC() }),
+	)
+	if err != nil {
+		t.Fatalf("NewProfileLogger: %v", err)
+	}
+
+	const total = 2000
+	for i := 0; i < total; i++ {
+		logger.Info("message-" + strconv.Itoa(i))
+	}
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != total {
+		t.Fatalf("writer must receive every line: got %d of %d", len(lines), total)
+	}
+	stats := logger.GetStats()
+	if stats.ErrorCount != 0 {
+		t.Fatalf("successful writes must not count as failures: %#v", stats)
+	}
+	if stats.EntriesLogged != total {
+		t.Fatalf("expected EntriesLogged=%d, got %#v", total, stats)
+	}
+	if got := len(logger.Entries()); got != defaultProfileLoggerRetainedEntries {
+		t.Fatalf("history must retain %d entries, got %d", defaultProfileLoggerRetainedEntries, got)
+	}
+	if stats.EntriesDropped != total-defaultProfileLoggerRetainedEntries {
+		t.Fatalf("EntriesDropped must count history eviction: got %#v", stats)
+	}
+}
+
+// TestProfileLogger_TwoIdenticalWriterFailuresCountTwice pins the second
+// acceptance check: an identical error text twice is two failures, a following
+// success adds none, and LogWithError attributes each failure to its own caller.
+func TestProfileLogger_TwoIdenticalWriterFailuresCountTwice(t *testing.T) {
+	cfg := mustProfile(t, LoggingProfileCloudWatchJSON)
+	cfg.RequiredFields = []string{"timestamp", "level", "message"}
+
+	writerErr := errors.New("writer is closed")
+	writer := &failingProfileWriter{failures: 2, err: writerErr}
+	logger, err := NewProfileLogger(
+		cfg,
+		WithProfileWriter(writer),
+		WithProfileClock(func() time.Time { return time.Unix(0, 0).UTC() }),
+	)
+	if err != nil {
+		t.Fatalf("NewProfileLogger: %v", err)
+	}
+
+	scoped, ok := logger.WithTenantID("tenant-a").(*ProfileLogger)
+	if !ok {
+		t.Fatal("WithTenantID must return a *ProfileLogger")
+	}
+	for i := 0; i < 2; i++ {
+		callErr := scoped.LogWithError("info", "failed-"+strconv.Itoa(i))
+		if callErr == nil {
+			t.Fatal("expected the failing write to report its own error")
+		}
+		if !errors.Is(callErr, writerErr) {
+			t.Fatalf("unexpected per-call error: %v", callErr)
+		}
+	}
+	if stats := logger.GetStats(); stats.ErrorCount != 2 {
+		t.Fatalf("two identical failures must count twice: %#v", stats)
+	}
+	if stats := scoped.GetStats(); stats.ErrorCount != 2 {
+		t.Fatalf("a scoped logger must agree with the root failure count: %#v", stats)
+	}
+
+	if err := scoped.LogWithError("info", "succeeds"); err != nil {
+		t.Fatalf("expected the following write to succeed: %v", err)
+	}
+	if stats := logger.GetStats(); stats.ErrorCount != 2 {
+		t.Fatalf("a success must not change the failure count: %#v", stats)
+	}
+	if stats := logger.GetStats(); stats.LastError != writerErr.Error() {
+		t.Fatalf("LastError must keep the failure text: %#v", stats)
+	}
+}
+
+// TestProfileLogger_EncodeFailureCounts pins the encode/marshal half of the
+// failure counter: a profile with a required field the event cannot satisfy
+// fails to encode, and that failure is counted once per attempt.
+func TestProfileLogger_EncodeFailureCounts(t *testing.T) {
+	cfg := mustProfile(t, LoggingProfileCloudWatchJSON)
+	cfg.RequiredFields = []string{"timestamp", "level", "message", "service"}
+
+	logger, err := NewProfileLogger(
+		cfg,
+		WithProfileWriter(&bytes.Buffer{}),
+		WithProfileClock(func() time.Time { return time.Unix(0, 0).UTC() }),
+	)
+	if err != nil {
+		t.Fatalf("NewProfileLogger: %v", err)
+	}
+
+	if err := logger.LogWithError("info", "missing service"); err == nil {
+		t.Fatal("expected the encode failure to be reported to the caller")
+	}
+	if err := logger.LogWithError("info", "missing service again"); err == nil {
+		t.Fatal("expected the second encode failure to be reported to the caller")
+	}
+	stats := logger.GetStats()
+	if stats.ErrorCount != 2 {
+		t.Fatalf("expected two counted encode failures: %#v", stats)
+	}
+	if !strings.Contains(stats.LastError, "logging profile required fields missing") {
+		t.Fatalf("expected LastError to keep the encode failure: %#v", stats)
+	}
+	if stats.EntriesLogged != 0 {
+		t.Fatalf("a failed encode must not count as a logged entry: %#v", stats)
+	}
+}
+
+// TestProfileLogger_RootAndScopedFailureCountsAgreeUnderConcurrency pins the
+// third acceptance check: concurrent writers through the root and through
+// scoped children sum exactly onto one shared monotonic counter, and the
+// per-call LogWithError answer belongs to the caller that failed.
+func TestProfileLogger_RootAndScopedFailureCountsAgreeUnderConcurrency(t *testing.T) {
+	cfg := mustProfile(t, LoggingProfileCloudWatchJSON)
+	cfg.RequiredFields = []string{"timestamp", "level", "message"}
+
+	writerErr := errors.New("shared writer failure")
+	writer := &failingProfileWriter{failures: 1 << 30, err: writerErr}
+	logger, err := NewProfileLogger(
+		cfg,
+		WithProfileWriter(writer),
+		WithProfileClock(func() time.Time { return time.Unix(0, 0).UTC() }),
+	)
+	if err != nil {
+		t.Fatalf("NewProfileLogger: %v", err)
+	}
+
+	const goroutines = 8
+	const perGoroutine = 50
+	var wg sync.WaitGroup
+	var failed atomic.Int64
+	for g := 0; g < goroutines; g++ {
+		wg.Add(1)
+		go func(index int) {
+			defer wg.Done()
+			target := logger
+			if index%2 == 0 {
+				scoped, ok := logger.WithRequestID("req-" + strconv.Itoa(index)).(*ProfileLogger)
+				if !ok {
+					t.Errorf("WithRequestID must return a *ProfileLogger")
+					return
+				}
+				target = scoped
+			}
+			for i := 0; i < perGoroutine; i++ {
+				if err := target.LogWithError("info", "concurrent"); err != nil {
+					failed.Add(1)
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	want := int64(goroutines * perGoroutine)
+	if got := failed.Load(); got != want {
+		t.Fatalf("every write failed, so every caller must see its own error: got %d of %d", got, want)
+	}
+	if stats := logger.GetStats(); stats.ErrorCount != want {
+		t.Fatalf("expected ErrorCount=%d, got %#v", want, stats)
+	}
+	if stats := logger.WithTraceID("trace-x").GetStats(); stats.ErrorCount != want {
+		t.Fatalf("scoped logger must report the shared failure count: %#v", stats)
+	}
+}
+
+// TestProfileLogger_LogWithErrorIsSilentForASkippedLogger pins the boundary of
+// the per-call answer: a closed logger attempts nothing, so it reports no
+// per-call failure and counts none.
+func TestProfileLogger_LogWithErrorIsSilentForASkippedLogger(t *testing.T) {
+	cfg := mustProfile(t, LoggingProfileCloudWatchJSON)
+	cfg.RequiredFields = []string{"timestamp", "level", "message"}
+
+	logger, err := NewProfileLogger(cfg, WithProfileWriter(&failingProfileWriter{err: errors.New("boom")}))
+	if err != nil {
+		t.Fatalf("NewProfileLogger: %v", err)
+	}
+	if err := logger.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := logger.LogWithError("info", "after close"); err != nil {
+		t.Fatalf("a closed logger attempts nothing: %v", err)
+	}
+	if stats := logger.GetStats(); stats.ErrorCount != 0 {
+		t.Fatalf("a skipped write must not count as a failure: %#v", stats)
+	}
+	var nilLogger *ProfileLogger
+	if err := nilLogger.LogWithError("info", "nil logger"); err != nil {
+		t.Fatalf("a nil logger attempts nothing: %v", err)
+	}
 }
