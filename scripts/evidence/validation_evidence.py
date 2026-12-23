@@ -796,11 +796,42 @@ def read_version(root: Path) -> str:
 
 
 def normalize_release_bytes(data: bytes, version: str) -> bytes:
+    """Project the tracked release version literal onto its token.
+
+    A version literal is a version, not a substring: the bare form is rewritten
+    only where the literal *is* a version of its own, so the leading guard
+    refuses a preceding digit (``^17.12.0``) or a digit-and-dot (``1.7.12.0``)
+    and the trailing guard refuses a following digit or a dot-and-digit, which
+    is how ``7.12.0`` inside the four-part ``7.12.0.1`` stays bound. A dot that
+    starts a file extension is not a version continuation, so the tarball name
+    a release really does rewrite --
+    ``theory-cloud-apptheory-cdk-7.12.0.tgz`` -- still projects; a bare
+    "followed by a dot" guard would leave that one bound, and the cdk-go-drift
+    scope would stale on every release instead of only on a real edit.
+
+    Without this boundary the projection depends on the tracked version's
+    spelling rather than on the file's content. AppTheory #1469 is the live
+    case: collected on ``7.12.0-rc``, ``^17.12.0`` in ``ts/package-lock.json``
+    did not match the literal and stayed bound; promoted to ``7.12.0`` the same
+    bytes matched at an interior substring and normalized to ``^1@@…@@``, so a
+    pure release version bump changed the gate-scope digest of a file whose
+    only real diff was AppTheory's own ``version`` field, and the promotion gate
+    refused the record it had just collected.
+
+    The ``v``-prefixed replacement above stays unconditional: it names a tag or
+    URL that only AppTheory publishes, and every record already committed
+    digests those bytes.
+    """
     if not version:
         return data
     literal = version.encode("utf-8")
     data = data.replace(b"v" + literal, VERSION_TOKEN)
-    return data.replace(literal, VERSION_TOKEN)
+    pattern = re.compile(
+        rb"(?<![0-9])(?<![0-9]\.)" + re.escape(literal) + rb"(?![0-9])(?!\.[0-9])"
+    )
+    # A function replacement, so the token is inserted literally rather than
+    # parsed as a replacement template.
+    return pattern.sub(lambda _match: VERSION_TOKEN, data)
 
 
 def canonical_release_json_bytes(relative: str, data: bytes) -> bytes:
