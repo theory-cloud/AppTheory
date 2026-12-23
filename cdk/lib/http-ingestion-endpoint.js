@@ -53,7 +53,7 @@ const http_stage_throttling_1 = require("./http-stage-throttling");
  * authenticate with a shared secret key via a Lambda request authorizer.
  */
 class AppTheoryHttpIngestionEndpoint extends constructs_1.Construct {
-    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryHttpIngestionEndpoint", version: "7.12.0-rc" };
+    static [JSII_RTTI_SYMBOL_1] = { fqn: "@theory-cloud/apptheory-cdk.AppTheoryHttpIngestionEndpoint", version: "7.12.0" };
     api;
     routeAuthorizer;
     endpoint;
