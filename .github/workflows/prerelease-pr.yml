@@ -69,8 +69,8 @@ jobs:
       # skips only the one state that has nothing to generate: the manifest
       # records a version that is not an `-rc` candidate, GitHub holds no tag
       # for it, and its release object already exists as an unpublished draft
-      # that `Release (premain)` publishes on this same push. Every other state
-      # runs the declared line: an `-rc` declaration, a stable baseline whose
+      # that `Release (main)` publishes on the later premain → main push. Every
+      # other state runs the declared line: an `-rc` declaration, a stable baseline whose
       # tag exists (the normal cycle start, where the first RC of the next line
       # is generated here and nowhere else), a missing tag with no draft, and a
       # manifest that names no released version at all. Those last two fail

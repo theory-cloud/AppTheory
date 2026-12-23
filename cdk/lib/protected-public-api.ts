@@ -243,7 +243,8 @@ export class AppTheoryProtectedPublicApi extends Construct {
    */
   public readonly edgeWebAcl?: wafv2.CfnWebACL;
   /**
-   * The ARN of the CLOUDFRONT-scope web ACL the distribution carries.
+   * The ARN of the CLOUDFRONT-scope web ACL the distribution carries. A consumer
+   * supplied `props.edgeWebAclArn` is emitted trimmed of surrounding whitespace.
    */
   public readonly edgeWebAclArn: string;
   /**
@@ -428,7 +429,9 @@ export class AppTheoryProtectedPublicApi extends Construct {
     });
 
     // Rule 3: the ACL the distribution carries is CLOUDFRONT-scope.
-    const edgeWebAcl = props.edgeWebAclArn
+    const suppliedEdgeWebAclArn =
+      props.edgeWebAclArn !== undefined ? String(props.edgeWebAclArn).trim() : undefined;
+    const edgeWebAcl = suppliedEdgeWebAclArn !== undefined
       ? undefined
       : new wafv2.CfnWebACL(this, "EdgeWebAcl", {
           name: `${namePrefix}-edge`,
@@ -438,7 +441,7 @@ export class AppTheoryProtectedPublicApi extends Construct {
           visibilityConfig: visibility(metricPrefix),
         });
     this.edgeWebAcl = edgeWebAcl;
-    this.edgeWebAclArn = props.edgeWebAclArn ?? (edgeWebAcl as wafv2.CfnWebACL).attrArn;
+    this.edgeWebAclArn = suppliedEdgeWebAclArn ?? (edgeWebAcl as wafv2.CfnWebACL).attrArn;
     if (edgeWebAcl) {
       // An ACL that refuses a request without a decision log is enforcing and
       // unreadable. The log is authored with the ACL.

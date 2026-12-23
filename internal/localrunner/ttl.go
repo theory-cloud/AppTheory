@@ -3,6 +3,9 @@ package localrunner
 import (
 	"context"
 	"encoding/json"
+	"math"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -236,16 +239,18 @@ func (r *Runner) sweepTTL(ctx context.Context, client *dynamodb.Client, table tt
 }
 
 // ttlDue reports whether an item's TTL attribute is at or before now. AWS TTL
-// accepts a number (epoch seconds); the local runner also accepts an RFC3339
-// string so a hand-written example row can read naturally.
+// accepts a DynamoDB Number (epoch seconds in any numeric spelling, including
+// decimals and exponents such as "0.0" and "0e0"); the local runner also accepts
+// an RFC3339 string so a hand-written example row can read naturally. Non-finite
+// or non-numeric values never expire an item.
 func ttlDue(value types.AttributeValue, now time.Time) bool {
 	switch typed := value.(type) {
 	case *types.AttributeValueMemberN:
-		seconds, err := parseIntJSON(json.RawMessage(typed.Value))
-		if err != nil {
+		seconds, ok := parseTTLEpochSeconds(typed.Value)
+		if !ok {
 			return false
 		}
-		return int64(seconds) <= now.Unix()
+		return seconds <= float64(now.Unix())
 	case *types.AttributeValueMemberS:
 		parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(typed.Value))
 		if err != nil {
@@ -257,21 +262,43 @@ func ttlDue(value types.AttributeValue, now time.Time) bool {
 	}
 }
 
-// ttlIsZero reports whether an item's TTL attribute is the numeric value zero,
-// the epoch: DynamoDB reads it as already expired, whatever the run clock says.
-// An RFC3339 string TTL of "1970-01-01T00:00:00Z" is the same instant written
-// the long way round, and is diagnosed too so the two spellings agree.
+// ttlIsZero reports whether an item's TTL attribute is the numeric value zero in
+// any spelling ("0", "0.0", "0e0", "0.000"), the epoch: DynamoDB reads it as
+// already expired, whatever the run clock says. An RFC3339 string TTL of
+// "1970-01-01T00:00:00Z" is the same instant written the long way round, and is
+// diagnosed too so the two spellings agree.
 func ttlIsZero(value types.AttributeValue) bool {
 	switch typed := value.(type) {
 	case *types.AttributeValueMemberN:
-		seconds, err := parseIntJSON(json.RawMessage(typed.Value))
-		return err == nil && seconds == 0
+		seconds, ok := parseTTLEpochSeconds(typed.Value)
+		return ok && seconds == 0
 	case *types.AttributeValueMemberS:
 		parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(typed.Value))
 		return err == nil && parsed.Unix() == 0
 	default:
 		return false
 	}
+}
+
+// ttlNumberPattern matches DynamoDB's decimal/exponent number grammar for N
+// attributes (digits with optional fraction and optional exponent), rejecting
+// Go-specific hex floats, underscores, NaN and infinities.
+var ttlNumberPattern = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
+
+// parseTTLEpochSeconds parses a DynamoDB TTL N attribute as DynamoDB reads its
+// numbers: decimal or exponent epoch seconds ("0.0", "0e0", "1700000000.5") all
+// mean their numeric value. Only decimal/exponent spellings are accepted — hex
+// floats, underscores, NaN and infinities are refused.
+func parseTTLEpochSeconds(value string) (float64, bool) {
+	trimmed := strings.TrimSpace(value)
+	if !ttlNumberPattern.MatchString(trimmed) {
+		return 0, false
+	}
+	epoch, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil || math.IsNaN(epoch) || math.IsInf(epoch, 0) {
+		return 0, false
+	}
+	return epoch, true
 }
 
 // ttlItemKey extracts the table key from a scanned item.

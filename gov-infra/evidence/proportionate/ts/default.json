@@ -5,34 +5,34 @@
         "bash",
         "scripts/verify-ts-dist-drift.sh"
       ],
-      "durationSeconds": 2.101,
-      "executed": true,
+      "durationSeconds": 0.883,
+      "executed": false,
       "exitCode": 0,
-      "finishedAt": "2026-12-22T20:58:48Z",
+      "finishedAt": "2026-12-23T17:03:37Z",
       "id": "ts-dist-drift",
-      "inputsDigest": "sha256:de0afa6daf9f3e8ac1c97dcdc020354d6e0b601e7024a921d1bc47c9af4813be",
+      "inputsDigest": "sha256:dc85ba26d3cf0607f10675eac2ed4e36e6efd9058c10167fab53d0ed8741e7c0",
       "logAuthority": "host-local",
-      "logDigest": "sha256:2e0a1789fde10e13869a04fe75323d1a96521184eea3b14c1f634e726c70c5b7",
-      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-dist-drift-20261222T205846Z-1910.log",
-      "reused": false,
-      "startedAt": "2026-12-22T20:58:46Z"
+      "logDigest": "sha256:ecdb4310ed69ae034881ffcb1610b760c00e88715c8fcc7f180a70248525c8b6",
+      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-dist-drift-20261223T170336Z-49109.log",
+      "reused": true,
+      "startedAt": "2026-12-23T17:03:36Z"
     },
     {
       "argv": [
         "bash",
         "scripts/verify-ts-pack.sh"
       ],
-      "durationSeconds": 5.63,
-      "executed": true,
+      "durationSeconds": 0.868,
+      "executed": false,
       "exitCode": 0,
-      "finishedAt": "2026-12-22T20:58:54Z",
+      "finishedAt": "2026-12-23T17:03:38Z",
       "id": "ts-pack",
-      "inputsDigest": "sha256:baeb9d9d6fdb86d1d4632f8a06cbb9edca7493e239abcdb4d033a1d5ca4ef36b",
+      "inputsDigest": "sha256:3769e246a9c6245a9d69db3d97f5c878b59c6ef5b414c1c23f52bb1aa27c727a",
       "logAuthority": "host-local",
-      "logDigest": "sha256:dd959443cca7a7f9331e5eade39b0f2d3f49e405405bafc2fd6e28c205a33c2c",
-      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-pack-20261222T205848Z-1910.log",
-      "reused": false,
-      "startedAt": "2026-12-22T20:58:48Z"
+      "logDigest": "sha256:ecdb4310ed69ae034881ffcb1610b760c00e88715c8fcc7f180a70248525c8b6",
+      "logRef": "gov-infra/evidence/proportionate/local/ts-ts-pack-20261223T170337Z-49109.log",
+      "reused": true,
+      "startedAt": "2026-12-23T17:03:37Z"
     }
   ],
   "consumed": [],
@@ -54,17 +54,17 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-22T20:58:54Z",
+  "recordedAt": "2026-12-23T18:22:09Z",
   "releaseOnly": {
-    "digest": "sha256:e1a350ae1e23288ea4545b12da78a68608c4d6340d99dcfab55372df482a2929",
+    "digest": "sha256:55ac64550a29052266e6aa020696db48b6269128329c92e356ca63aa8339c5f3",
     "fileCount": 595,
-    "normalizedDigest": "sha256:06f7c8f7607b8a196eb4bd7bd4f4a35c42d624e2aa461ca83df88124f7b6b50b",
-    "version": "7.11.0"
+    "normalizedDigest": "sha256:ba3d7c86b97ee5f397e0af9683d154b793631a6deef95e0a0de220de62fec6b2",
+    "version": "7.12.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:6bb3a898d359032bd97e8d404f8c00305e643dda0cce7140c1ed5a26d17db5eb",
+    "digest": "sha256:d35801852f08ef578330fe125178b77cbed44a0ba5f6def8b9ad91f8915d2cfd",
     "fileCount": 474,
     "paths": [
       "ts/",
@@ -79,8 +79,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:885e72a17f04403e77d2a062afd58aeb24e04639c94bff17e8a4bf73aba9a2c9",
-    "fileCount": 3072
+    "digest": "sha256:5e99aef5c2a58536e702370bcb872c02c26893f847aa980f96009edf74e4d8c2",
+    "fileCount": 3074
   },
   "verdict": "PASS"
 }
