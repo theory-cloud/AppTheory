@@ -5,17 +5,17 @@
         "bash",
         "scripts/verify-python-build.sh"
       ],
-      "durationSeconds": 4.482,
+      "durationSeconds": 3.966,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-22T21:20:01Z",
+      "finishedAt": "2026-12-23T17:42:31Z",
       "id": "py-build",
-      "inputsDigest": "sha256:d627b118b7cd58d08d1698e916e98fd97c42fb4c220d1496cbef69c129f5b91f",
+      "inputsDigest": "sha256:9b9cf9e1811da0d85947c0946646069cdf2eec10d5e5ba0a8b0976c73f4216a7",
       "logAuthority": "host-local",
-      "logDigest": "sha256:d6c9b6bc4a782d5c00a4513eba74eae786436ac63033c2f7ffdde0aacc201f5b",
-      "logRef": "gov-infra/evidence/proportionate/local/py-py-build-20261222T211956Z-11724.log",
+      "logDigest": "sha256:69b4f37a992e2258a8509eed3664effd68ebffc0d5bd50093d6fc48f1acadc69",
+      "logRef": "gov-infra/evidence/proportionate/local/py-py-build-20261223T174227Z-25270.log",
       "reused": false,
-      "startedAt": "2026-12-22T21:19:56Z"
+      "startedAt": "2026-12-23T17:42:27Z"
     }
   ],
   "consumed": [],
@@ -37,17 +37,17 @@
   },
   "profile": "node26-py3.15",
   "reason": "",
-  "recordedAt": "2026-12-22T21:20:01Z",
+  "recordedAt": "2026-12-23T17:42:31Z",
   "releaseOnly": {
-    "digest": "sha256:e1a350ae1e23288ea4545b12da78a68608c4d6340d99dcfab55372df482a2929",
+    "digest": "sha256:ee2debbf0f236129f4787082c193db3f165b31b2ea8df7fab7c0cbab5a53b902",
     "fileCount": 595,
     "normalizedDigest": "sha256:06f7c8f7607b8a196eb4bd7bd4f4a35c42d624e2aa461ca83df88124f7b6b50b",
-    "version": "7.11.0"
+    "version": "7.12.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:2723d23f503d237818da47d218c05b12524d9a2d7953be8284d50726967a90ba",
+    "digest": "sha256:0c73cd678e99a5b5d4a23c7290b869e0b252e643d261c3917ef9fefd0fb60b4c",
     "fileCount": 140,
     "paths": [
       "py/",
@@ -57,8 +57,8 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:885e72a17f04403e77d2a062afd58aeb24e04639c94bff17e8a4bf73aba9a2c9",
-    "fileCount": 3072
+    "digest": "sha256:142d7d8e1d323cf98fd40c6875cf881b189cc29169ec97367b291702a78c8b72",
+    "fileCount": 3074
   },
   "verdict": "PASS"
 }
