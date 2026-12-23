@@ -533,3 +533,19 @@ test("refuses edge web ACL values that only look like a CLOUDFRONT-scope ARN", (
     "arn:aws:wafv2:us-east-1:111111111111:global/webacl/existing/11111111-2222-3333-4444-555555555555",
   );
 });
+
+test("emits a trimmed edgeWebAclArn into WebACLId and the construct attribute while refusing whitespace-only", () => {
+  const cleanArn = "arn:aws:wafv2:us-east-1:111111111111:global/webacl/existing/11111111-2222-3333-4444-555555555555";
+  for (const padded of [`  ${cleanArn}  `, `\n\t${cleanArn}\r\n`]) {
+    const { json, protectedApi } = synthHttp({ edgeWebAclArn: padded });
+    assert.equal(distributionConfig(json).WebACLId, cleanArn);
+    assert.equal(protectedApi.edgeWebAclArn, cleanArn);
+  }
+  assert.throws(
+    () => synthHttp({ edgeWebAclArn: "   \n\t  " }),
+    (error) => {
+      assert.match(error.message, /refuses an empty props\.edgeWebAclArn/);
+      return true;
+    },
+  );
+});

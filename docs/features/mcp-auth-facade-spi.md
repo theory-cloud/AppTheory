@@ -609,6 +609,25 @@ The Store SPI is a separate Go package because the package `oauth` already decla
 `AuthorizationCodeStore`/`RefreshTokenStore` types. The TypeScript rate-limit key type is exported as
 `RateLimitBucketKey` because the TypeScript SDK already exports `limited.RateLimitKey`.
 
+### The two dynamic client registration surfaces
+
+AppTheory ships two DCR validators. They are not two routes to one job: each answers a different question,
+and neither calls the other.
+
+| | Classic `oauth` DCR validator | MCP facade DCR admission |
+| --- | --- | --- |
+| Go / TypeScript / Python | `oauth.ValidateDynamicClientRegistrationRequest` (`runtime/oauth/dcr.go`) / `validateDynamicClientRegistrationRequest` (`ts/src/oauth/index.ts`) / `apptheory.oauth.validate_dynamic_client_registration_request` | `validatedDCRRedirectURIs` (`runtime/mcpfacade/dcr.go`) / `validatedDCRRedirectURIs` (`ts/src/mcpfacade.ts`) / `_validated_dcr_redirect_uris` (`apptheory.mcpfacade`) |
+| Question it answers | is this RFC 7591 registration request acceptable under **this policy**? | does this redirect URI pass **DCR redirect rule v0.1**'s byte grammar? |
+| Redirect URI handling | `TrimSpace` each value and each allowlist entry, refuse an empty value, then require membership in `DynamicClientRegistrationPolicy.AllowedRedirectURIs` when the policy supplies one (`ClaudeDynamicClientRegistrationPolicy()` names the two first-party callbacks) | never trims, never decodes, never folds: the value is judged as exactly the bytes the client sent and stored byte-identical |
+| Rule | policy allowlist membership plus the grant, response, and auth-method policy checks | `contracts/dcr-redirect-rule/v0.1` (vendored verbatim under `contract-tests/conformance/dcr-redirect-rule-v0.1`); `JudgeDCRRedirectURI` is the rule's own entry point, and the facade's `validDCRRedirectURI` is the runtime shape check — native loopback `http` (exactly the three canonical spellings) plus shape-check `https`, with the web branch's closed allowlist (R11) judged in front of it |
+| Who calls it | the SP12 `oauth` contract-fixture runner (`contract-tests/runners/go/apptheory_oauth.go`) and `testkit/oauth`: the generic adapter surface for an application that validates an RFC 7591 request itself | the facade's `POST /register` handler |
+
+The trimming is the classic surface's own documented contract, tested there; it is not the facade's admission
+rule. The two therefore disagree on purpose about a value such as ` https://claude.ai/api/mcp/auth_callback `:
+the classic validator trims it and matches the policy allowlist, while the facade's byte grammar refuses it (R4
+refuses whitespace anywhere) rather than accepting a trimmed form. Each surface is judged by its own tests, and
+neither is a second path to the other's job.
+
 **The store-key helper is intended public API.** `oauthstore.HashKey` / `hashKey` / `hash_key` — the unpadded
 base64url SHA-256 of the protected value — is ratified as supported public surface, not an internal detail. Every
 store SPI is keyed by the hash of the value it protects and never by the value itself, so this helper is the seam

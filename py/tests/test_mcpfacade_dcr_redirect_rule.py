@@ -75,6 +75,29 @@ def decision(vector: dict[str, Any]) -> tuple[bool, str]:
     return (verdict.admitted, verdict.reason)
 
 
+# AppTheory's own supplemental parity table (THE-4113). It lives outside the
+# vendored contract directory on purpose: the accepted contract table is pinned by
+# digest and is never edited here, while these rows probe edges the contract's 99
+# vectors do not already decide. Every expectation in the file was computed by
+# Factory's reference implementation (contracts/dcr-redirect-rule/v0.1/validate.py,
+# decide) and never by this runtime — see contract-tests/supplemental/README.md.
+SUPPLEMENTAL = (
+    Path(__file__).resolve().parents[2]
+    / "contract-tests"
+    / "supplemental"
+    / "dcr-redirect-rule-edges.json"
+)
+
+ADMITTING_REASONS = frozenset({"native_loopback", "allowlisted_web"})
+
+
+def load_supplemental_vectors() -> list[dict[str, Any]]:
+    vectors: list[dict[str, Any]] = json.loads(SUPPLEMENTAL.read_text(encoding="utf-8"))
+    if not isinstance(vectors, list) or not vectors:
+        raise AssertionError("the supplemental table must be a non-empty list of vectors")
+    return vectors
+
+
 class DCRRedirectRuleConformanceTests(unittest.TestCase):
     def test_table_carries_99_vectors(self) -> None:
         self.assertEqual(len(load_vectors()), 99)
@@ -90,6 +113,18 @@ class DCRRedirectRuleConformanceTests(unittest.TestCase):
         seen = {vector["expect"]["reason"] for vector in load_vectors()}
         self.assertEqual(len(REASON_CODES), 15)
         self.assertEqual(seen, set(REASON_CODES))
+
+    def test_supplemental_edge_table_decides_as_the_oracle_states(self) -> None:
+        # The pinned table's digest assertion runs first.
+        load_vectors()
+        for vector in load_supplemental_vectors():
+            with self.subTest(vector["id"]):
+                reason = vector["expect"]["reason"]
+                self.assertIn(reason, REASON_CODES)
+                self.assertEqual(reason in ADMITTING_REASONS, vector["expect"]["admitted"])
+                admitted, decided = decision(vector)
+                self.assertEqual(admitted, vector["expect"]["admitted"], vector["why"])
+                self.assertEqual(decided, reason, vector["why"])
 
     def test_vendored_contract_is_whole(self) -> None:
         files = sorted(

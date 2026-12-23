@@ -351,6 +351,14 @@ func (l *ProfileLogger) log(level string, message string, fields ...map[string]a
 // A nil, closed, or otherwise skipped logger returns nil: nothing was attempted,
 // so there is no per-call failure to report. The shared ErrorCount and
 // LastError are still updated for any failure that does occur.
+//
+// LogWithError lives on concrete *ProfileLogger, not on the StructuredLogger
+// interface, so existing StructuredLogger implementations never break and
+// scoped With... builders keep returning StructuredLogger. A caller holding a
+// StructuredLogger (or the result of logger.WithTenantID(...)) reaches it with
+// a type assertion to *ProfileLogger (or to
+// interface{ LogWithError(string, string, ...map[string]any) error }), or keeps
+// a concrete *ProfileLogger reference before scoping.
 func (l *ProfileLogger) LogWithError(level string, message string, fields ...map[string]any) error {
 	return l.logWithError(level, message, fields...)
 }

@@ -165,6 +165,94 @@ func TestDCRRedirectRuleVendoredCopyIsWhole(t *testing.T) {
 	}
 }
 
+// dcrRedirectRuleSupplementalPath is AppTheory's own supplemental parity table
+// (THE-4113). It lives outside the vendored contract directory on purpose: the
+// accepted contract table is pinned by digest and is never edited here, while
+// these rows probe edges the contract's 99 vectors do not already decide. Every
+// expectation in the file was computed by Factory's reference implementation
+// (contracts/dcr-redirect-rule/v0.1/validate.py, decide) and never by this
+// runtime — see contract-tests/supplemental/README.md.
+const dcrRedirectRuleSupplementalPath = "../../contract-tests/supplemental/dcr-redirect-rule-edges.json"
+
+func loadDCRRedirectRuleSupplementalVectors(t *testing.T) []dcrRedirectRuleVector {
+	t.Helper()
+
+	payload, err := os.ReadFile(dcrRedirectRuleSupplementalPath)
+	if err != nil {
+		t.Fatalf("read supplemental vectors: %v", err)
+	}
+	var vectors []dcrRedirectRuleVector
+	if err := json.Unmarshal(payload, &vectors); err != nil {
+		t.Fatalf("decode supplemental vectors: %v", err)
+	}
+	if len(vectors) == 0 {
+		t.Fatal("supplemental table carries no vectors")
+	}
+	return vectors
+}
+
+// TestDCRRedirectRuleSupplementalVectors decides AppTheory's own edge rows
+// through the same entry point as the contract's table, after the pinned table
+// has been loaded (so the digest assertion runs first) and with the same
+// application-type sentinel and default-allowlist handling.
+func TestDCRRedirectRuleSupplementalVectors(t *testing.T) {
+	loadDCRRedirectRuleVectors(t)
+
+	known := map[DCRRedirectReason]bool{
+		DCRRedirectReasonAllowlistedWeb:         true,
+		DCRRedirectReasonNativeLoopback:         true,
+		DCRRedirectReasonApplicationTypeUnknown: true,
+		DCRRedirectReasonEmpty:                  true,
+		DCRRedirectReasonWhitespacePresent:      true,
+		DCRRedirectReasonFragmentPresent:        true,
+		DCRRedirectReasonControlCharacter:       true,
+		DCRRedirectReasonNonASCII:               true,
+		DCRRedirectReasonMalformedEscape:        true,
+		DCRRedirectReasonNotAbsolute:            true,
+		DCRRedirectReasonSchemeNotAllowed:       true,
+		DCRRedirectReasonUserinfoPresent:        true,
+		DCRRedirectReasonAuthorityNotCanonical:  true,
+		DCRRedirectReasonHostNotLoopback:        true,
+		DCRRedirectReasonNotAllowlisted:         true,
+	}
+	if len(known) != 15 {
+		t.Fatalf("the contract names fifteen reason codes, this set has %d", len(known))
+	}
+
+	for _, vector := range loadDCRRedirectRuleSupplementalVectors(t) {
+		t.Run(vector.ID, func(t *testing.T) {
+			if !known[DCRRedirectReason(vector.Expect.Reason)] {
+				t.Fatalf("expect.reason = %q, which is not one of the contract's fifteen codes",
+					vector.Expect.Reason)
+			}
+			if admitted := vector.Expect.Reason == string(DCRRedirectReasonNativeLoopback) ||
+				vector.Expect.Reason == string(DCRRedirectReasonAllowlistedWeb); admitted != vector.Expect.Admitted {
+				t.Fatalf("expect = %v/%q: an admitting reason with admitted=false or the reverse",
+					vector.Expect.Admitted, vector.Expect.Reason)
+			}
+
+			var applicationType *string
+			if vector.ApplicationType != dcrRedirectRuleOmittedApplicationType {
+				sent := vector.ApplicationType
+				applicationType = &sent
+			}
+			allowlist := dcrRedirectRuleDefaultAllowlist
+			if vector.WebAllowlist != nil {
+				allowlist = vector.WebAllowlist
+			}
+
+			verdict := JudgeDCRRedirectURI(vector.RedirectURI, applicationType, allowlist)
+			if verdict.Admitted != vector.Expect.Admitted {
+				t.Fatalf("admitted = %v, want %v (%s): %s",
+					verdict.Admitted, vector.Expect.Admitted, vector.Expect.Reason, vector.Why)
+			}
+			if string(verdict.Reason) != vector.Expect.Reason {
+				t.Fatalf("reason = %q, want %q: %s", verdict.Reason, vector.Expect.Reason, vector.Why)
+			}
+		})
+	}
+}
+
 // TestDCRRedirectRuleHostileRedirectsAreRefused pins the shapes a byte grammar
 // exists to refuse: each of these was admitted by at least one of the three
 // drifting implementations before the contract, and none of them may be admitted
