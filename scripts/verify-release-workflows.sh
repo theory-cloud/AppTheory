@@ -583,22 +583,25 @@ for workflow, channel in RELEASE_LANES:
 
 # --- the release's commit is the release's, and the lane proves it -----------
 #
+# One proof, on every event the lane runs on: the release's own `targetCommitish`
+# is a commit on this branch's history whose tree records the release's version.
 # Two incidents define this shape, and the lane must hold both at once:
 #
 #   * `v7.10.0-rc` was stranded by an identity the lane asserted too broadly - that
-#     the release's commit was the commit the run stood at. It holds on the push
-#     that merges a release pull request and nowhere else: a `workflow_dispatch`
-#     never stands at the released merge, so the recovery could reset the label
-#     and Release Please could re-create the release, and no run could ever fill
-#     it. So the run's own commit is never named as the release's commit by a
-#     caller, and the release commit is a job output the build and publish jobs
-#     act on;
+#     the release's commit was the commit the run stood at. It is not: Release
+#     Please binds a release to the commit it versioned, and run 51210004417
+#     created draft `v7.12.0-rc` on the merge commit of #1460 while the run stood
+#     at a later head of the branch. So the run's own commit is never named as the
+#     release's commit by a caller, and the release commit is a job output the
+#     build and publish jobs act on;
 #   * attempt 1 of run 49819372796 was refused by *going looking* for the release
-#     pull request by its title, through `gh pr list --label`, which answers from
-#     an eventually consistent search index. So the fact that decides which binding
-#     applies is `RELEASE_CREATED` - Release Please's own output, which says whether
-#     the draft was created on this push - and it is declared wherever the proof
-#     runs, on both sides of the publish gate.
+#     pull request - by its title through `gh pr list --label`, and then by its
+#     release-please label through every page of the closed pull request list. A
+#     pull request label is bookkeeping, not a fact about the release (operator
+#     ruling, 2026-12-23: "this process has too many checks that are making
+#     everything brittle and unreliable"), so the lane reads neither: the proof is
+#     the release object and the checkout, and it is the same proof on both sides
+#     of the publish gate.
 for workflow, channel in RELEASE_LANES:
     require_contains(
         workflow,
@@ -609,7 +612,7 @@ for workflow, channel in RELEASE_LANES:
         workflow,
         "Name the release and the action",
         'scripts/verify-release-draft-target.sh "${tag}" "${RELEASE_BASE}"',
-        f"the {channel} lane must prove the draft is this release's, against the release merge, before it decides to publish",
+        f"the {channel} lane must prove the draft is this release's - on its branch, recording its version - before it decides to publish",
     )
     for job in ("build-assets", "publish"):
         require_job_contains(
@@ -630,11 +633,12 @@ for workflow, channel in RELEASE_LANES:
         'git -C "${lane_dir}" checkout --quiet --detach "${DEFINITION_SHA}"',
         f"the {channel} lane's scripts must come from `github.sha`, never from a caller-named commit",
     )
-    require_step_contains(
+    require_job_contains(
         workflow,
-        "Verify the draft targets the recorded release merge",
+        "publish",
         'if [[ "${proven}" != "${head_commit}" ]]',
-        f"the {channel} publish job must prove the release is bound to the tree it stands on",
+        f"the {channel} publish job must prove the release is bound to the tree it stands on; the assertion is "
+        "about the property and not about a step name, so a lane that renames the step is still verified",
     )
     require_step_contains(
         workflow,
@@ -818,18 +822,125 @@ for workflow, channel in RELEASE_LANES:
                 "inside the release_created gate)"
             )
 
-# --- both halves of the publish gate hold the same fact ---------------------
+# --- one proof, and no internal state reconstruction -------------------------
 #
-# The release decision and the publish job's re-proof must agree about which
-# binding applies to the draft, or one publishes what the other refused. That
-# fact is Release Please's own output, and the publish job - which stands on the
-# release tree rather than on this run's commit - has to carry it in.
-for workflow, channel in RELEASE_LANES:
-    require_step_contains(
-        workflow,
-        "Verify the draft targets the recorded release merge",
-        "RELEASE_CREATED: ${{ needs.release-please.outputs.release_created }}",
-        f"the {channel} publish job must carry Release Please's own release-creation output into its re-proof of the draft",
+# Operator ruling, 2026-12-23: "this process has too many checks that are making
+# everything brittle and unreliable"; "why are we proceeding without fixing the
+# root cause, this only causes debt". What made this lane brittle was not a
+# missing check: it was a *second* source of truth. The lane reconstructed
+# release-please's own bookkeeping - walking every closed pull request page to
+# find the pull request carrying one of its labels, resetting that label so the
+# action would re-create a release, and comparing the draft's target with the
+# commit the run stood at - and that machinery failed three releases in a row
+# (runs 49819372796, 51191266686, 51210004417).
+#
+# The release object names its own commit, and the checkout says what that commit
+# records. Those two facts are the whole proof, so the guards below forbid the
+# deleted apparatus by name rather than leaving room for it to creep back:
+#
+#   * no label walker in the lane's git library, and no caller of one anywhere in
+#     the lane;
+#   * no pull request label mutation in either lane (a release lane that edits a
+#     pull request's labels is deciding what Release Please will do next, which is
+#     the reconstruction this lane no longer performs);
+#   * no paginated walk of the closed pull request list in the lane's helpers;
+#   * no event-name or release-creation branch inside the draft proof itself: one
+#     rule for a push, a dispatch and a re-run, so a run that stands at a commit
+#     other than the release's own cannot refuse a release that is correct.
+RETIRED_LABEL_MACHINERY = (
+    "scripts/release/release-pull-request.sh",
+    "scripts/verify-release-draft-target.sh",
+    "scripts/verify-published-release-tag.sh",
+    ".github/workflows/prerelease.yml",
+    ".github/workflows/release.yml",
+)
+RETIRED_LABEL_FUNCTIONS = (
+    "release_require_recorded_merge",
+    "release_merged_pull_requests",
+    "release_recorded_merge_for_version",
+    "release_pull_page_count",
+    "RELEASE_PULLS_LISTING",
+    "RELEASE_RECORDED_MERGE",
+)
+for lane_file in RETIRED_LABEL_MACHINERY:
+    for retired_function in RETIRED_LABEL_FUNCTIONS:
+        require_not_contains(
+            lane_file,
+            retired_function,
+            "the release lane proves the release's commit from the release object and the checkout; a walk of "
+            "the closed pull request list by release-please's own label is the internal state reconstruction "
+            "that failed run 51191266686 with E2BIG and run 51210004417 with a refused draft, and it stays "
+            "deleted (operator ruling, 2026-12-23)",
+        )
+    for label_mutation in ("gh pr edit", "--remove-label", "--add-label"):
+        require_not_contains(
+            lane_file,
+            label_mutation,
+            "the release lane never mutates a pull request label: resetting `autorelease: tagged` to "
+            "`autorelease: pending` so Release Please re-creates a release is the reconstruction the operator "
+            "removed, and a label is bookkeeping rather than a fact about the release",
+        )
+    require_not_contains(
+        lane_file,
+        "pulls?state=closed",
+        "the release lane never walks the closed pull request list: its pages are megabytes of pull request "
+        "JSON, they are not a fact about the release, and the walk is what failed run 51191266686",
+    )
+
+# The draft proof is one rule for every event. A branch on the event name or on
+# Release Please's `release_created` is the second rule that refused draft
+# `v7.12.0-rc` on run 51210004417 - the draft targeted the merge commit of #1460
+# and the run stood at a later head of the branch - so the proof may not carry
+# either fact.
+DRAFT_PROOF = "scripts/verify-release-draft-target.sh"
+for event_fact in ("GITHUB_EVENT_NAME", "RELEASE_CREATED", "release_created", "GITHUB_SHA"):
+    require_not_contains(
+        DRAFT_PROOF,
+        event_fact,
+        "the draft proof is one rule for every event: it proves the release's own target is on the branch and "
+        "records the tag's version, and it never branches on the event that triggered the run or compares the "
+        "target with this run's commit (run 51210004417 refused a correct draft exactly there)",
+    )
+# ... and it still makes the one proof the lane rests on, by name, so the rule
+# cannot be quietly replaced by a weaker one.
+require_contains(
+    DRAFT_PROOF,
+    'release_require_version_on_branch release-draft-target "${tag}" "${base}" "${release_commit}"',
+    "the draft proof must prove the release's target is on the branch and records the tag's version",
+)
+# The published-tag verifier makes the same proof when it is handed `-`, and
+# never the label walk that used to stand beside it.
+require_contains(
+    "scripts/verify-published-release-tag.sh",
+    'release_require_version_on_branch release-published-tag "${tag}" "${base}" "${resolved}"',
+    "the published release must be proven at its own commit, on its branch, recording the tag's version",
+)
+# The proof itself is two facts about a commit, and both are asserted by name so
+# neither can be quietly dropped: the commit is on the branch's history, and its
+# tree records the version the tag names. What is *not* asserted is anything about
+# the pull request that produced the commit - that is the walk this lane deleted.
+PROOF_LIBRARY = "scripts/release/release-pull-request.sh"
+require_contains(
+    PROOF_LIBRARY,
+    'git merge-base --is-ancestor "${commit}" "${branch_head}"',
+    "the release's commit must be proven to be a commit on its release-please branch's history; a proof that "
+    "stops at \"the commit exists\" would tag a commit the branch never produced",
+)
+require_contains(
+    PROOF_LIBRARY,
+    'if [[ "${recorded}" != "${version}" ]]',
+    "the release's commit must record in VERSION the version the tag names, or a tag would land on a tree "
+    "Release Please never versioned for it",
+)
+# The git library is pure local git: it reads no release state, so it declares no
+# token, names no binary and reaches no API.
+for github_needle in ("GH_TOKEN", "GITHUB_TOKEN", "GH_BIN", "gh api", "gh_bin"):
+    require_not_contains(
+        "scripts/release/release-pull-request.sh",
+        github_needle,
+        "the release git library is pure local git: the facts it reads are the release's commit, that commit's "
+        "VERSION and the branch's history, and a reader that needs a token to answer them is a reader that "
+        "reconstructs GitHub state",
     )
 
 # --- the retired controls are gone, not dormant ------------------------------
