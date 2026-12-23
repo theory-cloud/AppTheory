@@ -82,6 +82,28 @@ jobs:
             exit 0
           fi
 
+          # The tag is created when the release is published, so a recorded
+          # stable version with no tag yet is either a release the promotion
+          # already generated (its draft release exists and `Release (main)`
+          # publishes it on this same push) or a genuinely missing release that
+          # the next Release PR must recover. A pending draft is not a failure
+          # and not a pull request: there is nothing to generate, so the lane
+          # reports the state and stops cleanly.
+          is_draft="$(gh release view "${tag}" --json isDraft --jq '.isDraft' 2>/dev/null || true)"
+          if [[ "${is_draft}" == "true" ]]; then
+            echo "blocked=true" >> "${GITHUB_OUTPUT}"
+            echo "stable-release: SKIP (${tag} draft release already exists and is published by Release (main); no stable release PR to generate)"
+            {
+              echo "### Stable release pending publish"
+              echo ""
+              echo "\`${tag}\` is recorded in \`.release-please-manifest.json\`,"
+              echo "and its draft GitHub Release already exists."
+              echo "\`Release (main)\` publishes that draft; this lane generates no"
+              echo "release PR for a version that is already released."
+            } >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+
           echo "blocked=false" >> "${GITHUB_OUTPUT}"
           echo "stable-release: WARN (${tag} tag is missing; next Release PR must be forced from the premain RC baseline)"
           {
