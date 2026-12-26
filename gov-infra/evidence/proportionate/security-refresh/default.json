@@ -5,22 +5,22 @@
         "bash",
         "scripts/verify-security-refresh.sh"
       ],
-      "durationSeconds": 34.651,
+      "durationSeconds": 33.253,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-23T18:09:59Z",
+      "finishedAt": "2026-12-26T14:23:42Z",
       "id": "security-refresh",
       "inputsDigest": "sha256:8e13ddaa127617a815c39d60cafd30784addfafb5534b83d17d3c144711cc0fc",
       "logAuthority": "host-local",
-      "logDigest": "sha256:5b10fc5649f7b5ae713490db3b3a5515c91706f8b7c4a8be3d61893b82c19a47",
-      "logRef": "gov-infra/evidence/proportionate/local/security-refresh-security-refresh-20261223T180925Z-20326.log",
+      "logDigest": "sha256:72314b403f6db04f8064540561761460633f7cbf2c0d303f9defd8f9a70900d8",
+      "logRef": "gov-infra/evidence/proportionate/local/security-refresh-security-refresh-20261226T142309Z-96289.log",
       "reused": false,
-      "startedAt": "2026-12-23T18:09:25Z"
+      "startedAt": "2026-12-26T14:23:09Z"
     }
   ],
   "consumed": [],
   "dependency": {
-    "digest": "sha256:df134586558818180920f52f826c5e1b2915db863491ed9059a2b8e20e85e143",
+    "digest": "sha256:afdb161cde09145dee81679c22f078f88460b31428545ed2a7512d9b9f36236f",
     "fileCount": 39,
     "normalizedDigest": "sha256:95f24f04974b510ed51b447ea272529e9e1f70331ae2ca77396a86dcb9a4b072"
   },
@@ -42,17 +42,17 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-23T18:09:59Z",
+  "recordedAt": "2026-12-26T14:23:42Z",
   "releaseOnly": {
-    "digest": "sha256:55ac64550a29052266e6aa020696db48b6269128329c92e356ca63aa8339c5f3",
+    "digest": "sha256:6afcca100de72d7e62972d0b6a2b120a5ea19449368103f7c91fd50f57ff7348",
     "fileCount": 595,
-    "normalizedDigest": "sha256:ba3d7c86b97ee5f397e0af9683d154b793631a6deef95e0a0de220de62fec6b2",
-    "version": "7.12.0"
+    "normalizedDigest": "sha256:234343d620c0a11a4633e70ac730beae33b289c66d7222e35e4864c4abf26377",
+    "version": "7.12.1"
   },
   "reviews": [],
   "scan": {
     "maxAgeSeconds": 86400,
-    "scannedAt": "2026-12-23T18:09:59Z"
+    "scannedAt": "2026-12-26T14:23:42Z"
   },
   "schemaVersion": 1,
   "scope": {
@@ -79,7 +79,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:5e99aef5c2a58536e702370bcb872c02c26893f847aa980f96009edf74e4d8c2",
+    "digest": "sha256:6dc51465491fdf37df64a4c644a8cedbdf303e7789b59924a320c33c67b2a85e",
     "fileCount": 3074
   },
   "verdict": "PASS"
