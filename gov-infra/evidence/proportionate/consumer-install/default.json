@@ -6,17 +6,17 @@
         "scripts/verify-consumer-install.sh",
         "ts"
       ],
-      "durationSeconds": 10.016,
+      "durationSeconds": 9.332,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-26T14:04:25Z",
+      "finishedAt": "2026-12-26T14:57:16Z",
       "id": "consumer-install-ts",
-      "inputsDigest": "sha256:cb8739f2b3439f7a9b065931339389757a78c9ba12f8870de7bf80a9b3467848",
+      "inputsDigest": "sha256:c0cb3b3d56accdb0c6fd4e298f0ad3b6b4cf59ab141a1d129f7385fbfa2670cb",
       "logAuthority": "host-local",
       "logDigest": "sha256:0b6b1779c826968c4601b4e390cde543b93ab670f9f79adb19dc41c71217c7fd",
-      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-ts-20261226T140415Z-44946.log",
+      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-ts-20261226T145707Z-38501.log",
       "reused": false,
-      "startedAt": "2026-12-26T14:04:15Z"
+      "startedAt": "2026-12-26T14:57:07Z"
     },
     {
       "argv": [
@@ -24,17 +24,17 @@
         "scripts/verify-consumer-install.sh",
         "py"
       ],
-      "durationSeconds": 14.971,
+      "durationSeconds": 14.836,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-26T14:04:40Z",
+      "finishedAt": "2026-12-26T14:57:31Z",
       "id": "consumer-install-py",
-      "inputsDigest": "sha256:d066615fc2b6133032d64eeb9f16353050a974d3487b110f615ab6fc0e417aea",
+      "inputsDigest": "sha256:ddc246a931527eccd8718e75eb4738aabf0121859c90753bbb288b4f05c3358f",
       "logAuthority": "host-local",
       "logDigest": "sha256:5122f95247779d0b0869ed1fdfca2dc9bde96d8c26fb2f34c5d571e6bde32d0f",
-      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-py-20261226T140425Z-44946.log",
+      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-py-20261226T145716Z-38501.log",
       "reused": false,
-      "startedAt": "2026-12-26T14:04:25Z"
+      "startedAt": "2026-12-26T14:57:16Z"
     },
     {
       "argv": [
@@ -42,17 +42,17 @@
         "scripts/verify-consumer-install.sh",
         "cdk"
       ],
-      "durationSeconds": 33.502,
+      "durationSeconds": 33.404,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-26T14:05:14Z",
+      "finishedAt": "2026-12-26T14:58:05Z",
       "id": "consumer-install-cdk",
-      "inputsDigest": "sha256:24ae3078cd92afe92c6e978b56d130cce06993cea80b60630aa1316d7f97be8a",
+      "inputsDigest": "sha256:e28b0105186c06e3a097810c9303c99d2045d8f6bf9b854517133da3cbb76c46",
       "logAuthority": "host-local",
-      "logDigest": "sha256:284f3d9c0ad0482457af60dfcdb5ecb16d6277ce9adef6af4c9d170b3024ae10",
-      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-cdk-20261226T140440Z-44946.log",
+      "logDigest": "sha256:c6f3889a58520a9d4eb5fb573edbbfef722d9828a74c682fbd193a567bad443c",
+      "logRef": "gov-infra/evidence/proportionate/local/consumer-install-consumer-install-cdk-20261226T145731Z-38501.log",
       "reused": false,
-      "startedAt": "2026-12-26T14:04:40Z"
+      "startedAt": "2026-12-26T14:57:31Z"
     }
   ],
   "consumed": [],
@@ -74,7 +74,7 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-26T14:05:14Z",
+  "recordedAt": "2026-12-26T14:58:05Z",
   "releaseOnly": {
     "digest": "sha256:6afcca100de72d7e62972d0b6a2b120a5ea19449368103f7c91fd50f57ff7348",
     "fileCount": 595,
@@ -84,7 +84,7 @@
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:da31d27e38195126d04af702ac3fe31e7aacaed82202885148d1dd678682de49",
+    "digest": "sha256:757b4ca231a57269c92b2e46cef5cbb563125affc1ba55fbafdbabc3d72a383f",
     "fileCount": 1043,
     "paths": [
       "VERSION",
@@ -100,7 +100,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:6dc51465491fdf37df64a4c644a8cedbdf303e7789b59924a320c33c67b2a85e",
+    "digest": "sha256:b2794226a7e927d4877c7ec480d2fba4dd55c60968fe9c89012cf0fcdc6248ed",
     "fileCount": 3074
   },
   "verdict": "PASS"
