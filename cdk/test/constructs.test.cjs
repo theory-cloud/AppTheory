@@ -6828,13 +6828,14 @@ test("AppTheoryMicrovmImage wires always-on version pruning", () => {
     "handler env must carry the deployment region",
   );
 
-  // Exactly the two microvm list/delete actions on "*". The Lambda MicroVMs
-  // control plane authorizes the canonical colon-form image ARN and rejects
-  // the slash form with HTTP 403 AccessDenied regardless of IAM (live-verified);
-  // resource-level IAM scoping support remains untested, so the grant stays on
-  // "*". The handler binary itself only ever targets the single image ARN from
-  // its env, which is the actual constraint. Still no wildcard service actions,
-  // still a single statement.
+  // Exactly the three microvm read/delete actions on "*": list versions, delete
+  // obsolete ones, and read the parent image state the handler waits on after a
+  // delete. The Lambda MicroVMs control plane authorizes the canonical
+  // colon-form image ARN and rejects the slash form with HTTP 403 AccessDenied
+  // regardless of IAM (live-verified); resource-level IAM scoping support
+  // remains untested, so the grant stays on "*". The handler binary itself only
+  // ever targets the single image ARN from its env, which is the actual
+  // constraint. Still no wildcard service actions, still a single statement.
   const prunePolicies = Object.entries(resources).filter(([, r]) =>
     r.Type === "AWS::IAM::Policy" &&
     JSON.stringify(r.Properties.PolicyDocument).includes("lambda:ListMicrovmImageVersions"),
@@ -6845,13 +6846,36 @@ test("AppTheoryMicrovmImage wires always-on version pruning", () => {
   const statement = prunePolicyDocument.Statement[0];
   assert.deepEqual(
     [...statement.Action].sort(),
-    ["lambda:DeleteMicrovmImageVersion", "lambda:ListMicrovmImageVersions"],
+    ["lambda:DeleteMicrovmImageVersion", "lambda:GetMicrovmImage", "lambda:ListMicrovmImageVersions"],
   );
   assert.equal(statement.Effect, "Allow");
   assert.equal(renderedString(statement.Resource), "*");
   assert.ok(
     !statement.Action.some((action) => action.includes("*")),
     "prune policy must not contain wildcard service actions",
+  );
+
+  // The handler deletes versions and then waits for the parent image to reach a
+  // terminal updatable state, so its timeout must cover the encoded 4-minute
+  // settle deadline with margin. The custom resource's own ceiling is larger
+  // still: the provider framework's synchronous on-event function runs with
+  // CDK's 15-minute framework timeout, and the custom resource keeps
+  // CloudFormation's default service timeout, so the prune Lambda is the bound.
+  assert.equal(handlerResource.Properties.Timeout, 300, "prune handler timeout must cover the settle deadline");
+  const frameworkFunctions = Object.entries(resources).filter(([, r]) =>
+    r.Type === "AWS::Lambda::Function" && String(r.Properties.Handler || "").startsWith("framework."),
+  );
+  assert.ok(frameworkFunctions.length > 0, "provider framework functions must exist");
+  for (const [, fn] of frameworkFunctions) {
+    assert.ok(
+      Number(fn.Properties.Timeout) > handlerResource.Properties.Timeout,
+      "the provider framework function must outlast the prune handler it invokes",
+    );
+  }
+  assert.equal(
+    pruneResource.Properties.ServiceTimeout,
+    undefined,
+    "the custom resource keeps CloudFormation's default service timeout",
   );
 });
 
