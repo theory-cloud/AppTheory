@@ -6828,13 +6828,14 @@ test("AppTheoryMicrovmImage wires always-on version pruning", () => {
     "handler env must carry the deployment region",
   );
 
-  // Exactly the two microvm list/delete actions on "*". The Lambda MicroVMs
-  // control plane authorizes the canonical colon-form image ARN and rejects
-  // the slash form with HTTP 403 AccessDenied regardless of IAM (live-verified);
-  // resource-level IAM scoping support remains untested, so the grant stays on
-  // "*". The handler binary itself only ever targets the single image ARN from
-  // its env, which is the actual constraint. Still no wildcard service actions,
-  // still a single statement.
+  // Exactly the three microvm read/delete actions on "*": list versions, delete
+  // obsolete ones, and read the parent image state the handler waits on after a
+  // delete. The Lambda MicroVMs control plane authorizes the canonical
+  // colon-form image ARN and rejects the slash form with HTTP 403 AccessDenied
+  // regardless of IAM (live-verified); resource-level IAM scoping support
+  // remains untested, so the grant stays on "*". The handler binary itself only
+  // ever targets the single image ARN from its env, which is the actual
+  // constraint. Still no wildcard service actions, still a single statement.
   const prunePolicies = Object.entries(resources).filter(([, r]) =>
     r.Type === "AWS::IAM::Policy" &&
     JSON.stringify(r.Properties.PolicyDocument).includes("lambda:ListMicrovmImageVersions"),
@@ -6845,7 +6846,7 @@ test("AppTheoryMicrovmImage wires always-on version pruning", () => {
   const statement = prunePolicyDocument.Statement[0];
   assert.deepEqual(
     [...statement.Action].sort(),
-    ["lambda:DeleteMicrovmImageVersion", "lambda:ListMicrovmImageVersions"],
+    ["lambda:DeleteMicrovmImageVersion", "lambda:GetMicrovmImage", "lambda:ListMicrovmImageVersions"],
   );
   assert.equal(statement.Effect, "Allow");
   assert.equal(renderedString(statement.Resource), "*");
@@ -6853,6 +6854,102 @@ test("AppTheoryMicrovmImage wires always-on version pruning", () => {
     !statement.Action.some((action) => action.includes("*")),
     "prune policy must not contain wildcard service actions",
   );
+
+  // The handler deletes versions and then waits for the parent image to reach a
+  // terminal updatable state, so its timeout must cover the encoded 4-minute
+  // settle deadline with margin. The custom resource's own ceiling is larger
+  // still: the provider framework's synchronous on-event function runs with
+  // CDK's 15-minute framework timeout, and the custom resource keeps
+  // CloudFormation's default service timeout, so the prune Lambda is the bound.
+  assert.equal(handlerResource.Properties.Timeout, 300, "prune handler timeout must cover the settle deadline");
+  const frameworkFunctions = Object.entries(resources).filter(([, r]) =>
+    r.Type === "AWS::Lambda::Function" && String(r.Properties.Handler || "").startsWith("framework."),
+  );
+  assert.ok(frameworkFunctions.length > 0, "provider framework functions must exist");
+  for (const [, fn] of frameworkFunctions) {
+    assert.ok(
+      Number(fn.Properties.Timeout) > handlerResource.Properties.Timeout,
+      "the provider framework function must outlast the prune handler it invokes",
+    );
+  }
+  assert.equal(
+    pruneResource.Properties.ServiceTimeout,
+    undefined,
+    "the custom resource keeps CloudFormation's default service timeout",
+  );
+});
+
+test("AppTheoryMicrovmImage prune settle deadline sits strictly inside every timeout that bounds it", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+  const connector = importedMicrovmConnector(stack);
+
+  new apptheory.AppTheoryMicrovmImage(stack, "Image", microvmImageProps(connector));
+
+  const template = assertions.Template.fromStack(stack).toJSON();
+  const resources = template.Resources;
+
+  const imageEntry = Object.entries(resources).find(([, r]) => r.Type === "AWS::Lambda::MicrovmImage");
+  assert.ok(imageEntry, "Should synthesize one Lambda MicroVM image");
+  const pruneLogicalId = (imageEntry[1].DependsOn ?? []).find(
+    (id) => resources[id] && resources[id].Type === "AWS::CloudFormation::CustomResource",
+  );
+  assert.ok(pruneLogicalId, "image DependsOn must reference the prune custom resource");
+  const pruneResource = resources[pruneLogicalId];
+
+  const handlerEntry = Object.entries(resources).find(
+    ([, r]) => r.Type === "AWS::Lambda::Function" && r.Properties.Handler === "index.handler",
+  );
+  assert.ok(handlerEntry, "prune handler function must exist");
+  const handlerResource = handlerEntry[1];
+
+  // The settle deadline is read out of the inline handler source this template
+  // actually deploys, so editing the handler's constant moves the number this
+  // ordering check compares against the timeout the same template renders. The
+  // deadline is the encoded 4 minutes the handler's own message quotes.
+  const deployedHandlerSource = renderedString(handlerResource.Properties.Code.ZipFile);
+  const settleDeadlineMatch = /IMAGE_SETTLE_DEADLINE_MS\s*=\s*(\d+)\s*;/.exec(deployedHandlerSource);
+  assert.ok(settleDeadlineMatch, "deployed prune handler must declare IMAGE_SETTLE_DEADLINE_MS");
+  const settleDeadlineMs = Number(settleDeadlineMatch[1]);
+
+  // The wait has to finish inside the Lambda that performs it; a deadline at or
+  // past the function timeout turns every slow settle into a hard Lambda
+  // timeout instead of the handler's own bounded, diagnosable failure.
+  const handlerTimeoutMs = Number(handlerResource.Properties.Timeout) * 1000;
+  assert.ok(
+    settleDeadlineMs < handlerTimeoutMs,
+    `settle deadline ${settleDeadlineMs}ms must be strictly less than the prune handler's Lambda timeout ${handlerTimeoutMs}ms`,
+  );
+
+  // Above the handler, the provider framework's synchronous on-event function
+  // outlasts the handler it invokes, and the custom resource keeps
+  // CloudFormation's default 3600s service timeout, so that default is the
+  // binding outer ceiling CloudFormation enforces on UpdateMicrovmImage.
+  assert.equal(
+    pruneResource.Properties.ServiceTimeout,
+    undefined,
+    "the custom resource keeps CloudFormation's default service timeout",
+  );
+  const customResourceTimeoutMs = 3600 * 1000;
+  assert.ok(
+    handlerTimeoutMs < customResourceTimeoutMs,
+    `prune handler timeout ${handlerTimeoutMs}ms must be strictly less than the custom resource service timeout ${customResourceTimeoutMs}ms`,
+  );
+  const frameworkFunctions = Object.entries(resources).filter(
+    ([, r]) => r.Type === "AWS::Lambda::Function" && String(r.Properties.Handler || "").startsWith("framework."),
+  );
+  assert.ok(frameworkFunctions.length > 0, "provider framework functions must exist");
+  for (const [frameworkLogicalId, fn] of frameworkFunctions) {
+    const frameworkTimeoutMs = Number(fn.Properties.Timeout) * 1000;
+    assert.ok(
+      handlerTimeoutMs < frameworkTimeoutMs,
+      `prune handler timeout ${handlerTimeoutMs}ms must be strictly less than ${frameworkLogicalId}'s ${frameworkTimeoutMs}ms`,
+    );
+    assert.ok(
+      frameworkTimeoutMs <= customResourceTimeoutMs,
+      `${frameworkLogicalId}'s ${frameworkTimeoutMs}ms must fit inside the custom resource service timeout ${customResourceTimeoutMs}ms`,
+    );
+  }
 });
 
 test("AppTheoryMicrovmImage fails closed on invalid props", () => {
