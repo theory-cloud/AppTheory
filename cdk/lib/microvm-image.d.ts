@@ -325,12 +325,25 @@ export declare class AppTheoryMicrovmImage extends Construct implements IAppTheo
      * change to the mirrored image properties — runs the prune handler BEFORE the
      * `AWS::Lambda::MicrovmImage` update creates a new version: the image resource
      * carries an explicit `DependsOn` on the prune custom resource so CloudFormation
-     * orders the prune first. A list/describe failure fails the deployment loudly,
-     * except a 404 on the version list (the image does not exist yet on a fresh
-     * stack CREATE), which is treated as nothing to prune; a per-version delete
-     * refusal is logged and skipped. On stack DELETE the handler returns success
-     * without pruning because CloudFormation deletes the whole image. There are no
-     * deploy-time knobs: pruning is always-on encoded behavior.
+     * orders the prune first. The handler deletes obsolete versions and then waits
+     * for the PARENT image to reach a terminal updatable state before it returns,
+     * because `DeleteMicrovmImageVersion` is asynchronous with respect to the
+     * parent image state: the image leaves its stable state for several seconds
+     * after a delete call returns, and an update issued in that window is refused
+     * by the control plane ("Cannot update MicroVM Image in its current state").
+     * `DependsOn` only orders custom resource completion, not the downstream image
+     * state settling, so the wait is what makes the edge sufficient. That wait is
+     * bounded: the handler polls the image state every 2.5 seconds and fails closed
+     * after 4 minutes, and it fails immediately on a terminal non-updatable image
+     * state (`CREATE_FAILED`, `UPDATE_FAILED`, `DELETE_FAILED`, `DELETED`) or on a
+     * non-404 client error such as a missing permission.
+     *
+     * A list/describe failure fails the deployment loudly, except a 404 on the
+     * version list (the image does not exist yet on a fresh stack CREATE), which is
+     * treated as nothing to prune; a per-version delete refusal is logged and
+     * skipped. On stack DELETE the handler returns success without pruning because
+     * CloudFormation deletes the whole image. There are no deploy-time knobs:
+     * pruning and the settle wait are always-on encoded behavior.
      *
      * The handler env and IAM policy reference the image ARN constructed from
      * pseudo-parameters (`Stack.formatArn`) rather than from `ImageArn` GetAtt:
