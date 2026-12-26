@@ -120,6 +120,7 @@ control plane:
 
 - `ListMicrovmImageVersions` — `GET /2025-09-09/microvm-images/{imageIdentifier}/versions`
 - `DeleteMicrovmImageVersion` — `DELETE /2025-09-09/microvm-images/{imageIdentifier}/versions/{imageVersion}`
+- `GetMicrovmImage` — `GET /2025-09-09/microvm-images/{imageIdentifier}`
 
 requests are SigV4-signed with signing name `lambda` against `lambda.{region}.amazonaws.com`.
 
@@ -134,18 +135,33 @@ requests are SigV4-signed with signing name `lambda` against `lambda.{region}.am
   still be running against it, without relying on service-side refusal (409) alone. Steady state is
   bounded: everything older than the previous active version is pruned on the next deploy before the
   new version is created, so an image never accumulates versions past the service quota.
+- After the prune pass the handler waits for the parent image to reach a terminal updatable state
+  before it returns. `DeleteMicrovmImageVersion` is asynchronous with respect to the parent image
+  state: the image leaves its stable state for several seconds after the delete call returns, and an
+  update issued inside that window is refused by the control plane ("Cannot update MicroVM Image in
+  its current state"). `DependsOn` only orders custom resource completion, not the downstream image
+  state settling, so this wait is what makes the edge sufficient. States come from the pinned
+  model's `MicrovmImageState` enum: `CREATED` and `UPDATED` are the terminal non-transitional
+  updatable states and end the wait, `CREATING` / `UPDATING` / `DELETING` and any unrecognized state
+  keep polling, and `CREATE_FAILED` / `UPDATE_FAILED` / `DELETE_FAILED` / `DELETED` fail the
+  deployment immediately. Polling uses an encoded 2.5-second interval and an encoded 4-minute
+  deadline; the prune Lambda's timeout is 5 minutes so that deadline fits with margin, and the
+  custom resource's own ceiling is larger still (CDK's 15-minute provider framework function plus
+  CloudFormation's default custom resource service timeout). When nothing was deleted and the image
+  is already stable, the first read settles it and the handler returns with no delay.
 - On a fresh stack CREATE the image does not exist yet, so the version list returns 404
   (`ResourceNotFoundException`); the handler treats a 404 on the list as nothing to prune and the
   create succeeds. On stack DELETE the handler returns success without pruning because
   CloudFormation deletes the whole image; pruning never blocks or fails deletion.
-- The prune handler's execution role grants exactly `lambda:ListMicrovmImageVersions`
-  and `lambda:DeleteMicrovmImageVersion` on `*`. The Lambda MicroVMs control plane
-  authorizes the canonical colon-form image ARN (`arn:aws:lambda:<region>:<account>:microvm-image:<name>`);
-  the slash form (`...:microvm-image/<name>`) is rejected with HTTP 403 AccessDenied
-  regardless of IAM (live-verified, byte-identical message to the deploy failures this
-  fix addresses). Resource-level IAM scoping support remains untested, so the grant stays
-  on `*`; the actual constraint is the handler env: the binary only ever targets the single
-  image ARN from `APPTHEORY_MICROVM_IMAGE_ARN`. No wildcard service actions.
+- The prune handler's execution role grants exactly `lambda:ListMicrovmImageVersions`,
+  `lambda:DeleteMicrovmImageVersion` and `lambda:GetMicrovmImage` on `*`. The Lambda MicroVMs
+  control plane authorizes the canonical colon-form image ARN
+  (`arn:aws:lambda:<region>:<account>:microvm-image:<name>`); the slash form
+  (`...:microvm-image/<name>`) is rejected with HTTP 403 AccessDenied regardless of IAM
+  (live-verified, byte-identical message to the deploy failures this fix addresses). Resource-level
+  IAM scoping support remains untested, so the grant stays on `*`; the actual constraint is the
+  handler env: the binary only ever targets the single image ARN from
+  `APPTHEORY_MICROVM_IMAGE_ARN`. No wildcard service actions.
 
 ### Failure semantics
 
@@ -155,4 +171,11 @@ requests are SigV4-signed with signing name `lambda` against `lambda.{region}.am
   CREATE) and is treated as nothing to prune.
 - A per-version delete refusal — for example a version still in use by running MicroVMs — is logged
   with a visible line and skipped; the deployment continues. The next deployment retries the version.
-- Every run logs a one-line summary: versions seen, deleted, and skipped.
+- The settle wait fails closed: reaching the deadline without a terminal updatable state, an image
+  state the image cannot be updated from, a non-404 client error on the state read (for example a
+  missing `lambda:GetMicrovmImage` permission), and an image that disappears after versions were
+  deleted all fail the deployment. A 5xx on the state read is treated as a transient control-plane
+  blip and retried until the deadline; an image absent after a prune that deleted nothing (fresh
+  stack CREATE) needs no settle and succeeds.
+- Every run logs a one-line summary (versions seen, deleted, and skipped) and one line per state
+  observation while it waits.

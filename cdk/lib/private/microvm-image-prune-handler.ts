@@ -4,18 +4,37 @@
  * The handler source is embedded as a string constant so the construct can deploy
  * it as inline Lambda code from every jsii target (TypeScript, Python, Go) without
  * a bundling or asset step. It talks to the Lambda MicroVMs control plane
- * (`ListMicrovmImageVersions` / `DeleteMicrovmImageVersion`) with raw SigV4-signed
- * HTTPS requests and has no runtime dependencies beyond the Node standard library
- * and the platform `fetch` global.
+ * (`ListMicrovmImageVersions` / `DeleteMicrovmImageVersion` / `GetMicrovmImage`)
+ * with raw SigV4-signed HTTPS requests and has no runtime dependencies beyond the
+ * Node standard library and the platform `fetch` global.
  *
- * Request shapes below mirror the pinned `lambdamicrovms` AWS SDK v1.0.0
- * (aws-sdk-go-v2 service model, smithy REST-JSON protocol):
+ * Request shapes below mirror the pinned `lambdamicrovms` AWS SDK (aws-sdk-go-v2
+ * service model, smithy REST-JSON protocol; `request_snapshot` bindings of the
+ * pinned module):
  *
  * - ListMicrovmImageVersions: GET /2025-09-09/microvm-images/{imageIdentifier}/versions
  *   with optional `maxResults` / `nextToken` query parameters; response body
  *   `{ "items": [...], "nextToken": "..." }`.
  * - DeleteMicrovmImageVersion: DELETE /2025-09-09/microvm-images/{imageIdentifier}/versions/{imageVersion}
  *   with an empty body; response body `{ "imageIdentifier": "...", "imageVersion": "...", "state": "..." }`.
+ * - GetMicrovmImage: GET /2025-09-09/microvm-images/{imageIdentifier} with no
+ *   query parameters; response body carries the parent image `state` field.
+ *
+ * The prune deletes versions and then waits for the PARENT image to reach a
+ * stable state: `DeleteMicrovmImageVersion` is asynchronous with respect to the
+ * parent image state, so the image leaves its stable state for several seconds
+ * after the delete call returns. CloudFormation `DependsOn` only orders custom
+ * resource completion, not the downstream image state settling, so an update
+ * issued immediately after a delete is refused by the control plane
+ * ("Cannot update MicroVM Image in its current state"). Waiting here makes the
+ * `DependsOn` sufficient: the handler returns only once the parent image is
+ * terminal and updatable again, or fails closed on a failed image state or on a
+ * deadline. The state allowlists are taken from the pinned model's
+ * `MicrovmImageState` enum (CREATING, CREATED, CREATE_FAILED, UPDATING, UPDATED,
+ * UPDATE_FAILED, DELETING, DELETE_FAILED, DELETED): `CREATED` and `UPDATED` are
+ * the terminal non-transitional updatable states, the `*_FAILED` states plus
+ * `DELETED` are terminal and not updatable, `CREATING` / `UPDATING` / `DELETING`
+ * are transitional, and any unrecognized state is treated as not yet settled.
  *
  * SigV4 signing name is `lambda` and the endpoint host is `lambda.{region}.amazonaws.com`,
  * both taken from the pinned SDK (service auth trait and endpoint ruleset).
@@ -27,7 +46,10 @@
  *
  * A 404 (`ResourceNotFoundException`) from the version list means the image does not
  * exist yet (fresh stack CREATE runs the prune before `AWS::Lambda::MicrovmImage` is
- * created) and is treated as nothing to prune.
+ * created) and is treated as nothing to prune. A 404 from `GetMicrovmImage` after
+ * versions were deleted means the image vanished under the prune and fails the
+ * deployment loudly; with nothing deleted there is nothing to settle and the run
+ * succeeds.
  *
  * This module is internal to the CDK package and intentionally NOT exported from
  * `index.ts`, so it never appears in the jsii assembly or generated bindings. The
@@ -46,6 +68,21 @@ var API_PATH_PREFIX = '/2025-09-09/microvm-images';
 // below the cap; the handler already paginates via nextToken.
 var MAX_RESULTS = 50;
 var EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+// Settle-wait pacing is encoded behavior, not a deploy-time knob: the prune
+// Lambda waits for the parent image to reach a terminal updatable state after
+// deleting versions, polling every 2.5s and failing closed after 4 minutes. The
+// construct's 5-minute Lambda timeout leaves margin for listing, deleting and
+// the custom-resource round trip around that deadline.
+var IMAGE_SETTLE_POLL_INTERVAL_MS = 2500;
+var IMAGE_SETTLE_DEADLINE_MS = 240000;
+// Pinned MicrovmImageState model enum: CREATING, CREATED, CREATE_FAILED,
+// UPDATING, UPDATED, UPDATE_FAILED, DELETING, DELETE_FAILED, DELETED.
+// Terminal non-transitional updatable states (UPDATED is live-verified as the
+// resting state after an update):
+var IMAGE_STABLE_STATES = { CREATED: true, UPDATED: true };
+// Terminal states the image cannot be updated from: the *_FAILED states plus
+// DELETED (the image is gone, so there is nothing left to update).
+var IMAGE_FAILED_STATES = { CREATE_FAILED: true, UPDATE_FAILED: true, DELETE_FAILED: true, DELETED: true };
 
 function log(message) {
   console.log('[microvm-image-prune] ' + message);
@@ -294,6 +331,21 @@ async function deleteMicrovmImageVersion(options) {
   });
 }
 
+async function getMicrovmImage(options) {
+  // options: imageIdentifier, region, now, fetchImpl
+  // Same path/URL construction as the version list, minus the '/versions'
+  // suffix: GET /2025-09-09/microvm-images/{imageIdentifier} with no query.
+  var path = API_PATH_PREFIX + '/' + escapePathComponent(options.imageIdentifier);
+  return microvmRequest({
+    method: 'GET',
+    path: path,
+    query: {},
+    region: options.region,
+    now: options.now,
+    fetchImpl: options.fetchImpl
+  });
+}
+
 async function listAllVersions(options) {
   var versions = [];
   var nextToken = undefined;
@@ -439,23 +491,136 @@ async function pruneMicrovmImageVersions(options) {
   return summary;
 }
 
+function defaultSleep(ms) {
+  return new Promise(function (resolve) {
+    setTimeout(resolve, ms);
+  });
+}
+
+function classifyImageState(state) {
+  var normalized = String(state === undefined || state === null ? '' : state).toUpperCase();
+  if (IMAGE_STABLE_STATES[normalized]) {
+    return 'stable';
+  }
+  if (IMAGE_FAILED_STATES[normalized]) {
+    return 'failed';
+  }
+  // Transitional states (CREATING, UPDATING, DELETING) and any state string
+  // the pinned model does not name are never treated as settled.
+  return 'unsettled';
+}
+
+async function waitForMicrovmImageSettled(options) {
+  // options: imageIdentifier, region, now, fetchImpl, logImpl, nowMsFn,
+  //          sleepImpl, versionsDeleted
+  //
+  // DeleteMicrovmImageVersion is asynchronous with respect to the parent image
+  // state: the image leaves its stable state for several seconds after the
+  // delete call returns, and an update issued in that window is refused by the
+  // control plane. Poll the parent image until it is terminal and updatable
+  // again so the custom resource (and therefore the DependsOn edge to the
+  // image resource) only completes once the image can be updated.
+  var logImpl = options.logImpl || log;
+  var nowMsFn = options.nowMsFn || function () { return Date.now(); };
+  var sleepImpl = options.sleepImpl || defaultSleep;
+  var startedAt = nowMsFn();
+  var attempt = 0;
+  while (true) {
+    attempt += 1;
+    var image = null;
+    var readFailed = false;
+    try {
+      image = await getMicrovmImage({
+        imageIdentifier: options.imageIdentifier,
+        region: options.region,
+        now: options.now,
+        fetchImpl: options.fetchImpl
+      });
+    } catch (err) {
+      var status = err && typeof err.statusCode === 'number' ? err.statusCode : 0;
+      if (status === 404) {
+        if (!options.versionsDeleted) {
+          // Nothing was deleted and the image is not there: a fresh stack
+          // CREATE runs the prune before AWS::Lambda::MicrovmImage exists, so
+          // there is no parent image state to settle.
+          logImpl('image not present after a prune that deleted nothing; nothing to settle');
+          return { state: '', attempts: attempt };
+        }
+        throw new Error('microvm-image-prune: image disappeared while waiting for a stable state after deleting ' + options.versionsDeleted + ' version(s): ' + (err && err.message ? err.message : String(err)));
+      }
+      if (status >= 500) {
+        // A 5xx read is a transient control-plane blip: log it and keep
+        // polling until the deadline.
+        readFailed = true;
+        logImpl('image state read failed with HTTP ' + status + ' (attempt ' + attempt + '); retrying');
+      } else {
+        // Any other read failure (403 IAM misconfiguration, transport error)
+        // fails the deployment immediately: polling would only hide it.
+        throw err;
+      }
+    }
+    if (!readFailed) {
+      var state = String(image && image.state !== undefined && image.state !== null ? image.state : '').toUpperCase();
+      logImpl('image state after prune: ' + (state || '<none>') + ' (attempt ' + attempt + ')');
+      var kind = classifyImageState(state);
+      if (kind === 'stable') {
+        return { state: state, attempts: attempt };
+      }
+      if (kind === 'failed') {
+        throw new Error('microvm-image-prune: image state ' + state + ' cannot be updated; refusing to continue');
+      }
+    }
+    var elapsed = nowMsFn() - startedAt;
+    if (elapsed >= IMAGE_SETTLE_DEADLINE_MS) {
+      throw new Error('microvm-image-prune: image state did not settle within ' + IMAGE_SETTLE_DEADLINE_MS + 'ms (attempts=' + attempt + ')');
+    }
+    var remaining = IMAGE_SETTLE_DEADLINE_MS - elapsed;
+    await sleepImpl(remaining < IMAGE_SETTLE_POLL_INTERVAL_MS ? remaining : IMAGE_SETTLE_POLL_INTERVAL_MS);
+  }
+}
+
+async function pruneAndSettle(options) {
+  // options: imageIdentifier, region, now, fetchImpl, logImpl, nowMsFn, sleepImpl
+  var summary = await pruneMicrovmImageVersions({
+    imageIdentifier: options.imageIdentifier,
+    region: options.region,
+    now: options.now,
+    fetchImpl: options.fetchImpl,
+    logImpl: options.logImpl
+  });
+  await waitForMicrovmImageSettled({
+    imageIdentifier: options.imageIdentifier,
+    region: options.region,
+    now: options.now,
+    fetchImpl: options.fetchImpl,
+    logImpl: options.logImpl,
+    nowMsFn: options.nowMsFn,
+    sleepImpl: options.sleepImpl,
+    versionsDeleted: summary.versionsDeleted
+  });
+  return summary;
+}
+
 async function handler(event) {
   // Delete runs while CloudFormation deletes the whole image, so there is
   // nothing to prune and pruning must never block or fail deletion.
-  // Create/Update both run the prune: on a fresh stack CREATE the image does
-  // not exist yet, the version list 404s, and that is treated as nothing to
-  // prune, so the create succeeds.
+  // Create/Update both run the prune AND wait for the parent image to reach a
+  // terminal updatable state before returning: on a fresh stack CREATE the
+  // image does not exist yet, the version list 404s, and that is treated as
+  // nothing to prune, so the create succeeds.
   if (event && event.RequestType === 'Delete') {
     return {};
   }
   var imageIdentifier = requiredEnv('APPTHEORY_MICROVM_IMAGE_ARN');
   var region = resolveRegion();
-  var summary = await pruneMicrovmImageVersions({
+  var summary = await pruneAndSettle({
     imageIdentifier: imageIdentifier,
     region: region,
     now: new Date(),
     fetchImpl: fetch,
-    logImpl: log
+    logImpl: log,
+    nowMsFn: function () { return Date.now(); },
+    sleepImpl: defaultSleep
   });
   return {
     Data: {
@@ -468,7 +633,11 @@ async function handler(event) {
 
 module.exports = {
   handler: handler,
+  pruneAndSettle: pruneAndSettle,
   pruneMicrovmImageVersions: pruneMicrovmImageVersions,
+  waitForMicrovmImageSettled: waitForMicrovmImageSettled,
+  classifyImageState: classifyImageState,
+  getMicrovmImage: getMicrovmImage,
   listMicrovmImageVersions: listMicrovmImageVersions,
   deleteMicrovmImageVersion: deleteMicrovmImageVersion,
   keepActiveVersions: keepActiveVersions,
