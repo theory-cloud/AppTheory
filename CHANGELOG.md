@@ -1,5 +1,35 @@
 # Changelog
 
+## [7.13.0-rc](https://github.com/theory-cloud/AppTheory/compare/v7.12.1...v7.13.0-rc) (2026-12-26)
+
+
+### Bug Fixes
+
+* **cdk:** assert settle ordering and refresh signer provenance ([30c8cab](https://github.com/theory-cloud/AppTheory/commit/30c8cab286ed71040d5915bb9035f9600d000bc4))
+* **cdk:** wait for the MicroVM image to settle after pruning versions ([50af3d1](https://github.com/theory-cloud/AppTheory/commit/50af3d1482c297d42a4df228bdf4f99521ba2780))
+* **cdk:** wait for the MicroVM image to settle after pruning versions ([0f6e190](https://github.com/theory-cloud/AppTheory/commit/0f6e190e960f45e43c80db7b11c5aa643abf8454))
+* **evidence:** record the cdk-go-drift default record for THE-4174 ([98b05c2](https://github.com/theory-cloud/AppTheory/commit/98b05c246dddb0b87f8a488b7fc92e4e98260d0f))
+* **evidence:** record the cdk-go-drift default record for THE-4174 ([decfe82](https://github.com/theory-cloud/AppTheory/commit/decfe82178d9a2803ab551bf78f5b9ab0a91dd59))
+* **evidence:** record the cdk-go-drift floor-node22 record for THE-4174 ([39c4de9](https://github.com/theory-cloud/AppTheory/commit/39c4de9d3b8d4c40de52149eeb3f86a9f4b4b0cb))
+* **evidence:** record the cdk-go-drift floor-node22 record for THE-4174 ([976e361](https://github.com/theory-cloud/AppTheory/commit/976e3610d8b30ded732d3c6aa97fb8c6cd753b7a))
+* **evidence:** record the cdk-go-drift node26-py3.15 record for THE-4174 ([8e3e02d](https://github.com/theory-cloud/AppTheory/commit/8e3e02d58ac06b85d866d9c9fd6f8d37ed54857b))
+* **evidence:** record the cdk-go-drift node26-py3.15 record for THE-4174 ([fc4e6a6](https://github.com/theory-cloud/AppTheory/commit/fc4e6a6f4d00164d7352d97358e8f6dbfab4b4ec))
+* **evidence:** record the consumer-install default record for THE-4174 ([0262b36](https://github.com/theory-cloud/AppTheory/commit/0262b360b57dcdce6761d7b8378fcd6a15a39b3c))
+* **evidence:** record the consumer-install default record for THE-4174 ([b2cc443](https://github.com/theory-cloud/AppTheory/commit/b2cc4439901c19bdab9c59e5496b245261a8715b))
+* **evidence:** record the consumer-install node26-py3.15 record for THE-4174 ([03224f6](https://github.com/theory-cloud/AppTheory/commit/03224f6c0e76e7d2aaf0dc344a3480db225c157b))
+* **evidence:** record the consumer-install node26-py3.15 record for THE-4174 ([021b4e4](https://github.com/theory-cloud/AppTheory/commit/021b4e41378417d8e0f613bd580346e229aba7a7))
+* **evidence:** record the deterministic-builds default record for THE-4174 ([cbb1731](https://github.com/theory-cloud/AppTheory/commit/cbb1731adfce2d8d559343aee0d304b797eec0dc))
+* **evidence:** record the deterministic-builds default record for THE-4174 ([73aa7cf](https://github.com/theory-cloud/AppTheory/commit/73aa7cf6560cb82f5a6b23f29ef4ceaaafb79d1f))
+* **evidence:** record the examples-local default record for THE-4174 ([417b47d](https://github.com/theory-cloud/AppTheory/commit/417b47d769172d796126600fc1b922fa655a1622))
+* **evidence:** record the examples-local default record for THE-4174 ([b6871c8](https://github.com/theory-cloud/AppTheory/commit/b6871c89a9d4f675b4009ddc4a177e6cdf4e8be8))
+* **evidence:** record the go gate record for THE-4174 ([fe8fee6](https://github.com/theory-cloud/AppTheory/commit/fe8fee65e2861497b8e4dd785cb1c0d283df1238))
+* **evidence:** record the rubric default record for THE-4174 ([acb33df](https://github.com/theory-cloud/AppTheory/commit/acb33dfccf6603d24839a13330090792b3fd3ae4))
+* **evidence:** record the rubric default record for THE-4174 ([cfbcf1a](https://github.com/theory-cloud/AppTheory/commit/cfbcf1a4c3b3e1ba320d2c8844b7c859ee7881bf))
+* **evidence:** record the security-refresh default record for THE-4174 ([ac835b6](https://github.com/theory-cloud/AppTheory/commit/ac835b6729c92d7a3cbf9116c66c763e1dc6ccd8))
+* **evidence:** record the unit gate record for THE-4174 ([f95cdb4](https://github.com/theory-cloud/AppTheory/commit/f95cdb4c5129df580795f524b4a1bd993900abd5))
+* **release:** back-merge AppTheory 7.12.1 into staging ([06119f5](https://github.com/theory-cloud/AppTheory/commit/06119f56d917846c9bd5b33efef6a1800395345d))
+* **release:** promote microvm prune settle fix to premain for RC ([1d89e8c](https://github.com/theory-cloud/AppTheory/commit/1d89e8ce2badc666378a8bbd2bf1db79eddefa2e))
+
 ## [7.12.1](https://github.com/theory-cloud/AppTheory/compare/v7.12.0...v7.12.1) (2026-12-23)
 
 
