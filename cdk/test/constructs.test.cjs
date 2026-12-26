@@ -6879,6 +6879,79 @@ test("AppTheoryMicrovmImage wires always-on version pruning", () => {
   );
 });
 
+test("AppTheoryMicrovmImage prune settle deadline sits strictly inside every timeout that bounds it", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "TestStack");
+  const connector = importedMicrovmConnector(stack);
+
+  new apptheory.AppTheoryMicrovmImage(stack, "Image", microvmImageProps(connector));
+
+  const template = assertions.Template.fromStack(stack).toJSON();
+  const resources = template.Resources;
+
+  const imageEntry = Object.entries(resources).find(([, r]) => r.Type === "AWS::Lambda::MicrovmImage");
+  assert.ok(imageEntry, "Should synthesize one Lambda MicroVM image");
+  const pruneLogicalId = (imageEntry[1].DependsOn ?? []).find(
+    (id) => resources[id] && resources[id].Type === "AWS::CloudFormation::CustomResource",
+  );
+  assert.ok(pruneLogicalId, "image DependsOn must reference the prune custom resource");
+  const pruneResource = resources[pruneLogicalId];
+
+  const handlerEntry = Object.entries(resources).find(
+    ([, r]) => r.Type === "AWS::Lambda::Function" && r.Properties.Handler === "index.handler",
+  );
+  assert.ok(handlerEntry, "prune handler function must exist");
+  const handlerResource = handlerEntry[1];
+
+  // The settle deadline is read out of the inline handler source this template
+  // actually deploys, so editing the handler's constant moves the number this
+  // ordering check compares against the timeout the same template renders. The
+  // deadline is the encoded 4 minutes the handler's own message quotes.
+  const deployedHandlerSource = renderedString(handlerResource.Properties.Code.ZipFile);
+  const settleDeadlineMatch = /IMAGE_SETTLE_DEADLINE_MS\s*=\s*(\d+)\s*;/.exec(deployedHandlerSource);
+  assert.ok(settleDeadlineMatch, "deployed prune handler must declare IMAGE_SETTLE_DEADLINE_MS");
+  const settleDeadlineMs = Number(settleDeadlineMatch[1]);
+
+  // The wait has to finish inside the Lambda that performs it; a deadline at or
+  // past the function timeout turns every slow settle into a hard Lambda
+  // timeout instead of the handler's own bounded, diagnosable failure.
+  const handlerTimeoutMs = Number(handlerResource.Properties.Timeout) * 1000;
+  assert.ok(
+    settleDeadlineMs < handlerTimeoutMs,
+    `settle deadline ${settleDeadlineMs}ms must be strictly less than the prune handler's Lambda timeout ${handlerTimeoutMs}ms`,
+  );
+
+  // Above the handler, the provider framework's synchronous on-event function
+  // outlasts the handler it invokes, and the custom resource keeps
+  // CloudFormation's default 3600s service timeout, so that default is the
+  // binding outer ceiling CloudFormation enforces on UpdateMicrovmImage.
+  assert.equal(
+    pruneResource.Properties.ServiceTimeout,
+    undefined,
+    "the custom resource keeps CloudFormation's default service timeout",
+  );
+  const customResourceTimeoutMs = 3600 * 1000;
+  assert.ok(
+    handlerTimeoutMs < customResourceTimeoutMs,
+    `prune handler timeout ${handlerTimeoutMs}ms must be strictly less than the custom resource service timeout ${customResourceTimeoutMs}ms`,
+  );
+  const frameworkFunctions = Object.entries(resources).filter(
+    ([, r]) => r.Type === "AWS::Lambda::Function" && String(r.Properties.Handler || "").startsWith("framework."),
+  );
+  assert.ok(frameworkFunctions.length > 0, "provider framework functions must exist");
+  for (const [frameworkLogicalId, fn] of frameworkFunctions) {
+    const frameworkTimeoutMs = Number(fn.Properties.Timeout) * 1000;
+    assert.ok(
+      handlerTimeoutMs < frameworkTimeoutMs,
+      `prune handler timeout ${handlerTimeoutMs}ms must be strictly less than ${frameworkLogicalId}'s ${frameworkTimeoutMs}ms`,
+    );
+    assert.ok(
+      frameworkTimeoutMs <= customResourceTimeoutMs,
+      `${frameworkLogicalId}'s ${frameworkTimeoutMs}ms must fit inside the custom resource service timeout ${customResourceTimeoutMs}ms`,
+    );
+  }
+});
+
 test("AppTheoryMicrovmImage fails closed on invalid props", () => {
   const app = new cdk.App();
 

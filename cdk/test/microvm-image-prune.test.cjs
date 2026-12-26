@@ -19,12 +19,16 @@
 // `sleepImpl` records each interval and advances that clock.
 //
 // The SigV4 golden values asserted below (canonical request + signature) were
-// derived by running the real pinned `lambdamicrovms` v1.0.0 client and signer
-// (aws-sdk-go-v2 v1.43.5) with a recording transport and LogSigning at the same
-// fixed timestamp; they are hardcoded so the test cannot share the handler's
-// canonicalization assumption. The SDK signer re-escapes the already-escaped
-// wire path for the canonical URI (`escapePath(uriPath, false)`), so the wire
-// path stays single-encoded while the canonical URI is double-encoded.
+// originally derived by running the real `lambdamicrovms` v1.0.0 client and
+// signer (aws-sdk-go-v2 v1.43.5) with a recording transport and LogSigning at
+// the same fixed timestamp, and were independently re-verified byte-identical
+// under this repository's currently pinned `lambdamicrovms` v1.15.2 and
+// aws-sdk-go-v2 v1.51.1 `SignHTTP` (go.mod pins; the List signature goldened
+// below is reproduced character for character). They are hardcoded so the test
+// cannot share the handler's canonicalization assumption. The SDK signer
+// re-escapes the already-escaped wire path for the canonical URI
+// (`escapePath(uriPath, false)`), so the wire path stays single-encoded while
+// the canonical URI is double-encoded.
 "use strict";
 
 const assert = require("node:assert/strict");
@@ -522,13 +526,15 @@ test("request shape: SigV4 canonical URI is double-encoded (pinned to the real S
       sessionToken: ENV.AWS_SESSION_TOKEN,
     },
   });
-  // Golden canonical request and signature emitted by the REAL
-  // lambdamicrovms v1.0.0 signer (aws-sdk-go-v2 v1.43.5, smithy
-  // httpbinding.EscapePath(uriPath, false)) with LogSigning at the same
-  // fixed timestamp. The SDK re-escapes the already-escaped wire path for
-  // the canonical URI: the single-encoded wire path `arn%3A...%3A...`
-  // signs as the double-encoded `arn%253A...%253A...`. These values are
-  // hardcoded so the test cannot share the implementation's assumption.
+  // Golden canonical request and signature emitted by the REAL SDK signer
+  // (smithy httpbinding.EscapePath(uriPath, false)) with LogSigning at the
+  // same fixed timestamp: originally captured from lambdamicrovms v1.0.0 /
+  // aws-sdk-go-v2 v1.43.5 and independently re-verified byte-identical under
+  // the pinned lambdamicrovms v1.15.2 / aws-sdk-go-v2 v1.51.1 SignHTTP. The
+  // SDK re-escapes the already-escaped wire path for the canonical URI: the
+  // single-encoded wire path `arn%3A...%3A...` signs as the double-encoded
+  // `arn%253A...%253A...`. These values are hardcoded so the test cannot share
+  // the implementation's assumption.
   const goldenCanonicalRequest = [
     "GET",
     "/2025-09-09/microvm-images/arn%253Aaws%253Alambda%253Aus-east-1%253A123456789012%253Amicrovm-image%253Aapptheory-microvm-image/versions",
