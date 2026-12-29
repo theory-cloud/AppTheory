@@ -31,9 +31,9 @@
     "@types/node": "26.6.12",
     "aws-cdk-lib": "2.279.0",
     "constructs": "10.8.1",
-    "jsii": "7.1.1",
-    "jsii-pacmak": "1.144.0",
-    "jsii-rosetta": "7.1.1",
+    "jsii": "7.1.2",
+    "jsii-pacmak": "1.145.0",
+    "jsii-rosetta": "7.1.2",
     "typescript": "7.1.2"
   },
   "overrides": {
