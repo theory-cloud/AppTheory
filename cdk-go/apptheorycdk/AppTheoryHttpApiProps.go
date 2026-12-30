@@ -62,9 +62,14 @@ type AppTheoryHttpApiProps struct {
 	// Default: undefined.
 	//
 	NamingContext AppTheoryNamingContext `field:"optional" json:"namingContext" yaml:"namingContext"`
-	// Explicit, semantically identified routes added alongside the construct's greedy `ANY /` and `ANY /{proxy+}` routes.
+	// Explicit, semantically identified routes.
 	//
-	// With `greedyRoutes: false` these are the only routes the API emits, so
+	// With `greedyRoutes: true` (the
+	// default) they are added alongside the construct's greedy `ANY /` and
+	// `ANY /{proxy+}` routes; with `greedyRoutes: false` they are the only routes
+	// the API emits.
+	//
+	// A `greedyRoutes: false` API with no `routes` emits no route at all, so
 	// every path the runtime serves must be declared here.
 	//
 	// Use this where a stricter per-path gateway posture (for example

@@ -15538,7 +15538,7 @@
       "initializer": {
         "locationInModule": {
           "filename": "lib/http-api.ts",
-          "line": 417
+          "line": 443
         },
         "parameters": [
           {
@@ -15564,7 +15564,7 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 411
+        "line": 437
       },
       "name": "AppTheoryHttpApi",
       "properties": [
@@ -15572,7 +15572,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 412
+            "line": 438
           },
           "name": "api",
           "type": {
@@ -15583,7 +15583,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 413
+            "line": 439
           },
           "name": "stage",
           "type": {
@@ -15594,7 +15594,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 414
+            "line": 440
           },
           "name": "accessLogGroup",
           "optional": true,
@@ -15606,7 +15606,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 415
+            "line": 441
           },
           "name": "domain",
           "optional": true,
@@ -15944,7 +15944,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 259
+        "line": 283
       },
       "name": "AppTheoryHttpApiProps",
       "properties": [
@@ -15953,7 +15953,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 260
+            "line": 284
           },
           "name": "handler",
           "type": {
@@ -15965,7 +15965,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 261
+            "line": 285
           },
           "name": "apiName",
           "optional": true,
@@ -15983,7 +15983,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 302
+            "line": 326
           },
           "name": "cors",
           "optional": true,
@@ -16010,7 +16010,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 390
+            "line": 416
           },
           "name": "domain",
           "optional": true,
@@ -16028,7 +16028,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 327
+            "line": 351
           },
           "name": "greedyRoutes",
           "optional": true,
@@ -16046,7 +16046,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 282
+            "line": 306
           },
           "name": "logicalName",
           "optional": true,
@@ -16064,7 +16064,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 274
+            "line": 298
           },
           "name": "namingContext",
           "optional": true,
@@ -16076,13 +16076,13 @@
           "abstract": true,
           "docs": {
             "default": "undefined",
-            "remarks": "With `greedyRoutes: false` these are the only routes the API emits, so\nevery path the runtime serves must be declared here.\n\nUse this where a stricter per-path gateway posture (for example\n`AppTheoryHttpApiRouteAuthorizer.IAM`) must win over the greedy routes: a\nfull method+path match outranks the greedy route by API Gateway precedence,\nand a wrong-method request on such a path is denied by the runtime with the\nfail-closed 404/405 envelope.\n\nEach entry's `authorizer` is `AppTheoryHttpApiRouteAuthorizer.IAM`,\n`.NONE` (the default), or `.CUSTOM` — the last rendered as\n`AuthorizationType: CUSTOM` from the entry's `customAuthorizer`, which is\nhow a `REQUEST` (Lambda) authorizer fronting a cookie- or bearer-\nauthenticated browser surface is declared.\n\nRoute construct ids are derived from the method and path, so inserting,\nremoving, or reordering an entry never renames an unrelated route.\n\nA declared `OPTIONS` route coexists with, and can be shadowed by, the\nAPI-level CORS configuration `cors` installs. `buildCorsPreflight` includes\n`OPTIONS` in its default `allowMethods`, and while `OPTIONS` is in that\nlist API Gateway answers matching preflight requests itself before the\nroute integration runs, so a declared `OPTIONS` route on the same path is\nnever reached. Setting `cors.allowMethods` without `OPTIONS` removes gateway\npreflight handling entirely; a declared `OPTIONS` route is then the only\nthing that answers a preflight request, and it is subject to that route's\nown authorizer. Declare the methods you need in `cors.allowMethods` rather\nthan depending on a declared `OPTIONS` route.",
-            "summary": "Explicit, semantically identified routes added alongside the construct's greedy `ANY /` and `ANY /{proxy+}` routes."
+            "remarks": "With `greedyRoutes: true` (the\ndefault) they are added alongside the construct's greedy `ANY /` and\n`ANY /{proxy+}` routes; with `greedyRoutes: false` they are the only routes\nthe API emits.\n\nA `greedyRoutes: false` API with no `routes` emits no route at all, so\nevery path the runtime serves must be declared here.\n\nUse this where a stricter per-path gateway posture (for example\n`AppTheoryHttpApiRouteAuthorizer.IAM`) must win over the greedy routes: a\nfull method+path match outranks the greedy route by API Gateway precedence,\nand a wrong-method request on such a path is denied by the runtime with the\nfail-closed 404/405 envelope.\n\nEach entry's `authorizer` is `AppTheoryHttpApiRouteAuthorizer.IAM`,\n`.NONE` (the default), or `.CUSTOM` — the last rendered as\n`AuthorizationType: CUSTOM` from the entry's `customAuthorizer`, which is\nhow a `REQUEST` (Lambda) authorizer fronting a cookie- or bearer-\nauthenticated browser surface is declared.\n\nRoute construct ids are derived from the method and path, so inserting,\nremoving, or reordering an entry never renames an unrelated route.\n\nA declared `OPTIONS` route coexists with, and can be shadowed by, the\nAPI-level CORS configuration `cors` installs. `buildCorsPreflight` includes\n`OPTIONS` in its default `allowMethods`, and while `OPTIONS` is in that\nlist API Gateway answers matching preflight requests itself before the\nroute integration runs, so a declared `OPTIONS` route on the same path is\nnever reached. Setting `cors.allowMethods` without `OPTIONS` removes gateway\npreflight handling entirely; a declared `OPTIONS` route is then the only\nthing that answers a preflight request, and it is subject to that route's\nown authorizer. Declare the methods you need in `cors.allowMethods` rather\nthan depending on a declared `OPTIONS` route.",
+            "summary": "Explicit, semantically identified routes."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 363
+            "line": 389
           },
           "name": "routes",
           "optional": true,
@@ -16105,7 +16105,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 377
+            "line": 403
           },
           "name": "routeSettings",
           "optional": true,
@@ -16128,7 +16128,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 296
+            "line": 320
           },
           "name": "scopePermissionToRoute",
           "optional": true,
@@ -16145,7 +16145,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 396
+            "line": 422
           },
           "name": "stage",
           "optional": true,
@@ -16165,7 +16165,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 408
+            "line": 434
           },
           "name": "waf",
           "optional": true,
@@ -16212,7 +16212,7 @@
         },
         {
           "docs": {
-            "remarks": "Requires `customAuthorizer` on the same route entry: this posture never\nfalls back to `NONE`, and a `CUSTOM` route without an authorizer reference\nfails synthesis.",
+            "remarks": "Requires `customAuthorizer` on the same route entry: this posture never\nfalls back to `NONE`, and a `CUSTOM` route without an authorizer reference\nfails synthesis. The supplied reference is bound and its bind result\nverified as well — it must bind as `authorizationType: CUSTOM` with a\nnon-empty `authorizerId`, or synthesis fails with a named error instead of\nemitting a route whose `AuthorizationType` came out `NONE`, `AWS_IAM` or\n`JWT`.",
             "summary": "A `REQUEST` (Lambda) API Gateway authorizer on the route, rendered as `AuthorizationType: CUSTOM` from the route's `customAuthorizer`."
           },
           "name": "CUSTOM"
@@ -16225,14 +16225,14 @@
       "assembly": "@theory-cloud/apptheory-cdk",
       "datatype": true,
       "docs": {
-        "remarks": "API Gateway precedence gives a full method+path match priority over the\ngreedy routes, so a more specific route with a stricter authorizer (for\nexample `AWS_IAM`) wins for its own path. A wrong-method request on such a\npath falls through to the runtime's fail-closed 404/405 when the runtime does\nnot declare it.",
-        "summary": "One explicit, semantically identified route added alongside the construct's greedy `ANY /` and `ANY /{proxy+}` routes."
+        "remarks": "With `greedyRoutes: true` (the\ndefault on `AppTheoryHttpApiProps`) routes are added alongside the construct's\ngreedy `ANY /` and `ANY /{proxy+}` routes; with `greedyRoutes: false` they are\nthe only routes the API emits.\n\nAPI Gateway precedence gives a full method+path match priority over the\ngreedy routes, so a more specific route with a stricter authorizer (for\nexample `AWS_IAM`) wins for its own path. A wrong-method request on such a\npath falls through to the runtime's fail-closed 404/405 when the runtime does\nnot declare it.",
+        "summary": "One explicit, semantically identified route."
       },
       "fqn": "@theory-cloud/apptheory-cdk.AppTheoryHttpApiRouteOptions",
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 208
+        "line": 214
       },
       "name": "AppTheoryHttpApiRouteOptions",
       "properties": [
@@ -16244,7 +16244,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 212
+            "line": 218
           },
           "name": "methods",
           "type": {
@@ -16265,7 +16265,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 210
+            "line": 216
           },
           "name": "path",
           "type": {
@@ -16282,7 +16282,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 224
+            "line": 230
           },
           "name": "authorizer",
           "optional": true,
@@ -16294,13 +16294,13 @@
           "abstract": true,
           "docs": {
             "default": "undefined",
-            "remarks": "Required when `authorizer` is `AppTheoryHttpApiRouteAuthorizer.CUSTOM`, and\nthe only way to declare a `CUSTOM` route. Use it for a `REQUEST` (Lambda)\nauthorizer in front of a caller surface API Gateway cannot authenticate\nitself — a browser session cookie or a bearer header, say — where `IAM`\nwould reject the caller and a `JWT` authorizer cannot read a cookie. The\nconstruct binds the reference to this route and renders its authorizer id,\nso `AWS::ApiGatewayV2::Route` carries `AuthorizationType: CUSTOM` and the\n`AuthorizerId` of that authorizer.\n\nSupply an `aws-apigatewayv2` authorizer *reference* — an\n`IHttpRouteAuthorizer` such as `HttpLambdaAuthorizer`, or an import from\n`HttpAuthorizer.fromHttpAuthorizerAttributes` — not the authorizer Lambda\nfunction and not a `CfnAuthorizer` resource. A value that is not an\n`IHttpRouteAuthorizer` fails synthesis.\n\nSupplying this while `authorizer` is omitted, `NONE` or `IAM` fails\nsynthesis: a supplied authorizer is never silently ignored.",
+            "remarks": "Required when `authorizer` is `AppTheoryHttpApiRouteAuthorizer.CUSTOM`, and\nthe only way to declare a `CUSTOM` route. Use it for a `REQUEST` (Lambda)\nauthorizer in front of a caller surface API Gateway cannot authenticate\nitself — a browser session cookie or a bearer header, say — where `IAM`\nwould reject the caller and a `JWT` authorizer cannot read a cookie. The\nconstruct binds the reference to this route and renders its authorizer id,\nso `AWS::ApiGatewayV2::Route` carries `AuthorizationType: CUSTOM` and the\n`AuthorizerId` of that authorizer.\n\nSupply an `aws-apigatewayv2` authorizer *reference* — an\n`IHttpRouteAuthorizer` — not the authorizer Lambda function and not a\n`CfnAuthorizer` resource. A value that is not an `IHttpRouteAuthorizer`\nfails synthesis.\n\nThe primary shape is a stack-local `HttpLambdaAuthorizer`\n(`aws-apigatewayv2-authorizers`), which builds the\n`AWS::ApiGatewayV2::Authorizer` and its invoke permission in the stack,\nbinds as `CUSTOM`, and carries the `REQUEST` type, payload 2.0, simple\nresponses and the cache TTL the caller configures. The other shape is a\nreference imported from `HttpAuthorizer.fromHttpAuthorizerAttributes`,\nwhose `authorizerType` attribute must be the gateway-level `\"CUSTOM\"` —\nnot the CloudFormation `\"REQUEST\"`, which CDK refuses when binding the\nroute and which this construct refuses as well.\n\nThe construct does not take the reference's word for the posture. It binds\nthe reference to this route once and requires the bind result to be\n`authorizationType: CUSTOM` with a non-empty `authorizerId`. A reference\nthat binds as `NONE`, `AWS_IAM` or `JWT` — a `HttpNoneAuthorizer`, a\n`HttpIamAuthorizer`, or an import whose `authorizerType` is `\"NONE\"` or\n`\"JWT\"` — or that binds with no authorizer id, fails synthesis with a named\nerror naming the route key. Nothing here falls back to `NONE` and nothing\ncoerces the posture.\n\nSupplying this while `authorizer` is omitted, `NONE` or `IAM` fails\nsynthesis: a supplied authorizer is never silently ignored.",
             "summary": "The API Gateway HTTP API authorizer bound to this route."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 248
+            "line": 272
           },
           "name": "customAuthorizer",
           "optional": true,
@@ -16321,7 +16321,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 252
+        "line": 276
       },
       "name": "AppTheoryHttpApiRouteThrottling",
       "properties": [
@@ -16334,7 +16334,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 256
+            "line": 280
           },
           "name": "burstLimit",
           "optional": true,
@@ -16351,7 +16351,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 254
+            "line": 278
           },
           "name": "rateLimit",
           "optional": true,
@@ -37492,5 +37492,5 @@
     }
   },
   "version": "7.13.0",
-  "fingerprint": "vEtJ4EHXv30eCIOITlXE6h/aXoEfaEbzKF195E6qAPo="
+  "fingerprint": "AiLLCeUbTi/Kqo2Y8Xw99BuwnYM1Imv3gxMqwMN4jEI="
 }
