@@ -157,13 +157,19 @@ export declare enum AppTheoryHttpApiRouteAuthorizer {
      *
      * Requires `customAuthorizer` on the same route entry: this posture never
      * falls back to `NONE`, and a `CUSTOM` route without an authorizer reference
-     * fails synthesis.
+     * fails synthesis. The supplied reference is bound and its bind result
+     * verified as well — it must bind as `authorizationType: CUSTOM` with a
+     * non-empty `authorizerId`, or synthesis fails with a named error instead of
+     * emitting a route whose `AuthorizationType` came out `NONE`, `AWS_IAM` or
+     * `JWT`.
      */
     CUSTOM = "custom"
 }
 /**
- * One explicit, semantically identified route added alongside the construct's
- * greedy `ANY /` and `ANY /{proxy+}` routes.
+ * One explicit, semantically identified route. With `greedyRoutes: true` (the
+ * default on `AppTheoryHttpApiProps`) routes are added alongside the construct's
+ * greedy `ANY /` and `ANY /{proxy+}` routes; with `greedyRoutes: false` they are
+ * the only routes the API emits.
  *
  * API Gateway precedence gives a full method+path match priority over the
  * greedy routes, so a more specific route with a stricter authorizer (for
@@ -201,10 +207,28 @@ export interface AppTheoryHttpApiRouteOptions {
      * `AuthorizerId` of that authorizer.
      *
      * Supply an `aws-apigatewayv2` authorizer *reference* — an
-     * `IHttpRouteAuthorizer` such as `HttpLambdaAuthorizer`, or an import from
-     * `HttpAuthorizer.fromHttpAuthorizerAttributes` — not the authorizer Lambda
-     * function and not a `CfnAuthorizer` resource. A value that is not an
-     * `IHttpRouteAuthorizer` fails synthesis.
+     * `IHttpRouteAuthorizer` — not the authorizer Lambda function and not a
+     * `CfnAuthorizer` resource. A value that is not an `IHttpRouteAuthorizer`
+     * fails synthesis.
+     *
+     * The primary shape is a stack-local `HttpLambdaAuthorizer`
+     * (`aws-apigatewayv2-authorizers`), which builds the
+     * `AWS::ApiGatewayV2::Authorizer` and its invoke permission in the stack,
+     * binds as `CUSTOM`, and carries the `REQUEST` type, payload 2.0, simple
+     * responses and the cache TTL the caller configures. The other shape is a
+     * reference imported from `HttpAuthorizer.fromHttpAuthorizerAttributes`,
+     * whose `authorizerType` attribute must be the gateway-level `"CUSTOM"` —
+     * not the CloudFormation `"REQUEST"`, which CDK refuses when binding the
+     * route and which this construct refuses as well.
+     *
+     * The construct does not take the reference's word for the posture. It binds
+     * the reference to this route once and requires the bind result to be
+     * `authorizationType: CUSTOM` with a non-empty `authorizerId`. A reference
+     * that binds as `NONE`, `AWS_IAM` or `JWT` — a `HttpNoneAuthorizer`, a
+     * `HttpIamAuthorizer`, or an import whose `authorizerType` is `"NONE"` or
+     * `"JWT"` — or that binds with no authorizer id, fails synthesis with a named
+     * error naming the route key. Nothing here falls back to `NONE` and nothing
+     * coerces the posture.
      *
      * Supplying this while `authorizer` is omitted, `NONE` or `IAM` fails
      * synthesis: a supplied authorizer is never silently ignored.
@@ -285,10 +309,12 @@ export interface AppTheoryHttpApiProps {
      */
     readonly greedyRoutes?: boolean;
     /**
-     * Explicit, semantically identified routes added alongside the construct's
-     * greedy `ANY /` and `ANY /{proxy+}` routes.
+     * Explicit, semantically identified routes. With `greedyRoutes: true` (the
+     * default) they are added alongside the construct's greedy `ANY /` and
+     * `ANY /{proxy+}` routes; with `greedyRoutes: false` they are the only routes
+     * the API emits.
      *
-     * With `greedyRoutes: false` these are the only routes the API emits, so
+     * A `greedyRoutes: false` API with no `routes` emits no route at all, so
      * every path the runtime serves must be declared here.
      *
      * Use this where a stricter per-path gateway posture (for example

@@ -9,6 +9,7 @@ const acm = require("aws-cdk-lib/aws-certificatemanager");
 const apigw = require("aws-cdk-lib/aws-apigateway");
 const apigwv2 = require("aws-cdk-lib/aws-apigatewayv2");
 const apigwv2Authorizers = require("aws-cdk-lib/aws-apigatewayv2-authorizers");
+const apigwv2Integrations = require("aws-cdk-lib/aws-apigatewayv2-integrations");
 const codebuild = require("aws-cdk-lib/aws-codebuild");
 const cloudfront = require("aws-cdk-lib/aws-cloudfront");
 const dynamodb = require("aws-cdk-lib/aws-dynamodb");
@@ -1139,6 +1140,45 @@ function synthHttpApiCustomAuthorizer(build) {
   return assertions.Template.fromStack(stack).toJSON();
 }
 
+/**
+ * The same CUSTOM-authorizer stack, synthesized end to end.
+ *
+ * A refusal test asserts on this callback, so construct wiring and
+ * `app.synth()` both run inside it. CDK binds a route authorizer in the
+ * `HttpRoute` constructor, which is where the CUSTOM bind guard fires today;
+ * synthesizing as well means a test cannot pass just because the bind moved to
+ * synthesis time in some future aws-cdk-lib.
+ */
+function synthHttpApiCustomAuthorizerEndToEnd(build) {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "HttpApiCustomAuthorizer");
+  const fn = httpApiHandlerFn(stack);
+  new apptheory.AppTheoryHttpApi(stack, "HttpApi", {
+    handler: fn,
+    apiName: "apptheory-test",
+    ...build(stack),
+  });
+  return app.synth().getStackByName("HttpApiCustomAuthorizer").template;
+}
+
+/** API Gateway invoke permissions granted on one Lambda, judged from the template. */
+function invokePermissionsFor(template, functionLogicalId) {
+  return Object.values(template.Resources ?? {}).filter(
+    (resource) =>
+      resource.Type === "AWS::Lambda::Permission" &&
+      JSON.stringify(resource.Properties?.FunctionName) ===
+        JSON.stringify({ "Fn::GetAtt": [functionLogicalId, "Arn"] }),
+  );
+}
+
+function httpApiAuthorizerFunction(stack, id) {
+  return new lambda.Function(stack, id, {
+    runtime: lambda.Runtime.NODEJS_24_X,
+    handler: "index.handler",
+    code: lambda.Code.fromInline("exports.handler = async () => ({ isAuthorized: true });"),
+  });
+}
+
 test("AppTheoryHttpApi renders a CUSTOM request authorizer on an explicit route", () => {
   const template = synthHttpApiCustomAuthorizer((stack) => ({
     greedyRoutes: false,
@@ -1364,6 +1404,266 @@ test("AppTheoryHttpApi refuses a CUSTOM route posture it cannot honor", () => {
       item.name,
     );
   }
+});
+
+test("AppTheoryHttpApi refuses a CUSTOM customAuthorizer that binds as another authorization type", () => {
+  const customRoute = (customAuthorizer) => () => ({
+    greedyRoutes: false,
+    routes: [
+      {
+        path: "/v1/portal/session",
+        methods: ["GET"],
+        authorizer: apptheory.AppTheoryHttpApiRouteAuthorizer.CUSTOM,
+        customAuthorizer,
+      },
+    ],
+  });
+  const imported = (stack, id, attrs) =>
+    apigwv2.HttpAuthorizer.fromHttpAuthorizerAttributes(stack, id, attrs);
+  const cases = [
+    {
+      name: "CUSTOM with a HttpNoneAuthorizer",
+      build: () => customRoute(new apigwv2.HttpNoneAuthorizer())(),
+      error: /routes entry "GET \/v1\/portal\/session" sets authorizer AppTheoryHttpApiRouteAuthorizer\.CUSTOM but customAuthorizer bound as "NONE"; expected CUSTOM/,
+    },
+    {
+      name: "CUSTOM with a HttpIamAuthorizer",
+      build: () => customRoute(new apigwv2Authorizers.HttpIamAuthorizer())(),
+      error: /routes entry "GET \/v1\/portal\/session" sets authorizer AppTheoryHttpApiRouteAuthorizer\.CUSTOM but customAuthorizer bound as "AWS_IAM"; expected CUSTOM/,
+    },
+    {
+      name: "CUSTOM with an imported NONE authorizer that carries an authorizer id",
+      build: (stack) =>
+        customRoute(
+          imported(stack, "NoneAuthorizer", { authorizerId: "abc123", authorizerType: "NONE" }),
+        )(),
+      error: /routes entry "GET \/v1\/portal\/session" sets authorizer AppTheoryHttpApiRouteAuthorizer\.CUSTOM but customAuthorizer bound as "NONE"; expected CUSTOM/,
+    },
+    {
+      name: "CUSTOM with an imported JWT authorizer",
+      build: (stack) =>
+        customRoute(
+          imported(stack, "JwtAuthorizer", { authorizerId: "jwt123", authorizerType: "JWT" }),
+        )(),
+      error: /routes entry "GET \/v1\/portal\/session" sets authorizer AppTheoryHttpApiRouteAuthorizer\.CUSTOM but customAuthorizer bound as "JWT"; expected CUSTOM/,
+    },
+    {
+      // The CloudFormation-level spelling: CDK's own route bind rejects it, and
+      // the guard must reject it first with the named error, not let CDK's
+      // generic ValidationError be the only thing standing in the way.
+      name: "CUSTOM with an imported authorizer typed as the CloudFormation REQUEST",
+      build: (stack) =>
+        customRoute(
+          imported(stack, "RequestAuthorizer", { authorizerId: "req123", authorizerType: "REQUEST" }),
+        )(),
+      error: /routes entry "GET \/v1\/portal\/session" sets authorizer AppTheoryHttpApiRouteAuthorizer\.CUSTOM but customAuthorizer bound as "REQUEST"; expected CUSTOM/,
+    },
+  ];
+  for (const item of cases) {
+    assert.throws(
+      () => synthHttpApiCustomAuthorizerEndToEnd(item.build),
+      item.error,
+      item.name,
+    );
+  }
+});
+
+test("AppTheoryHttpApi refuses a CUSTOM customAuthorizer that binds without an authorizer id", () => {
+  const cases = [
+    {
+      name: "bind result with no authorizerId at all",
+      config: { authorizationType: "CUSTOM" },
+      error: /routes entry "GET \/v1\/portal\/session" sets authorizer AppTheoryHttpApiRouteAuthorizer\.CUSTOM but customAuthorizer bound without an authorizerId \(got undefined\); expected the id of an existing API Gateway authorizer/,
+    },
+    {
+      name: "bind result with an empty authorizerId",
+      config: { authorizationType: "CUSTOM", authorizerId: "" },
+      error: /routes entry "GET \/v1\/portal\/session" sets authorizer AppTheoryHttpApiRouteAuthorizer\.CUSTOM but customAuthorizer bound without an authorizerId \(got string\)/,
+    },
+    {
+      name: "bind result with a whitespace-only authorizerId",
+      config: { authorizationType: "CUSTOM", authorizerId: "   " },
+      error: /routes entry "GET \/v1\/portal\/session" sets authorizer AppTheoryHttpApiRouteAuthorizer\.CUSTOM but customAuthorizer bound without an authorizerId \(got string\)/,
+    },
+    {
+      name: "bind result with a non-string authorizerId",
+      config: { authorizationType: "CUSTOM", authorizerId: 42 },
+      error: /routes entry "GET \/v1\/portal\/session" sets authorizer AppTheoryHttpApiRouteAuthorizer\.CUSTOM but customAuthorizer bound without an authorizerId \(got number\)/,
+    },
+  ];
+  for (const item of cases) {
+    const customAuthorizer = { bind: () => item.config };
+    assert.throws(
+      () =>
+        synthHttpApiCustomAuthorizerEndToEnd(() => ({
+          greedyRoutes: false,
+          routes: [
+            {
+              path: "/v1/portal/session",
+              methods: ["GET"],
+              authorizer: apptheory.AppTheoryHttpApiRouteAuthorizer.CUSTOM,
+              customAuthorizer,
+            },
+          ],
+        })),
+      item.error,
+      item.name,
+    );
+  }
+});
+
+test("AppTheoryHttpApi binds a CUSTOM customAuthorizer once and forwards CDK's bind options unchanged", () => {
+  const bindCalls = [];
+  const customAuthorizer = {
+    bind(options) {
+      bindCalls.push(options);
+      return { authorizationType: "CUSTOM", authorizerId: "abc123" };
+    },
+  };
+  const template = synthHttpApiCustomAuthorizerEndToEnd(() => ({
+    greedyRoutes: false,
+    routes: [
+      {
+        path: "/v1/portal/session",
+        methods: ["GET"],
+        authorizer: apptheory.AppTheoryHttpApiRouteAuthorizer.CUSTOM,
+        customAuthorizer,
+      },
+    ],
+  }));
+
+  assert.equal(bindCalls.length, 1, "the wrapped authorizer must be bound exactly once per route");
+  const [options] = bindCalls;
+  assert.equal(
+    options.route.path,
+    "/v1/portal/session",
+    "the bind options object must reach the wrapped authorizer unchanged",
+  );
+  assert.equal(options.route.method, "GET");
+  assert.equal(
+    options.scope,
+    options.route.httpApi,
+    "the bind scope is the API construct CDK chose, passed through untouched",
+  );
+  assert.equal(
+    options.scope.node.id,
+    "Api",
+    "CDK binds an HttpRoute authorizer with the httpApi construct as the scope",
+  );
+
+  const [route] = resourcesOfType(template, "AWS::ApiGatewayV2::Route");
+  assert.equal(route.Properties.AuthorizationType, "CUSTOM");
+  assert.equal(
+    route.Properties.AuthorizerId,
+    "abc123",
+    "the verified bind result is what the route renders",
+  );
+});
+
+test("AppTheoryHttpApi CUSTOM + HttpLambdaAuthorizer keeps its authorizer resource and one invoke permission", () => {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "HttpApiCustomAuthorizerBinding");
+  const fn = httpApiHandlerFn(stack);
+  const authorizerFn = httpApiAuthorizerFunction(stack, "AuthorizerFn");
+  const authorizer = new apigwv2Authorizers.HttpLambdaAuthorizer("PortalSessionAuthorizer", authorizerFn, {
+    authorizerName: "portal-session",
+    identitySource: ["$request.header.Authorization", "$request.header.Cookie"],
+    responseTypes: [apigwv2Authorizers.HttpLambdaResponseType.SIMPLE],
+    resultsCacheTtl: cdk.Duration.seconds(0),
+  });
+  new apptheory.AppTheoryHttpApi(stack, "HttpApi", {
+    handler: fn,
+    apiName: "apptheory-test",
+    greedyRoutes: false,
+    routes: [
+      {
+        path: "/v1/portal/session",
+        methods: ["GET"],
+        authorizer: apptheory.AppTheoryHttpApiRouteAuthorizer.CUSTOM,
+        customAuthorizer: authorizer,
+      },
+    ],
+  });
+  const template = app.synth().getStackByName("HttpApiCustomAuthorizerBinding").template;
+
+  const [route] = resourcesOfType(template, "AWS::ApiGatewayV2::Route");
+  assert.equal(route.Properties.RouteKey, "GET /v1/portal/session");
+  assert.equal(route.Properties.AuthorizationType, "CUSTOM");
+
+  const authorizerLogicalIds = Object.entries(template.Resources)
+    .filter(([, resource]) => resource.Type === "AWS::ApiGatewayV2::Authorizer")
+    .map(([logicalId]) => logicalId);
+  assert.equal(authorizerLogicalIds.length, 1, "the bind guard must not clone or re-create the authorizer");
+  assert.deepEqual(
+    route.Properties.AuthorizerId,
+    { Ref: authorizerLogicalIds[0] },
+    "the route must reference the authorizer the caller's construct created",
+  );
+
+  const rendered = template.Resources[authorizerLogicalIds[0]].Properties;
+  assert.equal(rendered.AuthorizerType, "REQUEST");
+  assert.equal(rendered.AuthorizerPayloadFormatVersion, "2.0");
+  assert.equal(rendered.EnableSimpleResponses, true);
+  assert.equal(
+    rendered.AuthorizerResultTtlInSeconds,
+    0,
+    "resultsCacheTtl must survive the CUSTOM bind guard unaltered",
+  );
+
+  const authorizerFnLogicalId = stack.getLogicalId(authorizerFn.node.defaultChild);
+  const authorizerPermissions = invokePermissionsFor(template, authorizerFnLogicalId);
+  assert.equal(
+    authorizerPermissions.length,
+    1,
+    "the authorizer Lambda gets exactly one API Gateway invoke permission, not a duplicate",
+  );
+  assert.equal(authorizerPermissions[0].Properties.Principal, "apigateway.amazonaws.com");
+  assert.match(
+    renderedString(authorizerPermissions[0].Properties.SourceArn),
+    /\/authorizers\//,
+    "the permission is scoped to the authorizer, not to the API",
+  );
+
+  // The baseline this must equal: the same authorizer bound straight to a raw
+  // aws-apigatewayv2 route, with no AppTheory in the path.
+  const baselineApp = new cdk.App();
+  const baselineStack = new cdk.Stack(baselineApp, "RawHttpRouteAuthorizerBaseline");
+  const baselineHandlerFn = httpApiHandlerFn(baselineStack);
+  const baselineAuthorizerFn = httpApiAuthorizerFunction(baselineStack, "AuthorizerFn");
+  const baselineAuthorizer = new apigwv2Authorizers.HttpLambdaAuthorizer(
+    "PortalSessionAuthorizer",
+    baselineAuthorizerFn,
+    {
+      authorizerName: "portal-session",
+      identitySource: ["$request.header.Authorization", "$request.header.Cookie"],
+      responseTypes: [apigwv2Authorizers.HttpLambdaResponseType.SIMPLE],
+      resultsCacheTtl: cdk.Duration.seconds(0),
+    },
+  );
+  new apigwv2.HttpRoute(baselineStack, "RawRoute", {
+    httpApi: new apigwv2.HttpApi(baselineStack, "Api"),
+    routeKey: apigwv2.HttpRouteKey.with("/v1/portal/session", apigwv2.HttpMethod.GET),
+    integration: new apigwv2Integrations.HttpLambdaIntegration("RawIntegration", baselineHandlerFn, {
+      payloadFormatVersion: apigwv2.PayloadFormatVersion.VERSION_2_0,
+    }),
+    authorizer: baselineAuthorizer,
+  });
+  const baselineTemplate = baselineApp.synth().getStackByName("RawHttpRouteAuthorizerBaseline").template;
+
+  const baselinePermissions = invokePermissionsFor(
+    baselineTemplate,
+    baselineStack.getLogicalId(baselineAuthorizerFn.node.defaultChild),
+  );
+  assert.equal(
+    baselinePermissions.length,
+    1,
+    "the raw CDK baseline grants exactly one authorizer invoke permission",
+  );
+  assert.deepEqual(
+    Object.values(template.Resources).filter((resource) => resource.Type === "AWS::Lambda::Permission").length,
+    Object.values(baselineTemplate.Resources).filter((resource) => resource.Type === "AWS::Lambda::Permission").length,
+    "the CUSTOM bind guard must add no Lambda::Permission of its own",
+  );
 });
 
 test("AppTheoryHttpApi default template stays byte-identical once CUSTOM exists", () => {
