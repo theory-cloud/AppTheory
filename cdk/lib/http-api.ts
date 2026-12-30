@@ -251,10 +251,15 @@ export interface AppTheoryHttpApiRouteOptions {
    * `AWS::ApiGatewayV2::Authorizer` and its invoke permission in the stack,
    * binds as `CUSTOM`, and carries the `REQUEST` type, payload 2.0, simple
    * responses and the cache TTL the caller configures. The other shape is a
-   * reference imported from `HttpAuthorizer.fromHttpAuthorizerAttributes`,
-   * whose `authorizerType` attribute must be the gateway-level `"CUSTOM"` —
-   * not the CloudFormation `"REQUEST"`, which CDK refuses when binding the
-   * route and which this construct refuses as well.
+   * reference imported from `aws-apigatewayv2`'s
+   * `HttpAuthorizer.fromHttpAuthorizerAttributes`, whose `authorizerType`
+   * attribute must be the gateway-level `"CUSTOM"` — not the CloudFormation
+   * `"REQUEST"`, which CDK's `HttpRoute` refuses when binding the route and
+   * which this construct refuses as well. Prefer one of those two shapes — a
+   * `HttpLambdaAuthorizer`, or an `aws-apigatewayv2`
+   * `HttpAuthorizer.fromHttpAuthorizerAttributes` import given
+   * `authorizerType: "CUSTOM"` — because they are the shapes whose `bind`
+   * emits `CUSTOM`.
    *
    * The construct does not take the reference's word for the posture. It binds
    * the reference to this route once and requires the bind result to be
