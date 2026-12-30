@@ -143,10 +143,15 @@ all three are retired - standard maintenance, not a new exception grant: `brace-
 2026-10-03), `minimatch < 11.0.1` (`GHSA-g3hv-75wg-m249`, retired 2026-11-21), and `GHSA-3924-r96c-gp9w` on the bundled
 `minimatch` (E6, `cdk-bundled-minimatch-ghsa-3924`, retired 2026-12-13). The CDK npm-audit and GovTheory OSV gates
 still verify the exact bundled graph, now as a positive assertion (`minimatch 11.0.12`, never below the `11.0.10`
-advisory floor, and `brace-expansion 5.1.4`), and accept two reviewed, self-expiring exceptions: the `braces 3.0.3`
+advisory floor, and `brace-expansion 5.1.4`), and accept three reviewed, self-expiring exceptions: the `braces 3.0.3`
 dev chain reached only through the `jsii-pacmak` / `jsii-rosetta` / `fast-glob` / `micromatch` toolchain
-(operator-ruled 2026-10-04) and the 2026-11-17 dev-only picomatch chain (E5, one record per lockfile class). Both
-carry a hard `recheck_by` deadline (2027-01-12; renewed 2026-11-01 from 2026-11-02, 2026-12-07 from 2026-12-01, and
+(operator-ruled 2026-10-04), the 2026-11-17 dev-only picomatch chain (E5, one record per lockfile class), and -
+under the 2026-12-30 SEC-2 bundled minimatch Option A ruling - `GHSA-p9q2-3w37-w9wr` on that same bundled
+`minimatch 11.0.12` path (E7, `cdk-bundled-minimatch-p9q2`, one record covering all 27 `AWS_CDK_LOCKFILES`
+lockfiles, `recheck_by` 2027-01-06, removal when the pinned `aws-cdk-lib` bundles `minimatch >= 11.0.25` or no longer
+bundles it at that path; the newest published `aws-cdk-lib` 2.280.1 still bundles `11.0.22`, and a bundled copy
+cannot be resolved from a lockfile - a NEW exception, not a renewal of the retired E6 one, and it does not touch
+`GHSA-3924-r96c-gp9w`). E2 and E5 carry a hard `recheck_by` deadline (2027-01-12; renewed 2026-11-01 from 2026-11-02, 2026-12-07 from 2026-12-01, and
 2026-12-13 from 2026-12-14 because the registry still published no patched `braces` - latest `3.0.3`, published
 2024-05-21 - and no picomatch above the advisory's last affected `4.0.7`, published 2026-08-24) and a removal
 condition (see `gov-infra/planning/apptheory-10of10-rubric.md` SEC-2). E6's occurrence is gone rather than excused:
@@ -163,8 +168,9 @@ proved npm never rewrites bundled dependency contents, so the pin was inert and 
 manifests. Any vulnerable bundle, AWS CDK, minimatch, brace-expansion, package-path, or finding drift fails closed.
 
 The TypeScript lint graph carries one active `overrides` block; its only dependency-audit exception is E5 picomatch.
-`ts/package.json` pins `minimatch` to the patched `11.0.10` with a single flat override, and `eslint-plugin-import-x`
-declares `^9.0.9 || ^10.2.6 || ^11.0.12`; the flat override, not those ranges, is what puts every consumer
+`ts/package.json` pins `minimatch` to the patched `11.0.25` (moved from `11.0.10` on 2026-12-30 - the fixed version for
+`GHSA-p9q2-3w37-w9wr`, which covers `>= 11.0.0 < 11.0.25` - still one flat override, and still no exception) and
+`eslint-plugin-import-x` declares `^9.0.9 || ^10.2.6 || ^11.0.12`; the flat override, not those ranges, is what puts every consumer
 (`eslint`, `@eslint/config-array`, `@typescript-eslint/typescript-estree`, `eslint-plugin-import-x`,
 `eslint-plugin-unicorn`) on the single hoisted `node_modules/minimatch` node.
 The 2026-11-17 refresh moved the override from `11.0.1` to `11.0.9` because `eslint` 10.15.0 raised its own

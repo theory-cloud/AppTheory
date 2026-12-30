@@ -20,20 +20,31 @@ Notes:
 - `SEC-3` (supply-chain) may materialize Node dependencies with scripts disabled and scan `node_modules` lifecycle hooks,
   plus lightweight scans of `go.mod` and Python dependency files. Use the allowlist only with justification:
   `gov-infra/planning/apptheory-supply-chain-allowlist.txt`.
-- `SEC-2` carries three reviewed exception records across its two checkers, all self-expiring with a hard
-  `recheck_by 2027-01-12` and an automatic removal probe. `scripts/check-visible-aws-cdk-finding.mjs` holds E2
+- `SEC-2` carries four reviewed exception records across its two checkers (three distinct exceptions: E5 is carried
+  as one record per lockfile class), all self-expiring with a hard `recheck_by` and an automatic removal probe.
+  `scripts/check-visible-aws-cdk-finding.mjs` holds E2
   `jsii-toolchain-braces` (`braces@3.0.3` reached only through the `jsii-pacmak` dev-toolchain chain in `cdk/`,
-  registry-backed probe, renewed 2026-12-13 because the npm registry still publishes no patched `braces`) and E5
+  registry-backed probe, renewed 2026-12-13 because the npm registry still publishes no patched `braces`), E5
   `cdk-dev-picomatch` (`picomatch@2.3.2` for `GHSA-fc5q-39xc-vjpf` in the `cdk/` jsii build chain, lockfile-local
-  probe, operator-ruled 2026-11-17 because npm publishes no patched picomatch, renewed 2026-12-13).
+  probe, operator-ruled 2026-11-17 because npm publishes no patched picomatch, renewed 2026-12-13), and E7
+  `cdk-bundled-minimatch-p9q2` (`minimatch@11.0.12` bundled inside the pinned `aws-cdk-lib` 2.279.0, only for
+  `GHSA-p9q2-3w37-w9wr` / `CVE-2026-162207`, on the 27 `AWS_CDK_LOCKFILES` lockfiles, lockfile-local probe,
+  operator-ruled 2026-12-30 as "SEC-2 bundled minimatch Option A", **expires 2027-01-06**, removal condition "the
+  pinned `aws-cdk-lib` bundles `minimatch >= 11.0.25` or no longer bundles minimatch at that path" - the bundle cannot
+  be resolved from a lockfile, and the newest published `aws-cdk-lib` 2.280.1 still bundles `11.0.22`).
   `scripts/check-visible-ts-brace-finding.mjs` holds E5 `ts-dev-picomatch` (`picomatch@4.0.7` in the `ts/` lint chain,
-  registry-backed probe, renewed 2026-12-13) and no other record. The two bundled `minimatch` exceptions are both
-  retired: E3 on 2026-11-21 when the then-pinned 2.278.0 bundle met its removal condition at `11.0.9`, and E6
+  registry-backed probe, renewed 2026-12-13) and no other record. The two earlier bundled `minimatch` exceptions are
+  both retired and excuse nothing: E3 on 2026-11-21 when the then-pinned 2.278.0 bundle met its removal condition at
+  `11.0.9`, and E6
   (`cdk-bundled-minimatch-ghsa-3924`, `GHSA-3924-r96c-gp9w`) on 2026-12-13 when the pin moved to `aws-cdk-lib` 2.279.0,
-  whose tarball bundles the fixed `minimatch 11.0.12` and `brace-expansion 5.1.4`. The CDK checker asserts that fixed
-  bundle positively, so an affected bundle, an unexpected `brace-expansion`, a second `minimatch` instance, or any
-  node-path drift fails closed. Everything else still fails closed, and the exceptions, their operator rulings, and
-  their exact scope are recorded in `gov-infra/planning/apptheory-10of10-rubric.md` SEC-2.
+  whose tarball bundles the fixed `minimatch 11.0.12` and `brace-expansion 5.1.4`. E7 is a NEW exception under the
+  2026-12-30 ruling for a different advisory on that same bundled copy - not a renewal of E6, and it does not touch
+  `GHSA-3924-r96c-gp9w`; the findings stay printed in the SEC-2 evidence, no bare suppression id or npm audit config
+  override exists, and the GitHub Dependabot alerts stay open and undismissed. The CDK checker asserts that fixed
+  bundle positively, so an affected bundle (a bundled `11.0.9` or `11.0.24`), an unexpected `brace-expansion`, a
+  second or non-bundled `minimatch` instance, or any node-path drift fails closed. Everything else still fails closed,
+  and the exceptions, their operator rulings, and their exact scope are recorded in
+  `gov-infra/planning/apptheory-10of10-rubric.md` SEC-2.
 - The former `ts/` brace-expansion and dev-only minimatch exceptions stay retired. The 2026-11-06 adoption of
   `eslint-plugin-import-x` 4.18.0 (whose minimatch range accepts `>= 11.0.1`) removed E4
   (`ts-dev-import-x-minimatch`): `ts/package.json` overrides `minimatch` to `11.0.10` for every consumer, including
