@@ -267,8 +267,36 @@ export interface AppTheoryHttpApiProps {
   readonly cors?: boolean | AppTheoryHttpApiCorsOptions;
 
   /**
+   * Whether the construct emits the two greedy catch-all routes `ANY /` and
+   * `ANY /{proxy+}`.
+   *
+   * `true` (the default) emits exactly the routes this construct has always
+   * emitted, so a stack that does not set the prop synthesizes byte-identically.
+   *
+   * `false` emits no greedy route at all: the API carries only the explicit
+   * `routes` entries. Use it where a security baseline refuses an unauthenticated
+   * greedy catch-all — declare every path the runtime serves in `routes`, each
+   * with its own gateway authorizer. A `false` API with no `routes` emits no
+   * route and answers every request with the gateway's own fail-closed 404.
+   *
+   * This prop governs only the two routes `AppTheoryHttpApi` itself emits.
+   * `AppTheoryMcpServer` builds and owns its own `HttpApi` and its own route
+   * inventory (`AppTheoryMcpRouteModel`), so it is composed next to this
+   * construct rather than through it and is unaffected by this prop.
+   *
+   * `routeSettings` is validated against the route keys the construct emits in
+   * the mode it runs in, so a key for a greedy route is refused when this prop
+   * is `false`.
+   * @default true
+   */
+  readonly greedyRoutes?: boolean;
+
+  /**
    * Explicit, semantically identified routes added alongside the construct's
    * greedy `ANY /` and `ANY /{proxy+}` routes.
+   *
+   * With `greedyRoutes: false` these are the only routes the API emits, so
+   * every path the runtime serves must be declared here.
    *
    * Use this where a stricter per-path gateway posture (for example
    * `AppTheoryHttpApiRouteAuthorizer.IAM`) must win over the greedy routes: a
@@ -299,9 +327,10 @@ export interface AppTheoryHttpApiProps {
    *
    * Every key is validated at synthesis time against the route keys this
    * construct emits — the greedy `ANY /` and `ANY /{proxy+}` routes plus one
-   * `<METHOD> <path>` key per `routes` entry. A key that matches no emitted
-   * route fails synthesis with a named error listing the emitted keys, rather
-   * than being silently ignored by API Gateway.
+   * `<METHOD> <path>` key per `routes` entry, and with `greedyRoutes: false`
+   * only those `routes` entries. A key that matches no emitted route fails
+   * synthesis with a named error listing the emitted keys, rather than being
+   * silently ignored by API Gateway.
    * @default undefined
    */
   readonly routeSettings?: { [routeKey: string]: AppTheoryHttpApiRouteThrottling };
@@ -400,25 +429,30 @@ export class AppTheoryHttpApi extends Construct {
     // Every route key this construct emits, in API Gateway `METHOD path` form.
     // `routeSettings` is validated against this set so a typo is a named
     // synthesis error instead of silently ignored stage configuration.
-    const emittedRouteKeys = new Set(["ANY /", "ANY /{proxy+}"]);
+    const emittedRouteKeys = new Set<string>();
 
-    this.api.addRoutes({
-      path: "/",
-      methods: [apigwv2.HttpMethod.ANY],
-      integration: new apigwv2Integrations.HttpLambdaIntegration("Root", props.handler, {
-        payloadFormatVersion: apigwv2.PayloadFormatVersion.VERSION_2_0,
-        scopePermissionToRoute: props.scopePermissionToRoute ?? true,
-      }),
-    });
+    if (resolveGreedyRoutes(props.greedyRoutes)) {
+      emittedRouteKeys.add("ANY /");
+      emittedRouteKeys.add("ANY /{proxy+}");
 
-    this.api.addRoutes({
-      path: "/{proxy+}",
-      methods: [apigwv2.HttpMethod.ANY],
-      integration: new apigwv2Integrations.HttpLambdaIntegration("Proxy", props.handler, {
-        payloadFormatVersion: apigwv2.PayloadFormatVersion.VERSION_2_0,
-        scopePermissionToRoute: props.scopePermissionToRoute ?? true,
-      }),
-    });
+      this.api.addRoutes({
+        path: "/",
+        methods: [apigwv2.HttpMethod.ANY],
+        integration: new apigwv2Integrations.HttpLambdaIntegration("Root", props.handler, {
+          payloadFormatVersion: apigwv2.PayloadFormatVersion.VERSION_2_0,
+          scopePermissionToRoute: props.scopePermissionToRoute ?? true,
+        }),
+      });
+
+      this.api.addRoutes({
+        path: "/{proxy+}",
+        methods: [apigwv2.HttpMethod.ANY],
+        integration: new apigwv2Integrations.HttpLambdaIntegration("Proxy", props.handler, {
+          payloadFormatVersion: apigwv2.PayloadFormatVersion.VERSION_2_0,
+          scopePermissionToRoute: props.scopePermissionToRoute ?? true,
+        }),
+      });
+    }
 
     const explicitRoutes = props.routes ?? [];
     if (explicitRoutes.length > 0) {
@@ -574,6 +608,22 @@ function normalizeExplicitRoutePath(value: string): string {
   return routePath;
 }
 
+/**
+ * Resolve the greedy-route posture. `undefined` keeps today's emission
+ * (byte-identical), while a value that is not a boolean fails synthesis instead
+ * of being read for truthiness — a string `"false"` would otherwise emit the
+ * greedy routes the caller meant to remove.
+ */
+function resolveGreedyRoutes(value?: boolean): boolean {
+  if (value === undefined) {
+    return true;
+  }
+  if (typeof value !== "boolean") {
+    throw new Error(`AppTheoryHttpApi: greedyRoutes must be a boolean (got ${JSON.stringify(value)})`);
+  }
+  return value;
+}
+
 function explicitRouteAuthorizer(posture?: AppTheoryHttpApiRouteAuthorizer): apigwv2.IHttpRouteAuthorizer {
   if (posture === undefined) {
     return new apigwv2.HttpNoneAuthorizer();
@@ -597,10 +647,11 @@ function configureRouteSettings(
 ): void {
   const cfnStage = stage.node.defaultChild as apigwv2.CfnStage;
   const mapped: { [routeKey: string]: { [property: string]: number } } = {};
+  const emittedKeys = [...emittedRouteKeys].sort().map((key) => JSON.stringify(key)).join(", ");
   for (const [routeKey, value] of Object.entries(settings)) {
     if (!emittedRouteKeys.has(routeKey)) {
       throw new Error(
-        `AppTheoryHttpApi: routeSettings[${JSON.stringify(routeKey)}] does not match any route this construct emits (emitted: ${[...emittedRouteKeys].sort().map((key) => JSON.stringify(key)).join(", ")})`,
+        `AppTheoryHttpApi: routeSettings[${JSON.stringify(routeKey)}] does not match any route this construct emits (emitted: ${emittedKeys === "" ? "none" : emittedKeys})`,
       );
     }
     const rateLimit = value.rateLimit;

@@ -976,6 +976,132 @@ test("AppTheoryHttpApi accepts routeSettings for an emitted explicit route key",
   });
 });
 
+function synthHttpApiGreedy(props) {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "HttpApiGreedy");
+  const fn = new lambda.Function(stack, "Fn", {
+    runtime: lambda.Runtime.NODEJS_24_X,
+    handler: "index.handler",
+    code: lambda.Code.fromInline("exports.handler = async () => ({ statusCode: 200, body: 'ok' });"),
+  });
+  new apptheory.AppTheoryHttpApi(stack, "HttpApi", { handler: fn, apiName: "apptheory-test", ...props });
+  return assertions.Template.fromStack(stack).toJSON();
+}
+
+function httpApiRouteKeys(template) {
+  return resourcesOfType(template, "AWS::ApiGatewayV2::Route")
+    .map((route) => `${route.Properties.RouteKey}|${route.Properties.AuthorizationType ?? "NONE"}`)
+    .sort();
+}
+
+test("AppTheoryHttpApi greedyRoutes defaults to today's two greedy routes and true is byte-identical", () => {
+  const omitted = synthHttpApiGreedy({});
+  const explicitTrue = synthHttpApiGreedy({ greedyRoutes: true });
+
+  assert.deepEqual(httpApiRouteKeys(omitted), ["ANY /{proxy+}|NONE", "ANY /|NONE"]);
+  assert.deepEqual(httpApiRouteKeys(explicitTrue), ["ANY /{proxy+}|NONE", "ANY /|NONE"]);
+  assert.deepEqual(
+    stableJson(explicitTrue),
+    stableJson(omitted),
+    "greedyRoutes: true must synthesize exactly as omitting the prop does",
+  );
+});
+
+test("AppTheoryHttpApi greedyRoutes false emits no greedy route at all", () => {
+  const template = synthHttpApiGreedy({ greedyRoutes: false });
+
+  assert.deepEqual(
+    resourcesOfType(template, "AWS::ApiGatewayV2::Route"),
+    [],
+    "greedyRoutes: false must emit no ANY / and no greedy proxy route",
+  );
+  assert.deepEqual(
+    resourcesOfType(template, "AWS::ApiGatewayV2::Authorizer"),
+    [],
+    "greedyRoutes: false must not synthesize an authorizer",
+  );
+  assert.equal(
+    resourcesOfType(template, "AWS::ApiGatewayV2::Api").length,
+    1,
+    "the API itself is still emitted",
+  );
+});
+
+test("AppTheoryHttpApi greedyRoutes false keeps declared routes, their authorizers, and their route settings", () => {
+  const template = synthHttpApiGreedy({
+    greedyRoutes: false,
+    routes: [
+      { path: "/v1/internal/knowledge-reconcile", methods: ["POST"], authorizer: apptheory.AppTheoryHttpApiRouteAuthorizer.IAM },
+      { path: "/v1/public/ping", methods: ["GET", "HEAD"] },
+    ],
+    stage: { accessLogging: true },
+    routeSettings: {
+      "POST /v1/internal/knowledge-reconcile": { rateLimit: 20, burstLimit: 40 },
+      "GET /v1/public/ping": { rateLimit: 5 },
+    },
+  });
+
+  assert.deepEqual(httpApiRouteKeys(template), [
+    "GET /v1/public/ping|NONE",
+    "HEAD /v1/public/ping|NONE",
+    "POST /v1/internal/knowledge-reconcile|AWS_IAM",
+  ]);
+  assert.ok(
+    !httpApiRouteKeys(template).some((key) => key.startsWith("ANY /")),
+    "no greedy route may survive greedyRoutes: false",
+  );
+  const [cfnStage] = resourcesOfType(template, "AWS::ApiGatewayV2::Stage");
+  assert.deepEqual(cfnStage.Properties.RouteSettings, {
+    "GET /v1/public/ping": { ThrottlingRateLimit: 5 },
+    "POST /v1/internal/knowledge-reconcile": { ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 },
+  });
+  assert.deepEqual(
+    resourcesOfType(template, "AWS::ApiGatewayV2::Authorizer"),
+    [],
+    "an IAM route authorization must not synthesize an authorizer resource",
+  );
+});
+
+test("AppTheoryHttpApi refuses greedy-route configuration it does not emit", () => {
+  const cases = [
+    {
+      name: "route settings for a greedy route the mode does not emit",
+      props: {
+        greedyRoutes: false,
+        routes: [{ path: "/v1/ping", methods: ["GET"] }],
+        routeSettings: { "ANY /{proxy+}": { rateLimit: 5 } },
+      },
+      error: /routeSettings\["ANY \/\{proxy\+}"\] does not match any route this construct emits \(emitted: "GET \/v1\/ping"\)/,
+    },
+    {
+      name: "route settings for the root greedy route with no routes emitted at all",
+      props: { greedyRoutes: false, routeSettings: { "ANY /": { rateLimit: 5 } } },
+      error: /routeSettings\["ANY \/"\] does not match any route this construct emits \(emitted: none\)/,
+    },
+    {
+      name: "unknown route key still refused when greedyRoutes is false",
+      props: {
+        greedyRoutes: false,
+        routes: [{ path: "/v1/ping", methods: ["GET"] }],
+        routeSettings: { "POST /nope": { rateLimit: 5 } },
+      },
+      error: /routeSettings\["POST \/nope"\] does not match any route this construct emits/,
+    },
+    {
+      name: "greedyRoutes that is not a boolean",
+      props: { greedyRoutes: "false" },
+      error: /greedyRoutes must be a boolean \(got "false"\)/,
+    },
+  ];
+  for (const item of cases) {
+    assert.throws(
+      () => synthHttpApiGreedy(item.props),
+      item.error,
+      item.name,
+    );
+  }
+});
+
 test("AppTheoryHttpApi refuses invalid explicit-route and stage configuration", () => {
   const fnFor = (stack) => new lambda.Function(stack, "Fn", {
     runtime: lambda.Runtime.NODEJS_24_X,
