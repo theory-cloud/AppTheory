@@ -196,7 +196,7 @@ const E5 = {
       name: "@typescript-eslint/parser",
       path: "node_modules/@typescript-eslint/parser",
       via: "@typescript-eslint/typescript-estree",
-      range: "8.76.0",
+      range: "8.79.0",
     },
   ],
   // The chain root must be a devDependency of the ts package, never a runtime
@@ -501,6 +501,16 @@ const expectation = {
   // GHSA-p9q2-3w37-w9wr fix) together with the two leaf nodes and leaf ranges
   // that 11.0.25 declares. That is the whole point of the flat override: the
   // consumers did not have to move for the patched node to reach them.
+  //
+  // The same 2026-12-30 sweep folded Dependabot #1492's ts-runtime group and
+  // moved two recorded parents: @typescript-eslint/eslint-plugin and
+  // @typescript-eslint/parser 8.76.0 -> 8.79.0 (the caret ranges resolved to
+  // 8.79.0, which moves @typescript-eslint/typescript-estree to 8.79.0, the
+  // version the parser declares exactly) and eslint-plugin-import-x
+  // 4.20.3 -> 4.20.4. Both keep the ranges they shipped before (`^11.0.1`,
+  // `^9.0.9 || ^10.2.6 || ^11.0.12`), so only the recorded versions move, and
+  // the E5 chain's parser -> typescript-estree edge moves 8.76.0 -> 8.79.0
+  // with them. No exception was added, widened or renewed.
   minimatchParents: [
     {
       dependencyRange: "^11.0.5",
@@ -510,7 +520,7 @@ const expectation = {
     {
       dependencyRange: "^11.0.1",
       path: "node_modules/@typescript-eslint/typescript-estree",
-      version: "8.76.0",
+      version: "8.79.0",
     },
     {
       dependencyRange: "^11.0.5",
@@ -520,7 +530,7 @@ const expectation = {
     {
       dependencyRange: "^9.0.9 || ^10.2.6 || ^11.0.12",
       path: "node_modules/eslint-plugin-import-x",
-      version: "4.20.3",
+      version: "4.20.4",
     },
     {
       dependencyRange: "^11.0.8",
@@ -760,12 +770,12 @@ function runSelfTest() {
     "node_modules/@isaacs/nonrecursive-glob-match": { version: "1.1.14", dev: true },
     "node_modules/@eslint/config-array": { version: "0.23.7", dependencies: { minimatch: "^11.0.5" } },
     "node_modules/@typescript-eslint/typescript-estree": {
-      version: "8.76.0",
+      version: "8.79.0",
       dependencies: { minimatch: "^11.0.1" },
     },
     "node_modules/eslint": { version: "10.17.0", dependencies: { minimatch: "^11.0.5" } },
     "node_modules/eslint-plugin-import-x": {
-      version: "4.20.3",
+      version: "4.20.4",
       dependencies: { minimatch: "^9.0.9 || ^10.2.6 || ^11.0.12" },
     },
     "node_modules/eslint-plugin-unicorn": {
@@ -938,14 +948,14 @@ function runSelfTest() {
       peerDependenciesMeta: { picomatch: { optional: true } },
     },
     "node_modules/@typescript-eslint/typescript-estree": {
-      version: "8.76.0",
+      version: "8.79.0",
       dev: true,
       dependencies: { tinyglobby: "^0.2.15" },
     },
     "node_modules/@typescript-eslint/parser": {
-      version: "8.76.0",
+      version: "8.79.0",
       dev: true,
-      dependencies: { "@typescript-eslint/typescript-estree": "8.76.0" },
+      dependencies: { "@typescript-eslint/typescript-estree": "8.79.0" },
     },
   });
 
