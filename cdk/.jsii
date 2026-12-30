@@ -15538,7 +15538,7 @@
       "initializer": {
         "locationInModule": {
           "filename": "lib/http-api.ts",
-          "line": 443
+          "line": 448
         },
         "parameters": [
           {
@@ -15564,7 +15564,7 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 437
+        "line": 442
       },
       "name": "AppTheoryHttpApi",
       "properties": [
@@ -15572,7 +15572,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 438
+            "line": 443
           },
           "name": "api",
           "type": {
@@ -15583,7 +15583,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 439
+            "line": 444
           },
           "name": "stage",
           "type": {
@@ -15594,7 +15594,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 440
+            "line": 445
           },
           "name": "accessLogGroup",
           "optional": true,
@@ -15606,7 +15606,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 441
+            "line": 446
           },
           "name": "domain",
           "optional": true,
@@ -15944,7 +15944,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 283
+        "line": 288
       },
       "name": "AppTheoryHttpApiProps",
       "properties": [
@@ -15953,7 +15953,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 284
+            "line": 289
           },
           "name": "handler",
           "type": {
@@ -15965,7 +15965,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 285
+            "line": 290
           },
           "name": "apiName",
           "optional": true,
@@ -15983,7 +15983,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 326
+            "line": 331
           },
           "name": "cors",
           "optional": true,
@@ -16010,7 +16010,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 416
+            "line": 421
           },
           "name": "domain",
           "optional": true,
@@ -16028,7 +16028,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 351
+            "line": 356
           },
           "name": "greedyRoutes",
           "optional": true,
@@ -16046,7 +16046,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 306
+            "line": 311
           },
           "name": "logicalName",
           "optional": true,
@@ -16064,7 +16064,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 298
+            "line": 303
           },
           "name": "namingContext",
           "optional": true,
@@ -16082,7 +16082,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 389
+            "line": 394
           },
           "name": "routes",
           "optional": true,
@@ -16105,7 +16105,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 403
+            "line": 408
           },
           "name": "routeSettings",
           "optional": true,
@@ -16128,7 +16128,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 320
+            "line": 325
           },
           "name": "scopePermissionToRoute",
           "optional": true,
@@ -16145,7 +16145,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 422
+            "line": 427
           },
           "name": "stage",
           "optional": true,
@@ -16165,7 +16165,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 434
+            "line": 439
           },
           "name": "waf",
           "optional": true,
@@ -16294,13 +16294,13 @@
           "abstract": true,
           "docs": {
             "default": "undefined",
-            "remarks": "Required when `authorizer` is `AppTheoryHttpApiRouteAuthorizer.CUSTOM`, and\nthe only way to declare a `CUSTOM` route. Use it for a `REQUEST` (Lambda)\nauthorizer in front of a caller surface API Gateway cannot authenticate\nitself — a browser session cookie or a bearer header, say — where `IAM`\nwould reject the caller and a `JWT` authorizer cannot read a cookie. The\nconstruct binds the reference to this route and renders its authorizer id,\nso `AWS::ApiGatewayV2::Route` carries `AuthorizationType: CUSTOM` and the\n`AuthorizerId` of that authorizer.\n\nSupply an `aws-apigatewayv2` authorizer *reference* — an\n`IHttpRouteAuthorizer` — not the authorizer Lambda function and not a\n`CfnAuthorizer` resource. A value that is not an `IHttpRouteAuthorizer`\nfails synthesis.\n\nThe primary shape is a stack-local `HttpLambdaAuthorizer`\n(`aws-apigatewayv2-authorizers`), which builds the\n`AWS::ApiGatewayV2::Authorizer` and its invoke permission in the stack,\nbinds as `CUSTOM`, and carries the `REQUEST` type, payload 2.0, simple\nresponses and the cache TTL the caller configures. The other shape is a\nreference imported from `HttpAuthorizer.fromHttpAuthorizerAttributes`,\nwhose `authorizerType` attribute must be the gateway-level `\"CUSTOM\"` —\nnot the CloudFormation `\"REQUEST\"`, which CDK refuses when binding the\nroute and which this construct refuses as well.\n\nThe construct does not take the reference's word for the posture. It binds\nthe reference to this route once and requires the bind result to be\n`authorizationType: CUSTOM` with a non-empty `authorizerId`. A reference\nthat binds as `NONE`, `AWS_IAM` or `JWT` — a `HttpNoneAuthorizer`, a\n`HttpIamAuthorizer`, or an import whose `authorizerType` is `\"NONE\"` or\n`\"JWT\"` — or that binds with no authorizer id, fails synthesis with a named\nerror naming the route key. Nothing here falls back to `NONE` and nothing\ncoerces the posture.\n\nSupplying this while `authorizer` is omitted, `NONE` or `IAM` fails\nsynthesis: a supplied authorizer is never silently ignored.",
+            "remarks": "Required when `authorizer` is `AppTheoryHttpApiRouteAuthorizer.CUSTOM`, and\nthe only way to declare a `CUSTOM` route. Use it for a `REQUEST` (Lambda)\nauthorizer in front of a caller surface API Gateway cannot authenticate\nitself — a browser session cookie or a bearer header, say — where `IAM`\nwould reject the caller and a `JWT` authorizer cannot read a cookie. The\nconstruct binds the reference to this route and renders its authorizer id,\nso `AWS::ApiGatewayV2::Route` carries `AuthorizationType: CUSTOM` and the\n`AuthorizerId` of that authorizer.\n\nSupply an `aws-apigatewayv2` authorizer *reference* — an\n`IHttpRouteAuthorizer` — not the authorizer Lambda function and not a\n`CfnAuthorizer` resource. A value that is not an `IHttpRouteAuthorizer`\nfails synthesis.\n\nThe primary shape is a stack-local `HttpLambdaAuthorizer`\n(`aws-apigatewayv2-authorizers`), which builds the\n`AWS::ApiGatewayV2::Authorizer` and its invoke permission in the stack,\nbinds as `CUSTOM`, and carries the `REQUEST` type, payload 2.0, simple\nresponses and the cache TTL the caller configures. The other shape is a\nreference imported from `aws-apigatewayv2`'s\n`HttpAuthorizer.fromHttpAuthorizerAttributes`, whose `authorizerType`\nattribute must be the gateway-level `\"CUSTOM\"` — not the CloudFormation\n`\"REQUEST\"`, which CDK's `HttpRoute` refuses when binding the route and\nwhich this construct refuses as well. Prefer one of those two shapes — a\n`HttpLambdaAuthorizer`, or an `aws-apigatewayv2`\n`HttpAuthorizer.fromHttpAuthorizerAttributes` import given\n`authorizerType: \"CUSTOM\"` — because they are the shapes whose `bind`\nemits `CUSTOM`.\n\nThe construct does not take the reference's word for the posture. It binds\nthe reference to this route once and requires the bind result to be\n`authorizationType: CUSTOM` with a non-empty `authorizerId`. A reference\nthat binds as `NONE`, `AWS_IAM` or `JWT` — a `HttpNoneAuthorizer`, a\n`HttpIamAuthorizer`, or an import whose `authorizerType` is `\"NONE\"` or\n`\"JWT\"` — or that binds with no authorizer id, fails synthesis with a named\nerror naming the route key. Nothing here falls back to `NONE` and nothing\ncoerces the posture.\n\nSupplying this while `authorizer` is omitted, `NONE` or `IAM` fails\nsynthesis: a supplied authorizer is never silently ignored.",
             "summary": "The API Gateway HTTP API authorizer bound to this route."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 272
+            "line": 277
           },
           "name": "customAuthorizer",
           "optional": true,
@@ -16321,7 +16321,7 @@
       "kind": "interface",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 276
+        "line": 281
       },
       "name": "AppTheoryHttpApiRouteThrottling",
       "properties": [
@@ -16334,7 +16334,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 280
+            "line": 285
           },
           "name": "burstLimit",
           "optional": true,
@@ -16351,7 +16351,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 278
+            "line": 283
           },
           "name": "rateLimit",
           "optional": true,
@@ -37492,5 +37492,5 @@
     }
   },
   "version": "7.13.0",
-  "fingerprint": "AiLLCeUbTi/Kqo2Y8Xw99BuwnYM1Imv3gxMqwMN4jEI="
+  "fingerprint": "LiJVCsgDMaYlOT8hmC5j/OQ0FGGvzSsBTPeoWYHI3Zc="
 }
