@@ -73,19 +73,23 @@ Enforcement rule (anti-drift):
 
 **10/10 definition:** SEC-1 through SEC-4 pass.
 
-### SEC-2 dependency-audit exceptions: two live operator-ruled exceptions
+### SEC-2 dependency-audit exceptions: three live operator-ruled exceptions
 
-SEC-2 grants **no dependency-audit exceptions** beyond the two live ones below (E2 is the AWS-published jsii
+SEC-2 grants **no dependency-audit exceptions** beyond the three live ones below (E2 is the AWS-published jsii
 dev-toolchain chain in the CDK lockfile class; E5 is the 2026-11-17 dev-only picomatch chain, carried as two
-per-lockfile-class records). Each is an exact match (lockfile, package, version, node path / dependency chain, and
-advisory ids) and is **self-expiring and fail-closed**: it carries a hard `recheck_by` deadline, a removal probe runs
-on every invocation so a stale exception cannot survive by never matching again (registry-backed for the jsii chain
-and for E5's `ts/` shape, lockfile-local for E5's `cdk/` shape), and when a removal condition is met the checker fails
-with a clear message. The bundled AWS CDK path carries **no** record: E6 was retired on 2026-12-13 because the pinned
-`aws-cdk-lib` 2.279.0 bundles the fixed `minimatch`, and the CDK fixed-graph anchor now asserts that fixed bundle
-positively, so an affected bundle fails closed instead of being excepted. Any *other* finding, in any lockfile, still
-fails the gate. Nothing beyond these two may be added without a new operator ruling (or, for a vulnerability that
-cannot currently be resolved, without applying the standing exception policy below).
+per-lockfile-class records; E7 is the 2026-12-30 bundled `aws-cdk-lib` `minimatch` exception, carried as one record
+over the 27 `AWS_CDK_LOCKFILES` lockfiles). Each is an exact match (lockfile, package, version, node path /
+dependency chain, and advisory ids) and is **self-expiring and fail-closed**: it carries a hard `recheck_by` deadline,
+a removal probe runs on every invocation so a stale exception cannot survive by never matching again (registry-backed
+for the jsii chain and for E5's `ts/` shape, lockfile-local for E5's `cdk/` shape and for E7), and when a removal
+condition is met the checker fails with a clear message. The retired bundled records stay retired: E3 (retired
+2026-11-21) and E6 (retired 2026-12-13, `GHSA-3924-r96c-gp9w`) excuse nothing, and the CDK fixed-graph anchor still
+asserts the pinned `aws-cdk-lib` 2.279.0 bundle positively (exact `minimatch 11.0.12`, never below the `11.0.10`
+floor, `brace-expansion 5.1.4`), so a vulnerable bundle, a second `minimatch` instance, or any node-path drift fails
+closed. E7 is a NEW exception under the 2026-12-30 ruling for a DIFFERENT advisory (`GHSA-p9q2-3w37-w9wr`) on that
+same bundled copy: it is not a renewal of E6 and it does not touch `GHSA-3924-r96c-gp9w`. Any *other* finding, in any
+lockfile, still fails the gate. Nothing beyond these three may be added without a new operator ruling (or, for a
+vulnerability that cannot currently be resolved, without applying the standing exception policy below).
 
 Operator rulings, quoted verbatim:
 
@@ -115,6 +119,13 @@ Operator rulings, quoted verbatim:
 > recheck/removal condition. It is not permission for generic suppression, audit-level weakening, or false
 > evidence, and normal local validation, truthful evidence, hosted checks, and paired review still apply.
 > (Factory docs/001-current-decisions.md, "Unresolvable vulnerabilities use the standing exception policy".)
+
+> 2026-12-30 (SEC-2 bundled minimatch Option A): allow **only** the exact advisory `GHSA-p9q2-3w37-w9wr` on the
+> bundled `aws-cdk-lib` `minimatch` path, through each repository's existing visible, self-expiring mechanism,
+> expiring **2027-01-06**, with removal when `aws-cdk-lib` bundles `minimatch >= 11.0.25`. Findings stay printed in
+> the SEC-2 / audit evidence; no bare suppression id and no npm audit config override is added; the GitHub Dependabot
+> alerts stay open and undismissed; integrity and pin guards are otherwise preserved; normal paired review follows.
+> (E7, below. Factory docs/058 P-THE-129.)
 
 **E1 (retired 2026-10-10) - brace-expansion 5.0.9 bundled inside aws-cdk-lib.** Findings
 `GHSA-q2hr-2g5m-vwhr`, `GHSA-qhr7-859c-m2p7`, and `GHSA-6j4f-fj2g-mc7p` on
@@ -212,7 +223,36 @@ applied to it. The CDK fixed-graph anchor now asserts the FIXED bundle positivel
 below the `11.0.10` advisory floor, `brace-expansion 5.1.4`), so a bundled `minimatch` below `11.0.10`, an unexpected
 `brace-expansion`, a second `minimatch` instance, or any node-path drift fails closed as an unexpected finding. The
 checker's self-test proves both directions: a bundled `11.0.9` fails the anchor and a bundled `11.0.12` satisfies it,
-and the former E6 npm/OSV finding shapes match no exception any more.
+and the former E6 `minimatch` root finding shapes (npm `GHSA-3924-r96c-gp9w`, OSV `minimatch@11.0.9`) match no
+exception any more. (npm's advisory-free `aws-cdk-lib` propagation entry is excused only in E7's exact shape, below,
+and only because the root `minimatch` entry it propagates must still match E7's exact advisory - a different
+`minimatch` advisory on that path fails on the root.)
+
+**E7 - minimatch 11.0.12 bundled inside aws-cdk-lib against `GHSA-p9q2-3w37-w9wr` (added 2026-12-30).** Finding
+`GHSA-p9q2-3w37-w9wr` (moderate, `CVE-2026-162207`, `CWE-407`), advisory range `>= 11.0.0 < 11.0.25` with a `fixed`
+event at `11.0.25`, on `minimatch@11.0.12` at `node_modules/aws-cdk-lib/node_modules/minimatch` (`inBundle`), reached
+only through `aws-cdk-lib`'s own bundled `minimatch`. `npm audit` reports it in every lockfile of `AWS_CDK_LOCKFILES`
+as the root `minimatch` entry (`effects: ["aws-cdk-lib"]`) plus one pure propagation entry `aws-cdk-lib`
+(`via: ["minimatch"]`, `effects: []`); `osv-scanner` reports only the `minimatch` package entry. `aws-cdk-lib` is
+pinned at **2.279.0**, whose tarball bundles `11.0.12`; the bundled copy cannot be resolved by any lockfile edit or
+override, and the newest published `aws-cdk-lib` (`2.280.1`, probed from the registry tarball on 2026-12-30) still
+bundles `minimatch 11.0.22`, inside the affected range - only AWS can publish a tarball that bundles `>= 11.0.25`.
+Build-time only: the bundle is a dependency of the cdk devDependency `aws-cdk-lib` and no AppTheory runtime package or
+Lambda ships it. **Operator ruling: 2026-12-30, SEC-2 bundled minimatch Option A (quoted above).** **Scope:** exactly
+package `minimatch`, exactly version `11.0.12`, exactly the bundled node path, exactly `GHSA-p9q2-3w37-w9wr` (with its
+exact alias `CVE-2026-162207` in OSV mode), exactly the two npm finding shapes above, and only the 27 lockfiles in
+`AWS_CDK_LOCKFILES`. **Removal condition:** the `aws-cdk-lib` release this repository pins bundles
+`minimatch >= 11.0.25`, or no longer bundles `minimatch` at `node_modules/aws-cdk-lib/node_modules/minimatch` -
+lockfile-local, probed on every invocation, so either half firing makes the checker fail with a "removal condition
+met" message. **Hard recheck by 2027-01-06** (a new grant on 2026-12-30, never renewed). This is a NEW exception, not
+a renewal of the retired E6 exception, and it does not touch `GHSA-3924-r96c-gp9w`. Findings stay printed in the
+SEC-2 / audit evidence; no bare suppression id and no npm audit config override exists; the GitHub Dependabot alerts
+stay open and undismissed. Owner: AppTheory steward (Factory dependency sweeps). The checker's `--self-test` battery
+pins the positives (both npm finding shapes, the OSV entry, on the cdk lockfile and on a routed example lockfile) and
+every refusal: a non-bundled or second `minimatch` node even at `11.0.12`, a bundled `11.0.24` or `11.0.9`, a
+different advisory id or CVE alias, the reviewed advisory plus a second one in `via`, a missing or extra `effects`
+entry, an extra or moved node path, an unlisted lockfile (including `ts/package-lock.json`), a passed `recheck_by`,
+and both halves of the removal condition.
 
 **E4 (retired 2026-11-06) - minimatch 10.2.6 kept for eslint-plugin-import-x (TypeScript lint tooling, dev-only).**
 Finding `GHSA-g3hv-75wg-m249` (moderate, `CVE-2026-118764`) on `minimatch@10.2.6` at
@@ -233,24 +273,26 @@ published minimatch range is `^9.0.3 || ^10.1.2 || ^11.0.1` and whose `no-intern
 imports `makeRe` (upstream #570). The dev-only override, the exception, its registry-backed removal probe,
 and its recheck deadline were removed; `ts/package-lock.json` now resolves a single `minimatch@11.0.10` for
 every consumer (moved from `11.0.1` on 2026-11-17 when `eslint` 10.15.0 raised its own range to `^11.0.5`, and to
-`11.0.10` on 2026-12-07, the fixed version for `GHSA-3924-r96c-gp9w`, as one flat pin). Operator ruling: 2026-11-01 (the dev-only exception quoted above).
+`11.0.10` on 2026-12-07, the fixed version for `GHSA-3924-r96c-gp9w`, as one flat pin, and to `11.0.25` on 2026-12-30 -
+the fixed version for `GHSA-p9q2-3w37-w9wr`, whose range `>= 11.0.0 < 11.0.25` had made the `11.0.10` pin affected -
+still one flat pin, no exception). Operator ruling: 2026-11-01 (the dev-only exception quoted above).
 
-The remaining exceptions (E2, E5's `cdk/` shape, and E6) live in the ONE shared list in `scripts/check-visible-aws-cdk-finding.mjs`; the npm and OSV scanner paths match findings against that same list,
+The remaining exceptions (E2, E5's `cdk/` shape, and E7) live in the ONE shared list in `scripts/check-visible-aws-cdk-finding.mjs`; the npm and OSV scanner paths match findings against that same list,
 `scripts/verify-cdk-audit.sh` and `gov-verify-rubric.sh`'s `osv_scan_lockfile` accept a non-zero scanner exit only
 when the checker emits the `exception-applied:` machine marker, and the checker's `--self-test` battery proves the
 negative cases (a different advisory id, version, node path, or lockfile, a non-dev copy, an expired `recheck_by`, or
 a met removal condition) still fail closed.
 
-The TypeScript lockfile keeps the patched minimatch graph (the reviewed override pins `11.0.10`, so the retired
+The TypeScript lockfile keeps the patched minimatch graph (the reviewed override pins `11.0.25`, so the retired
 `GHSA-3924-r96c-gp9w` occurrence is gone from `ts/` rather than excused) and carries E5's `ts/` shape.
 `scripts/check-visible-ts-brace-finding.mjs`, which the same `osv_scan_lockfile` routes `ts/package-lock.json` to,
-enforces exactly one minimatch node (`11.0.10` at `node_modules/minimatch`), any minimatch below `11.0.1` at any node
+enforces exactly one minimatch node (`11.0.25` at `node_modules/minimatch`), any minimatch below `11.0.1` at any node
 path failing closed, the exact brace-expansion and runner nodes, the exact minimatch parent set, the exact override
 map, and E5's single dev `picomatch@4.0.7` with its exact chain. Its `--self-test` battery proves that a vulnerable
 copy reintroduced at the old `eslint-plugin-import-x` path, any other minimatch path, version, parent, override map,
 or lockfile, any finding outside E5, the same GHSA on another package, another advisory on picomatch, a non-dev or
-additional picomatch path, a drifted chain, an expired `recheck_by`, and a met removal condition all fail (56 offline
-cases). It also carries the positive controls for the current graph: the reviewed `11.0.10` pin, the single flat
+additional picomatch path, a drifted chain, an expired `recheck_by`, and a met removal condition all fail (60 offline
+cases). It also carries the positive controls for the current graph: the reviewed `11.0.25` pin, the single flat
 override map, and the absence of any `GHSA-3924-r96c-gp9w` record in `ts/`. The gate now requires the
 `exception-applied:` marker for the TypeScript lockfile too, so a status-1 scan without E5's marker fails closed.
 

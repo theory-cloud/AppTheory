@@ -763,12 +763,17 @@ osv_scan_lockfile() {
   rm -f "${tmp_report}" "${tmp_marker}"
 
   # The aws-cdk checker (scripts/check-visible-aws-cdk-finding.mjs) grants the
-  # reviewed, self-expiring E2 exception plus the
-  # 2026-11-17 dev-chain picomatch exception (E5); each names the exact
-  # lockfile, package, version, node path / dependency chain, and advisory ids.
-  # The bundled aws-cdk-lib minimatch path carries NO exception since 2026-12-13:
-  # the checker asserts the fixed bundle positively (minimatch 11.0.12, never
-  # below 11.0.10, brace-expansion 5.1.4) and fails closed on anything else.
+  # reviewed, self-expiring E2 exception, the
+  # 2026-11-17 dev-chain picomatch exception (E5), and the 2026-12-30 SEC-2
+  # bundled minimatch Option A exception E7
+  # (cdk-bundled-minimatch-p9q2: GHSA-p9q2-3w37-w9wr only, on the minimatch
+  # 11.0.12 the pinned aws-cdk-lib bundles, recheck_by 2027-01-06); each names
+  # the exact lockfile, package, version, node path / dependency chain, and
+  # advisory ids. The bundled aws-cdk-lib minimatch path carries no OTHER
+  # exception: the checker still asserts the fixed bundle positively (minimatch
+  # 11.0.12, never below 11.0.10, brace-expansion 5.1.4) and fails closed on
+  # anything else, so E7's finding stays printed here and in the audit evidence
+  # while the GitHub Dependabot alerts stay open.
   # The TypeScript checker (scripts/check-visible-ts-brace-finding.mjs) grants
   # exactly one, E5 `ts-dev-picomatch`: picomatch 4.0.7 reached only through the
   # @typescript-eslint lint chain, with a hard recheck_by and a registry-backed

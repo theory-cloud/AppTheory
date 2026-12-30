@@ -21,13 +21,13 @@
     }
   },
   "dependencies": {
-    "@aws-sdk/client-apigatewaymanagementapi": "^3.1194.0",
-    "@aws-sdk/client-bedrock-runtime": "^3.1194.0",
-    "@aws-sdk/client-lambda-microvms": "^3.1194.0",
-    "@aws-sdk/client-s3": "^3.1194.0",
-    "@aws-sdk/client-s3vectors": "^3.1194.0",
-    "@aws-sdk/client-ssm": "^3.1194.0",
-    "@aws-sdk/s3-request-presigner": "^3.1194.0",
+    "@aws-sdk/client-apigatewaymanagementapi": "^3.1197.0",
+    "@aws-sdk/client-bedrock-runtime": "^3.1197.0",
+    "@aws-sdk/client-lambda-microvms": "^3.1197.0",
+    "@aws-sdk/client-s3": "^3.1197.0",
+    "@aws-sdk/client-s3vectors": "^3.1197.0",
+    "@aws-sdk/client-ssm": "^3.1197.0",
+    "@aws-sdk/s3-request-presigner": "^3.1197.0",
     "@theory-cloud/tabletheory-ts": "https://github.com/theory-cloud/TableTheory/releases/download/v7.2.4/theory-cloud-tabletheory-ts-7.2.4.tgz#sha512-o3R4gnnsbGaSosGG6cF7NcLJUOKEMjt/xQk+8QBBzUAj2wPdMDgme+B9vs2gks/tgqU16E94IV5m82MFkjmVMg=="
   },
   "files": [
@@ -39,14 +39,14 @@
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@types/node": "^26.6.12",
-    "@typescript-eslint/eslint-plugin": "^8.76.0",
+    "@typescript-eslint/eslint-plugin": "^8.77.0",
     "@typescript-eslint/parser": "^8.76.0",
     "eslint": "10.17.0",
     "eslint-config-prettier": "10.2.0",
-    "eslint-plugin-import-x": "4.20.3",
+    "eslint-plugin-import-x": "4.20.4",
     "eslint-plugin-promise": "7.3.0",
     "eslint-plugin-unicorn": "^81.0.2",
-    "globals": "^17.15.0",
+    "globals": "^17.15.1",
     "prettier": "3.10.3",
     "typescript": "5.9.3"
   },
@@ -54,6 +54,6 @@
     "node": ">=22"
   },
   "overrides": {
-    "minimatch": "11.0.10"
+    "minimatch": "11.0.25"
   }
 }

@@ -32,11 +32,27 @@
 // (the reviewed override now pins 11.0.10), not by extending an exception:
 // this checker holds exactly one exception, E5. See "Retired 2026-12-07".
 //
+// Refreshed 2026-12-30 (`ts-minimatch-ghsa-p9q2`, standard maintenance): the
+// reviewed override moved 11.0.10 -> 11.0.25, the fixed version for
+// GHSA-p9q2-3w37-w9wr (medium, CVE-2026-162207, "Superlinear Compile-Time CPU
+// DoS in mergeRows via Repeated #mergeKeys Recomputation", affected range
+// >= 11.0.0, < 11.0.25). The 11.0.10 pin had become AFFECTED by that advisory,
+// so the refresh is the dependency fix itself, not a new or widened exception:
+// the exception set is still exactly E5, one hoisted dev minimatch node at
+// node_modules/minimatch, and the same single flat override. minimatch 11.0.25
+// declares `brace-expansion ^5.1.6` and `@isaacs/nonrecursive-glob-match
+// ^1.1.13`, so the two recorded leaf nodes move with it (brace-expansion
+// 5.0.12 -> 5.1.6, @isaacs/nonrecursive-glob-match 1.1.0 -> 1.1.14) and their
+// recorded declared ranges move to the ones the new minimatch ships. Nothing
+// else in the graph moved: the five minimatch parents and their declared ranges
+// are unchanged, there is still no nested copy under any consumer, and the
+// picomatch dev chain is untouched.
+//
 // ---------------------------------------------------------------------------
 // Enforcement
 // ---------------------------------------------------------------------------
 // The reviewed graph is exact and fail closed:
-//   * the lockfile must carry exactly one minimatch node, the patched 11.0.10
+//   * the lockfile must carry exactly one minimatch node, the patched 11.0.25
 //     at node_modules/minimatch; an additional minimatch node at any path
 //     fails, and every minimatch node is also compared against the patched
 //     floor 11.0.1 explicitly, so a vulnerable copy reintroduced at the old
@@ -53,10 +69,11 @@
 //     path, and an expired recheck deadline all fail;
 //   * E5's removal probe reads the npm registry on every invocation, so a
 //     published patched picomatch cannot leave a stale exception in place;
-//   * GHSA-3924-r96c-gp9w has NO exception record. The reviewed graph pins
-//     minimatch 11.0.10 exactly - at or above the advisory's fixed version -
-//     so the finding cannot reappear without the exact-version pin failing
-//     first: re-pinning any affected version (11.0.6 - 11.0.9) fails the graph.
+//   * GHSA-3924-r96c-gp9w and GHSA-p9q2-3w37-w9wr have NO exception record. The
+//     reviewed graph pins minimatch 11.0.25 exactly - at or above both
+//     advisories' fixed versions - so neither finding can reappear without the
+//     exact-version pin failing first: re-pinning any affected version
+//     (11.0.6 - 11.0.24) fails the graph.
 // ===========================================================================
 import fs from "node:fs";
 import path from "node:path";
@@ -179,7 +196,7 @@ const E5 = {
       name: "@typescript-eslint/parser",
       path: "node_modules/@typescript-eslint/parser",
       via: "@typescript-eslint/typescript-estree",
-      range: "8.76.0",
+      range: "8.79.0",
     },
   ],
   // The chain root must be a devDependency of the ts package, never a runtime
@@ -397,23 +414,27 @@ const expectation = {
     balancedMatchRange: "^4.0.2",
     dev: true,
     path: "node_modules/brace-expansion",
-    version: "5.0.12",
+    version: "5.1.6",
   },
   globMatch: {
     dev: true,
     path: "node_modules/@isaacs/nonrecursive-glob-match",
-    version: "1.1.0",
+    version: "1.1.14",
   },
   // The single patched minimatch node. Every consumer's own 11.x range admits
-  // it, so the override dedupes them onto the same hoisted 11.0.10. 11.0.10 is
-  // the advisory's fixed version for GHSA-3924-r96c-gp9w, so this exact pin is
-  // both the patched floor for the retired makeRe issue and the GHSA-3924 fix.
+  // it, so the override dedupes them onto the same hoisted node. This exact pin
+  // is the enforcement: the reviewed 11.0.25 is the fixed version for
+  // GHSA-p9q2-3w37-w9wr (CVE-2026-162207), and it also sits above
+  // GHSA-3924-r96c-gp9w's 11.0.10 fix and the retired makeRe floor, so no
+  // advisory in the minimatch 11 line can re-enter the graph without this pin
+  // failing first. minimatch 11.0.25 is what declares the ranges recorded
+  // below; they move with it.
   minimatch: {
-    braceExpansionRange: "^5.0.12",
+    braceExpansionRange: "^5.1.6",
     dev: true,
-    globMatchRange: "^1.1.0",
+    globMatchRange: "^1.1.13",
     paths: ["node_modules/minimatch"],
-    version: "11.0.10",
+    version: "11.0.25",
   },
   // Every package in the lockfile that declares a minimatch dependency. eslint,
   // @eslint/config-array and @typescript-eslint/typescript-estree now declare an
@@ -473,6 +494,23 @@ const expectation = {
   // node_modules/minimatch, the same single flat override, no nested copy under
   // any consumer, one dev picomatch 4.0.7 through the same chain, and no new,
   // widened or renewed exception.
+  //
+  // The 2026-12-30 minimatch security refresh moved NO parent: the five
+  // recorded consumers and the ranges they declare are byte-identical to
+  // 2026-12-22. Only the reviewed node itself moved (11.0.10 -> 11.0.25, the
+  // GHSA-p9q2-3w37-w9wr fix) together with the two leaf nodes and leaf ranges
+  // that 11.0.25 declares. That is the whole point of the flat override: the
+  // consumers did not have to move for the patched node to reach them.
+  //
+  // The same 2026-12-30 sweep folded Dependabot #1492's ts-runtime group and
+  // moved two recorded parents: @typescript-eslint/eslint-plugin and
+  // @typescript-eslint/parser 8.76.0 -> 8.79.0 (the caret ranges resolved to
+  // 8.79.0, which moves @typescript-eslint/typescript-estree to 8.79.0, the
+  // version the parser declares exactly) and eslint-plugin-import-x
+  // 4.20.3 -> 4.20.4. Both keep the ranges they shipped before (`^11.0.1`,
+  // `^9.0.9 || ^10.2.6 || ^11.0.12`), so only the recorded versions move, and
+  // the E5 chain's parser -> typescript-estree edge moves 8.76.0 -> 8.79.0
+  // with them. No exception was added, widened or renewed.
   minimatchParents: [
     {
       dependencyRange: "^11.0.5",
@@ -482,7 +520,7 @@ const expectation = {
     {
       dependencyRange: "^11.0.1",
       path: "node_modules/@typescript-eslint/typescript-estree",
-      version: "8.76.0",
+      version: "8.79.0",
     },
     {
       dependencyRange: "^11.0.5",
@@ -492,7 +530,7 @@ const expectation = {
     {
       dependencyRange: "^9.0.9 || ^10.2.6 || ^11.0.12",
       path: "node_modules/eslint-plugin-import-x",
-      version: "4.20.3",
+      version: "4.20.4",
     },
     {
       dependencyRange: "^11.0.8",
@@ -514,7 +552,7 @@ const expectation = {
   // 2026-12-07 by generating both shapes). The flat pin reproduces the reviewed
   // single-node graph exactly.
   overrides: {
-    minimatch: "11.0.10",
+    minimatch: "11.0.25",
   },
 };
 
@@ -717,27 +755,27 @@ function runSelfTest() {
 
   const validPackages = () => ({
     "node_modules/minimatch": {
-      version: "11.0.10",
+      version: "11.0.25",
       dev: true,
       dependencies: {
-        "@isaacs/nonrecursive-glob-match": "^1.1.0",
-        "brace-expansion": "^5.0.12",
+        "@isaacs/nonrecursive-glob-match": "^1.1.13",
+        "brace-expansion": "^5.1.6",
       },
     },
     "node_modules/brace-expansion": {
-      version: "5.0.12",
+      version: "5.1.6",
       dev: true,
       dependencies: { "balanced-match": "^4.0.2" },
     },
-    "node_modules/@isaacs/nonrecursive-glob-match": { version: "1.1.0", dev: true },
+    "node_modules/@isaacs/nonrecursive-glob-match": { version: "1.1.14", dev: true },
     "node_modules/@eslint/config-array": { version: "0.23.7", dependencies: { minimatch: "^11.0.5" } },
     "node_modules/@typescript-eslint/typescript-estree": {
-      version: "8.76.0",
+      version: "8.79.0",
       dependencies: { minimatch: "^11.0.1" },
     },
     "node_modules/eslint": { version: "10.17.0", dependencies: { minimatch: "^11.0.5" } },
     "node_modules/eslint-plugin-import-x": {
-      version: "4.20.3",
+      version: "4.20.4",
       dependencies: { minimatch: "^9.0.9 || ^10.2.6 || ^11.0.12" },
     },
     "node_modules/eslint-plugin-unicorn": {
@@ -910,14 +948,14 @@ function runSelfTest() {
       peerDependenciesMeta: { picomatch: { optional: true } },
     },
     "node_modules/@typescript-eslint/typescript-estree": {
-      version: "8.76.0",
+      version: "8.79.0",
       dev: true,
       dependencies: { tinyglobby: "^0.2.15" },
     },
     "node_modules/@typescript-eslint/parser": {
-      version: "8.76.0",
+      version: "8.79.0",
       dev: true,
-      dependencies: { "@typescript-eslint/typescript-estree": "8.76.0" },
+      dependencies: { "@typescript-eslint/typescript-estree": "8.79.0" },
     },
   });
 
@@ -1043,20 +1081,23 @@ function runSelfTest() {
     true,
   );
 
-  // GHSA-3924-r96c-gp9w is retired by fixing the dependency, so the regression
-  // guard is the POSITIVE exact-version pin plus the flat override pin: any
-  // re-pin back into the advisory's affected range (>= 11.0.6 <= 11.0.9), at the
-  // reviewed node or anywhere else, must fail as graph drift.
+  // GHSA-3924-r96c-gp9w and GHSA-p9q2-3w37-w9wr are both retired by fixing the
+  // dependency, so the regression guard is the POSITIVE exact-version pin plus
+  // the flat override pin: any re-pin into either advisory's affected range - at
+  // the reviewed node or anywhere else - must fail as graph drift. The set
+  // covers both ranges: 11.0.6/11.0.9 (GHSA-3924), and 11.0.10/11.0.24 (the
+  // GHSA-p9q2-3w37-w9wr range `>= 11.0.0, < 11.0.25`, whose top affected
+  // version and whose former reviewed pin both fail).
   expect(
-    "the reviewed graph pins the advisory's fixed minimatch 11.0.10",
+    "the reviewed graph pins the advisory's fixed minimatch 11.0.25",
     lockfileGraphProblems(validPackages()).length,
     0,
   );
-  for (const affectedVersion of ["11.0.6", "11.0.9"]) {
+  for (const affectedVersion of ["11.0.6", "11.0.9", "11.0.10", "11.0.24"]) {
     const repinnedAffected = validPackages();
     repinnedAffected["node_modules/minimatch"].version = affectedVersion;
     expect(
-      `re-pinning the affected minimatch ${affectedVersion} fails the graph (GHSA-3924 range)`,
+      `re-pinning the affected minimatch ${affectedVersion} fails the graph (GHSA-3924 / GHSA-p9q2-3w37-w9wr range)`,
       lockfileGraphProblems(repinnedAffected).length,
       1,
     );
@@ -1077,8 +1118,13 @@ function runSelfTest() {
 
   expect(
     "the flat reviewed override pin passes",
-    overrideProblems({ overrides: { minimatch: "11.0.10" } }).length,
+    overrideProblems({ overrides: { minimatch: "11.0.25" } }).length,
     0,
+  );
+  expect(
+    "downgrading the flat override pin to the superseded 11.0.10 fails (GHSA-p9q2-3w37-w9wr affected)",
+    overrideProblems({ overrides: { minimatch: "11.0.10" } }).length,
+    1,
   );
   expect(
     "downgrading the flat override pin to the affected 11.0.9 fails",
@@ -1089,10 +1135,10 @@ function runSelfTest() {
     "restoring per-parent duplicate overrides fails (they re-nest the graph)",
     overrideProblems({
       overrides: {
-        minimatch: "11.0.10",
-        eslint: { minimatch: "11.0.10" },
-        "@eslint/config-array": { minimatch: "11.0.10" },
-        "@typescript-eslint/typescript-estree": { minimatch: "11.0.10" },
+        minimatch: "11.0.25",
+        eslint: { minimatch: "11.0.25" },
+        "@eslint/config-array": { minimatch: "11.0.25" },
+        "@typescript-eslint/typescript-estree": { minimatch: "11.0.25" },
       },
     }).length,
     1,
@@ -1112,7 +1158,7 @@ function runSelfTest() {
     return 1;
   }
   console.log(
-    `self-test: PASS (${cases.length} cases; reviewed minimatch graph, override map, E5 dev-chain exception, retired GHSA-3924 exact-version pin, recheck_by, removal condition)`,
+    `self-test: PASS (${cases.length} cases; reviewed minimatch graph, override map, E5 dev-chain exception, GHSA-p9q2-3w37-w9wr / retired GHSA-3924 exact-version pin, recheck_by, removal condition)`,
   );
   return 0;
 }
@@ -1165,8 +1211,9 @@ async function main() {
   }
 
   // Fail-closed integrity anchors: the exact reviewed graph (which pins minimatch
-  // 11.0.10, the fixed version for the retired GHSA-3924 occurrence), the
-  // reviewed override map that produces it, and the E5 dev-only picomatch chain.
+  // 11.0.25, the fixed version for GHSA-p9q2-3w37-w9wr and, before that,
+  // GHSA-3924-r96c-gp9w), the reviewed override map that produces it, and the
+  // E5 dev-only picomatch chain.
   const packageJsonPath = path.join(path.dirname(lockfilePath), "package.json");
   const packageJson = readJson(packageJsonPath, "package.json");
   const graphProblems = [
@@ -1244,7 +1291,7 @@ async function main() {
       checkId: expectation.checkId,
       lockfile: canonicalLockfile,
       justification:
-        "The TypeScript lint stack resolves the single hoisted minimatch 11.0.10 for every consumer; 11.0.10 is the fixed version for GHSA-3924-r96c-gp9w, so that advisory has no exception record and cannot reappear without failing the exact-version pin. The only visible finding is the reviewed dev-only E5 picomatch exception, with its own recheck_by and removal condition.",
+        "The TypeScript lint stack resolves the single hoisted minimatch 11.0.25 for every consumer; 11.0.25 is the fixed version for GHSA-p9q2-3w37-w9wr (CVE-2026-162207) and sits above GHSA-3924-r96c-gp9w's 11.0.10 fix, so neither advisory has an exception record and neither can reappear without failing the exact-version pin. The only visible finding is the reviewed dev-only E5 picomatch exception, with its own recheck_by and removal condition.",
       provenance: {
         braceExpansion: {
           path: expectation.braceExpansion.path,
@@ -1262,10 +1309,10 @@ async function main() {
           devChain: E5.chain.map((link) => link.name),
         },
         resolvedMinimatchAdvisory: {
-          advisoryIds: ["GHSA-3924-r96c-gp9w"],
+          advisoryIds: ["GHSA-p9q2-3w37-w9wr", "GHSA-3924-r96c-gp9w"],
           path: expectation.minimatch.paths[0],
           resolvedVersion: expectation.minimatch.version,
-          fixedVersion: "11.0.10",
+          fixedVersion: "11.0.25",
           resolution: "dependency-refresh",
           exceptionRecord: null,
         },
