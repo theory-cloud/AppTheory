@@ -23,6 +23,28 @@ type AppTheoryHttpApiProps struct {
 	// Default: undefined.
 	//
 	Domain *AppTheoryHttpApiDomainOptions `field:"optional" json:"domain" yaml:"domain"`
+	// Whether the construct emits the two greedy catch-all routes `ANY /` and `ANY /{proxy+}`.
+	//
+	// `true` (the default) emits exactly the routes this construct has always
+	// emitted, so a stack that does not set the prop synthesizes byte-identically.
+	//
+	// `false` emits no greedy route at all: the API carries only the explicit
+	// `routes` entries. Use it where a security baseline refuses an unauthenticated
+	// greedy catch-all — declare every path the runtime serves in `routes`, each
+	// with its own gateway authorizer. A `false` API with no `routes` emits no
+	// route and answers every request with the gateway's own fail-closed 404.
+	//
+	// This prop governs only the two routes `AppTheoryHttpApi` itself emits.
+	// `AppTheoryMcpServer` builds and owns its own `HttpApi` and its own route
+	// inventory (`AppTheoryMcpRouteModel`), so it is composed next to this
+	// construct rather than through it and is unaffected by this prop.
+	//
+	// `routeSettings` is validated against the route keys the construct emits in
+	// the mode it runs in, so a key for a greedy route is refused when this prop
+	// is `false`.
+	// Default: true.
+	//
+	GreedyRoutes *bool `field:"optional" json:"greedyRoutes" yaml:"greedyRoutes"`
 	// The API's logical name.
 	//
 	// Defaults to the kebab-cased construct id when a
@@ -41,6 +63,9 @@ type AppTheoryHttpApiProps struct {
 	//
 	NamingContext AppTheoryNamingContext `field:"optional" json:"namingContext" yaml:"namingContext"`
 	// Explicit, semantically identified routes added alongside the construct's greedy `ANY /` and `ANY /{proxy+}` routes.
+	//
+	// With `greedyRoutes: false` these are the only routes the API emits, so
+	// every path the runtime serves must be declared here.
 	//
 	// Use this where a stricter per-path gateway posture (for example
 	// `AppTheoryHttpApiRouteAuthorizer.IAM`) must win over the greedy routes: a
@@ -68,9 +93,10 @@ type AppTheoryHttpApiProps struct {
 	//
 	// Every key is validated at synthesis time against the route keys this
 	// construct emits — the greedy `ANY /` and `ANY /{proxy+}` routes plus one
-	// `<METHOD> <path>` key per `routes` entry. A key that matches no emitted
-	// route fails synthesis with a named error listing the emitted keys, rather
-	// than being silently ignored by API Gateway.
+	// `<METHOD> <path>` key per `routes` entry, and with `greedyRoutes: false`
+	// only those `routes` entries. A key that matches no emitted route fails
+	// synthesis with a named error listing the emitted keys, rather than being
+	// silently ignored by API Gateway.
 	// Default: undefined.
 	//
 	RouteSettings *map[string]*AppTheoryHttpApiRouteThrottling `field:"optional" json:"routeSettings" yaml:"routeSettings"`

@@ -15538,7 +15538,7 @@
       "initializer": {
         "locationInModule": {
           "filename": "lib/http-api.ts",
-          "line": 347
+          "line": 376
         },
         "parameters": [
           {
@@ -15564,7 +15564,7 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/http-api.ts",
-        "line": 341
+        "line": 370
       },
       "name": "AppTheoryHttpApi",
       "properties": [
@@ -15572,7 +15572,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 342
+            "line": 371
           },
           "name": "api",
           "type": {
@@ -15583,7 +15583,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 343
+            "line": 372
           },
           "name": "stage",
           "type": {
@@ -15594,7 +15594,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 344
+            "line": 373
           },
           "name": "accessLogGroup",
           "optional": true,
@@ -15606,7 +15606,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 345
+            "line": 374
           },
           "name": "domain",
           "optional": true,
@@ -16010,12 +16010,30 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 320
+            "line": 349
           },
           "name": "domain",
           "optional": true,
           "type": {
             "fqn": "@theory-cloud/apptheory-cdk.AppTheoryHttpApiDomainOptions"
+          }
+        },
+        {
+          "abstract": true,
+          "docs": {
+            "default": "true",
+            "remarks": "`true` (the default) emits exactly the routes this construct has always\nemitted, so a stack that does not set the prop synthesizes byte-identically.\n\n`false` emits no greedy route at all: the API carries only the explicit\n`routes` entries. Use it where a security baseline refuses an unauthenticated\ngreedy catch-all — declare every path the runtime serves in `routes`, each\nwith its own gateway authorizer. A `false` API with no `routes` emits no\nroute and answers every request with the gateway's own fail-closed 404.\n\nThis prop governs only the two routes `AppTheoryHttpApi` itself emits.\n`AppTheoryMcpServer` builds and owns its own `HttpApi` and its own route\ninventory (`AppTheoryMcpRouteModel`), so it is composed next to this\nconstruct rather than through it and is unaffected by this prop.\n\n`routeSettings` is validated against the route keys the construct emits in\nthe mode it runs in, so a key for a greedy route is refused when this prop\nis `false`.",
+            "summary": "Whether the construct emits the two greedy catch-all routes `ANY /` and `ANY /{proxy+}`."
+          },
+          "immutable": true,
+          "locationInModule": {
+            "filename": "lib/http-api.ts",
+            "line": 292
+          },
+          "name": "greedyRoutes",
+          "optional": true,
+          "type": {
+            "primitive": "boolean"
           }
         },
         {
@@ -16058,13 +16076,13 @@
           "abstract": true,
           "docs": {
             "default": "undefined",
-            "remarks": "Use this where a stricter per-path gateway posture (for example\n`AppTheoryHttpApiRouteAuthorizer.IAM`) must win over the greedy routes: a\nfull method+path match outranks the greedy route by API Gateway precedence,\nand a wrong-method request on such a path is denied by the runtime with the\nfail-closed 404/405 envelope.\n\nRoute construct ids are derived from the method and path, so inserting,\nremoving, or reordering an entry never renames an unrelated route.\n\nA declared `OPTIONS` route coexists with, and can be shadowed by, the\nAPI-level CORS configuration `cors` installs. `buildCorsPreflight` includes\n`OPTIONS` in its default `allowMethods`, and while `OPTIONS` is in that\nlist API Gateway answers matching preflight requests itself before the\nroute integration runs, so a declared `OPTIONS` route on the same path is\nnever reached. Setting `cors.allowMethods` without `OPTIONS` removes gateway\npreflight handling entirely; a declared `OPTIONS` route is then the only\nthing that answers a preflight request, and it is subject to that route's\nown authorizer. Declare the methods you need in `cors.allowMethods` rather\nthan depending on a declared `OPTIONS` route.",
+            "remarks": "With `greedyRoutes: false` these are the only routes the API emits, so\nevery path the runtime serves must be declared here.\n\nUse this where a stricter per-path gateway posture (for example\n`AppTheoryHttpApiRouteAuthorizer.IAM`) must win over the greedy routes: a\nfull method+path match outranks the greedy route by API Gateway precedence,\nand a wrong-method request on such a path is denied by the runtime with the\nfail-closed 404/405 envelope.\n\nRoute construct ids are derived from the method and path, so inserting,\nremoving, or reordering an entry never renames an unrelated route.\n\nA declared `OPTIONS` route coexists with, and can be shadowed by, the\nAPI-level CORS configuration `cors` installs. `buildCorsPreflight` includes\n`OPTIONS` in its default `allowMethods`, and while `OPTIONS` is in that\nlist API Gateway answers matching preflight requests itself before the\nroute integration runs, so a declared `OPTIONS` route on the same path is\nnever reached. Setting `cors.allowMethods` without `OPTIONS` removes gateway\npreflight handling entirely; a declared `OPTIONS` route is then the only\nthing that answers a preflight request, and it is subject to that route's\nown authorizer. Declare the methods you need in `cors.allowMethods` rather\nthan depending on a declared `OPTIONS` route.",
             "summary": "Explicit, semantically identified routes added alongside the construct's greedy `ANY /` and `ANY /{proxy+}` routes."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 294
+            "line": 322
           },
           "name": "routes",
           "optional": true,
@@ -16081,13 +16099,13 @@
           "abstract": true,
           "docs": {
             "default": "undefined",
-            "remarks": "Every key is validated at synthesis time against the route keys this\nconstruct emits — the greedy `ANY /` and `ANY /{proxy+}` routes plus one\n`<METHOD> <path>` key per `routes` entry. A key that matches no emitted\nroute fails synthesis with a named error listing the emitted keys, rather\nthan being silently ignored by API Gateway.",
+            "remarks": "Every key is validated at synthesis time against the route keys this\nconstruct emits — the greedy `ANY /` and `ANY /{proxy+}` routes plus one\n`<METHOD> <path>` key per `routes` entry, and with `greedyRoutes: false`\nonly those `routes` entries. A key that matches no emitted route fails\nsynthesis with a named error listing the emitted keys, rather than being\nsilently ignored by API Gateway.",
             "summary": "Route-level throttling keyed by API Gateway route key (for example `\"ANY /{proxy+}\"`). Applied to the stage's route settings."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 307
+            "line": 336
           },
           "name": "routeSettings",
           "optional": true,
@@ -16127,7 +16145,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 326
+            "line": 355
           },
           "name": "stage",
           "optional": true,
@@ -16147,7 +16165,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/http-api.ts",
-            "line": 338
+            "line": 367
           },
           "name": "waf",
           "optional": true,
@@ -37449,5 +37467,5 @@
     }
   },
   "version": "7.13.0",
-  "fingerprint": "BIXugKT7TzjrVi8NNVG5RWdVkjEjHrnfhqlTiMH8eRk="
+  "fingerprint": "3FohbboRWjruJHGLtN1Gyl7ol6lZo9Jtf0zdUVeIB24="
 }
