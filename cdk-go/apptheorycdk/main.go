@@ -459,8 +459,9 @@ func init() {
 		"@theory-cloud/apptheory-cdk.AppTheoryHttpApiRouteAuthorizer",
 		reflect.TypeOf((*AppTheoryHttpApiRouteAuthorizer)(nil)).Elem(),
 		map[string]interface{}{
-			"IAM":  AppTheoryHttpApiRouteAuthorizer_IAM,
-			"NONE": AppTheoryHttpApiRouteAuthorizer_NONE,
+			"IAM":    AppTheoryHttpApiRouteAuthorizer_IAM,
+			"NONE":   AppTheoryHttpApiRouteAuthorizer_NONE,
+			"CUSTOM": AppTheoryHttpApiRouteAuthorizer_CUSTOM,
 		},
 	)
 	_jsii_.RegisterStruct(

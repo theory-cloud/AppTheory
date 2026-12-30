@@ -73,6 +73,12 @@ type AppTheoryHttpApiProps struct {
 	// and a wrong-method request on such a path is denied by the runtime with the
 	// fail-closed 404/405 envelope.
 	//
+	// Each entry's `authorizer` is `AppTheoryHttpApiRouteAuthorizer.IAM`,
+	// `.NONE` (the default), or `.CUSTOM` — the last rendered as
+	// `AuthorizationType: CUSTOM` from the entry's `customAuthorizer`, which is
+	// how a `REQUEST` (Lambda) authorizer fronting a cookie- or bearer-
+	// authenticated browser surface is declared.
+	//
 	// Route construct ids are derived from the method and path, so inserting,
 	// removing, or reordering an entry never renames an unrelated route.
 	//
