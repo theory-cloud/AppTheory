@@ -150,7 +150,16 @@ export declare enum AppTheoryHttpApiRouteAuthorizer {
     /** AWS IAM (SigV4) on the route. */
     IAM = "iam",
     /** No gateway authorizer; the runtime owns admission. */
-    NONE = "none"
+    NONE = "none",
+    /**
+     * A `REQUEST` (Lambda) API Gateway authorizer on the route, rendered as
+     * `AuthorizationType: CUSTOM` from the route's `customAuthorizer`.
+     *
+     * Requires `customAuthorizer` on the same route entry: this posture never
+     * falls back to `NONE`, and a `CUSTOM` route without an authorizer reference
+     * fails synthesis.
+     */
+    CUSTOM = "custom"
 }
 /**
  * One explicit, semantically identified route added alongside the construct's
@@ -170,13 +179,38 @@ export interface AppTheoryHttpApiRouteOptions {
     /**
      * Gateway authorization posture for the route.
      *
-     * Omit for `NONE`. Every explicit value other than `IAM` or `NONE` — an
-     * uppercase spelling, a misspelling, `null`, a number, an object, or any
-     * unchecked configuration value — fails synthesis before this route is
-     * emitted instead of silently falling back to `NONE`.
+     * Omit for `NONE`. `IAM` renders `AuthorizationType: AWS_IAM`, `NONE`
+     * renders `NONE`, and `CUSTOM` renders `AuthorizationType: CUSTOM` from this
+     * route's `customAuthorizer`. Every explicit value other than `IAM`, `NONE`
+     * or `CUSTOM` — an uppercase spelling, a misspelling, `null`, a number, an
+     * object, or any unchecked configuration value — fails synthesis before this
+     * route is emitted instead of silently falling back to `NONE`.
      * @default AppTheoryHttpApiRouteAuthorizer.NONE
      */
     readonly authorizer?: AppTheoryHttpApiRouteAuthorizer;
+    /**
+     * The API Gateway HTTP API authorizer bound to this route.
+     *
+     * Required when `authorizer` is `AppTheoryHttpApiRouteAuthorizer.CUSTOM`, and
+     * the only way to declare a `CUSTOM` route. Use it for a `REQUEST` (Lambda)
+     * authorizer in front of a caller surface API Gateway cannot authenticate
+     * itself — a browser session cookie or a bearer header, say — where `IAM`
+     * would reject the caller and a `JWT` authorizer cannot read a cookie. The
+     * construct binds the reference to this route and renders its authorizer id,
+     * so `AWS::ApiGatewayV2::Route` carries `AuthorizationType: CUSTOM` and the
+     * `AuthorizerId` of that authorizer.
+     *
+     * Supply an `aws-apigatewayv2` authorizer *reference* — an
+     * `IHttpRouteAuthorizer` such as `HttpLambdaAuthorizer`, or an import from
+     * `HttpAuthorizer.fromHttpAuthorizerAttributes` — not the authorizer Lambda
+     * function and not a `CfnAuthorizer` resource. A value that is not an
+     * `IHttpRouteAuthorizer` fails synthesis.
+     *
+     * Supplying this while `authorizer` is omitted, `NONE` or `IAM` fails
+     * synthesis: a supplied authorizer is never silently ignored.
+     * @default undefined
+     */
+    readonly customAuthorizer?: apigwv2.IHttpRouteAuthorizer;
 }
 /** Route-level throttling applied to one API Gateway route key. */
 export interface AppTheoryHttpApiRouteThrottling {
@@ -262,6 +296,12 @@ export interface AppTheoryHttpApiProps {
      * full method+path match outranks the greedy route by API Gateway precedence,
      * and a wrong-method request on such a path is denied by the runtime with the
      * fail-closed 404/405 envelope.
+     *
+     * Each entry's `authorizer` is `AppTheoryHttpApiRouteAuthorizer.IAM`,
+     * `.NONE` (the default), or `.CUSTOM` — the last rendered as
+     * `AuthorizationType: CUSTOM` from the entry's `customAuthorizer`, which is
+     * how a `REQUEST` (Lambda) authorizer fronting a cookie- or bearer-
+     * authenticated browser surface is declared.
      *
      * Route construct ids are derived from the method and path, so inserting,
      * removing, or reordering an entry never renames an unrelated route.

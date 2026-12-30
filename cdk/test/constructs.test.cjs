@@ -7,6 +7,8 @@ const cdk = require("aws-cdk-lib");
 const assertions = require("aws-cdk-lib/assertions");
 const acm = require("aws-cdk-lib/aws-certificatemanager");
 const apigw = require("aws-cdk-lib/aws-apigateway");
+const apigwv2 = require("aws-cdk-lib/aws-apigatewayv2");
+const apigwv2Authorizers = require("aws-cdk-lib/aws-apigatewayv2-authorizers");
 const codebuild = require("aws-cdk-lib/aws-codebuild");
 const cloudfront = require("aws-cdk-lib/aws-cloudfront");
 const dynamodb = require("aws-cdk-lib/aws-dynamodb");
@@ -1102,6 +1104,320 @@ test("AppTheoryHttpApi refuses greedy-route configuration it does not emit", () 
   }
 });
 
+function httpApiHandlerFn(stack) {
+  return new lambda.Function(stack, "Fn", {
+    runtime: lambda.Runtime.NODEJS_24_X,
+    handler: "index.handler",
+    code: lambda.Code.fromInline("exports.handler = async () => ({ statusCode: 200, body: 'ok' });"),
+  });
+}
+
+/** A real REQUEST (Lambda) authorizer reference, the shape a browser surface uses. */
+function httpApiPortalSessionAuthorizer(stack) {
+  const authorizerFn = new lambda.Function(stack, "AuthorizerFn", {
+    runtime: lambda.Runtime.NODEJS_24_X,
+    handler: "index.handler",
+    code: lambda.Code.fromInline("exports.handler = async () => ({ isAuthorized: true });"),
+  });
+  return new apigwv2Authorizers.HttpLambdaAuthorizer("PortalSessionAuthorizer", authorizerFn, {
+    authorizerName: "portal-session",
+    identitySource: ["$request.header.Authorization", "$request.header.Cookie"],
+    responseTypes: [apigwv2Authorizers.HttpLambdaResponseType.SIMPLE],
+    resultsCacheTtl: cdk.Duration.seconds(0),
+  });
+}
+
+function synthHttpApiCustomAuthorizer(build) {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "HttpApiCustomAuthorizer");
+  const fn = httpApiHandlerFn(stack);
+  new apptheory.AppTheoryHttpApi(stack, "HttpApi", {
+    handler: fn,
+    apiName: "apptheory-test",
+    ...build(stack),
+  });
+  return assertions.Template.fromStack(stack).toJSON();
+}
+
+test("AppTheoryHttpApi renders a CUSTOM request authorizer on an explicit route", () => {
+  const template = synthHttpApiCustomAuthorizer((stack) => ({
+    greedyRoutes: false,
+    routes: [
+      {
+        path: "/v1/portal/session",
+        methods: ["GET"],
+        authorizer: apptheory.AppTheoryHttpApiRouteAuthorizer.CUSTOM,
+        customAuthorizer: httpApiPortalSessionAuthorizer(stack),
+      },
+    ],
+  }));
+
+  const routes = resourcesOfType(template, "AWS::ApiGatewayV2::Route");
+  assert.equal(routes.length, 1, "greedyRoutes: false plus one declared route emits one route");
+  const [route] = routes;
+  assert.equal(route.Properties.RouteKey, "GET /v1/portal/session");
+  assert.equal(
+    route.Properties.AuthorizationType,
+    "CUSTOM",
+    "AppTheoryHttpApiRouteAuthorizer.CUSTOM must render AuthorizationType CUSTOM",
+  );
+
+  const authorizerIds = Object.entries(template.Resources)
+    .filter(([, resource]) => resource.Type === "AWS::ApiGatewayV2::Authorizer")
+    .map(([logicalId]) => logicalId);
+  assert.equal(authorizerIds.length, 1, "exactly one authorizer is synthesized for the CUSTOM route");
+  const authorizer = template.Resources[authorizerIds[0]];
+  assert.deepEqual(
+    route.Properties.AuthorizerId,
+    { Ref: authorizerIds[0] },
+    "the route must reference the synthesized authorizer, never inline one",
+  );
+  assert.equal(authorizer.Properties.AuthorizerType, "REQUEST");
+  assert.equal(authorizer.Properties.Name, "portal-session");
+  assert.equal(authorizer.Properties.AuthorizerPayloadFormatVersion, "2.0");
+  assert.equal(authorizer.Properties.EnableSimpleResponses, true);
+  assert.equal(authorizer.Properties.AuthorizerResultTtlInSeconds, 0);
+  assert.deepEqual(authorizer.Properties.IdentitySource, [
+    "$request.header.Authorization",
+    "$request.header.Cookie",
+  ]);
+  assert.ok(
+    !httpApiRouteKeys(template).some((key) => key.startsWith("ANY /")),
+    "no greedy route may survive greedyRoutes: false",
+  );
+});
+
+test("AppTheoryHttpApi renders a CUSTOM authorizer imported by reference", () => {
+  const template = synthHttpApiCustomAuthorizer((stack) => {
+    const imported = apigwv2.HttpAuthorizer.fromHttpAuthorizerAttributes(stack, "ImportedAuthorizer", {
+      authorizerId: "abc123",
+      authorizerType: "CUSTOM",
+    });
+    return {
+      greedyRoutes: false,
+      routes: [
+        {
+          path: "/v1/portal/me",
+          methods: ["GET"],
+          authorizer: apptheory.AppTheoryHttpApiRouteAuthorizer.CUSTOM,
+          customAuthorizer: imported,
+        },
+      ],
+    };
+  });
+
+  const [route] = resourcesOfType(template, "AWS::ApiGatewayV2::Route");
+  assert.equal(route.Properties.AuthorizationType, "CUSTOM");
+  assert.equal(
+    route.Properties.AuthorizerId,
+    "abc123",
+    "an imported authorizer reference must carry its own authorizer id",
+  );
+  assert.deepEqual(
+    resourcesOfType(template, "AWS::ApiGatewayV2::Authorizer"),
+    [],
+    "an imported authorizer must not be re-synthesized inside this stack",
+  );
+});
+
+test("AppTheoryHttpApi mixes CUSTOM, IAM and NONE routes with greedyRoutes false", () => {
+  const template = synthHttpApiCustomAuthorizer((stack) => ({
+    greedyRoutes: false,
+    routes: [
+      {
+        path: "/v1/portal/session",
+        methods: ["POST"],
+        authorizer: apptheory.AppTheoryHttpApiRouteAuthorizer.CUSTOM,
+        customAuthorizer: httpApiPortalSessionAuthorizer(stack),
+      },
+      { path: "/v1/internal/reconcile", methods: ["POST"], authorizer: apptheory.AppTheoryHttpApiRouteAuthorizer.IAM },
+      { path: "/v1/public/ping", methods: ["GET"] },
+    ],
+  }));
+
+  assert.deepEqual(httpApiRouteKeys(template), [
+    "GET /v1/public/ping|NONE",
+    "POST /v1/internal/reconcile|AWS_IAM",
+    "POST /v1/portal/session|CUSTOM",
+  ]);
+  assert.equal(
+    resourcesOfType(template, "AWS::ApiGatewayV2::Authorizer").length,
+    1,
+    "only the CUSTOM route owns an authorizer resource",
+  );
+});
+
+test("AppTheoryHttpApi refuses a CUSTOM route posture it cannot honor", () => {
+  const cases = [
+    {
+      name: "CUSTOM without customAuthorizer",
+      build: () => ({
+        greedyRoutes: false,
+        routes: [
+          {
+            path: "/v1/portal/session",
+            methods: ["GET"],
+            authorizer: apptheory.AppTheoryHttpApiRouteAuthorizer.CUSTOM,
+          },
+        ],
+      }),
+      error: /routes entry "GET \/v1\/portal\/session" sets authorizer AppTheoryHttpApiRouteAuthorizer\.CUSTOM but has no customAuthorizer/,
+    },
+    {
+      name: "customAuthorizer supplied beside NONE",
+      build: (stack) => ({
+        greedyRoutes: false,
+        routes: [
+          {
+            path: "/v1/portal/session",
+            methods: ["GET"],
+            authorizer: apptheory.AppTheoryHttpApiRouteAuthorizer.NONE,
+            customAuthorizer: httpApiPortalSessionAuthorizer(stack),
+          },
+        ],
+      }),
+      error: /routes entry "GET \/v1\/portal\/session" supplies customAuthorizer but its authorizer is AppTheoryHttpApiRouteAuthorizer\.NONE; remove customAuthorizer or set authorizer to AppTheoryHttpApiRouteAuthorizer\.CUSTOM/,
+    },
+    {
+      name: "customAuthorizer supplied with the authorizer omitted",
+      build: (stack) => ({
+        greedyRoutes: false,
+        routes: [
+          {
+            path: "/v1/portal/session",
+            methods: ["GET"],
+            customAuthorizer: httpApiPortalSessionAuthorizer(stack),
+          },
+        ],
+      }),
+      error: /routes entry "GET \/v1\/portal\/session" supplies customAuthorizer but its authorizer is omitted \(AppTheoryHttpApiRouteAuthorizer\.NONE\); remove customAuthorizer or set authorizer to AppTheoryHttpApiRouteAuthorizer\.CUSTOM/,
+    },
+    {
+      name: "customAuthorizer supplied beside IAM",
+      build: (stack) => ({
+        greedyRoutes: false,
+        routes: [
+          {
+            path: "/v1/portal/session",
+            methods: ["GET"],
+            authorizer: apptheory.AppTheoryHttpApiRouteAuthorizer.IAM,
+            customAuthorizer: httpApiPortalSessionAuthorizer(stack),
+          },
+        ],
+      }),
+      error: /routes entry "GET \/v1\/portal\/session" supplies customAuthorizer but its authorizer is AppTheoryHttpApiRouteAuthorizer\.IAM; remove customAuthorizer or set authorizer to AppTheoryHttpApiRouteAuthorizer\.CUSTOM/,
+    },
+    {
+      name: "customAuthorizer that is the authorizer Lambda function, not an IHttpRouteAuthorizer",
+      build: (stack) => ({
+        greedyRoutes: false,
+        routes: [
+          {
+            path: "/v1/portal/session",
+            methods: ["GET"],
+            authorizer: apptheory.AppTheoryHttpApiRouteAuthorizer.CUSTOM,
+            customAuthorizer: new lambda.Function(stack, "BareAuthorizerFn", {
+              runtime: lambda.Runtime.NODEJS_24_X,
+              handler: "index.handler",
+              code: lambda.Code.fromInline("exports.handler = async () => ({ isAuthorized: true });"),
+            }),
+          },
+        ],
+      }),
+      error: /routes entry "GET \/v1\/portal\/session" customAuthorizer must be an aws-apigatewayv2 IHttpRouteAuthorizer \(got a construct\)/,
+    },
+    {
+      name: "uppercase CUSTOM authorizer spelling, even with a customAuthorizer",
+      build: (stack) => ({
+        greedyRoutes: false,
+        routes: [
+          {
+            path: "/v1/portal/session",
+            methods: ["GET"],
+            authorizer: "CUSTOM",
+            customAuthorizer: httpApiPortalSessionAuthorizer(stack),
+          },
+        ],
+      }),
+      error: /routes authorizer must be AppTheoryHttpApiRouteAuthorizer\.IAM, \.NONE or \.CUSTOM \(got "CUSTOM"\)/,
+    },
+    {
+      name: "unknown authorizer spelling beside a customAuthorizer",
+      build: (stack) => ({
+        greedyRoutes: false,
+        routes: [
+          {
+            path: "/v1/portal/session",
+            methods: ["GET"],
+            authorizer: "bogus",
+            customAuthorizer: httpApiPortalSessionAuthorizer(stack),
+          },
+        ],
+      }),
+      error: /routes authorizer must be AppTheoryHttpApiRouteAuthorizer\.IAM, \.NONE or \.CUSTOM \(got "bogus"\)/,
+    },
+  ];
+  for (const item of cases) {
+    assert.throws(
+      () => synthHttpApiCustomAuthorizer(item.build),
+      item.error,
+      item.name,
+    );
+  }
+});
+
+test("AppTheoryHttpApi default template stays byte-identical once CUSTOM exists", () => {
+  const omitted = synthHttpApiGreedy({});
+  const explicitTrue = synthHttpApiGreedy({ greedyRoutes: true });
+
+  assert.deepEqual(httpApiRouteKeys(omitted), ["ANY /{proxy+}|NONE", "ANY /|NONE"]);
+  assert.deepEqual(
+    stableJson(explicitTrue),
+    stableJson(omitted),
+    "the new CUSTOM posture must not disturb the default greedy template",
+  );
+  assert.deepEqual(
+    resourcesOfType(omitted, "AWS::ApiGatewayV2::Authorizer"),
+    [],
+    "the default template must synthesize no authorizer",
+  );
+});
+
+test("AppTheoryHttpApi greedyRoutes false routes without a customAuthorizer are unchanged", () => {
+  const explicitRoutes = [
+    { path: "/v1/internal/knowledge-reconcile", methods: ["POST"], authorizer: apptheory.AppTheoryHttpApiRouteAuthorizer.IAM },
+    { path: "/v1/public/ping", methods: ["GET"], authorizer: apptheory.AppTheoryHttpApiRouteAuthorizer.NONE },
+  ];
+  const template = synthHttpApiGreedy({ greedyRoutes: false, routes: explicitRoutes });
+  assert.deepEqual(
+    httpApiRouteKeys(template),
+    ["GET /v1/public/ping|NONE", "POST /v1/internal/knowledge-reconcile|AWS_IAM"],
+    "IAM and NONE still render exactly AWS_IAM and NONE",
+  );
+  assert.deepEqual(
+    resourcesOfType(template, "AWS::ApiGatewayV2::Authorizer"),
+    [],
+    "IAM and NONE routes must never synthesize an authorizer",
+  );
+
+  const withGreedy = synthHttpApiGreedy({ routes: explicitRoutes });
+  assert.deepEqual(
+    httpApiRouteKeys(withGreedy),
+    [
+      "ANY /{proxy+}|NONE",
+      "ANY /|NONE",
+      "GET /v1/public/ping|NONE",
+      "POST /v1/internal/knowledge-reconcile|AWS_IAM",
+    ],
+    "the default greedy template keeps its routes alongside the explicit ones",
+  );
+  assert.deepEqual(
+    resourcesOfType(withGreedy, "AWS::ApiGatewayV2::Authorizer"),
+    [],
+    "the default template must still synthesize no authorizer once explicit routes are declared",
+  );
+});
+
 test("AppTheoryHttpApi refuses invalid explicit-route and stage configuration", () => {
   const fnFor = (stack) => new lambda.Function(stack, "Fn", {
     runtime: lambda.Runtime.NODEJS_24_X,
@@ -1128,32 +1444,32 @@ test("AppTheoryHttpApi refuses invalid explicit-route and stage configuration", 
     {
       name: "explicit route with an uppercase authorizer",
       props: { routes: [{ path: "/v1/ping", methods: ["GET"], authorizer: "IAM" }] },
-      error: /routes authorizer must be AppTheoryHttpApiRouteAuthorizer\.IAM or \.NONE/,
+      error: /routes authorizer must be AppTheoryHttpApiRouteAuthorizer\.IAM, \.NONE or \.CUSTOM/,
     },
     {
       name: "explicit route with a misspelled authorizer",
       props: { routes: [{ path: "/v1/ping", methods: ["GET"], authorizer: "iamm" }] },
-      error: /routes authorizer must be AppTheoryHttpApiRouteAuthorizer\.IAM or \.NONE/,
+      error: /routes authorizer must be AppTheoryHttpApiRouteAuthorizer\.IAM, \.NONE or \.CUSTOM/,
     },
     {
       name: "explicit route with a null authorizer",
       props: { routes: [{ path: "/v1/ping", methods: ["GET"], authorizer: null }] },
-      error: /routes authorizer must be AppTheoryHttpApiRouteAuthorizer\.IAM or \.NONE/,
+      error: /routes authorizer must be AppTheoryHttpApiRouteAuthorizer\.IAM, \.NONE or \.CUSTOM/,
     },
     {
       name: "explicit route with a numeric authorizer",
       props: { routes: [{ path: "/v1/ping", methods: ["GET"], authorizer: 1 }] },
-      error: /routes authorizer must be AppTheoryHttpApiRouteAuthorizer\.IAM or \.NONE/,
+      error: /routes authorizer must be AppTheoryHttpApiRouteAuthorizer\.IAM, \.NONE or \.CUSTOM/,
     },
     {
       name: "explicit route with an object authorizer",
       props: { routes: [{ path: "/v1/ping", methods: ["GET"], authorizer: { mode: "iam" } }] },
-      error: /routes authorizer must be AppTheoryHttpApiRouteAuthorizer\.IAM or \.NONE/,
+      error: /routes authorizer must be AppTheoryHttpApiRouteAuthorizer\.IAM, \.NONE or \.CUSTOM/,
     },
     {
       name: "explicit route with an unchecked whitespace authorizer",
       props: { routes: [{ path: "/v1/ping", methods: ["GET"], authorizer: " none " }] },
-      error: /routes authorizer must be AppTheoryHttpApiRouteAuthorizer\.IAM or \.NONE/,
+      error: /routes authorizer must be AppTheoryHttpApiRouteAuthorizer\.IAM, \.NONE or \.CUSTOM/,
     },
     {
       name: "explicit route without a leading slash",
