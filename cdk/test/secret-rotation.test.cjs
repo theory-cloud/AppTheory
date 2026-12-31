@@ -338,6 +338,108 @@ test("a secret imported by name is scoped by its own ARN prefix, never by a wild
   );
 });
 
+// A secret imported by name knows only its ARN prefix — the six random
+// characters AWS appends are not in it. Secrets Manager presents the complete
+// ARN, prefix plus suffix, as `aws:SourceArn` when it invokes the rotation
+// function, and the Lambda resource policy evaluates that condition with
+// `ArnLike`, so a permission pinned to the bare prefix denies every rotation
+// while the role policy beside it names the wildcarded ARN. The claim runs with
+// the gate open, which is the deployment that carries both the schedule and its
+// permission.
+test("an imported secret that is turned on pins the invoke permission to the suffix-wildcarded ARN", () => {
+  const stack = stackWithEnv();
+  const imported = secretsmanager.Secret.fromSecretNameV2(stack, "Imported", "apptheory/demo");
+  new apptheory.AppTheorySecretRotation(stack, "Rotation", {
+    secret: imported,
+    rotationFunction: rotationFunction(stack),
+    enabled: true,
+    automaticallyAfterDays: 30,
+  });
+
+  const template = assertions.Template.fromStack(stack).toJSON();
+  assert.equal(
+    resourcesOfType(template, "AWS::SecretsManager::RotationSchedule").length,
+    1,
+    "the gate is open, so the schedule is in the template",
+  );
+  const permissions = resourcesOfType(template, "AWS::Lambda::Permission");
+  assert.equal(permissions.length, 1, `expected one invoke permission, got ${JSON.stringify(permissions)}`);
+  assert.deepEqual(
+    permissions[0][1].Properties.SourceArn,
+    {
+      "Fn::Join": [
+        "",
+        ["arn:", { Ref: "AWS::Partition" }, `:secretsmanager:${REGION}:${ACCOUNT}:secret:apptheory/demo-??????`],
+      ],
+    },
+    "the invoke permission must name the ARN Secrets Manager presents, suffix and all",
+  );
+
+  const scoped = secretsManagerStatements(template).filter((statement) => actionsOf(statement).length > 1);
+  assert.equal(scoped.length, 1);
+  assert.deepEqual(
+    resourcesOf(scoped[0]).map(render),
+    [render(permissions[0][1].Properties.SourceArn)],
+    "the role policy and the invoke permission must name the same ARN",
+  );
+});
+
+// A secret imported by its complete ARN already carries the six characters AWS
+// appends, so the suffix wildcard must not be applied a second time: an ARN
+// ending `-AbCdEf-??????` matches nothing.
+test("a secret imported by its complete ARN is pinned by that ARN, never by a doubled suffix", () => {
+  const stack = stackWithEnv();
+  const arn = `arn:aws:secretsmanager:${REGION}:${ACCOUNT}:secret:apptheory/complete-AbCdEf`;
+  const imported = secretsmanager.Secret.fromSecretCompleteArn(stack, "Imported", arn);
+  new apptheory.AppTheorySecretRotation(stack, "Rotation", {
+    secret: imported,
+    rotationFunction: rotationFunction(stack),
+    enabled: true,
+    automaticallyAfterDays: 30,
+  });
+
+  const template = assertions.Template.fromStack(stack).toJSON();
+  const permissions = resourcesOfType(template, "AWS::Lambda::Permission");
+  assert.equal(permissions.length, 1, `expected one invoke permission, got ${JSON.stringify(permissions)}`);
+  assert.deepEqual(
+    permissions[0][1].Properties.SourceArn,
+    arn,
+    "a complete ARN import is pinned by that ARN as written",
+  );
+  const scoped = secretsManagerStatements(template).filter((statement) => actionsOf(statement).length > 1);
+  assert.equal(scoped.length, 1);
+  assert.deepEqual(resourcesOf(scoped[0]), [arn], "the rotation actions are scoped to that same ARN");
+  assert.doesNotMatch(
+    JSON.stringify(template),
+    /\?\?\?\?\?\?/,
+    "a complete ARN must not gain a second suffix wildcard",
+  );
+});
+
+test("a secret imported by partial ARN is scoped by that prefix with the suffix wildcarded", () => {
+  const stack = stackWithEnv();
+  const partial = `arn:aws:secretsmanager:${REGION}:${ACCOUNT}:secret:apptheory/partial`;
+  const imported = secretsmanager.Secret.fromSecretPartialArn(stack, "Imported", partial);
+  new apptheory.AppTheorySecretRotation(stack, "Rotation", {
+    secret: imported,
+    rotationFunction: rotationFunction(stack),
+    enabled: true,
+    automaticallyAfterDays: 30,
+  });
+
+  const template = assertions.Template.fromStack(stack).toJSON();
+  const permissions = resourcesOfType(template, "AWS::Lambda::Permission");
+  assert.equal(permissions.length, 1, `expected one invoke permission, got ${JSON.stringify(permissions)}`);
+  assert.deepEqual(
+    permissions[0][1].Properties.SourceArn,
+    `${partial}-??????`,
+    "a partial ARN is pinned by its prefix plus the suffix wildcard",
+  );
+  const scoped = secretsManagerStatements(template).filter((statement) => actionsOf(statement).length > 1);
+  assert.equal(scoped.length, 1);
+  assert.deepEqual(resourcesOf(scoped[0]), [`${partial}-??????`], "the role policy names the same prefix and wildcard");
+});
+
 test("two rotations sharing one rotation function keep their own invoke permission", () => {
   const stack = stackWithEnv();
   const fn = rotationFunction(stack);

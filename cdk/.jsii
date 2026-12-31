@@ -33924,14 +33924,14 @@
       "base": "constructs.Construct",
       "docs": {
         "example": "const rotation = new AppTheorySecretRotation(this, \"SecretRotation\", {\n  secret,\n  rotationFunction: rotationLambda,\n  automaticallyAfterDays: 30,\n});\n// ... deploy, prove the rotation in the lab, then flip the gate:\n// enabled: true",
-        "remarks": "AppTheory owns the execution and schedule wiring; the consumer owns the\nenvelope. The rotation Lambda is the consumer's own function — it is the only\ncode that knows whether the secret holds a password, a token, or a key pair,\nand where the outgoing and incoming value are used. This construct\ndeliberately carries no envelope logic and no secret-format knowledge: it\nwires the Lambda's role, the Lambda's resource policy, the secret's\ncustomer-managed key, and the `AWS::SecretsManager::RotationSchedule`.\n\nWhat the construct creates:\n\n- The rotation Lambda's role policy: exactly `DescribeSecret`,\n  `GetSecretValue`, `PutSecretValue` and `UpdateSecretVersionStage` on this\n  secret's ARN, plus `GetRandomPassword` on `*` (the one Secrets Manager action\n  IAM gives no resource-level permission to).\n- The secret's customer-managed KMS key, when the secret has one: encrypt and\n  decrypt granted to the rotation Lambda's role through\n  `secretsmanager.<region>.amazonaws.com`, which is how Secrets Manager\n  re-encrypts the value and how the rotation Lambda reads it.\n- The Lambda resource policy: `lambda:InvokeFunction` for\n  `secretsmanager.amazonaws.com`, conditioned on this account and on this\n  secret's ARN, so no other account's Secrets Manager and no other secret can\n  invoke the function.\n- The rotation schedule — only when `enabled` is `true` — depending on that\n  resource policy so the permission exists before Secrets Manager can call.",
+        "remarks": "AppTheory owns the execution and schedule wiring; the consumer owns the\nenvelope. The rotation Lambda is the consumer's own function — it is the only\ncode that knows whether the secret holds a password, a token, or a key pair,\nand where the outgoing and incoming value are used. This construct\ndeliberately carries no envelope logic and no secret-format knowledge: it\nwires the Lambda's role, the Lambda's resource policy, the secret's\ncustomer-managed key, and the `AWS::SecretsManager::RotationSchedule`.\n\nWhat the construct creates:\n\n- The rotation Lambda's role policy: exactly `DescribeSecret`,\n  `GetSecretValue`, `PutSecretValue` and `UpdateSecretVersionStage` on this\n  secret's ARN, plus `GetRandomPassword` on `*` (the one Secrets Manager action\n  IAM gives no resource-level permission to).\n- The secret's customer-managed KMS key, when the secret has one: encrypt and\n  decrypt granted to the rotation Lambda's role through\n  `secretsmanager.<region>.amazonaws.com`, which is how Secrets Manager\n  re-encrypts the value and how the rotation Lambda reads it.\n- The Lambda resource policy: `lambda:InvokeFunction` for\n  `secretsmanager.amazonaws.com`, conditioned on this account and on this\n  secret's ARN — suffix-wildcarded when the secret is known only by name — so\n  no other account's Secrets Manager and no other secret can invoke the\n  function.\n- The rotation schedule — only when `enabled` is `true` — depending on that\n  resource policy so the permission exists before Secrets Manager can call.",
         "summary": "Runs one AWS Secrets Manager rotation for a secret, with the least-privilege wiring it needs and a schedule that stays off until the consumer asks for it."
       },
       "fqn": "@theory-cloud/apptheory-cdk.AppTheorySecretRotation",
       "initializer": {
         "locationInModule": {
           "filename": "lib/secret-rotation.ts",
-          "line": 217
+          "line": 223
         },
         "parameters": [
           {
@@ -33957,7 +33957,7 @@
       "kind": "class",
       "locationInModule": {
         "filename": "lib/secret-rotation.ts",
-        "line": 205
+        "line": 211
       },
       "name": "AppTheorySecretRotation",
       "properties": [
@@ -33969,7 +33969,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/secret-rotation.ts",
-            "line": 210
+            "line": 216
           },
           "name": "enabled",
           "type": {
@@ -33983,7 +33983,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/secret-rotation.ts",
-            "line": 215
+            "line": 221
           },
           "name": "schedule",
           "optional": true,
@@ -34011,13 +34011,13 @@
         {
           "abstract": true,
           "docs": {
-            "remarks": "The function must be defined in this stack: the construct attaches the\nLambda resource policy that lets `secretsmanager.amazonaws.com` invoke it,\nand a function whose stack owns its own resource policy cannot be handed\none from here. The function's role receives exactly the secret-scoped\nrotation actions, the secret's customer-managed key (when it has one), and\n`secretsmanager:GetRandomPassword`.",
+            "remarks": "The function must be one this stack can attach a resource policy to: a\nfunction created in this app (this stack, or another stack of the same app),\nor an imported function declared with `sameEnvironment: true`. The construct\nattaches the Lambda resource policy that lets\n`secretsmanager.amazonaws.com` invoke it; an imported function that does not\nclaim the same environment drops that policy instead of creating it, which\nwould leave every rotation invocation denied at the first scheduled window,\nso the construct refuses it by name at synthesis. The function's role\nreceives exactly the secret-scoped rotation actions, the secret's\ncustomer-managed key (when it has one), and\n`secretsmanager:GetRandomPassword`.",
             "summary": "The consumer's rotation Lambda, implementing the Secrets Manager four-step rotation protocol (`createSecret` / `setSecret` / `testSecret` / `finishSecret`) for this secret's own envelope format."
           },
           "immutable": true,
           "locationInModule": {
             "filename": "lib/secret-rotation.ts",
-            "line": 99
+            "line": 104
           },
           "name": "rotationFunction",
           "type": {
@@ -34049,7 +34049,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/secret-rotation.ts",
-            "line": 127
+            "line": 132
           },
           "name": "automaticallyAfterDays",
           "optional": true,
@@ -34067,7 +34067,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/secret-rotation.ts",
-            "line": 118
+            "line": 123
           },
           "name": "enabled",
           "optional": true,
@@ -34085,7 +34085,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/secret-rotation.ts",
-            "line": 164
+            "line": 169
           },
           "name": "rotateImmediatelyOnUpdate",
           "optional": true,
@@ -34102,7 +34102,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/secret-rotation.ts",
-            "line": 149
+            "line": 154
           },
           "name": "rotationWindowDuration",
           "optional": true,
@@ -34119,7 +34119,7 @@
           "immutable": true,
           "locationInModule": {
             "filename": "lib/secret-rotation.ts",
-            "line": 138
+            "line": 143
           },
           "name": "scheduleExpression",
           "optional": true,
@@ -37703,5 +37703,5 @@
     }
   },
   "version": "7.13.0",
-  "fingerprint": "g0GZBiy1aMJQYLANNz8KtZf4pDuVO2POOBVhneSeeVs="
+  "fingerprint": "iM+uHEeKbOrlh+53YrgzkQRRKvGxTNIe0XQyXtOVVSU="
 }

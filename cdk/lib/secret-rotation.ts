@@ -89,11 +89,16 @@ export interface AppTheorySecretRotationProps {
    * rotation protocol (`createSecret` / `setSecret` / `testSecret` /
    * `finishSecret`) for this secret's own envelope format.
    *
-   * The function must be defined in this stack: the construct attaches the
-   * Lambda resource policy that lets `secretsmanager.amazonaws.com` invoke it,
-   * and a function whose stack owns its own resource policy cannot be handed
-   * one from here. The function's role receives exactly the secret-scoped
-   * rotation actions, the secret's customer-managed key (when it has one), and
+   * The function must be one this stack can attach a resource policy to: a
+   * function created in this app (this stack, or another stack of the same app),
+   * or an imported function declared with `sameEnvironment: true`. The construct
+   * attaches the Lambda resource policy that lets
+   * `secretsmanager.amazonaws.com` invoke it; an imported function that does not
+   * claim the same environment drops that policy instead of creating it, which
+   * would leave every rotation invocation denied at the first scheduled window,
+   * so the construct refuses it by name at synthesis. The function's role
+   * receives exactly the secret-scoped rotation actions, the secret's
+   * customer-managed key (when it has one), and
    * `secretsmanager:GetRandomPassword`.
    */
   readonly rotationFunction: lambda.IFunction;
@@ -188,8 +193,9 @@ export interface AppTheorySecretRotationProps {
  *   re-encrypts the value and how the rotation Lambda reads it.
  * - The Lambda resource policy: `lambda:InvokeFunction` for
  *   `secretsmanager.amazonaws.com`, conditioned on this account and on this
- *   secret's ARN, so no other account's Secrets Manager and no other secret can
- *   invoke the function.
+ *   secret's ARN — suffix-wildcarded when the secret is known only by name — so
+ *   no other account's Secrets Manager and no other secret can invoke the
+ *   function.
  * - The rotation schedule — only when `enabled` is `true` — depending on that
  *   resource policy so the permission exists before Secrets Manager can call.
  *
@@ -361,7 +367,14 @@ function grantRotationAccess(scope: Construct, props: AppTheorySecretRotationPro
     // rotation function, so pinning both keeps exactly this account's Secrets
     // Manager rotating exactly this secret.
     sourceAccount: Stack.of(scope).account,
-    sourceArn: secret.secretArn,
+    // The pin is the same suffix-aware ARN the role policy is scoped to, not
+    // `secret.secretArn`: the value Secrets Manager sends as `aws:SourceArn` is
+    // the secret's complete ARN, name plus the six random characters AWS
+    // appends, and the Lambda resource policy evaluates that condition with
+    // `ArnLike`. A secret imported by name carries only the ARN prefix, so
+    // pinning it directly names an ARN no invocation ever presents and every
+    // rotation would be denied.
+    sourceArn: secretScopedArn(secret),
     // The permission belongs to this construct, not to the function, so two
     // rotations sharing one rotation function cannot collide on the statement id.
     scope,
@@ -371,9 +384,9 @@ function grantRotationAccess(scope: Construct, props: AppTheorySecretRotationPro
   if (permission === undefined) {
     throw new Error(
       `${CONSTRUCT_NAME}: ${rotationFunction.node.path} cannot carry a Lambda resource policy ` +
-        `(its region or account differs from ${Stack.of(scope).stackName}, or it is an imported ` +
-        "function), so Secrets Manager cannot be allowed to invoke it; pass a rotation function " +
-        "defined in this stack",
+        "(it is an imported function that does not declare sameEnvironment: true, so it drops the " +
+        "permission instead of creating it), so Secrets Manager cannot be allowed to invoke it; " +
+        "pass a rotation function created in this app, or one imported with sameEnvironment: true",
     );
   }
 
@@ -381,12 +394,14 @@ function grantRotationAccess(scope: Construct, props: AppTheorySecretRotationPro
 }
 
 /**
- * The ARN the rotation actions are scoped to.
+ * The ARN this one secret is named by, both in the rotation role's policy and
+ * in the invoke permission's `aws:SourceArn` condition.
  *
- * A secret created in this stack knows its complete ARN. A secret imported by
- * name or by partial ARN does not carry the six random characters AWS appends,
- * so the statement names that one secret's ARN prefix with the suffix wildcarded
- * — the same narrowing `aws-cdk-lib`'s `RotationSchedule` applies. It never
+ * A secret created in this app, or imported by its complete ARN, knows its
+ * complete ARN, which is returned unchanged. A secret imported by name or by
+ * partial ARN does not carry the six random characters AWS appends, so the
+ * statement names that one secret's ARN prefix with the suffix wildcarded —
+ * the same narrowing `aws-cdk-lib`'s `RotationSchedule` applies. It never
  * widens to `*`.
  */
 function secretScopedArn(secret: secretsmanager.ISecret): string {
