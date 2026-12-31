@@ -270,13 +270,66 @@ is not greater than the baseline's highest priority, or is already used in the w
 not a positive integer, or is below the legitimate-journey budget. A consumer that needs a different
 baseline grows the contract instead of reaching past it.
 
+## Secret rotation reference
+
+### `AppTheorySecretRotation`
+
+Runs one AWS Secrets Manager rotation for a secret: the execution and schedule wiring, with the grants
+narrowed to that one secret and the schedule held behind a gate that starts closed.
+
+AppTheory owns the wiring and the consumer owns the envelope. The rotation function is the consumer's own
+Lambda — it is the only code that knows whether the secret holds a password, a token, or a key pair, and
+where the outgoing and incoming value are read. The construct carries no envelope logic and no secret-format
+knowledge: it attaches the rotation role policy, the customer-managed key grant, the Lambda resource policy,
+and the `AWS::SecretsManager::RotationSchedule`.
+
+**The gate.** `enabled` defaults to `false`, and while it is false the template carries no rotation schedule
+at all. Secrets Manager starts rotating the moment a schedule exists and `RotateImmediatelyOnUpdate` defaults
+to `true`, so creating the schedule can rotate the secret within minutes. Deploy the rotation Lambda and every
+reader that must accept the outgoing and incoming value at the same time to the lab, prove the rotation there,
+and only then set `enabled: true`. The grants and the invoke permission are created either way, so turning
+rotation on is exactly one additive change — the schedule.
+
+What the construct creates:
+
+- The rotation role policy: `secretsmanager:DescribeSecret`, `secretsmanager:GetSecretValue`,
+  `secretsmanager:PutSecretValue` and `secretsmanager:UpdateSecretVersionStage` on this secret's ARN, plus
+  `secretsmanager:GetRandomPassword` alone on `*` — IAM gives that action no resource-level permission, and it
+  is the only `secretsmanager:*` action allowed on `*`.
+- The secret's customer-managed key, when it has one: encrypt and decrypt granted to the rotation role through
+  `secretsmanager.<region>.amazonaws.com`, which is how Secrets Manager re-encrypts the value the Lambda reads
+  and writes. The role itself carries no direct `kms:` action.
+- The Lambda resource policy: `lambda:InvokeFunction` for `secretsmanager.amazonaws.com`, conditioned on this
+  account (`aws:SourceAccount`) and this secret (`aws:SourceArn`) so no other account's Secrets Manager and no
+  other secret can invoke the function.
+- The rotation schedule — only when `enabled: true` — depending on that resource policy so the permission
+  exists before Secrets Manager calls.
+
+The construct does not touch the secret's resource policy (unlike `aws-cdk-lib`'s `RotationSchedule`, which
+calls `denyAccountRootDelete()` on it): the policy on the secret is the consumer's posture, not rotation wiring.
+
+### `AppTheorySecretRotationProps`
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `secret` | `ISecret` | required | The secret to rotate, and the only resource the rotation actions are scoped to. |
+| `rotationFunction` | `IFunction` | required | The consumer's rotation Lambda implementing `createSecret` / `setSecret` / `testSecret` / `finishSecret`. Must be defined in this stack: it has to carry the invoke permission, and a function whose resource policy this stack cannot own is refused at synthesis by name. |
+| `enabled` | `boolean` | `false` | The safety gate. `false` emits no `AWS::SecretsManager::RotationSchedule`; the grants are created either way. |
+| `automaticallyAfterDays` | `number` | none | Rotation interval in days. Exactly one of this and `scheduleExpression` is required. An integer from 1 to 1000 — AWS accepts no longer interval. |
+| `scheduleExpression` | `string` | none | A Secrets Manager `rate(...)` or `cron(...)` expression (UTC). Exactly one of this and `automaticallyAfterDays` is required. |
+| `rotationWindowDuration` | `string` | none | Length of the rotation window as `"<hours>h"`, 1 to 24 hours. Only valid with `scheduleExpression`; refused with `automaticallyAfterDays`. |
+| `rotateImmediatelyOnUpdate` | `boolean` | CloudFormation's `true` | Whether Secrets Manager rotates immediately when the schedule is created or updated. |
+
+Every rotation rule is validated at synthesis whether or not the gate is open, so a half-configured rotation
+is refused while rotation is still off, not on the stack update that turns it on.
+
 <!-- apptheory-api-docs:cdk:start -->
 ## CDK snapshot coverage index
 
 This index is maintained with `scripts/verify-api-docs.sh` so handwritten docs cannot drift from `cdk/.jsii`.
 
 <details>
-<summary>206 exported top-level symbols</summary>
+<summary>208 exported top-level symbols</summary>
 
 ```text
 ApiBypassConfig, AppTheoryApiDomain, AppTheoryApiDomainProps, AppTheoryApp, AppTheoryAppProps,
@@ -315,6 +368,8 @@ SpaOriginConfig,
 AppTheoryMcpEndpointPath, AppTheoryMcpEndpointTemplate, AppTheoryMcpFrontDoorVerificationOptions, AppTheoryMcpOAuthDiscoveryTemplate, AppTheoryMcpOAuthFacadeTemplate, AppTheoryMcpRouteAlgebra,
 AppTheoryMcpStageGlobalRoute,
 AppTheoryChallengeAliasBridgeOptions, AppTheoryRestV1ChallengeRestoration, AppTheoryRestV1ChallengeRestorationProps,
+AppTheorySecretRotation,
+AppTheorySecretRotationProps,
 AppTheoryRestV1OriginLockOptions, AppTheoryRestV1OriginReachability,
 AppTheoryBucket,
 AppTheoryBucketProps,
