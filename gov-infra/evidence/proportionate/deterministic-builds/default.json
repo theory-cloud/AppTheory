@@ -5,17 +5,17 @@
         "bash",
         "scripts/verify-builds.sh"
       ],
-      "durationSeconds": 57.378,
+      "durationSeconds": 63.353,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-31T11:31:15Z",
+      "finishedAt": "2026-12-31T12:53:38Z",
       "id": "deterministic-builds",
-      "inputsDigest": "sha256:7ae87d8fc69fea7be6f8a11c62e5e8683d8a26ed441be245029490431e9ff2a6",
+      "inputsDigest": "sha256:3b7bc43a9f33edb832377209fb67e5c46591bb0cd76dafb02e0e36b08d02c240",
       "logAuthority": "host-local",
-      "logDigest": "sha256:4b5a78a064cf1aae3030bbe19ceac1797ca47c68c990a1ab4efaa2368c26c1ea",
-      "logRef": "gov-infra/evidence/proportionate/local/deterministic-builds-deterministic-builds-20261231T113018Z-67490.log",
+      "logDigest": "sha256:2f6b4c6e51e913a008808ca3d93e644f6697ed3c0842dbe7b2edc87eeac0cd66",
+      "logRef": "gov-infra/evidence/proportionate/local/deterministic-builds-deterministic-builds-20261231T125235Z-20623.log",
       "reused": false,
-      "startedAt": "2026-12-31T11:30:18Z"
+      "startedAt": "2026-12-31T12:52:35Z"
     }
   ],
   "consumed": [],
@@ -37,17 +37,17 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-31T11:31:15Z",
+  "recordedAt": "2026-12-31T12:53:38Z",
   "releaseOnly": {
-    "digest": "sha256:dc67ec50586401cfae03a9ef0c9206bf102708087a7afbb9d41771a124372617",
+    "digest": "sha256:9c6a11bb162b43ec555a58a266ee946666102f99cc4c2891a34cbf5c8e03102e",
     "fileCount": 603,
-    "normalizedDigest": "sha256:936fd468dabfb3898ad9f93c903c09e0e3bd0620c1c52ae95283d0b9c0c4fe03",
+    "normalizedDigest": "sha256:4a9c97c840ba0bf9a262a0e6106d3cb26d7784ad68e2ccaa4c9b697b321eb3bd",
     "version": "7.13.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:f82635f53055f983ae1928b8665fb161e14a5051704662f4433fbb4fe569a419",
+    "digest": "sha256:c25fda829e5ff1bfcf071a7cc9e1c18d25c84295dd8eb8d33f2e3741f2b1fc9b",
     "fileCount": 1026,
     "paths": [
       "VERSION",
@@ -70,7 +70,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:341dd5a044579c87492413616c19ed32725967f7db1372f926e567967db6e533",
+    "digest": "sha256:ea3f96db6f0d6e1e4765f4b21185f22d2753c43e3b94d623c4ca20c94a6b5367",
     "fileCount": 3075
   },
   "verdict": "PASS"
