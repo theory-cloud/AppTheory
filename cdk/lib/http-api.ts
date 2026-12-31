@@ -184,11 +184,26 @@ export enum AppTheoryHttpApiRouteAuthorizer {
   IAM = "iam",
   /** No gateway authorizer; the runtime owns admission. */
   NONE = "none",
+  /**
+   * A `REQUEST` (Lambda) API Gateway authorizer on the route, rendered as
+   * `AuthorizationType: CUSTOM` from the route's `customAuthorizer`.
+   *
+   * Requires `customAuthorizer` on the same route entry: this posture never
+   * falls back to `NONE`, and a `CUSTOM` route without an authorizer reference
+   * fails synthesis. The supplied reference is bound and its bind result
+   * verified as well — it must bind as `authorizationType: CUSTOM` with a
+   * non-empty `authorizerId`, or synthesis fails with a named error instead of
+   * emitting a route whose `AuthorizationType` came out `NONE`, `AWS_IAM` or
+   * `JWT`.
+   */
+  CUSTOM = "custom",
 }
 
 /**
- * One explicit, semantically identified route added alongside the construct's
- * greedy `ANY /` and `ANY /{proxy+}` routes.
+ * One explicit, semantically identified route. With `greedyRoutes: true` (the
+ * default on `AppTheoryHttpApiProps`) routes are added alongside the construct's
+ * greedy `ANY /` and `ANY /{proxy+}` routes; with `greedyRoutes: false` they are
+ * the only routes the API emits.
  *
  * API Gateway precedence gives a full method+path match priority over the
  * greedy routes, so a more specific route with a stricter authorizer (for
@@ -204,13 +219,62 @@ export interface AppTheoryHttpApiRouteOptions {
   /**
    * Gateway authorization posture for the route.
    *
-   * Omit for `NONE`. Every explicit value other than `IAM` or `NONE` — an
-   * uppercase spelling, a misspelling, `null`, a number, an object, or any
-   * unchecked configuration value — fails synthesis before this route is
-   * emitted instead of silently falling back to `NONE`.
+   * Omit for `NONE`. `IAM` renders `AuthorizationType: AWS_IAM`, `NONE`
+   * renders `NONE`, and `CUSTOM` renders `AuthorizationType: CUSTOM` from this
+   * route's `customAuthorizer`. Every explicit value other than `IAM`, `NONE`
+   * or `CUSTOM` — an uppercase spelling, a misspelling, `null`, a number, an
+   * object, or any unchecked configuration value — fails synthesis before this
+   * route is emitted instead of silently falling back to `NONE`.
    * @default AppTheoryHttpApiRouteAuthorizer.NONE
    */
   readonly authorizer?: AppTheoryHttpApiRouteAuthorizer;
+
+  /**
+   * The API Gateway HTTP API authorizer bound to this route.
+   *
+   * Required when `authorizer` is `AppTheoryHttpApiRouteAuthorizer.CUSTOM`, and
+   * the only way to declare a `CUSTOM` route. Use it for a `REQUEST` (Lambda)
+   * authorizer in front of a caller surface API Gateway cannot authenticate
+   * itself — a browser session cookie or a bearer header, say — where `IAM`
+   * would reject the caller and a `JWT` authorizer cannot read a cookie. The
+   * construct binds the reference to this route and renders its authorizer id,
+   * so `AWS::ApiGatewayV2::Route` carries `AuthorizationType: CUSTOM` and the
+   * `AuthorizerId` of that authorizer.
+   *
+   * Supply an `aws-apigatewayv2` authorizer *reference* — an
+   * `IHttpRouteAuthorizer` — not the authorizer Lambda function and not a
+   * `CfnAuthorizer` resource. A value that is not an `IHttpRouteAuthorizer`
+   * fails synthesis.
+   *
+   * The primary shape is a stack-local `HttpLambdaAuthorizer`
+   * (`aws-apigatewayv2-authorizers`), which builds the
+   * `AWS::ApiGatewayV2::Authorizer` and its invoke permission in the stack,
+   * binds as `CUSTOM`, and carries the `REQUEST` type, payload 2.0, simple
+   * responses and the cache TTL the caller configures. The other shape is a
+   * reference imported from `aws-apigatewayv2`'s
+   * `HttpAuthorizer.fromHttpAuthorizerAttributes`, whose `authorizerType`
+   * attribute must be the gateway-level `"CUSTOM"` — not the CloudFormation
+   * `"REQUEST"`, which CDK's `HttpRoute` refuses when binding the route and
+   * which this construct refuses as well. Prefer one of those two shapes — a
+   * `HttpLambdaAuthorizer`, or an `aws-apigatewayv2`
+   * `HttpAuthorizer.fromHttpAuthorizerAttributes` import given
+   * `authorizerType: "CUSTOM"` — because they are the shapes whose `bind`
+   * emits `CUSTOM`.
+   *
+   * The construct does not take the reference's word for the posture. It binds
+   * the reference to this route once and requires the bind result to be
+   * `authorizationType: CUSTOM` with a non-empty `authorizerId`. A reference
+   * that binds as `NONE`, `AWS_IAM` or `JWT` — a `HttpNoneAuthorizer`, a
+   * `HttpIamAuthorizer`, or an import whose `authorizerType` is `"NONE"` or
+   * `"JWT"` — or that binds with no authorizer id, fails synthesis with a named
+   * error naming the route key. Nothing here falls back to `NONE` and nothing
+   * coerces the posture.
+   *
+   * Supplying this while `authorizer` is omitted, `NONE` or `IAM` fails
+   * synthesis: a supplied authorizer is never silently ignored.
+   * @default undefined
+   */
+  readonly customAuthorizer?: apigwv2.IHttpRouteAuthorizer;
 }
 
 /** Route-level throttling applied to one API Gateway route key. */
@@ -267,14 +331,50 @@ export interface AppTheoryHttpApiProps {
   readonly cors?: boolean | AppTheoryHttpApiCorsOptions;
 
   /**
-   * Explicit, semantically identified routes added alongside the construct's
-   * greedy `ANY /` and `ANY /{proxy+}` routes.
+   * Whether the construct emits the two greedy catch-all routes `ANY /` and
+   * `ANY /{proxy+}`.
+   *
+   * `true` (the default) emits exactly the routes this construct has always
+   * emitted, so a stack that does not set the prop synthesizes byte-identically.
+   *
+   * `false` emits no greedy route at all: the API carries only the explicit
+   * `routes` entries. Use it where a security baseline refuses an unauthenticated
+   * greedy catch-all — declare every path the runtime serves in `routes`, each
+   * with its own gateway authorizer. A `false` API with no `routes` emits no
+   * route and answers every request with the gateway's own fail-closed 404.
+   *
+   * This prop governs only the two routes `AppTheoryHttpApi` itself emits.
+   * `AppTheoryMcpServer` builds and owns its own `HttpApi` and its own route
+   * inventory (`AppTheoryMcpRouteModel`), so it is composed next to this
+   * construct rather than through it and is unaffected by this prop.
+   *
+   * `routeSettings` is validated against the route keys the construct emits in
+   * the mode it runs in, so a key for a greedy route is refused when this prop
+   * is `false`.
+   * @default true
+   */
+  readonly greedyRoutes?: boolean;
+
+  /**
+   * Explicit, semantically identified routes. With `greedyRoutes: true` (the
+   * default) they are added alongside the construct's greedy `ANY /` and
+   * `ANY /{proxy+}` routes; with `greedyRoutes: false` they are the only routes
+   * the API emits.
+   *
+   * A `greedyRoutes: false` API with no `routes` emits no route at all, so
+   * every path the runtime serves must be declared here.
    *
    * Use this where a stricter per-path gateway posture (for example
    * `AppTheoryHttpApiRouteAuthorizer.IAM`) must win over the greedy routes: a
    * full method+path match outranks the greedy route by API Gateway precedence,
    * and a wrong-method request on such a path is denied by the runtime with the
    * fail-closed 404/405 envelope.
+   *
+   * Each entry's `authorizer` is `AppTheoryHttpApiRouteAuthorizer.IAM`,
+   * `.NONE` (the default), or `.CUSTOM` — the last rendered as
+   * `AuthorizationType: CUSTOM` from the entry's `customAuthorizer`, which is
+   * how a `REQUEST` (Lambda) authorizer fronting a cookie- or bearer-
+   * authenticated browser surface is declared.
    *
    * Route construct ids are derived from the method and path, so inserting,
    * removing, or reordering an entry never renames an unrelated route.
@@ -299,9 +399,10 @@ export interface AppTheoryHttpApiProps {
    *
    * Every key is validated at synthesis time against the route keys this
    * construct emits — the greedy `ANY /` and `ANY /{proxy+}` routes plus one
-   * `<METHOD> <path>` key per `routes` entry. A key that matches no emitted
-   * route fails synthesis with a named error listing the emitted keys, rather
-   * than being silently ignored by API Gateway.
+   * `<METHOD> <path>` key per `routes` entry, and with `greedyRoutes: false`
+   * only those `routes` entries. A key that matches no emitted route fails
+   * synthesis with a named error listing the emitted keys, rather than being
+   * silently ignored by API Gateway.
    * @default undefined
    */
   readonly routeSettings?: { [routeKey: string]: AppTheoryHttpApiRouteThrottling };
@@ -400,25 +501,30 @@ export class AppTheoryHttpApi extends Construct {
     // Every route key this construct emits, in API Gateway `METHOD path` form.
     // `routeSettings` is validated against this set so a typo is a named
     // synthesis error instead of silently ignored stage configuration.
-    const emittedRouteKeys = new Set(["ANY /", "ANY /{proxy+}"]);
+    const emittedRouteKeys = new Set<string>();
 
-    this.api.addRoutes({
-      path: "/",
-      methods: [apigwv2.HttpMethod.ANY],
-      integration: new apigwv2Integrations.HttpLambdaIntegration("Root", props.handler, {
-        payloadFormatVersion: apigwv2.PayloadFormatVersion.VERSION_2_0,
-        scopePermissionToRoute: props.scopePermissionToRoute ?? true,
-      }),
-    });
+    if (resolveGreedyRoutes(props.greedyRoutes)) {
+      emittedRouteKeys.add("ANY /");
+      emittedRouteKeys.add("ANY /{proxy+}");
 
-    this.api.addRoutes({
-      path: "/{proxy+}",
-      methods: [apigwv2.HttpMethod.ANY],
-      integration: new apigwv2Integrations.HttpLambdaIntegration("Proxy", props.handler, {
-        payloadFormatVersion: apigwv2.PayloadFormatVersion.VERSION_2_0,
-        scopePermissionToRoute: props.scopePermissionToRoute ?? true,
-      }),
-    });
+      this.api.addRoutes({
+        path: "/",
+        methods: [apigwv2.HttpMethod.ANY],
+        integration: new apigwv2Integrations.HttpLambdaIntegration("Root", props.handler, {
+          payloadFormatVersion: apigwv2.PayloadFormatVersion.VERSION_2_0,
+          scopePermissionToRoute: props.scopePermissionToRoute ?? true,
+        }),
+      });
+
+      this.api.addRoutes({
+        path: "/{proxy+}",
+        methods: [apigwv2.HttpMethod.ANY],
+        integration: new apigwv2Integrations.HttpLambdaIntegration("Proxy", props.handler, {
+          payloadFormatVersion: apigwv2.PayloadFormatVersion.VERSION_2_0,
+          scopePermissionToRoute: props.scopePermissionToRoute ?? true,
+        }),
+      });
+    }
 
     const explicitRoutes = props.routes ?? [];
     if (explicitRoutes.length > 0) {
@@ -466,12 +572,13 @@ export class AppTheoryHttpApi extends Construct {
           );
         }
         seen.add(routeId);
-        emittedRouteKeys.add(`${method} ${routePath}`);
+        const routeKey = `${method} ${routePath}`;
+        emittedRouteKeys.add(routeKey);
         new apigwv2.HttpRoute(this, routeId, {
           httpApi: this.api,
           routeKey: apigwv2.HttpRouteKey.with(routePath, method as apigwv2.HttpMethod),
           integration,
-          authorizer: explicitRouteAuthorizer(route.authorizer),
+          authorizer: explicitRouteAuthorizer(route, routeKey),
         });
       }
     }
@@ -574,20 +681,155 @@ function normalizeExplicitRoutePath(value: string): string {
   return routePath;
 }
 
-function explicitRouteAuthorizer(posture?: AppTheoryHttpApiRouteAuthorizer): apigwv2.IHttpRouteAuthorizer {
-  if (posture === undefined) {
-    return new apigwv2.HttpNoneAuthorizer();
+/**
+ * Resolve the greedy-route posture. `undefined` keeps today's emission
+ * (byte-identical), while a value that is not a boolean fails synthesis instead
+ * of being read for truthiness — a string `"false"` would otherwise emit the
+ * greedy routes the caller meant to remove.
+ */
+function resolveGreedyRoutes(value?: boolean): boolean {
+  if (value === undefined) {
+    return true;
   }
-  switch (posture) {
-    case AppTheoryHttpApiRouteAuthorizer.IAM:
-      return new apigwv2Authorizers.HttpIamAuthorizer();
-    case AppTheoryHttpApiRouteAuthorizer.NONE:
-      return new apigwv2.HttpNoneAuthorizer();
-    default:
+  if (typeof value !== "boolean") {
+    throw new Error(`AppTheoryHttpApi: greedyRoutes must be a boolean (got ${JSON.stringify(value)})`);
+  }
+  return value;
+}
+
+/**
+ * Resolve one explicit route's gateway authorizer.
+ *
+ * The posture is validated against the exact enum first, so every non-enum
+ * spelling keeps failing synthesis rather than being read for truthiness. A
+ * supplied `customAuthorizer` on a route that is not `CUSTOM` fails synthesis
+ * too: silently ignoring an authorizer the caller wired in is exactly the
+ * failure mode this construct refuses. A `CUSTOM` reference is returned
+ * wrapped in `GuardedCustomRouteAuthorizer`, so the posture it actually binds
+ * as is verified at bind time and cannot come out as `NONE`, `AWS_IAM` or
+ * `JWT`, or without an authorizer id.
+ */
+function explicitRouteAuthorizer(
+  route: AppTheoryHttpApiRouteOptions,
+  routeKey: string,
+): apigwv2.IHttpRouteAuthorizer {
+  const posture = route.authorizer;
+  const customAuthorizer = route.customAuthorizer;
+  if (
+    posture !== undefined &&
+    posture !== AppTheoryHttpApiRouteAuthorizer.IAM &&
+    posture !== AppTheoryHttpApiRouteAuthorizer.NONE &&
+    posture !== AppTheoryHttpApiRouteAuthorizer.CUSTOM
+  ) {
+    throw new Error(
+      `AppTheoryHttpApi: routes authorizer must be AppTheoryHttpApiRouteAuthorizer.IAM, .NONE or .CUSTOM (got ${JSON.stringify(posture)})`,
+    );
+  }
+  if (posture !== AppTheoryHttpApiRouteAuthorizer.CUSTOM) {
+    if (customAuthorizer !== undefined) {
       throw new Error(
-        `AppTheoryHttpApi: routes authorizer must be AppTheoryHttpApiRouteAuthorizer.IAM or .NONE (got ${JSON.stringify(posture)})`,
+        `AppTheoryHttpApi: routes entry ${JSON.stringify(routeKey)} supplies customAuthorizer but its authorizer is ${describeAuthorizerPosture(posture)}; remove customAuthorizer or set authorizer to AppTheoryHttpApiRouteAuthorizer.CUSTOM`,
       );
+    }
+    return posture === AppTheoryHttpApiRouteAuthorizer.IAM
+      ? new apigwv2Authorizers.HttpIamAuthorizer()
+      : new apigwv2.HttpNoneAuthorizer();
   }
+  if (customAuthorizer === undefined || customAuthorizer === null) {
+    throw new Error(
+      `AppTheoryHttpApi: routes entry ${JSON.stringify(routeKey)} sets authorizer AppTheoryHttpApiRouteAuthorizer.CUSTOM but has no customAuthorizer; supply an aws-apigatewayv2 IHttpRouteAuthorizer (for example a HttpLambdaAuthorizer)`,
+    );
+  }
+  if (typeof (customAuthorizer as { bind?: unknown }).bind !== "function") {
+    throw new Error(
+      `AppTheoryHttpApi: routes entry ${JSON.stringify(routeKey)} customAuthorizer must be an aws-apigatewayv2 IHttpRouteAuthorizer (got ${describeValue(customAuthorizer)}); pass the authorizer reference, not the authorizer Lambda function or a CfnAuthorizer`,
+    );
+  }
+  return new GuardedCustomRouteAuthorizer(customAuthorizer, routeKey);
+}
+
+/**
+ * Bind a `CUSTOM` route's `customAuthorizer` under a posture guard.
+ *
+ * `IHttpRouteAuthorizer` is a structural interface — `HttpNoneAuthorizer`,
+ * `HttpIamAuthorizer`, a `JWT` import and a `fromHttpAuthorizerAttributes`
+ * import of any `authorizerType` all satisfy it — and CDK's `HttpRoute`
+ * renders whatever `bind()` returns without checking that it matches the
+ * posture the caller declared. Returning the reference unchanged would let
+ * `AppTheoryHttpApiRouteAuthorizer.CUSTOM` plus a `HttpNoneAuthorizer`
+ * synthesize an unauthenticated `AuthorizationType: NONE` route.
+ *
+ * So the reference is wrapped rather than trusted: `bind` forwards CDK's bind
+ * options object to the wrapped authorizer unchanged — the resources it
+ * creates, the Lambda permission it grants and the construct scope it binds in
+ * are exactly what they would be if the reference were returned unwrapped —
+ * and the wrapped `bind` runs exactly once per route. The result is then
+ * verified before it reaches the route. A bind result that is not `CUSTOM`, or
+ * that carries no authorizer id, fails synthesis with a named error naming the
+ * route key — never a silent fallback to `NONE` and never a coercion.
+ *
+ * This class is deliberately not exported: it is an implementation detail of
+ * this module and nothing in the public surface grows by it.
+ */
+class GuardedCustomRouteAuthorizer implements apigwv2.IHttpRouteAuthorizer {
+  private readonly inner: apigwv2.IHttpRouteAuthorizer;
+  private readonly routeKey: string;
+
+  constructor(inner: apigwv2.IHttpRouteAuthorizer, routeKey: string) {
+    this.inner = inner;
+    this.routeKey = routeKey;
+  }
+
+  public bind(options: apigwv2.HttpRouteAuthorizerBindOptions): apigwv2.HttpRouteAuthorizerConfig {
+    const bound = this.inner.bind(options);
+    if (bound === undefined || bound === null) {
+      throw new Error(
+        `AppTheoryHttpApi: routes entry ${JSON.stringify(this.routeKey)} sets authorizer AppTheoryHttpApiRouteAuthorizer.CUSTOM but customAuthorizer bound no authorizer config; expected AuthorizationType CUSTOM with an authorizerId`,
+      );
+    }
+    if (bound.authorizationType !== "CUSTOM") {
+      throw new Error(
+        `AppTheoryHttpApi: routes entry ${JSON.stringify(this.routeKey)} sets authorizer AppTheoryHttpApiRouteAuthorizer.CUSTOM but customAuthorizer bound as ${JSON.stringify(bound.authorizationType)}; expected CUSTOM`,
+      );
+    }
+    const authorizerId = bound.authorizerId;
+    if (typeof authorizerId !== "string" || authorizerId.trim() === "") {
+      throw new Error(
+        `AppTheoryHttpApi: routes entry ${JSON.stringify(this.routeKey)} sets authorizer AppTheoryHttpApiRouteAuthorizer.CUSTOM but customAuthorizer bound without an authorizerId (got ${describeValue(authorizerId)}); expected the id of an existing API Gateway authorizer`,
+      );
+    }
+    return bound;
+  }
+}
+
+function describeAuthorizerPosture(posture?: AppTheoryHttpApiRouteAuthorizer): string {
+  switch (posture) {
+    case undefined:
+      return "omitted (AppTheoryHttpApiRouteAuthorizer.NONE)";
+    case AppTheoryHttpApiRouteAuthorizer.IAM:
+      return "AppTheoryHttpApiRouteAuthorizer.IAM";
+    default:
+      return "AppTheoryHttpApiRouteAuthorizer.NONE";
+  }
+}
+
+/**
+ * Name a value for an error message without stringifying a construct graph,
+ * where `JSON.stringify` would walk a cyclic parent chain — and without
+ * reporting a construct's minified runtime class name, which is an
+ * implementation detail of the CDK bundle.
+ */
+function describeValue(value: unknown): string {
+  if (value === null) {
+    return "null";
+  }
+  if (Construct.isConstruct(value)) {
+    return "a construct";
+  }
+  if (typeof value === "function") {
+    return "a function";
+  }
+  return typeof value;
 }
 
 function configureRouteSettings(
@@ -597,10 +839,11 @@ function configureRouteSettings(
 ): void {
   const cfnStage = stage.node.defaultChild as apigwv2.CfnStage;
   const mapped: { [routeKey: string]: { [property: string]: number } } = {};
+  const emittedKeys = [...emittedRouteKeys].sort().map((key) => JSON.stringify(key)).join(", ");
   for (const [routeKey, value] of Object.entries(settings)) {
     if (!emittedRouteKeys.has(routeKey)) {
       throw new Error(
-        `AppTheoryHttpApi: routeSettings[${JSON.stringify(routeKey)}] does not match any route this construct emits (emitted: ${[...emittedRouteKeys].sort().map((key) => JSON.stringify(key)).join(", ")})`,
+        `AppTheoryHttpApi: routeSettings[${JSON.stringify(routeKey)}] does not match any route this construct emits (emitted: ${emittedKeys === "" ? "none" : emittedKeys})`,
       );
     }
     const rateLimit = value.rateLimit;

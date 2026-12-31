@@ -150,11 +150,26 @@ export declare enum AppTheoryHttpApiRouteAuthorizer {
     /** AWS IAM (SigV4) on the route. */
     IAM = "iam",
     /** No gateway authorizer; the runtime owns admission. */
-    NONE = "none"
+    NONE = "none",
+    /**
+     * A `REQUEST` (Lambda) API Gateway authorizer on the route, rendered as
+     * `AuthorizationType: CUSTOM` from the route's `customAuthorizer`.
+     *
+     * Requires `customAuthorizer` on the same route entry: this posture never
+     * falls back to `NONE`, and a `CUSTOM` route without an authorizer reference
+     * fails synthesis. The supplied reference is bound and its bind result
+     * verified as well — it must bind as `authorizationType: CUSTOM` with a
+     * non-empty `authorizerId`, or synthesis fails with a named error instead of
+     * emitting a route whose `AuthorizationType` came out `NONE`, `AWS_IAM` or
+     * `JWT`.
+     */
+    CUSTOM = "custom"
 }
 /**
- * One explicit, semantically identified route added alongside the construct's
- * greedy `ANY /` and `ANY /{proxy+}` routes.
+ * One explicit, semantically identified route. With `greedyRoutes: true` (the
+ * default on `AppTheoryHttpApiProps`) routes are added alongside the construct's
+ * greedy `ANY /` and `ANY /{proxy+}` routes; with `greedyRoutes: false` they are
+ * the only routes the API emits.
  *
  * API Gateway precedence gives a full method+path match priority over the
  * greedy routes, so a more specific route with a stricter authorizer (for
@@ -170,13 +185,61 @@ export interface AppTheoryHttpApiRouteOptions {
     /**
      * Gateway authorization posture for the route.
      *
-     * Omit for `NONE`. Every explicit value other than `IAM` or `NONE` — an
-     * uppercase spelling, a misspelling, `null`, a number, an object, or any
-     * unchecked configuration value — fails synthesis before this route is
-     * emitted instead of silently falling back to `NONE`.
+     * Omit for `NONE`. `IAM` renders `AuthorizationType: AWS_IAM`, `NONE`
+     * renders `NONE`, and `CUSTOM` renders `AuthorizationType: CUSTOM` from this
+     * route's `customAuthorizer`. Every explicit value other than `IAM`, `NONE`
+     * or `CUSTOM` — an uppercase spelling, a misspelling, `null`, a number, an
+     * object, or any unchecked configuration value — fails synthesis before this
+     * route is emitted instead of silently falling back to `NONE`.
      * @default AppTheoryHttpApiRouteAuthorizer.NONE
      */
     readonly authorizer?: AppTheoryHttpApiRouteAuthorizer;
+    /**
+     * The API Gateway HTTP API authorizer bound to this route.
+     *
+     * Required when `authorizer` is `AppTheoryHttpApiRouteAuthorizer.CUSTOM`, and
+     * the only way to declare a `CUSTOM` route. Use it for a `REQUEST` (Lambda)
+     * authorizer in front of a caller surface API Gateway cannot authenticate
+     * itself — a browser session cookie or a bearer header, say — where `IAM`
+     * would reject the caller and a `JWT` authorizer cannot read a cookie. The
+     * construct binds the reference to this route and renders its authorizer id,
+     * so `AWS::ApiGatewayV2::Route` carries `AuthorizationType: CUSTOM` and the
+     * `AuthorizerId` of that authorizer.
+     *
+     * Supply an `aws-apigatewayv2` authorizer *reference* — an
+     * `IHttpRouteAuthorizer` — not the authorizer Lambda function and not a
+     * `CfnAuthorizer` resource. A value that is not an `IHttpRouteAuthorizer`
+     * fails synthesis.
+     *
+     * The primary shape is a stack-local `HttpLambdaAuthorizer`
+     * (`aws-apigatewayv2-authorizers`), which builds the
+     * `AWS::ApiGatewayV2::Authorizer` and its invoke permission in the stack,
+     * binds as `CUSTOM`, and carries the `REQUEST` type, payload 2.0, simple
+     * responses and the cache TTL the caller configures. The other shape is a
+     * reference imported from `aws-apigatewayv2`'s
+     * `HttpAuthorizer.fromHttpAuthorizerAttributes`, whose `authorizerType`
+     * attribute must be the gateway-level `"CUSTOM"` — not the CloudFormation
+     * `"REQUEST"`, which CDK's `HttpRoute` refuses when binding the route and
+     * which this construct refuses as well. Prefer one of those two shapes — a
+     * `HttpLambdaAuthorizer`, or an `aws-apigatewayv2`
+     * `HttpAuthorizer.fromHttpAuthorizerAttributes` import given
+     * `authorizerType: "CUSTOM"` — because they are the shapes whose `bind`
+     * emits `CUSTOM`.
+     *
+     * The construct does not take the reference's word for the posture. It binds
+     * the reference to this route once and requires the bind result to be
+     * `authorizationType: CUSTOM` with a non-empty `authorizerId`. A reference
+     * that binds as `NONE`, `AWS_IAM` or `JWT` — a `HttpNoneAuthorizer`, a
+     * `HttpIamAuthorizer`, or an import whose `authorizerType` is `"NONE"` or
+     * `"JWT"` — or that binds with no authorizer id, fails synthesis with a named
+     * error naming the route key. Nothing here falls back to `NONE` and nothing
+     * coerces the posture.
+     *
+     * Supplying this while `authorizer` is omitted, `NONE` or `IAM` fails
+     * synthesis: a supplied authorizer is never silently ignored.
+     * @default undefined
+     */
+    readonly customAuthorizer?: apigwv2.IHttpRouteAuthorizer;
 }
 /** Route-level throttling applied to one API Gateway route key. */
 export interface AppTheoryHttpApiRouteThrottling {
@@ -227,14 +290,49 @@ export interface AppTheoryHttpApiProps {
      */
     readonly cors?: boolean | AppTheoryHttpApiCorsOptions;
     /**
-     * Explicit, semantically identified routes added alongside the construct's
-     * greedy `ANY /` and `ANY /{proxy+}` routes.
+     * Whether the construct emits the two greedy catch-all routes `ANY /` and
+     * `ANY /{proxy+}`.
+     *
+     * `true` (the default) emits exactly the routes this construct has always
+     * emitted, so a stack that does not set the prop synthesizes byte-identically.
+     *
+     * `false` emits no greedy route at all: the API carries only the explicit
+     * `routes` entries. Use it where a security baseline refuses an unauthenticated
+     * greedy catch-all — declare every path the runtime serves in `routes`, each
+     * with its own gateway authorizer. A `false` API with no `routes` emits no
+     * route and answers every request with the gateway's own fail-closed 404.
+     *
+     * This prop governs only the two routes `AppTheoryHttpApi` itself emits.
+     * `AppTheoryMcpServer` builds and owns its own `HttpApi` and its own route
+     * inventory (`AppTheoryMcpRouteModel`), so it is composed next to this
+     * construct rather than through it and is unaffected by this prop.
+     *
+     * `routeSettings` is validated against the route keys the construct emits in
+     * the mode it runs in, so a key for a greedy route is refused when this prop
+     * is `false`.
+     * @default true
+     */
+    readonly greedyRoutes?: boolean;
+    /**
+     * Explicit, semantically identified routes. With `greedyRoutes: true` (the
+     * default) they are added alongside the construct's greedy `ANY /` and
+     * `ANY /{proxy+}` routes; with `greedyRoutes: false` they are the only routes
+     * the API emits.
+     *
+     * A `greedyRoutes: false` API with no `routes` emits no route at all, so
+     * every path the runtime serves must be declared here.
      *
      * Use this where a stricter per-path gateway posture (for example
      * `AppTheoryHttpApiRouteAuthorizer.IAM`) must win over the greedy routes: a
      * full method+path match outranks the greedy route by API Gateway precedence,
      * and a wrong-method request on such a path is denied by the runtime with the
      * fail-closed 404/405 envelope.
+     *
+     * Each entry's `authorizer` is `AppTheoryHttpApiRouteAuthorizer.IAM`,
+     * `.NONE` (the default), or `.CUSTOM` — the last rendered as
+     * `AuthorizationType: CUSTOM` from the entry's `customAuthorizer`, which is
+     * how a `REQUEST` (Lambda) authorizer fronting a cookie- or bearer-
+     * authenticated browser surface is declared.
      *
      * Route construct ids are derived from the method and path, so inserting,
      * removing, or reordering an entry never renames an unrelated route.
@@ -258,9 +356,10 @@ export interface AppTheoryHttpApiProps {
      *
      * Every key is validated at synthesis time against the route keys this
      * construct emits — the greedy `ANY /` and `ANY /{proxy+}` routes plus one
-     * `<METHOD> <path>` key per `routes` entry. A key that matches no emitted
-     * route fails synthesis with a named error listing the emitted keys, rather
-     * than being silently ignored by API Gateway.
+     * `<METHOD> <path>` key per `routes` entry, and with `greedyRoutes: false`
+     * only those `routes` entries. A key that matches no emitted route fails
+     * synthesis with a named error listing the emitted keys, rather than being
+     * silently ignored by API Gateway.
      * @default undefined
      */
     readonly routeSettings?: {
