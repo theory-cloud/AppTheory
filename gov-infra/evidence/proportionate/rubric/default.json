@@ -5,24 +5,24 @@
         "make",
         "rubric"
       ],
-      "durationSeconds": 165.706,
+      "durationSeconds": 164.849,
       "executed": true,
       "exitCode": 2,
-      "finishedAt": "2026-12-31T02:23:56Z",
+      "finishedAt": "2026-12-31T11:37:07Z",
       "id": "rubric",
-      "inputsDigest": "sha256:6485262505e11aa0c975380638fc11761ad26d2e702c49bd5b386f4d3fcca793",
+      "inputsDigest": "sha256:e0e78caf5eaf429277d3418b1d2a578accfcee892c0af2d4a35532a4164e765e",
       "logAuthority": "host-local",
-      "logDigest": "sha256:1a41af93a21142c23ea59c1a12b5cb8a6a5567f603357a6a7262a75a56d510ab",
-      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261231T022111Z-24111.log",
+      "logDigest": "sha256:87357feebf4b022dcb81737435150c00916afe293090c3051a6dc0135116a863",
+      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261231T113422Z-75082.log",
       "reused": false,
-      "startedAt": "2026-12-31T02:21:11Z"
+      "startedAt": "2026-12-31T11:34:22Z"
     }
   ],
   "consumed": [
     {
-      "digest": "sha256:41f01d556ec5f3dc7797acaca1f300a12d9f5ed190363b280e8f21017423e351",
+      "digest": "sha256:7d800769932303938e309511d8462b5f72491af7192c378032c6577b61a783ce",
       "gate": "cdk-go-drift",
-      "recordedAt": "2026-12-31T02:19:32Z"
+      "recordedAt": "2026-12-31T11:31:37Z"
     }
   ],
   "description": "Full local rubric gate used by the staging required context; composes independently produced product records and executes only rubric-unique checks",
@@ -43,17 +43,17 @@
   },
   "profile": "default",
   "reason": "command blocked: rubric exit=2",
-  "recordedAt": "2026-12-31T02:23:56Z",
+  "recordedAt": "2026-12-31T11:37:07Z",
   "releaseOnly": {
-    "digest": "sha256:b9aace40ebed19dfb74c79b9735adf3d2e4dc4e40c83cb1dac0736b7e951f2ec",
+    "digest": "sha256:dc67ec50586401cfae03a9ef0c9206bf102708087a7afbb9d41771a124372617",
     "fileCount": 603,
-    "normalizedDigest": "sha256:290014d69eb755f4c89ade80862722c47c7a3596c6c565645b9f3d816eb5766e",
+    "normalizedDigest": "sha256:936fd468dabfb3898ad9f93c903c09e0e3bd0620c1c52ae95283d0b9c0c4fe03",
     "version": "7.13.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:eb278a6f5fe22f83df153565d66a24d753456e5eb31eb40a7e20575d3a7c32df",
+    "digest": "sha256:bb2b4403912317126e08eb73f515d9c1107e609acf01c348d5b78719266ce856",
     "fileCount": 3678,
     "paths": [
       "**"
@@ -61,7 +61,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:ccea01b69e9fa9f6bbc250004b55129e8b676645bcf49fe75166ae4e08bef90f",
+    "digest": "sha256:341dd5a044579c87492413616c19ed32725967f7db1372f926e567967db6e533",
     "fileCount": 3075
   },
   "verdict": "BLOCKED"
