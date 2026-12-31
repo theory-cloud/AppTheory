@@ -67,6 +67,7 @@ The inventory below is generated from `cdk/lib/index.ts` exports. Run `./scripts
 * `AppTheoryRemoteMcpServer` — exported from `cdk/lib/remote-mcp-server.ts`.
 * `AppTheoryRestV1ChallengeRestoration` — exported from `cdk/lib/rest-v1-challenge-restoration.ts`.
 * `AppTheoryWebFunction` — exported from `cdk/lib/web-function.ts`.
+* `AppTheorySecretRotation` — exported from `cdk/lib/secret-rotation.ts`.
 
 <!-- apptheory-cdk-inventory:end -->
 
