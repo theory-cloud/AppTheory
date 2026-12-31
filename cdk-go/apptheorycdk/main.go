@@ -1559,6 +1559,26 @@ func init() {
 		"@theory-cloud/apptheory-cdk.AppTheorySecretConfig",
 		reflect.TypeOf((*AppTheorySecretConfig)(nil)).Elem(),
 	)
+	_jsii_.RegisterClass(
+		"@theory-cloud/apptheory-cdk.AppTheorySecretRotation",
+		reflect.TypeOf((*AppTheorySecretRotation)(nil)).Elem(),
+		[]_jsii_.Member{
+			_jsii_.MemberProperty{JsiiProperty: "enabled", GoGetter: "Enabled"},
+			_jsii_.MemberProperty{JsiiProperty: "node", GoGetter: "Node"},
+			_jsii_.MemberProperty{JsiiProperty: "schedule", GoGetter: "Schedule"},
+			_jsii_.MemberMethod{JsiiMethod: "toString", GoMethod: "ToString"},
+			_jsii_.MemberMethod{JsiiMethod: "with", GoMethod: "With"},
+		},
+		func() interface{} {
+			j := jsiiProxy_AppTheorySecretRotation{}
+			_jsii_.InitJsiiProxy(&j.Type__constructsConstruct)
+			return &j
+		},
+	)
+	_jsii_.RegisterStruct(
+		"@theory-cloud/apptheory-cdk.AppTheorySecretRotationProps",
+		reflect.TypeOf((*AppTheorySecretRotationProps)(nil)).Elem(),
+	)
 	_jsii_.RegisterStruct(
 		"@theory-cloud/apptheory-cdk.AppTheorySecurityRule",
 		reflect.TypeOf((*AppTheorySecurityRule)(nil)).Elem(),

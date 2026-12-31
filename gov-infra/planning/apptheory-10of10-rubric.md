@@ -73,22 +73,26 @@ Enforcement rule (anti-drift):
 
 **10/10 definition:** SEC-1 through SEC-4 pass.
 
-### SEC-2 dependency-audit exceptions: three live operator-ruled exceptions
+### SEC-2 dependency-audit exceptions: five live operator-ruled exceptions
 
-SEC-2 grants **no dependency-audit exceptions** beyond the three live ones below (E2 is the AWS-published jsii
+SEC-2 grants **no dependency-audit exceptions** beyond the five live ones below (E2 is the AWS-published jsii
 dev-toolchain chain in the CDK lockfile class; E5 is the 2026-11-17 dev-only picomatch chain, carried as two
 per-lockfile-class records; E7 is the 2026-12-30 bundled `aws-cdk-lib` `minimatch` exception, carried as one record
-over the 27 `AWS_CDK_LOCKFILES` lockfiles). Each is an exact match (lockfile, package, version, node path /
+over the 27 `AWS_CDK_LOCKFILES` lockfiles; E8 and E9 are the two 2026-12-31 bundled `aws-cdk-lib` exceptions granted
+under the operator's AWS-bundling ruling, each carried as one record over those same 27 lockfiles). Each is an exact
+match (lockfile, package, version, node path /
 dependency chain, and advisory ids) and is **self-expiring and fail-closed**: it carries a hard `recheck_by` deadline,
 a removal probe runs on every invocation so a stale exception cannot survive by never matching again (registry-backed
-for the jsii chain and for E5's `ts/` shape, lockfile-local for E5's `cdk/` shape and for E7), and when a removal
+for the jsii chain and for E5's `ts/` shape, lockfile-local for E5's `cdk/` shape and for E7, E8 and E9), and when a removal
 condition is met the checker fails with a clear message. The retired bundled records stay retired: E3 (retired
 2026-11-21) and E6 (retired 2026-12-13, `GHSA-3924-r96c-gp9w`) excuse nothing, and the CDK fixed-graph anchor still
 asserts the pinned `aws-cdk-lib` 2.279.0 bundle positively (exact `minimatch 11.0.12`, never below the `11.0.10`
-floor, `brace-expansion 5.1.4`), so a vulnerable bundle, a second `minimatch` instance, or any node-path drift fails
+floor, `brace-expansion 5.1.4`, and exactly one bundled `@isaacs/nonrecursive-glob-match 1.1.0`), so a vulnerable bundle, a second `minimatch` instance, a non-bundled or second `@isaacs/nonrecursive-glob-match`, or any node-path drift fails
 closed. E7 is a NEW exception under the 2026-12-30 ruling for a DIFFERENT advisory (`GHSA-p9q2-3w37-w9wr`) on that
-same bundled copy: it is not a renewal of E6 and it does not touch `GHSA-3924-r96c-gp9w`. Any *other* finding, in any
-lockfile, still fails the gate. Nothing beyond these three may be added without a new operator ruling (or, for a
+same bundled copy: it is not a renewal of E6 and it does not touch `GHSA-3924-r96c-gp9w`. E8 and E9 are NEW
+exceptions under the 2026-12-31 AWS-bundling ruling for the advisories AWS published afterwards on that same bundled
+subtree. Any *other* finding, in any
+lockfile, still fails the gate. Nothing beyond these five may be added without a new operator ruling (or, for a
 vulnerability that cannot currently be resolved, without applying the standing exception policy below).
 
 Operator rulings, quoted verbatim:
@@ -126,6 +130,14 @@ Operator rulings, quoted verbatim:
 > the SEC-2 / audit evidence; no bare suppression id and no npm audit config override is added; the GitHub Dependabot
 > alerts stay open and undismissed; integrity and pin guards are otherwise preserved; normal paired review follows.
 > (E7, below. Factory docs/058 P-THE-129.)
+
+> 2026-12-31 (AWS bundling): "if we cannot resolve a vulnerability because of AWS bundling we make an exception".
+> Extends the 2026-12-30 Option A ruling above to the further advisories AWS published on the same AWS-bundled
+> `aws-cdk-lib` subtree, through the same visible, self-expiring mechanism: expiring **2027-01-06**, removal when the
+> pinned `aws-cdk-lib` bundles `minimatch >= 11.0.25`, or `@isaacs/nonrecursive-glob-match >= 1.1.11`, or no longer
+> bundles those copies at their bundled paths. Findings stay printed in the SEC-2 / audit evidence; no bare
+> suppression id and no npm audit config override is added; the GitHub Dependabot alerts stay open and undismissed;
+> integrity and pin guards are otherwise preserved. (E8 and E9, below.)
 
 **E1 (retired 2026-10-10) - brace-expansion 5.0.9 bundled inside aws-cdk-lib.** Findings
 `GHSA-q2hr-2g5m-vwhr`, `GHSA-qhr7-859c-m2p7`, and `GHSA-6j4f-fj2g-mc7p` on
@@ -254,6 +266,48 @@ different advisory id or CVE alias, the reviewed advisory plus a second one in `
 entry, an extra or moved node path, an unlisted lockfile (including `ts/package-lock.json`), a passed `recheck_by`,
 and both halves of the removal condition.
 
+**E8 - the aws-cdk-lib bundled `minimatch` 11.0.12 against `GHSA-69rp-mmxg-f33g` and `GHSA-x3pc-7mcg-p4r2` (added
+2026-12-31).** Findings `GHSA-69rp-mmxg-f33g` (moderate, `CVE-2026-162208`, `CWE-770`, "DFA cache eviction bypass
+causes excessive memory retention in minimatch with fixed patterns", fixed `11.0.23`) and `GHSA-x3pc-7mcg-p4r2`
+(moderate, `CVE-2026-162209`, `CWE-400`/`CWE-770`, fixed `11.0.14`) on `minimatch@11.0.12` at
+`node_modules/aws-cdk-lib/node_modules/minimatch` (`inBundle`), reached only through `aws-cdk-lib`'s own bundled
+`minimatch`. The two scanners emit DIFFERENT entry sets for that same copy: `npm audit` emits ONE entry per installed
+node, so it reports the `minimatch` root entry with a **three-advisory** `via` list (the two new advisories plus
+E7's `GHSA-p9q2-3w37-w9wr`, which npm aggregates into the same entry) and `effects: ["aws-cdk-lib"]`, plus the pure
+propagation entry `aws-cdk-lib` (`via: ["minimatch"]`, `effects: []`) that E7's chain already pins; `osv-scanner`
+reports one entry per (package, version, advisory), i.e. `GHSA-69rp-mmxg-f33g` (`CVE-2026-162208`) and
+`GHSA-x3pc-7mcg-p4r2` (`CVE-2026-162209`) as separate entries, with E7's `GHSA-p9q2-3w37-w9wr` (`CVE-2026-162207`)
+still attributed to E7. **Operator ruling: 2026-12-31, "if we cannot resolve a vulnerability because of AWS bundling
+we make an exception"** (quoted above), extending the 2026-12-30 Option A ruling. The bundled copy cannot be resolved
+by any lockfile edit or override, and the newest `aws-cdk-lib` probed from the registry tarball (`2.280.1`,
+2026-12-30) still bundles `minimatch 11.0.22`, inside both advisories' affected ranges - only AWS can publish a tarball
+that bundles `>= 11.0.25`. Build-time only: no AppTheory runtime package or Lambda ships it. **Scope:** exactly
+package `minimatch`, exactly version `11.0.12`, exactly the bundled node path, exactly the observed advisory set
+(with its exact CVE aliases in OSV mode), exactly the observed npm node / effects shape, and only the 27 lockfiles in
+`AWS_CDK_LOCKFILES` - a non-bundled `minimatch` node is NEVER excepted. **Removal condition:** the pinned
+`aws-cdk-lib` bundles `minimatch >= 11.0.25` (the highest fixed version among its advisories), or no longer bundles
+`minimatch` at that path - lockfile-local, probed on every invocation. **Hard recheck by 2027-01-06** (a new grant on
+2026-12-31, never renewed). The checker's `--self-test` battery pins the positives (the exact npm aggregate on the cdk
+lockfile and on a routed example lockfile, the two OSV entries, E7 keeping the `GHSA-p9q2-3w37-w9wr` attribution) and
+every refusal: a narrowed, two-advisory or widened npm `via` set, a different version (`11.0.24`, `11.0.13`,
+`11.0.9`), a different CVE alias, a non-bundled or second node path, a missing or extra `effects` entry, an unlisted
+lockfile (including `ts/package-lock.json`), a passed `recheck_by`, and both halves of the removal condition.
+
+**E9 - the aws-cdk-lib bundled `@isaacs/nonrecursive-glob-match` 1.1.0 against `GHSA-69rp-mmxg-f33g` (added
+2026-12-31).** The same advisory also affects `@isaacs/nonrecursive-glob-match >= 1.0.1 <= 1.1.10` (fixed `1.1.11`),
+and the pinned `aws-cdk-lib` 2.279.0 tarball bundles that package at `1.1.0` as a dependency of its bundled
+`minimatch` (`^1.1.0`), so no lockfile edit or override reaches it. `npm audit` reports the node itself
+(`via: [{url: .../GHSA-69rp-mmxg-f33g}]`, `effects: []`, `nodes:
+["node_modules/aws-cdk-lib/node_modules/@isaacs/nonrecursive-glob-match"]`) and, because its `effects` list is empty,
+emits NO propagation entry for it; `osv-scanner` reports `@isaacs/nonrecursive-glob-match 1.1.0` with
+`GHSA-69rp-mmxg-f33g` (`CVE-2026-162208`). **Operator ruling: 2026-12-31** (quoted above). Build-time only.
+**Scope:** exactly that package, exactly version `1.1.0`, exactly the bundled node path, exactly
+`GHSA-69rp-mmxg-f33g` (with its exact alias `CVE-2026-162208` in OSV mode), and only the 27 lockfiles in
+`AWS_CDK_LOCKFILES`. The bundled-graph anchor now asserts the bundled `@isaacs` node set positively, so a
+non-bundled or second copy fails closed even though OSV reports carry no node paths. **Removal condition:** the
+pinned `aws-cdk-lib` bundles `@isaacs/nonrecursive-glob-match >= 1.1.11`, or no longer bundles it at that path -
+lockfile-local, probed on every invocation. **Hard recheck by 2027-01-06.**
+
 **E4 (retired 2026-11-06) - minimatch 10.2.6 kept for eslint-plugin-import-x (TypeScript lint tooling, dev-only).**
 Finding `GHSA-g3hv-75wg-m249` (moderate, `CVE-2026-118764`) on `minimatch@10.2.6` at
 `node_modules/eslint-plugin-import-x/node_modules/minimatch`, resolved only by the
@@ -277,7 +331,7 @@ every consumer (moved from `11.0.1` on 2026-11-17 when `eslint` 10.15.0 raised i
 the fixed version for `GHSA-p9q2-3w37-w9wr`, whose range `>= 11.0.0 < 11.0.25` had made the `11.0.10` pin affected -
 still one flat pin, no exception). Operator ruling: 2026-11-01 (the dev-only exception quoted above).
 
-The remaining exceptions (E2, E5's `cdk/` shape, and E7) live in the ONE shared list in `scripts/check-visible-aws-cdk-finding.mjs`; the npm and OSV scanner paths match findings against that same list,
+The remaining exceptions (E2, E5's `cdk/` shape, E7, and the two 2026-12-31 AWS-bundling exceptions E8 and E9) live in the ONE shared list in `scripts/check-visible-aws-cdk-finding.mjs`; the npm and OSV scanner paths match findings against that same list,
 `scripts/verify-cdk-audit.sh` and `gov-verify-rubric.sh`'s `osv_scan_lockfile` accept a non-zero scanner exit only
 when the checker emits the `exception-applied:` machine marker, and the checker's `--self-test` battery proves the
 negative cases (a different advisory id, version, node path, or lockfile, a non-dev copy, an expired `recheck_by`, or

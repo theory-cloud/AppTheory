@@ -20,7 +20,7 @@ Notes:
 - `SEC-3` (supply-chain) may materialize Node dependencies with scripts disabled and scan `node_modules` lifecycle hooks,
   plus lightweight scans of `go.mod` and Python dependency files. Use the allowlist only with justification:
   `gov-infra/planning/apptheory-supply-chain-allowlist.txt`.
-- `SEC-2` carries four reviewed exception records across its two checkers (three distinct exceptions: E5 is carried
+- `SEC-2` carries six reviewed exception records across its two checkers (five distinct exceptions: E5 is carried
   as one record per lockfile class), all self-expiring with a hard `recheck_by` and an automatic removal probe.
   `scripts/check-visible-aws-cdk-finding.mjs` holds E2
   `jsii-toolchain-braces` (`braces@3.0.3` reached only through the `jsii-pacmak` dev-toolchain chain in `cdk/`,
@@ -31,7 +31,16 @@ Notes:
   `GHSA-p9q2-3w37-w9wr` / `CVE-2026-162207`, on the 27 `AWS_CDK_LOCKFILES` lockfiles, lockfile-local probe,
   operator-ruled 2026-12-30 as "SEC-2 bundled minimatch Option A", **expires 2027-01-06**, removal condition "the
   pinned `aws-cdk-lib` bundles `minimatch >= 11.0.25` or no longer bundles minimatch at that path" - the bundle cannot
-  be resolved from a lockfile, and the newest published `aws-cdk-lib` 2.280.1 still bundles `11.0.22`).
+  be resolved from a lockfile, and the newest published `aws-cdk-lib` 2.280.1 still bundles `11.0.22`), plus the two
+  2026-12-31 exceptions granted under the operator's ruling, quoted verbatim, "if we cannot resolve a vulnerability
+  because of AWS bundling we make an exception": E8 `cdk-bundled-minimatch-69rp-x3pc` (the exact advisory set npm
+  reports for that same bundled `minimatch@11.0.12` on 2026-12-31 - `GHSA-69rp-mmxg-f33g`, `GHSA-x3pc-7mcg-p4r2`,
+  and E7's `GHSA-p9q2-3w37-w9wr`, which npm aggregates into the same entry and which stays E7's in OSV mode - on the
+  27 `AWS_CDK_LOCKFILES` lockfiles, lockfile-local probe, **expires 2027-01-06**, removal when the pinned
+  `aws-cdk-lib` bundles `minimatch >= 11.0.25` or no longer bundles it at that path) and E9
+  `cdk-bundled-nonrecursive-glob-match-69rp` (`GHSA-69rp-mmxg-f33g` on the `@isaacs/nonrecursive-glob-match@1.1.0`
+  the pinned `aws-cdk-lib` also bundles, same 27 lockfiles, lockfile-local probe, **expires 2027-01-06**, removal when
+  it bundles `>= 1.1.11` or no longer bundles it at that path).
   `scripts/check-visible-ts-brace-finding.mjs` holds E5 `ts-dev-picomatch` (`picomatch@4.0.7` in the `ts/` lint chain,
   registry-backed probe, renewed 2026-12-13) and no other record. The two earlier bundled `minimatch` exceptions are
   both retired and excuse nothing: E3 on 2026-11-21 when the then-pinned 2.278.0 bundle met its removal condition at
