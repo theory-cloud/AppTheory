@@ -764,15 +764,24 @@ osv_scan_lockfile() {
 
   # The aws-cdk checker (scripts/check-visible-aws-cdk-finding.mjs) grants the
   # reviewed, self-expiring E2 exception, the
-  # 2026-11-17 dev-chain picomatch exception (E5), and the 2026-12-30 SEC-2
-  # bundled minimatch Option A exception E7
-  # (cdk-bundled-minimatch-p9q2: GHSA-p9q2-3w37-w9wr only, on the minimatch
-  # 11.0.12 the pinned aws-cdk-lib bundles, recheck_by 2027-01-06); each names
-  # the exact lockfile, package, version, node path / dependency chain, and
-  # advisory ids. The bundled aws-cdk-lib minimatch path carries no OTHER
-  # exception: the checker still asserts the fixed bundle positively (minimatch
-  # 11.0.12, never below 11.0.10, brace-expansion 5.1.4) and fails closed on
-  # anything else, so E7's finding stays printed here and in the audit evidence
+  # 2026-11-17 dev-chain picomatch exception (E5), the 2026-12-30 SEC-2 bundled
+  # minimatch Option A exception E7 (cdk-bundled-minimatch-p9q2:
+  # GHSA-p9q2-3w37-w9wr only, on the minimatch 11.0.12 the pinned aws-cdk-lib
+  # bundles, recheck_by 2027-01-06), and the two 2026-12-31 AWS-bundling
+  # exceptions granted under the operator's ruling "if we cannot resolve a
+  # vulnerability because of AWS bundling we make an exception": E8
+  # (cdk-bundled-minimatch-69rp-x3pc: the GHSA-69rp-mmxg-f33g + GHSA-x3pc-7mcg-p4r2
+  # advisory set npm reports for that same bundled minimatch 11.0.12, which also
+  # carries E7's GHSA-p9q2-3w37-w9wr in the same npm entry; recheck_by
+  # 2027-01-06) and E9 (cdk-bundled-nonrecursive-glob-match-69rp:
+  # GHSA-69rp-mmxg-f33g on the @isaacs/nonrecursive-glob-match 1.1.0 the pinned
+  # aws-cdk-lib also bundles; recheck_by 2027-01-06). Each names the exact
+  # lockfile, package, version, node path / dependency chain, and advisory ids.
+  # The bundled aws-cdk-lib path carries no OTHER exception: the checker still
+  # asserts the fixed bundle positively (minimatch 11.0.12, never below 11.0.10,
+  # brace-expansion 5.1.4, and exactly one bundled
+  # @isaacs/nonrecursive-glob-match at 1.1.0) and fails closed on anything else,
+  # so E7's, E8's and E9's findings stay printed here and in the audit evidence
   # while the GitHub Dependabot alerts stay open.
   # The TypeScript checker (scripts/check-visible-ts-brace-finding.mjs) grants
   # exactly one, E5 `ts-dev-picomatch`: picomatch 4.0.7 reached only through the

@@ -143,7 +143,7 @@ all three are retired - standard maintenance, not a new exception grant: `brace-
 2026-10-03), `minimatch < 11.0.1` (`GHSA-g3hv-75wg-m249`, retired 2026-11-21), and `GHSA-3924-r96c-gp9w` on the bundled
 `minimatch` (E6, `cdk-bundled-minimatch-ghsa-3924`, retired 2026-12-13). The CDK npm-audit and GovTheory OSV gates
 still verify the exact bundled graph, now as a positive assertion (`minimatch 11.0.12`, never below the `11.0.10`
-advisory floor, and `brace-expansion 5.1.4`), and accept three reviewed, self-expiring exceptions: the `braces 3.0.3`
+advisory floor, and `brace-expansion 5.1.4`), and accept five reviewed, self-expiring exceptions: the `braces 3.0.3`
 dev chain reached only through the `jsii-pacmak` / `jsii-rosetta` / `fast-glob` / `micromatch` toolchain
 (operator-ruled 2026-10-04), the 2026-11-17 dev-only picomatch chain (E5, one record per lockfile class), and -
 under the 2026-12-30 SEC-2 bundled minimatch Option A ruling - `GHSA-p9q2-3w37-w9wr` on that same bundled
@@ -151,7 +151,18 @@ under the 2026-12-30 SEC-2 bundled minimatch Option A ruling - `GHSA-p9q2-3w37-w
 lockfiles, `recheck_by` 2027-01-06, removal when the pinned `aws-cdk-lib` bundles `minimatch >= 11.0.25` or no longer
 bundles it at that path; the newest published `aws-cdk-lib` 2.280.1 still bundles `11.0.22`, and a bundled copy
 cannot be resolved from a lockfile - a NEW exception, not a renewal of the retired E6 one, and it does not touch
-`GHSA-3924-r96c-gp9w`). E2 and E5 carry a hard `recheck_by` deadline (2027-01-12; renewed 2026-11-01 from 2026-11-02, 2026-12-07 from 2026-12-01, and
+`GHSA-3924-r96c-gp9w`). Two further exceptions were granted on 2026-12-31 under the operator's ruling, quoted
+verbatim, "if we cannot resolve a vulnerability because of AWS bundling we make an exception", which extends the
+2026-12-30 Option A ruling to the advisories AWS published afterwards on that same bundled subtree: E8
+(`cdk-bundled-minimatch-69rp-x3pc`) for the exact advisory set `npm audit` reports for that bundled `minimatch 11.0.12`
+- `GHSA-69rp-mmxg-f33g` (`CVE-2026-162208`), `GHSA-x3pc-7mcg-p4r2` (`CVE-2026-162209`) and E7's
+`GHSA-p9q2-3w37-w9wr`, which npm aggregates into the same single entry and which stays E7's in OSV mode - and E9
+(`cdk-bundled-nonrecursive-glob-match-69rp`) for `GHSA-69rp-mmxg-f33g` on the `@isaacs/nonrecursive-glob-match 1.1.0`
+that the pinned `aws-cdk-lib` also bundles as a dependency of its bundled `minimatch`. Both cover the 27
+`AWS_CDK_LOCKFILES` lockfiles only, both carry a lockfile-local removal probe (`minimatch >= 11.0.25`, or
+`@isaacs/nonrecursive-glob-match >= 1.1.11`, or the bundled node path disappearing), both **expire 2027-01-06**, and
+neither excepts a non-bundled copy - the fixed-graph anchor now pins the bundled `@isaacs` node set positively too.
+E2 and E5 carry a hard `recheck_by` deadline (2027-01-12; renewed 2026-11-01 from 2026-11-02, 2026-12-07 from 2026-12-01, and
 2026-12-13 from 2026-12-14 because the registry still published no patched `braces` - latest `3.0.3`, published
 2024-05-21 - and no picomatch above the advisory's last affected `4.0.7`, published 2026-08-24) and a removal
 condition (see `gov-infra/planning/apptheory-10of10-rubric.md` SEC-2). E6's occurrence is gone rather than excused:
