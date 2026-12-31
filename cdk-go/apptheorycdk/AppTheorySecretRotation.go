@@ -31,8 +31,9 @@ import (
 //     re-encrypts the value and how the rotation Lambda reads it.
 //   - The Lambda resource policy: `lambda:InvokeFunction` for
 //     `secretsmanager.amazonaws.com`, conditioned on this account and on this
-//     secret's ARN, so no other account's Secrets Manager and no other secret can
-//     invoke the function.
+//     secret's ARN — suffix-wildcarded when the secret is known only by name — so
+//     no other account's Secrets Manager and no other secret can invoke the
+//     function.
 //   - The rotation schedule — only when `enabled` is `true` — depending on that
 //     resource policy so the permission exists before Secrets Manager can call.
 //

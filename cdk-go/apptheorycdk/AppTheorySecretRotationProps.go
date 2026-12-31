@@ -9,11 +9,16 @@ import (
 type AppTheorySecretRotationProps struct {
 	// The consumer's rotation Lambda, implementing the Secrets Manager four-step rotation protocol (`createSecret` / `setSecret` / `testSecret` / `finishSecret`) for this secret's own envelope format.
 	//
-	// The function must be defined in this stack: the construct attaches the
-	// Lambda resource policy that lets `secretsmanager.amazonaws.com` invoke it,
-	// and a function whose stack owns its own resource policy cannot be handed
-	// one from here. The function's role receives exactly the secret-scoped
-	// rotation actions, the secret's customer-managed key (when it has one), and
+	// The function must be one this stack can attach a resource policy to: a
+	// function created in this app (this stack, or another stack of the same app),
+	// or an imported function declared with `sameEnvironment: true`. The construct
+	// attaches the Lambda resource policy that lets
+	// `secretsmanager.amazonaws.com` invoke it; an imported function that does not
+	// claim the same environment drops that policy instead of creating it, which
+	// would leave every rotation invocation denied at the first scheduled window,
+	// so the construct refuses it by name at synthesis. The function's role
+	// receives exactly the secret-scoped rotation actions, the secret's
+	// customer-managed key (when it has one), and
 	// `secretsmanager:GetRandomPassword`.
 	RotationFunction awslambda.IFunction `field:"required" json:"rotationFunction" yaml:"rotationFunction"`
 	// The secret to rotate.
