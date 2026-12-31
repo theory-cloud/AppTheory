@@ -10053,7 +10053,7 @@
   },
   "description": "AppTheory CDK constructs (TS-first jsii)",
   "homepage": "https://github.com/theory-cloud/AppTheory.git",
-  "jsiiVersion": "7.1.1 (build cbb52b7)",
+  "jsiiVersion": "7.1.2 (build 8e1f5ea)",
   "license": "Apache-2.0",
   "metadata": {
     "jsii": {
@@ -31689,7 +31689,7 @@
           "parameters": [
             {
               "docs": {
-                "summary": "- The resource path (e.g., \"/sse\", \"/api/graphql\", \"/{proxy+}\")."
+                "summary": "The resource path (e.g., \"/sse\", \"/api/graphql\", \"/{proxy+}\")."
               },
               "name": "path",
               "type": {
@@ -31698,7 +31698,7 @@
             },
             {
               "docs": {
-                "summary": "- Array of HTTP methods (e.g., [\"GET\", \"POST\"] or [\"ANY\"])."
+                "summary": "Array of HTTP methods (e.g., [\"GET\", \"POST\"] or [\"ANY\"])."
               },
               "name": "methods",
               "type": {
@@ -31712,7 +31712,7 @@
             },
             {
               "docs": {
-                "summary": "- The Lambda function to integrate."
+                "summary": "The Lambda function to integrate."
               },
               "name": "handler",
               "type": {
@@ -31721,7 +31721,7 @@
             },
             {
               "docs": {
-                "summary": "- Integration options including streaming configuration."
+                "summary": "Integration options including streaming configuration."
               },
               "name": "options",
               "optional": true,
@@ -37703,5 +37703,5 @@
     }
   },
   "version": "7.13.0",
-  "fingerprint": "iM+uHEeKbOrlh+53YrgzkQRRKvGxTNIe0XQyXtOVVSU="
+  "fingerprint": "ux2b1btAnYXh9hXskEBPvdEand1cp/lmmMnfXs9u9Og="
 }
