@@ -5,24 +5,24 @@
         "make",
         "rubric"
       ],
-      "durationSeconds": 744.984,
+      "durationSeconds": 597.906,
       "executed": true,
       "exitCode": 0,
-      "finishedAt": "2026-12-31T13:10:48Z",
+      "finishedAt": "2027-01-01T00:36:25Z",
       "id": "rubric",
-      "inputsDigest": "sha256:19b04843092ed5ff5f30be1bce5b9a6fefa0fd2fd1eacfbb151d9762e75db832",
+      "inputsDigest": "sha256:d5b437e70a57174beb866bb29f7841f85639fa240a493080e36304402eaf3760",
       "logAuthority": "host-local",
-      "logDigest": "sha256:b344ef0ae7c1c77cbdd3ac9d837595151b7c0bd36a21dea3b68c724c944d98ff",
-      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20261231T125823Z-34138.log",
+      "logDigest": "sha256:673d170a53421205f3370123b01269c084b01c7f0886bb828110f7c4f0d1fe23",
+      "logRef": "gov-infra/evidence/proportionate/local/rubric-rubric-20270101T002627Z-3439.log",
       "reused": false,
-      "startedAt": "2026-12-31T12:58:23Z"
+      "startedAt": "2027-01-01T00:26:27Z"
     }
   ],
   "consumed": [
     {
-      "digest": "sha256:897706bc77c84da579e2f3344e819f75184f60af8a781bf460df67521497dcb6",
+      "digest": "sha256:763083158d5abf90e4fbe1b4ce398141e2e90f381c66dcc1f20cab385d68fa0c",
       "gate": "cdk-go-drift",
-      "recordedAt": "2026-12-31T12:54:15Z"
+      "recordedAt": "2027-01-01T00:24:15Z"
     },
     {
       "digest": "sha256:ade14fb7abda5f2765089cb4af85bb352d91e5d4ea44e13504cc1c4541caedcb",
@@ -30,9 +30,9 @@
       "recordedAt": "2026-12-23T19:03:09Z"
     },
     {
-      "digest": "sha256:c25fda829e5ff1bfcf071a7cc9e1c18d25c84295dd8eb8d33f2e3741f2b1fc9b",
+      "digest": "sha256:b8d93b9800f1905d10c7e7e45406e247c3bec20c96b3f626840351f60b452835",
       "gate": "deterministic-builds",
-      "recordedAt": "2026-12-31T12:53:38Z"
+      "recordedAt": "2027-01-01T00:25:53Z"
     },
     {
       "digest": "sha256:f2548812d76f35b7733eecc72f66dd3eb914860335c358d1f9a489d172915271",
@@ -63,17 +63,17 @@
   },
   "profile": "default",
   "reason": "",
-  "recordedAt": "2026-12-31T13:10:48Z",
+  "recordedAt": "2027-01-01T00:36:25Z",
   "releaseOnly": {
-    "digest": "sha256:9c6a11bb162b43ec555a58a266ee946666102f99cc4c2891a34cbf5c8e03102e",
+    "digest": "sha256:d09c342bee6a7f3c5d3003ebcf4d137a95d6806fc2a0b936a79b01ed4949293d",
     "fileCount": 603,
-    "normalizedDigest": "sha256:4a9c97c840ba0bf9a262a0e6106d3cb26d7784ad68e2ccaa4c9b697b321eb3bd",
+    "normalizedDigest": "sha256:02603eadfdacaf967601c7984aad0c72167874717714ff1547428c362378f756",
     "version": "7.13.0"
   },
   "reviews": [],
   "schemaVersion": 1,
   "scope": {
-    "digest": "sha256:49e172ebabc46c727ecbf599402f8ed6412829e242c39214c1732aa02458f428",
+    "digest": "sha256:1f880d133f95c3e4b0cce154be5b919fdddc80260b7a1067db46c9507f135cd6",
     "fileCount": 3678,
     "paths": [
       "**"
@@ -81,7 +81,7 @@
     "version": 1
   },
   "source": {
-    "digest": "sha256:ea3f96db6f0d6e1e4765f4b21185f22d2753c43e3b94d623c4ca20c94a6b5367",
+    "digest": "sha256:ff3dece112972a9b372d0f37e504d627d7d24939f4b22fa53989a2891e914d03",
     "fileCount": 3075
   },
   "verdict": "PASS"
