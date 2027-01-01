@@ -18,6 +18,7 @@ const test = require("node:test");
 
 const cdk = require("aws-cdk-lib");
 const assertions = require("aws-cdk-lib/assertions");
+const iam = require("aws-cdk-lib/aws-iam");
 const kms = require("aws-cdk-lib/aws-kms");
 const lambda = require("aws-cdk-lib/aws-lambda");
 const secretsmanager = require("aws-cdk-lib/aws-secretsmanager");
@@ -483,6 +484,105 @@ test("a rotation function that cannot carry a resource policy is refused by name
         automaticallyAfterDays: 30,
       }),
     /AppTheorySecretRotation: .*cannot carry a Lambda resource policy/,
+  );
+});
+
+// The other half of the same family (ADV-1496-R0-01). An imported function
+// declared with `sameEnvironment: true` carries the invoke permission, but
+// `aws-cdk-lib`'s `FunctionBase.addToRolePolicy` returns without adding
+// anything when the function has no role — so both rotation grants were
+// dropped in silence, and the stack would have deployed and then failed at its
+// first scheduled rotation with zero Secrets Manager statements in the
+// template. The construct now counts what it granted and refuses by name.
+test("an imported function that carries no role is refused instead of silently dropping the rotation grants", () => {
+  const stack = stackWithEnv();
+  const imported = lambda.Function.fromFunctionAttributes(stack, "ImportedFunction", {
+    functionArn: `arn:aws:lambda:${REGION}:${ACCOUNT}:function:apptheory-rotation`,
+    sameEnvironment: true,
+  });
+
+  assert.throws(
+    () =>
+      new apptheory.AppTheorySecretRotation(stack, "Rotation", {
+        secret: secret(stack),
+        rotationFunction: imported,
+        automaticallyAfterDays: 30,
+      }),
+    /AppTheorySecretRotation: .*dropped the rotation grants/,
+  );
+});
+
+// An imported function that names a role is a shape the construct can wire:
+// the statements land on that role. This is the imported shape the property
+// documentation blesses, and it is pinned here in both directions — the grants
+// are there, and they are still exactly the secret-scoped rotation actions.
+test("an imported function that carries an imported role receives the rotation grants on that role", () => {
+  const stack = stackWithEnv();
+  const role = iam.Role.fromRoleArn(
+    stack,
+    "ImportedRole",
+    `arn:aws:iam::${ACCOUNT}:role/apptheory-rotation-role`,
+  );
+  const imported = lambda.Function.fromFunctionAttributes(stack, "ImportedFunction", {
+    functionArn: `arn:aws:lambda:${REGION}:${ACCOUNT}:function:apptheory-rotation`,
+    sameEnvironment: true,
+    role,
+  });
+  const target = secret(stack);
+  new apptheory.AppTheorySecretRotation(stack, "Rotation", {
+    secret: target,
+    rotationFunction: imported,
+    automaticallyAfterDays: 30,
+  });
+
+  const template = assertions.Template.fromStack(stack).toJSON();
+  const statements = secretsManagerStatements(template);
+  const scoped = statements.filter((statement) => actionsOf(statement).length > 1);
+  assert.equal(scoped.length, 1, `expected one rotation-action statement, got ${JSON.stringify(statements)}`);
+  assert.deepEqual([...actionsOf(scoped[0])].sort(), [...ROTATION_ACTIONS].sort());
+  assert.deepEqual(
+    stack.resolve(resourcesOf(scoped[0])),
+    stack.resolve([target.secretArn]),
+    "the rotation actions must be scoped to exactly this secret",
+  );
+  const wildcard = statements.filter((statement) => resourcesOf(statement).some((resource) => resource === "*"));
+  assert.equal(wildcard.length, 1);
+  assert.deepEqual(actionsOf(wildcard[0]), ["secretsmanager:GetRandomPassword"]);
+  assert.doesNotMatch(JSON.stringify(template), /secretsmanager:\*/);
+
+  const attached = resourcesOfType(template, "AWS::IAM::Policy").filter(([, resource]) =>
+    JSON.stringify(resource.Properties.Roles ?? []).includes("apptheory-rotation-role"),
+  );
+  assert.equal(attached.length, 1, "the grants must land on the role the imported function names");
+  const permissions = resourcesOfType(template, "AWS::Lambda::Permission");
+  assert.equal(permissions.length, 1, "the invoke permission still lands for an imported function");
+});
+
+// `kms.Key.grantEncryptDecrypt` is the same silent no-op for a key with no key
+// policy: `KeyBase.addToResourcePolicy` returns `{ statementAdded: false }` and
+// `Grant` swallows it. An imported key (`Key.fromKeyArn`, `Alias.fromAliasName`)
+// carries no key policy at all, so the secret's customer-managed key would name
+// no Secrets Manager and every rotation would fail reading the secret.
+test("a secret whose customer-managed key is imported without a key policy is refused instead of silently dropping the key grant", () => {
+  const stack = stackWithEnv();
+  const importedKey = kms.Key.fromKeyArn(
+    stack,
+    "ImportedKey",
+    `arn:aws:kms:${REGION}:${ACCOUNT}:key/1234abcd-12ab-34cd-56ef-1234567890ab`,
+  );
+  const target = new secretsmanager.Secret(stack, "Secret", {
+    generateSecretString: {},
+    encryptionKey: importedKey,
+  });
+
+  assert.throws(
+    () =>
+      new apptheory.AppTheorySecretRotation(stack, "Rotation", {
+        secret: target,
+        rotationFunction: rotationFunction(stack),
+        automaticallyAfterDays: 30,
+      }),
+    /AppTheorySecretRotation: .*dropped the key grant/,
   );
 });
 
