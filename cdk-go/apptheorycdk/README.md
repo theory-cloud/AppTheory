@@ -174,6 +174,15 @@ new AppTheoryHttpApi(stack, "Api", { handler: fn, apiName: "my-api" });
   resource — so a value that merely contains a scope word is refused with every
   other non-ARN. The complete refusal enumeration is in
   [`docs/README.md`](docs/README.md).
+* `AppTheorySecretRotation` wires one Secrets Manager rotation: the rotation role policy, the
+  customer-managed key grant through the Secrets Manager service principal, the Lambda invoke permission, and —
+  only when `enabled: true` — the `AWS::SecretsManager::RotationSchedule`. The permission and the grants are
+  verified rather than assumed, because `aws-cdk-lib` drops each of them in silence for a shape that cannot take
+  it. Two rotation function shapes carry both: a function created in this app, and an imported function declared
+  with `sameEnvironment: true` **and** a `role`. An imported function without `sameEnvironment: true`, an
+  imported function declared without a role, and a secret whose customer-managed key carries no key policy (an
+  imported key) are refused at synthesis by name instead of deploying without a grant. The complete refusal
+  enumeration is in [`docs/README.md`](docs/README.md).
 * `AppTheoryObservability` alarms query the runtime EMF schema with CloudWatch
   Metrics Insights over dimensions `service`, `method`, `path`, `status`,
   `tenant_id`, and `error_code`; dashboards retain SEARCH widgets for

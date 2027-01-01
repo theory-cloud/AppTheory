@@ -308,12 +308,29 @@ What the construct creates:
 The construct does not touch the secret's resource policy (unlike `aws-cdk-lib`'s `RotationSchedule`, which
 calls `denyAccountRootDelete()` on it): the policy on the secret is the consumer's posture, not rotation wiring.
 
+**The shapes the construct carries.** Both the invoke permission and the grants are verified, not assumed:
+`aws-cdk-lib` drops the invoke permission for an imported function that does not declare `sameEnvironment: true`
+and drops the role grants for any function with no role (`FunctionBase.addToRolePolicy` returns without adding a
+statement), and a key with no key policy takes an encrypt/decrypt grant and keeps nothing. Exactly two rotation
+function shapes carry both:
+
+- a function created in this app — this stack, or another stack of the same app;
+- an imported function declared with `sameEnvironment: true` **and** a `role` (for example
+  `iam.Role.fromRoleArn(...)`), which is the role the grants land on.
+
+The construct refuses the rest at synthesis, by name: an imported function without `sameEnvironment: true`, an
+imported function declared without a role, and a secret whose customer-managed key carries no key policy (an
+imported key — `Key.fromKeyArn`, `Key.fromLookup`, `Alias.fromAliasName`). A key this app can write a key policy
+for (`kms.Key` created in this app) is granted as before. Refusing is what keeps the promise above true: a shape
+that cannot take a grant is refused while the gate is still closed, not deployed and denied at the first
+scheduled rotation.
+
 ### `AppTheorySecretRotationProps`
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `secret` | `ISecret` | required | The secret to rotate, and the only resource the rotation actions are scoped to. |
-| `rotationFunction` | `IFunction` | required | The consumer's rotation Lambda implementing `createSecret` / `setSecret` / `testSecret` / `finishSecret`. Must be defined in this stack: it has to carry the invoke permission, and a function whose resource policy this stack cannot own is refused at synthesis by name. |
+| `secret` | `ISecret` | required | The secret to rotate, and the only resource the rotation actions are scoped to. A customer-managed `encryptionKey` must be a key this stack can write a key policy for: a `kms.Key` created in this app. An imported key carries no key policy, so it is refused at synthesis by name. |
+| `rotationFunction` | `IFunction` | required | The consumer's rotation Lambda implementing `createSecret` / `setSecret` / `testSecret` / `finishSecret`. Either a function created in this app, or an imported function declared with `sameEnvironment: true` and a `role`. Any other imported shape is refused at synthesis by name: one without `sameEnvironment: true` cannot carry the invoke permission, and one without a role cannot carry the grants. |
 | `enabled` | `boolean` | `false` | The safety gate. `false` emits no `AWS::SecretsManager::RotationSchedule`; the grants are created either way. |
 | `automaticallyAfterDays` | `number` | none | Rotation interval in days. Exactly one of this and `scheduleExpression` is required. An integer from 1 to 1000 — AWS accepts no longer interval. |
 | `scheduleExpression` | `string` | none | A Secrets Manager `rate(...)` or `cron(...)` expression (UTC). Exactly one of this and `automaticallyAfterDays` is required. |

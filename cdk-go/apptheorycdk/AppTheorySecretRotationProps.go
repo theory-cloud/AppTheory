@@ -9,17 +9,26 @@ import (
 type AppTheorySecretRotationProps struct {
 	// The consumer's rotation Lambda, implementing the Secrets Manager four-step rotation protocol (`createSecret` / `setSecret` / `testSecret` / `finishSecret`) for this secret's own envelope format.
 	//
-	// The function must be one this stack can attach a resource policy to: a
-	// function created in this app (this stack, or another stack of the same app),
-	// or an imported function declared with `sameEnvironment: true`. The construct
-	// attaches the Lambda resource policy that lets
-	// `secretsmanager.amazonaws.com` invoke it; an imported function that does not
-	// claim the same environment drops that policy instead of creating it, which
-	// would leave every rotation invocation denied at the first scheduled window,
-	// so the construct refuses it by name at synthesis. The function's role
-	// receives exactly the secret-scoped rotation actions, the secret's
-	// customer-managed key (when it has one), and
-	// `secretsmanager:GetRandomPassword`.
+	// The function's role receives exactly the secret-scoped rotation actions, the
+	// secret's customer-managed key (when it has one), and
+	// `secretsmanager:GetRandomPassword`, and the construct attaches the Lambda
+	// resource policy that lets `secretsmanager.amazonaws.com` invoke it. Exactly
+	// two shapes carry both:
+	//
+	// - A function created in this app — this stack, or another stack of the same
+	//   app. This is the shape the construct is built for.
+	// - An imported function declared with `sameEnvironment: true` **and** a role
+	//   (for example `iam.Role.fromRoleArn(...)`): the grants land on that role,
+	//   and the invoke permission lands on the function.
+	//
+	// Every other imported shape is refused at synthesis, by name, rather than
+	// synthesized without one of the two. `aws-cdk-lib` drops the invoke
+	// permission for an imported function that does not declare
+	// `sameEnvironment: true`, and it drops the role grants for any function with
+	// no role (`FunctionBase.addToRolePolicy` returns without adding a statement).
+	// Either way the stack would deploy and then be denied at the first scheduled
+	// rotation, so the construct checks that the permission and the grants landed
+	// and refuses the shape that leaves one of them out.
 	RotationFunction awslambda.IFunction `field:"required" json:"rotationFunction" yaml:"rotationFunction"`
 	// The secret to rotate.
 	//
@@ -28,6 +37,14 @@ type AppTheorySecretRotationProps struct {
 	// secret's resource policy (unlike `aws-cdk-lib`'s `RotationSchedule`, which
 	// calls `denyAccountRootDelete()` on it): the policy on the secret is the
 	// consumer's security posture, not rotation wiring.
+	//
+	// A customer-managed key (`encryptionKey`) is granted in the key's own key
+	// policy, through the Secrets Manager service principal, so the key must be
+	// one this stack can write a key policy for — a `kms.Key` created in this
+	// app. An imported key (`Key.fromKeyArn`, `Key.fromLookup`,
+	// `Alias.fromAliasName`) carries no key policy, so `aws-cdk-lib` adds nothing
+	// and the rotation would be denied the decrypt and encrypt on the secret's
+	// value; the construct refuses that shape at synthesis instead.
 	Secret awssecretsmanager.ISecret `field:"required" json:"secret" yaml:"secret"`
 	// The number of days between automatic rotations.
 	//

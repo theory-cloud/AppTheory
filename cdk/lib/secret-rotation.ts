@@ -3,7 +3,7 @@ import * as iam from "aws-cdk-lib/aws-iam";
 import * as kms from "aws-cdk-lib/aws-kms";
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
-import { Construct } from "constructs";
+import { Construct, IConstruct } from "constructs";
 
 /**
  * The construct name every refusal and every grant names, so a synthesis error
@@ -81,6 +81,14 @@ export interface AppTheorySecretRotationProps {
    * secret's resource policy (unlike `aws-cdk-lib`'s `RotationSchedule`, which
    * calls `denyAccountRootDelete()` on it): the policy on the secret is the
    * consumer's security posture, not rotation wiring.
+   *
+   * A customer-managed key (`encryptionKey`) is granted in the key's own key
+   * policy, through the Secrets Manager service principal, so the key must be
+   * one this stack can write a key policy for — a `kms.Key` created in this
+   * app. An imported key (`Key.fromKeyArn`, `Key.fromLookup`,
+   * `Alias.fromAliasName`) carries no key policy, so `aws-cdk-lib` adds nothing
+   * and the rotation would be denied the decrypt and encrypt on the secret's
+   * value; the construct refuses that shape at synthesis instead.
    */
   readonly secret: secretsmanager.ISecret;
 
@@ -89,17 +97,26 @@ export interface AppTheorySecretRotationProps {
    * rotation protocol (`createSecret` / `setSecret` / `testSecret` /
    * `finishSecret`) for this secret's own envelope format.
    *
-   * The function must be one this stack can attach a resource policy to: a
-   * function created in this app (this stack, or another stack of the same app),
-   * or an imported function declared with `sameEnvironment: true`. The construct
-   * attaches the Lambda resource policy that lets
-   * `secretsmanager.amazonaws.com` invoke it; an imported function that does not
-   * claim the same environment drops that policy instead of creating it, which
-   * would leave every rotation invocation denied at the first scheduled window,
-   * so the construct refuses it by name at synthesis. The function's role
-   * receives exactly the secret-scoped rotation actions, the secret's
-   * customer-managed key (when it has one), and
-   * `secretsmanager:GetRandomPassword`.
+   * The function's role receives exactly the secret-scoped rotation actions, the
+   * secret's customer-managed key (when it has one), and
+   * `secretsmanager:GetRandomPassword`, and the construct attaches the Lambda
+   * resource policy that lets `secretsmanager.amazonaws.com` invoke it. Exactly
+   * two shapes carry both:
+   *
+   * - A function created in this app — this stack, or another stack of the same
+   *   app. This is the shape the construct is built for.
+   * - An imported function declared with `sameEnvironment: true` **and** a role
+   *   (for example `iam.Role.fromRoleArn(...)`): the grants land on that role,
+   *   and the invoke permission lands on the function.
+   *
+   * Every other imported shape is refused at synthesis, by name, rather than
+   * synthesized without one of the two. `aws-cdk-lib` drops the invoke
+   * permission for an imported function that does not declare
+   * `sameEnvironment: true`, and it drops the role grants for any function with
+   * no role (`FunctionBase.addToRolePolicy` returns without adding a statement).
+   * Either way the stack would deploy and then be denied at the first scheduled
+   * rotation, so the construct checks that the permission and the grants landed
+   * and refuses the shape that leaves one of them out.
    */
   readonly rotationFunction: lambda.IFunction;
 
@@ -198,6 +215,14 @@ export interface AppTheorySecretRotationProps {
  *   function.
  * - The rotation schedule — only when `enabled` is `true` — depending on that
  *   resource policy so the permission exists before Secrets Manager can call.
+ *
+ * What the construct refuses at synthesis, by name, is every shape in which one
+ * of those would be dropped in silence: a rotation function that cannot carry
+ * the invoke permission (an imported function without `sameEnvironment: true`),
+ * a rotation function with no role for the grants to land on (an imported
+ * function declared without `role`), and a secret whose customer-managed key
+ * carries no key policy to write (an imported key). Each one would otherwise
+ * synthesize without a grant and be denied at the first scheduled rotation.
  *
  * @example
  * const rotation = new AppTheorySecretRotation(this, "SecretRotation", {
@@ -320,41 +345,18 @@ function resolveRotationRules(
  * Grants the rotation Lambda exactly what rotating this one secret needs, and
  * attaches the resource policy Secrets Manager invokes it through.
  *
+ * The invoke permission is created first, because a function that cannot carry
+ * one is the shape refusal that names `sameEnvironment`. The key grant and the
+ * two role statements are verified to have landed, not assumed: every one of
+ * them is a silent no-op in `aws-cdk-lib` when the shape cannot take it, and a
+ * stack that deployed without them would fail at its first scheduled rotation.
+ *
  * Returns the Lambda permission construct so the schedule can depend on it.
  */
 function grantRotationAccess(scope: Construct, props: AppTheorySecretRotationProps): Construct {
   const secret = props.secret;
   const rotationFunction = props.rotationFunction;
   const region = Stack.of(scope).region;
-
-  // A customer-managed key is used twice during a rotation: Secrets Manager
-  // decrypts the stored value so the Lambda can read it, and encrypts the value
-  // the Lambda staged. AWS grants both through the service principal, not to the
-  // Lambda directly, so the key policy allows only calls made on Secrets
-  // Manager's behalf — the same grant `aws-cdk-lib`'s `RotationSchedule` makes
-  // (`aws-secretsmanager/lib/rotation-schedule.js`).
-  const encryptionKey = secret.encryptionKey;
-  if (encryptionKey !== undefined) {
-    encryptionKey.grantEncryptDecrypt(
-      new kms.ViaServicePrincipal(
-        `secretsmanager.${region}.amazonaws.com`,
-        rotationFunction.grantPrincipal,
-      ),
-    );
-  }
-
-  rotationFunction.addToRolePolicy(
-    new iam.PolicyStatement({
-      actions: [...ROTATION_ACTIONS],
-      resources: [secretScopedArn(secret)],
-    }),
-  );
-  rotationFunction.addToRolePolicy(
-    new iam.PolicyStatement({
-      actions: [RANDOM_PASSWORD_ACTION],
-      resources: ["*"],
-    }),
-  );
 
   const permissionId = "SecretsManagerInvokePermission";
   rotationFunction.addPermission(permissionId, {
@@ -390,7 +392,131 @@ function grantRotationAccess(scope: Construct, props: AppTheorySecretRotationPro
     );
   }
 
+  // A customer-managed key is used twice during a rotation: Secrets Manager
+  // decrypts the stored value so the Lambda can read it, and encrypts the value
+  // the Lambda staged. AWS grants both through the service principal, not to the
+  // Lambda directly, so the key policy allows only calls made on Secrets
+  // Manager's behalf — the same grant `aws-cdk-lib`'s `RotationSchedule` makes
+  // (`aws-secretsmanager/lib/rotation-schedule.js`).
+  const encryptionKey = secret.encryptionKey;
+  if (encryptionKey !== undefined) {
+    const keyStatementsBefore = keyPolicyStatementCount(encryptionKey);
+    encryptionKey.grantEncryptDecrypt(
+      new kms.ViaServicePrincipal(
+        `secretsmanager.${region}.amazonaws.com`,
+        rotationFunction.grantPrincipal,
+      ),
+    );
+    // `kms.Key.grantEncryptDecrypt` is the second silent no-op in this wiring:
+    // `KeyBase.addToResourcePolicy` answers `{ statementAdded: false }` and
+    // returns when the key holds no key policy at all, and `Grant` throws that
+    // answer away. An imported key carries none, so the grant would grant
+    // nothing and the secret's customer-managed key would name no Secrets
+    // Manager. Counting the key policy before and after is how the construct
+    // tells a grant that landed from one that was dropped.
+    if (keyPolicyStatementCount(encryptionKey) <= keyStatementsBefore) {
+      throw new Error(
+        `${CONSTRUCT_NAME}: ${encryptionKey.node.path} dropped the key grant: it carries no key policy, ` +
+          "so aws-cdk-lib's addToResourcePolicy returns without adding a statement and Secrets Manager " +
+          "would have no permission to encrypt or decrypt the secret's customer-managed key; pass a " +
+          "secret whose encryptionKey is a kms.Key created in this app (an imported key carries no key " +
+          "policy for this stack to write)",
+      );
+    }
+  }
+
+  grantRotationStatement(
+    rotationFunction,
+    new iam.PolicyStatement({
+      actions: [...ROTATION_ACTIONS],
+      resources: [secretScopedArn(secret)],
+    }),
+  );
+  grantRotationStatement(
+    rotationFunction,
+    new iam.PolicyStatement({
+      actions: [RANDOM_PASSWORD_ACTION],
+      resources: ["*"],
+    }),
+  );
+
   return permission;
+}
+
+/**
+ * Adds one rotation statement to the rotation function's role and refuses when
+ * the statement did not land.
+ *
+ * `aws-cdk-lib`'s `FunctionBase.addToRolePolicy` begins with
+ * `if (!this.role) return;` (`aws-lambda/lib/function-base.js`), so an imported
+ * function declared without a role takes both rotation statements and drops
+ * them in silence — the template carries the invoke permission and the schedule
+ * and not one Secrets Manager statement, and every rotation is denied at the
+ * first scheduled window. The count around the call is what turns that silent
+ * no-op into a refusal that names the shape and the remedy.
+ */
+function grantRotationStatement(
+  rotationFunction: lambda.IFunction,
+  statement: iam.PolicyStatement,
+): void {
+  const grantedBefore = grantedRotationStatements(rotationFunction);
+  rotationFunction.addToRolePolicy(statement);
+  if (grantedRotationStatements(rotationFunction) <= grantedBefore) {
+    throw new Error(
+      `${CONSTRUCT_NAME}: ${rotationFunction.node.path} dropped the rotation grants: the function has ` +
+        "no role for this stack to add a policy statement to, so aws-cdk-lib's addToRolePolicy returns " +
+        "without adding anything and Secrets Manager's rotation would be denied the secret actions at " +
+        "the first scheduled window; pass a rotation function created in this app, or an imported " +
+        "function declared with sameEnvironment: true and a role (for example iam.Role.fromRoleArn)",
+    );
+  }
+}
+
+/**
+ * How many policy statements the rotation function's role carries right now.
+ *
+ * Counted across the `AWS::IAM::Policy` constructs `aws-cdk-lib` attaches to the
+ * function and to its role, because that is where `addToRolePolicy` puts a
+ * statement: on the role's default policy for a role this app owns, on a policy
+ * naming the role for an imported one, and on a policy of the function itself
+ * when the `@aws-cdk/aws-lambda:createNewPoliciesWithAddToRolePolicy` feature
+ * flag is on. A function with no role at all carries none, which is the no-op
+ * the count has to see.
+ */
+function grantedRotationStatements(rotationFunction: lambda.IFunction): number {
+  const counted = new Set<Construct>();
+  let total = 0;
+  const scopes: IConstruct[] = [rotationFunction];
+  const role = rotationFunction.role;
+  if (role !== undefined) {
+    scopes.push(role);
+  }
+  for (const scope of scopes) {
+    for (const child of scope.node.findAll()) {
+      if (child instanceof iam.Policy && !counted.has(child)) {
+        counted.add(child);
+        total += child.document.statementCount;
+      }
+    }
+  }
+  return total;
+}
+
+/**
+ * The number of statements the customer-managed key's own policy carries.
+ *
+ * `aws-cdk-lib`'s `KeyBase.addToResourcePolicy` returns
+ * `{ statementAdded: false }` and adds nothing when the key holds no policy —
+ * which is exactly an imported key: `Key.fromKeyArn`, `Key.fromLookup` and
+ * `Alias.fromAliasName` all carry none. `grantEncryptDecrypt` discards that
+ * answer, so the construct reads the key policy back and compares
+ * `PolicyDocument.statementCount` around the grant. `policy` is protected on
+ * `KeyBase`; whether it is set is the only signal of whether a statement can be
+ * added at all.
+ */
+function keyPolicyStatementCount(encryptionKey: kms.IKey): number {
+  const policy = (encryptionKey as unknown as { policy?: iam.PolicyDocument }).policy;
+  return policy?.statementCount ?? 0;
 }
 
 /**

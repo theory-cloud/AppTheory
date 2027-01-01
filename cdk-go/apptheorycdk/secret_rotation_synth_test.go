@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/aws/aws-cdk-go/awscdk/v2"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awsiam"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awskms"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awslambda"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awssecretsmanager"
 	"github.com/aws/jsii-runtime-go"
@@ -26,6 +28,13 @@ const (
 	secretRotationInline  = "exports.handler = async () => ({});"
 	secretRotationHandler = "index.handler"
 	secretRotationType    = "AWS::SecretsManager::RotationSchedule"
+)
+
+const (
+	secretRotationARNBase     = "arn:aws:lambda:" + secretRotationRegion + ":" + secretRotationAccount + ":function"
+	secretRotationFunctionARN = secretRotationARNBase + ":apptheory-rotation"
+	secretRotationKeyARN      = "arn:aws:kms:" + secretRotationRegion + ":" + secretRotationAccount + ":key/1234abcd-12ab-34cd-56ef-1234567890ab"
+	secretRotationRoleARN     = "arn:aws:iam::" + secretRotationAccount + ":role/apptheory-rotation-role"
 )
 
 type secretRotationTemplate struct {
@@ -273,4 +282,126 @@ func TestSecretRotationRefusesNeitherIntervalAndOutOfRangeDays(t *testing.T) {
 			t.Fatalf("refusal for %v must name the AWS bound, got: %s", days, err.Error())
 		}
 	}
+}
+
+// TestSecretRotationRefusesImportedFunctionWithoutRole proves the fail-closed
+// half of the grant family from Go (ADV-1496-R0-01): an imported function
+// declared with sameEnvironment: true carries the invoke permission, but it has
+// no role, so aws-cdk-lib's addToRolePolicy would drop both rotation statements
+// without a word — a template with the permission, the schedule and not one
+// Secrets Manager statement. The construct refuses that shape by name instead.
+func TestSecretRotationRefusesImportedFunctionWithoutRole(t *testing.T) {
+	_, err := synthSecretRotation(t, func(stack awscdk.Stack) {
+		imported := awslambda.Function_FromFunctionAttributes(stack, jsii.String("ImportedFunction"), &awslambda.FunctionAttributes{
+			FunctionArn:     jsii.String(secretRotationFunctionARN),
+			SameEnvironment: jsii.Bool(true),
+		})
+		NewAppTheorySecretRotation(stack, jsii.String("Rotation"), &AppTheorySecretRotationProps{
+			Secret:                 awssecretsmanager.NewSecret(stack, jsii.String("Secret"), nil),
+			RotationFunction:       imported,
+			AutomaticallyAfterDays: jsii.Number(30),
+		})
+	})
+	if err == nil {
+		t.Fatalf("an imported rotation function with no role must be refused at synthesis")
+	}
+	message := err.Error()
+	for _, want := range []string{
+		"AppTheorySecretRotation",
+		"dropped the rotation grants",
+		"addToRolePolicy",
+	} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("refusal must name %q, got: %s", want, message)
+		}
+	}
+}
+
+// TestSecretRotationRefusesImportedKeyWithoutPolicy is the other silent no-op:
+// an imported customer-managed key carries no key policy, so
+// KeyBase.addToResourcePolicy answers `{ statementAdded: false }` and adds
+// nothing while Grant discards that answer. The construct counts the key policy
+// around the grant and refuses the shape by name.
+func TestSecretRotationRefusesImportedKeyWithoutPolicy(t *testing.T) {
+	_, err := synthSecretRotation(t, func(stack awscdk.Stack) {
+		importedKey := awskms.Key_FromKeyArn(stack, jsii.String("ImportedKey"), jsii.String(secretRotationKeyARN))
+		target := awssecretsmanager.NewSecret(stack, jsii.String("Secret"), &awssecretsmanager.SecretProps{
+			EncryptionKey: importedKey,
+		})
+		NewAppTheorySecretRotation(stack, jsii.String("Rotation"), &AppTheorySecretRotationProps{
+			Secret:                 target,
+			RotationFunction:       secretRotationTestFunction(stack),
+			AutomaticallyAfterDays: jsii.Number(30),
+		})
+	})
+	if err == nil {
+		t.Fatalf("a secret whose customer-managed key is imported must be refused at synthesis")
+	}
+	message := err.Error()
+	for _, want := range []string{
+		"AppTheorySecretRotation",
+		"dropped the key grant",
+		"no key policy",
+	} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("refusal must name %q, got: %s", want, message)
+		}
+	}
+}
+
+// TestSecretRotationImportedFunctionWithRoleKeepsTheGrants pins the imported
+// shape the documentation blesses, from Go: an imported function declared with
+// sameEnvironment: true and a role receives the permission and both rotation
+// statements on that role.
+func TestSecretRotationImportedFunctionWithRoleKeepsTheGrants(t *testing.T) {
+	template, err := synthSecretRotation(t, func(stack awscdk.Stack) {
+		role := awsiam.Role_FromRoleArn(stack, jsii.String("ImportedRole"), jsii.String(secretRotationRoleARN), nil)
+		imported := awslambda.Function_FromFunctionAttributes(stack, jsii.String("ImportedFunction"), &awslambda.FunctionAttributes{
+			FunctionArn:     jsii.String(secretRotationFunctionARN),
+			SameEnvironment: jsii.Bool(true),
+			Role:            role,
+		})
+		NewAppTheorySecretRotation(stack, jsii.String("Rotation"), &AppTheorySecretRotationProps{
+			Secret:                 awssecretsmanager.NewSecret(stack, jsii.String("Secret"), nil),
+			RotationFunction:       imported,
+			AutomaticallyAfterDays: jsii.Number(30),
+		})
+	})
+	if err != nil {
+		t.Fatalf("an imported function with a role must synthesize: %v", err)
+	}
+	if permissions := secretRotationResourcesOfType(template, "AWS::Lambda::Permission"); len(permissions) != 1 {
+		t.Fatalf("expected one invoke permission, got %d", len(permissions))
+	}
+	policies := secretRotationResourcesOfType(template, "AWS::IAM::Policy")
+	if len(policies) != 1 {
+		t.Fatalf("expected the rotation statements on the imported role, got %d policies", len(policies))
+	}
+	if !strings.Contains(mustJSON(t, policies[0]), "apptheory-rotation-role") {
+		t.Fatalf("the rotation statements must land on the imported role: %s", mustJSON(t, policies[0]))
+	}
+	rendered := mustJSON(t, template)
+	for _, want := range []string{
+		"secretsmanager:DescribeSecret",
+		"secretsmanager:GetSecretValue",
+		"secretsmanager:PutSecretValue",
+		"secretsmanager:UpdateSecretVersionStage",
+		"secretsmanager:GetRandomPassword",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("the imported role must carry %s, template: %s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "secretsmanager:*") {
+		t.Fatalf("the imported role must carry no wildcard Secrets Manager action: %s", rendered)
+	}
+}
+
+func mustJSON(t *testing.T, value interface{}) string {
+	t.Helper()
+	rendered, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("render template: %v", err)
+	}
+	return string(rendered)
 }

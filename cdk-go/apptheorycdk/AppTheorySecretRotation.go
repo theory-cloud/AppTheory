@@ -37,6 +37,14 @@ import (
 //   - The rotation schedule — only when `enabled` is `true` — depending on that
 //     resource policy so the permission exists before Secrets Manager can call.
 //
+// What the construct refuses at synthesis, by name, is every shape in which one
+// of those would be dropped in silence: a rotation function that cannot carry
+// the invoke permission (an imported function without `sameEnvironment: true`),
+// a rotation function with no role for the grants to land on (an imported
+// function declared without `role`), and a secret whose customer-managed key
+// carries no key policy to write (an imported key). Each one would otherwise
+// synthesize without a grant and be denied at the first scheduled rotation.
+//
 // Example:
 //
 //	const rotation = new AppTheorySecretRotation(this, "SecretRotation", {
